@@ -124,6 +124,7 @@
 #include <BRepTools_History.hxx>
 #include <TopTools_MapOfShape.hxx>
 #include <BRepClass_FaceClassifier.hxx>
+#include <ElSLib.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
 #include <GProp_GProps.hxx>
 #include <Geom_BezierCurve.hxx>
@@ -1694,6 +1695,7 @@ FShape* focc_fillet(const FShape* s, const int* idx, int n, double r, long long 
                 return (FShape*)nullptr;
             }
             if (!valid(op.Shape())) {
+                dump_check(op.Shape());
                 set_err("fillet gave an invalid solid");
                 return (FShape*)nullptr;
             }
@@ -6185,6 +6187,44 @@ FShape* focc_deform(const FShape* s, const int* vidx, const double* xyz, int n) 
                 }
                 enew.Bind(ef, ne);
             }
+            // a face whose outline folds onto two lines between the same two
+            // points (28 nov.: an edge moved onto a Knife loop's line next to
+            // it, a polygon's weld): the face is gone and its two edges are
+            // one, the one that did not move when there is one
+            TopTools_MapOfShape closed, turned;
+            for (int i = 1; i <= fm.Extent() && !std::getenv("FORME_DEFORM_NO_WELD"); i++) {
+                TopoDS_Face fw = TopoDS::Face(fm(i).Oriented(TopAbs_FORWARD));
+                int nwires = 0;
+                for (TopoDS_Iterator wi(fw); wi.More(); wi.Next()) nwires++;
+                if (nwires != 1) continue;
+                std::vector<TopoDS_Edge> left;
+                bool plain = true;
+                for (TopExp_Explorer x(fw, TopAbs_EDGE); x.More(); x.Next()) {
+                    TopoDS_Edge ef = TopoDS::Edge(x.Current().Oriented(TopAbs_FORWARD));
+                    if (gone.Contains(ef)) continue;
+                    if (BRep_Tool::Degenerated(ef)) plain = false;
+                    bool again = false;
+                    for (const TopoDS_Edge& l : left) again = again || l.IsSame(ef);
+                    if (!again) left.push_back(ef);
+                }
+                if (!plain || left.size() != 2 || gone.IsEmpty()) continue;
+                TopoDS_Edge n0 = TopoDS::Edge((enew.IsBound(left[0]) ? enew(left[0]) : left[0]).Oriented(TopAbs_FORWARD));
+                TopoDS_Edge n1 = TopoDS::Edge((enew.IsBound(left[1]) ? enew(left[1]) : left[1]).Oriented(TopAbs_FORWARD));
+                if (BRepAdaptor_Curve(n0).GetType() != GeomAbs_Line || BRepAdaptor_Curve(n1).GetType() != GeomAbs_Line) continue;
+                TopoDS_Vertex a0, a1, b0, b1;
+                TopExp::Vertices(n0, a0, a1);
+                TopExp::Vertices(n1, b0, b1);
+                const bool same = a0.IsSame(b0) && a1.IsSame(b1), across = a0.IsSame(b1) && a1.IsSame(b0);
+                if (!same && !across) continue;
+                // (an edge already given away by another face that closed stays)
+                const int keep = !enew.IsBound(left[1]) ? 1 : !enew.IsBound(left[0]) ? 0 : 1;
+                const TopoDS_Edge& other = left[1 - keep];
+                if (turned.Contains(other) || turned.Contains(left[keep])) continue;
+                if (enew.IsBound(other)) enew.UnBind(other);
+                enew.Bind(other, keep ? n1 : n0);
+                if (across) turned.Add(other);
+                closed.Add(fm(i));
+            }
             // the faces, in their order, each in its shell
             TopTools_IndexedMapOfShape shm;
             TopExp::MapShapes(src, TopAbs_SHELL, shm);
@@ -6211,6 +6251,7 @@ FShape* focc_deform(const FShape* s, const int* vidx, const double* xyz, int n) 
                     rigid = rigid && (v - d0).Magnitude() < tol;
                     first = false;
                 }
+                if (closed.Contains(f)) continue;
                 if (!touched) {
                     bb.Add(shell_for(f), f);
                     tags.push_back(tag);
@@ -6236,10 +6277,11 @@ FShape* focc_deform(const FShape* s, const int* vidx, const double* xyz, int n) 
                         kept += BRep_Tool::Degenerated(ef) ? 0 : 1;
                         lines += BRepAdaptor_Curve(ef).GetType() == GeomAbs_Line ? 1 : 0;
                         TopoDS_Edge ne = enew.IsBound(ef) ? TopoDS::Edge(enew(ef)) : ef;
-                        bb.Add(nw, ne.Oriented(e.Orientation()));
+                        const bool flip = turned.Contains(ef);
+                        bb.Add(nw, ne.Oriented(flip ? TopAbs::Reverse(e.Orientation()) : e.Orientation()));
                         if (isouter && !BRep_Tool::Degenerated(ne)) {
                             BRepAdaptor_Curve c(ne);
-                            bool rev = (e.Orientation() == TopAbs_REVERSED) != (ow.Orientation() == TopAbs_REVERSED);
+                            bool rev = ((e.Orientation() == TopAbs_REVERSED) != (ow.Orientation() == TopAbs_REVERSED)) != flip;
                             for (int k = 0; k < 8; k++) {
                                 double fr = rev ? 1.0 - k / 8.0 : k / 8.0;
                                 ring.push_back(c.Value(c.FirstParameter() + (c.LastParameter() - c.FirstParameter()) * fr));
@@ -6330,7 +6372,8 @@ FShape* focc_deform(const FShape* s, const int* vidx, const double* xyz, int n) 
                             }
                         for (double fr : frs) {
                             gp_Pnt a = oc.Value(oc.FirstParameter() + (oc.LastParameter() - oc.FirstParameter()) * fr);
-                            gp_Pnt b = nc.Value(nc.FirstParameter() + (nc.LastParameter() - nc.FirstParameter()) * fr);
+                            const double nfr = turned.Contains(ef) ? 1.0 - fr : fr;
+                            gp_Pnt b = nc.Value(nc.FirstParameter() + (nc.LastParameter() - nc.FirstParameter()) * nfr);
                             bd.push_back({a, gp_Vec(a, b)});
                             bool has = false;
                             gp_Pnt2d uv;
@@ -6712,7 +6755,8 @@ FShape* focc_deform(const FShape* s, const int* vidx, const double* xyz, int n) 
                     opencascade::handle<TColStd_HArray1OfReal> qp = new TColStd_HArray1OfReal(1, M);
                     for (int j = 0; j < M; j++) {
                         double fr = j / double(M - 1);
-                        gp_Pnt2d seed = op->Value(g0 + (g1 - g0) * fr);
+                        const double ofr = turned.Contains(oe.Oriented(TopAbs_FORWARD)) ? 1.0 - fr : fr;
+                        gp_Pnt2d seed = op->Value(g0 + (g1 - g0) * ofr);
                         if (round_fit) seed = gp_Pnt2d((seed.X() - u0) / UT, (seed.Y() - rv0) / rvs);
                         gp_Pnt p = c3->Value(t0 + (t1 - t0) * fr);
                         gp_Pnt2d uv = sas.NextValueOfUV(seed, p, 1e-7);
@@ -9241,6 +9285,97 @@ FShape* focc_shell(const FShape* s, const int* idx, int n, double t, int out, lo
             for (long long& tg : r->tags)
                 if (tg == -2) tg = base;
             return r;
+        },
+        (FShape*)nullptr);
+}
+
+// The edges (1-based) between two flat faces on one plane: the lines the
+// Knife, an inset or an extrusion's base left drawn on a face. A fillet
+// whose end runs into one may fail in OpenCascade (28 nov.: a slanted
+// grip's back edge ending on the base line of its extrusion).
+int focc_flat_lines(const FShape* s, int* out, int cap) {
+    return guard(
+        [&] {
+            TopTools_IndexedMapOfShape edges;
+            edge_map(s->s, edges);
+            TopTools_IndexedDataMapOfShapeListOfShape adj;
+            TopExp::MapShapesAndUniqueAncestors(s->s, TopAbs_EDGE, TopAbs_FACE, adj);
+            int n = 0;
+            for (int i = 1; i <= edges.Extent(); i++) {
+                const TopoDS_Shape& e = edges(i);
+                if (!adj.Contains(e)) continue;
+                const TopTools_ListOfShape& fs = adj.FindFromKey(e);
+                if (fs.Extent() != 2) continue;
+                const TopoDS_Face fa = TopoDS::Face(fs.First()), fb = TopoDS::Face(fs.Last());
+                if (fa.IsSame(fb)) continue;
+                BRepAdaptor_Surface sa(fa, Standard_False), sb(fb, Standard_False);
+                if (sa.GetType() != GeomAbs_Plane || sb.GetType() != GeomAbs_Plane) continue;
+                gp_Pln pa = sa.Plane(), pb = sb.Plane();
+                if (std::abs(std::abs(pa.Axis().Direction().Dot(pb.Axis().Direction())) - 1) > 1e-9) continue;
+                if (pa.Distance(pb.Location()) > 1e-6) continue;
+                if (n < cap) out[n] = i;
+                n++;
+            }
+            return n;
+        },
+        -1);
+}
+
+// `s` with each flat face's tag taken from the flat face of `like` lying
+// there (the same plane, a point inside it): after lines were taken out of
+// faces and drawn again, the pieces get their own names back. Faces tagged
+// `fresh` keep it.
+FShape* focc_retag_like(const FShape* s, const FShape* like, long long fresh) {
+    return guard(
+        [&]() -> FShape* {
+            FShape* res = wrap(s->s);
+            if (!res) return nullptr;
+            res->tags = s->tags;
+            res->section = s->section;
+            TopTools_IndexedMapOfShape fs, fl;
+            face_map(s->s, fs);
+            face_map(like->s, fl);
+            if ((int)res->tags.size() != fs.Extent()) res->tags.resize(fs.Extent(), -1);
+            for (int i = 1; i <= fs.Extent(); i++) {
+                if (res->tags[i - 1] == fresh) continue;
+                TopoDS_Face f = TopoDS::Face(fs(i));
+                BRepAdaptor_Surface as(f, Standard_False);
+                if (as.GetType() != GeomAbs_Plane) continue;
+                // a point inside it
+                double u0, u1, v0, v1;
+                BRepTools::UVBounds(f, u0, u1, v0, v1);
+                bool got = false;
+                gp_Pnt p;
+                for (int k = 0; k < 49 && !got; k++) {
+                    // the middle first, then a 7 x 7 grid
+                    double fu = k == 0 ? 0.5 : (k % 7 + 0.5) / 7.0, fv = k == 0 ? 0.5 : (k / 7 + 0.5) / 7.0;
+                    gp_Pnt2d uv(u0 + (u1 - u0) * fu, v0 + (v1 - v0) * fv);
+                    BRepClass_FaceClassifier fc(f, uv, 1e-7);
+                    if (fc.State() == TopAbs_IN) {
+                        p = as.Value(uv.X(), uv.Y());
+                        got = true;
+                    }
+                }
+                if (!got) continue;
+                gp_Dir n = as.Plane().Axis().Direction();
+                for (int j = 1; j <= fl.Extent(); j++) {
+                    long long t = j - 1 < (int)like->tags.size() ? like->tags[j - 1] : -1;
+                    if (t < 0 || t == res->tags[i - 1]) continue;
+                    TopoDS_Face g = TopoDS::Face(fl(j));
+                    BRepAdaptor_Surface gs(g, Standard_False);
+                    if (gs.GetType() != GeomAbs_Plane) continue;
+                    gp_Pln pl = gs.Plane();
+                    if (std::abs(std::abs(pl.Axis().Direction().Dot(n)) - 1) > 1e-9 || pl.Distance(p) > 1e-6) continue;
+                    double u, v;
+                    ElSLib::Parameters(pl, p, u, v);
+                    BRepClass_FaceClassifier gc(g, gp_Pnt2d(u, v), 1e-7);
+                    if (gc.State() == TopAbs_IN) {
+                        res->tags[i - 1] = t;
+                        break;
+                    }
+                }
+            }
+            return res;
         },
         (FShape*)nullptr);
 }

@@ -1005,8 +1005,12 @@ fn object(h: &mut Harness) {
 /// What a user's gesture left: the new journal lines, the model's errors,
 /// the toast. One line in the log; "!!" when something was refused.
 struct UserLog {
+    dir: &'static str,
     lines: Vec<String>,
+    /// How many journal lines were seen (the user scenario's, kept).
+    #[allow(dead_code)]
     seen: usize,
+    prev: Vec<String>,
     problems: usize,
 }
 
@@ -1018,12 +1022,16 @@ impl UserLog {
         h.steps(3);
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         let all: Vec<String> = h.st.journal.iter().map(|j| format!("{} {}{}", j.kind, j.what, if j.errors.is_empty() { String::new() } else { format!(" [{}]", j.errors.join(" | ")) })).collect();
-        let fresh: Vec<String> = all.iter().skip(self.seen.min(all.len())).cloned().collect();
+        // the journal keeps its last lines only: what is new is what
+        // follows the longest end of the lines seen before
+        let keep = (0..=self.prev.len()).find(|&k| self.prev.len() - k <= all.len() && self.prev[k..] == all[..self.prev.len() - k]).map(|k| self.prev.len() - k).unwrap_or(0);
+        let fresh: Vec<String> = all[keep..].to_vec();
         self.seen = all.len();
+        self.prev = all.clone();
         let m = h.st.model.as_ref();
         let errors = m.map(|m| m.errors.clone()).unwrap_or_default();
         let toast = h.st.toast.as_ref().map(|t| format!("{}{}", if t.warn { "WARN " } else { "" }, t.text)).unwrap_or_default();
-        let bad = fresh.iter().any(|l| l.starts_with("auto-undo")) || !errors.is_empty() || toast.starts_with("WARN");
+        let bad = fresh.iter().any(|l| l.starts_with("auto-undo")) || !errors.is_empty() || (toast.starts_with("WARN") && fresh.iter().any(|l| l.starts_with("toast")));
         if bad {
             self.problems += 1;
         }
@@ -1031,7 +1039,7 @@ impl UserLog {
         eprintln!("  {line}");
         self.lines.push(line);
         if !shot.is_empty() {
-            h.shot(&format!("user/{shot}"));
+            h.shot(&format!("{}/{shot}", self.dir));
         }
     }
 }
@@ -1057,7 +1065,7 @@ fn user_arrow(h: &mut Harness, axis: Vec3, mm: f32) -> bool {
 /// se rapprocher du feeling de la modélisation polygonale"): keys and
 /// pointer events only, each gesture logged with what the app answered.
 fn user(h: &mut Harness) {
-    let mut log = UserLog { lines: vec![], seen: 0, problems: 0 };
+    let mut log = UserLog { dir: "user", lines: vec![], seen: 0, prev: vec![], problems: 0 };
     h.reset(Doc::default(), "Radio");
     h.st.camera.target = Vec3::new(0.0, 48.0, 0.0);
     h.st.camera.yaw = 0.65;
@@ -1268,6 +1276,462 @@ fn user(h: &mut Harness) {
     }
     eprintln!("  user: {} gestures, {} with a problem", log.lines.len(), log.problems);
     std::fs::write(format!("{}/user.txt", h.out), log.lines.join("\n") + "\n").ok();
+    if let Ok(path) = std::env::var("FORME_SAVE") {
+        std::fs::write(path, serde_json::to_string_pretty(&h.st.doc).unwrap_or_default()).ok();
+    }
+}
+
+fn gun_cam(h: &mut Harness, yaw: f32, pitch: f32, dist: f32, target: Vec3) {
+    h.st.camera.target = target;
+    h.st.camera.yaw = yaw;
+    h.st.camera.pitch = pitch;
+    h.st.camera.dist = dist;
+    h.steps(3);
+}
+
+/// A user models a pistol the polygon way (Romain 28 nov., 20 h 29:
+/// "Continue sur la modélisation d'un gun avec même idée de tester et
+/// éprouver les algorithmes"): keys and pointer events, each gesture logged.
+fn gun(h: &mut Harness) {
+    let mut log = UserLog { dir: "gun", lines: vec![], seen: 0, prev: vec![], problems: 0 };
+    let only: Option<usize> = std::env::var("FORME_GUN_UPTO").ok().and_then(|s| s.parse().ok());
+    let upto = |n: usize| only.map(|m| n <= m).unwrap_or(true);
+    h.reset(Doc::default(), "Gun");
+    let mid = Vec3::new(0.0, 50.0, 0.0);
+    gun_cam(h, 0.65, 0.45, 330.0, Vec3::new(0.0, 15.0, 0.0));
+    let w = |h: &Harness, x: f32, y: f32, z: f32| h.screen_of(Vec3::new(x, y, z));
+    // 1. the receiver: a Cube 120 x 30 x 24 on the ground
+    h.key(egui::Key::B);
+    let (a, b) = (w(h, -60.0, 0.0, -12.0), w(h, 60.0, 0.0, 12.0));
+    h.drag(a, b, 10, true);
+    h.steps(2);
+    let top = w(h, 60.0, 30.0, 12.0);
+    for i in 1..=10 {
+        h.move_to(b + (top - b) * (i as f32 / 10.0));
+    }
+    h.click(top);
+    log.note(h, "Cube 120 x 30 x 24 drawn (the receiver)", "01-receiver");
+    let hy = h.st.doc.features.first().map(|f| match f.prim { Prim::Box { y, .. } => y as f32, _ => 30.0 }).unwrap_or(30.0);
+    // 2. Object mode: moved up 50 by the gizmo
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::F8);
+    h.click(w(h, 0.0, hy, 0.0));
+    h.key(egui::Key::W);
+    let hot = user_arrow(h, Vec3::Y, 50.0);
+    log.note(h, &format!("W, Y arrow: the receiver moved up 50 (arrow: {hot})"), "02-up");
+    let y0 = h.st.doc.features.first().map(|f| f.origin.y as f32).unwrap_or(50.0);
+    let y1 = y0 + hy;
+    eprintln!("    receiver from y {y0} to {y1}");
+    gun_cam(h, 0.65, 0.45, 330.0, mid);
+    // 3. four loop cuts round the receiver (grip and guard post)
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::K);
+    for x in [-52.0f32, -30.0, -2.0, 4.0] {
+        let e = w(h, x, y1, 12.0);
+        h.hold(Modifiers::CTRL | Modifiers::SHIFT);
+        h.move_to(e);
+        h.steps(2);
+        h.click(e);
+        h.hold(Modifiers::NONE);
+        log.note(h, &format!("Knife, Ctrl + Shift + click: loop cut at x {x}"), "");
+    }
+    h.shot("gun/03-loops");
+    h.key(egui::Key::Escape);
+    if upto(4) {
+        // 4. from below: the bottom face between the first two loops pulled down 40 (the grip)
+        gun_cam(h, 0.65, -0.55, 330.0, mid);
+        h.key(egui::Key::F11);
+        let p = w(h, -41.0, y0, 0.0);
+        h.click(p);
+        eprintln!("    grip face picked {}", h.st.face_sel.len());
+        h.hold(Modifiers::SHIFT);
+        h.drag(p, w(h, -41.0, y0 - 40.0, 0.0), 14, true);
+        h.hold(Modifiers::NONE);
+        log.note(h, "Shift + drag: the grip pulled 40 down", "04-grip");
+    }
+    let gy = y0 - 40.0;
+    if upto(5) {
+        // 5. the grip's bottom face moved back 12 (a slanted grip)
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F11);
+        h.click(w(h, -41.0, gy, 0.0));
+        eprintln!("    grip bottom picked {}", h.st.face_sel.len());
+        h.key(egui::Key::W);
+        let hot = user_arrow(h, Vec3::X, -12.0);
+        log.note(h, &format!("Face mode, X arrow: the grip's bottom moved back 12 (arrow: {hot})"), "05-grip-slant");
+    }
+    if upto(6) {
+        // 6. the guard's post pulled 20 down
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F11);
+        let p = w(h, 1.0, y0, 0.0);
+        h.click(p);
+        eprintln!("    post face picked {}", h.st.face_sel.len());
+        h.hold(Modifiers::SHIFT);
+        h.drag(p, w(h, 1.0, y0 - 20.0, 0.0), 12, true);
+        h.hold(Modifiers::NONE);
+        log.note(h, "Shift + drag: the guard's post pulled 20 down", "06-post");
+    }
+    // the grip's front edge on +Z at height y (after the slant)
+    let gx = |y: f32| -30.0 - 12.0 * (y0 - y) / 40.0;
+    if upto(7) {
+        // 7. loop cuts round the grip (two) and the post (one): a band on each
+        gun_cam(h, 0.65, 0.1, 330.0, Vec3::new(0.0, 35.0, 0.0));
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::K);
+        for (x, y) in [(gx(y0 - 14.0), y0 - 14.0), (gx(y0 - 20.0), y0 - 20.0), (4.0, y0 - 14.0)] {
+            let e = w(h, x, y, 12.0);
+            h.hold(Modifiers::CTRL | Modifiers::SHIFT);
+            h.move_to(e);
+            h.steps(2);
+            h.click(e);
+            h.hold(Modifiers::NONE);
+            log.note(h, &format!("Knife loop at ({x:.1}, {y:.0})"), "");
+        }
+        h.shot("gun/07-bands");
+        h.key(egui::Key::Escape);
+    }
+    if upto(8) {
+        // 8. the grip's band and the post's lower rear face bridged (the trigger guard)
+        h.key(egui::Key::F11);
+        gun_cam(h, 0.5, 0.0, 330.0, Vec3::new(0.0, 35.0, 0.0));
+        h.click(w(h, gx(y0 - 17.0), y0 - 17.0, 0.0));
+        eprintln!("    band picked {}", h.st.face_sel.len());
+        gun_cam(h, -0.5, 0.0, 330.0, Vec3::new(0.0, 35.0, 0.0));
+        h.hold(Modifiers::SHIFT);
+        h.click(w(h, -2.0, y0 - 17.0, 0.0));
+        h.hold(Modifiers::NONE);
+        h.steps(2);
+        eprintln!("    band + post picked {}", h.st.face_sel.len());
+        h.shot("gun/08-two-faces");
+        h.hold(Modifiers::CTRL);
+        h.key(egui::Key::B);
+        h.hold(Modifiers::NONE);
+        gun_cam(h, 0.65, 0.1, 330.0, Vec3::new(0.0, 35.0, 0.0));
+        log.note(h, "Ctrl + B in Face mode: the band and the post bridged (the trigger guard)", "09-guard");
+    }
+    let yc = (y0 + y1) * 0.5;
+    if upto(9) {
+        // 9. the barrel: a Cylinder drawn on the front face, pulled 45 out
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F8);
+        gun_cam(h, 1.0, 0.3, 330.0, Vec3::new(30.0, 50.0, 0.0));
+        h.key(egui::Key::C);
+        let c = w(h, 60.0, yc, 0.0);
+        h.drag(c, w(h, 60.0, yc, 8.0), 8, true);
+        h.steps(2);
+        let out = w(h, 105.0, yc, 8.0);
+        for i in 1..=8 {
+            h.move_to(w(h, 60.0 + 45.0 * i as f32 / 8.0, yc, 8.0));
+        }
+        h.click(out);
+        log.note(h, "Cylinder drawn on the front face, pulled 45 out (the barrel)", "10-barrel");
+    }
+    let bl = h.st.doc.features.iter().rev().find_map(|f| match f.prim { Prim::Cylinder { height, .. } => Some(height as f32), _ => None }).unwrap_or(45.0);
+    eprintln!("    barrel length {bl}");
+    if upto(10) {
+        // 10. the bore: X (Sub), a Cylinder on the barrel's end pushed 30 in
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::X);
+        h.key(egui::Key::C);
+        let c = w(h, 60.0 + bl, yc, 0.0);
+        h.drag(c, w(h, 60.0 + bl, yc, 5.0), 8, true);
+        h.steps(2);
+        for i in 1..=8 {
+            h.move_to(w(h, 60.0 + bl - 30.0 * i as f32 / 8.0, yc, 5.0));
+        }
+        h.click(w(h, 30.0 + bl, yc, 5.0));
+        log.note(h, "X then Cylinder on the barrel's end pushed 30 in (the bore)", "11-bore");
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::X);
+    }
+    if upto(11) {
+        // 11. the top rail: the front top face inset then pulled 4 up
+        gun_cam(h, 0.65, 0.55, 330.0, mid);
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F11);
+        let p = w(h, 32.0, y1, 0.0);
+        h.click(p);
+        eprintln!("    top face picked {}", h.st.face_sel.len());
+        h.key(egui::Key::I);
+        log.note(h, "I: inset on the front top face", "");
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F11);
+        h.click(p);
+        h.hold(Modifiers::SHIFT);
+        h.drag(p, w(h, 32.0, y1 + 4.0, 0.0), 12, true);
+        h.hold(Modifiers::NONE);
+        log.note(h, "Shift + drag: the rail pulled 4 up", "12-rail");
+    }
+    if upto(12) {
+        // 12. a vent: the Slot by hand (Shift + S) in Sub on the +Z flank, then an Array of 4
+        gun_cam(h, 0.25, 0.15, 260.0, Vec3::new(20.0, 60.0, 0.0));
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F8);
+        h.key(egui::Key::X);
+        h.hold(Modifiers::SHIFT);
+        h.key(egui::Key::S);
+        h.hold(Modifiers::NONE);
+        h.steps(2);
+        let (a, b) = (w(h, 14.0, yc + 3.0, 12.0), w(h, 22.0, yc + 3.0, 12.0));
+        h.drag(a, b, 10, true);
+        h.steps(2);
+        let wd = w(h, 18.0, yc + 4.5, 12.0);
+        h.move_to(wd);
+        h.steps(2);
+        h.click(wd);
+        h.steps(2);
+        let inn = wd + egui::vec2(0.0, 24.0);
+        for i in 1..=6 {
+            h.move_to(wd + egui::vec2(0.0, 4.0 * i as f32));
+        }
+        h.steps(2);
+        h.click(inn);
+        log.note(h, "Shift + S: a slot drawn on the flank, 3 deep (a vent)", "13-vent");
+        h.hold(Modifiers::CTRL | Modifiers::SHIFT);
+        h.key(egui::Key::D);
+        h.hold(Modifiers::NONE);
+        log.note(h, "Ctrl + Shift + D: the vent in an Array of 4", "14-vents");
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::X);
+    }
+    if upto(13) {
+        // 13. the scene's Mirror across Z (the Mirror bar's Z): the vents on both flanks
+        h.key(egui::Key::Escape);
+        h.hold(Modifiers::ALT);
+        h.key(egui::Key::M);
+        h.hold(Modifiers::NONE);
+        log.note(h, "Alt + M: the scene's Mirror (across X as it comes)", "");
+        if let Some(m) = h.st.doc.features.iter().rev().find_map(|f| f.mirror) {
+            h.st.set_scene_mirror(nurbs_kernel::Mirror { axis: 2, offset: 0.0, ..m }, true);
+        }
+        log.note(h, "the Mirror bar's Z: across Z", "15-mirror");
+        gun_cam(h, 0.25 + std::f32::consts::PI, 0.15, 300.0, Vec3::new(0.0, 50.0, 0.0));
+        h.shot("gun/16-mirror-back");
+    }
+    let edge_mid = |h: &Harness, ok: &dyn Fn(Vec3, Vec3) -> bool| -> Option<Vec3> { h.st.model.as_ref().and_then(|m| m.edges.iter().filter(|e| !e.seam && e.pts.len() >= 2).map(|e| (Vec3::from(e.pts[0]), Vec3::from(e.pts[e.pts.len() - 1]), Vec3::from(e.pts[e.pts.len() / 2]))).find(|(a, b, _)| ok(*a, *b)).map(|(a, b, m)| if (a - b).length() < 1e-3 { m } else { (a + b) * 0.5 })) };
+    if let Ok(path) = std::env::var("FORME_SAVE_PRE") {
+        std::fs::write(path, serde_json::to_string_pretty(&h.st.doc).unwrap_or_default()).ok();
+    }
+    if upto(14) {
+        // 14. the grip's back edge on +Z: double-click, Ctrl + F
+        gun_cam(h, -0.75, 0.05, 300.0, Vec3::new(-20.0, 40.0, 0.0));
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F10);
+        let back = |p: Vec3| p.z > 11.9 && p.y < y0 + 0.01 && (p.x - (-52.0 - 12.0 * (y0 - p.y) / 40.0)).abs() < 0.05;
+        let mids: Vec<Vec3> = h.st.model.as_ref().map(|m| m.edges.iter().filter(|e| !e.seam && e.pts.len() >= 2).map(|e| (Vec3::from(e.pts[0]), Vec3::from(e.pts[e.pts.len() - 1]))).filter(|(a, b)| back(*a) && back(*b) && (a.y - b.y).abs() > 1.0).map(|(a, b)| (a + b) * 0.5).collect()).unwrap_or_default();
+        for (i, m) in mids.iter().enumerate() {
+            if i == 1 {
+                h.hold(Modifiers::SHIFT);
+            }
+            h.click(h.screen_of(*m));
+        }
+        h.hold(Modifiers::NONE);
+        h.steps(2);
+        eprintln!("    grip back edge: {} pieces, {} picked", mids.len(), h.st.edge_sel.len());
+        h.shot("gun/17-grip-edges");
+        h.hold(Modifiers::CTRL);
+        h.key(egui::Key::F);
+        h.hold(Modifiers::NONE);
+        log.note(h, "the grip's back edge (click, Shift + click its pieces), Ctrl + F", "18-grip-fillet");
+        // 14b. the grip's fillet dragged in the view: bigger
+        gun_cam(h, -0.75, 0.05, 220.0, Vec3::new(-40.0, 35.0, 0.0));
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F10);
+        let ff = h.st.model.as_ref().and_then(|m| {
+            let id = h.st.doc.features.iter().find(|f| f.name == "Fillet").map(|f| f.id)?;
+            m.faces.iter().filter(|f| f.tag.is_some_and(|t| t.feature == id) && f.point[2] > 0.0).map(|f| Vec3::new(f.point[0] as f32, f.point[1] as f32, f.point[2] as f32)).min_by(|a, b| (a.y - 30.0).abs().total_cmp(&(b.y - 30.0).abs()))
+        });
+        if let Some(ff) = ff {
+            let a = h.screen_of(ff);
+            h.drag(a, a + egui::vec2(22.0, 0.0), 12, true);
+            let size = h.st.doc.features.iter().find(|f| f.name == "Fillet").and_then(|f| f.round.as_ref().map(|r| r.size)).unwrap_or(0.0);
+            log.note(h, &format!("a drag on the grip's fillet: its size {size:.2}"), "18b-fillet-bigger");
+        } else {
+            eprintln!("    no fillet face");
+        }
+    }
+    if upto(15) {
+        // 15. the receiver's top back edge run: double-click, Ctrl + F
+        gun_cam(h, -0.65, 0.5, 330.0, mid);
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F10);
+        let p = w(h, -41.0, y1, 12.0);
+        h.click(p);
+        h.click(p);
+        eprintln!("    top run: {} picked", h.st.edge_sel.len());
+        h.shot("gun/19-top-run");
+        h.hold(Modifiers::CTRL);
+        h.key(egui::Key::F);
+        h.hold(Modifiers::NONE);
+        log.note(h, "double-click the receiver's top edge, Ctrl + F", "20-top-fillet");
+    }
+    if upto(16) {
+        // 16. the muzzle's rim chamfered: Ctrl + B
+        gun_cam(h, 1.0, 0.3, 260.0, Vec3::new(60.0, 60.0, 0.0));
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F10);
+        let e = edge_mid(h, &|a, b| (a.x - 60.0 - bl).abs() < 0.01 && (b.x - 60.0 - bl).abs() < 0.01);
+        let rim = h.st.model.as_ref().and_then(|m| m.edges.iter().filter(|e| !e.seam && e.pts.len() > 4 && e.pts.iter().all(|p| (p[0] - 60.0 - bl).abs() < 0.01)).map(|e| (Vec3::from(e.pts[e.pts.len() / 3]), e.pts.iter().map(|p| ((p[1] - yc).powi(2) + p[2].powi(2)).sqrt()).fold(0.0f32, f32::max))).max_by(|a, b| a.1.partial_cmp(&b.1).unwrap()));
+        let _ = e;
+        if let Some((p, r)) = rim {
+            h.click(h.screen_of(p));
+            eprintln!("    muzzle rim r {r}: {} picked", h.st.edge_sel.len());
+            h.hold(Modifiers::CTRL);
+            h.key(egui::Key::B);
+            h.hold(Modifiers::NONE);
+            log.note(h, "the muzzle's rim, Ctrl + B", "21-muzzle");
+        } else {
+            eprintln!("    no muzzle rim");
+        }
+    }
+    if upto(17) {
+        // 17. the receiver's back top edge pushed forward 6 (a slanted back)
+        gun_cam(h, -1.0, 0.5, 300.0, Vec3::new(-30.0, 50.0, 0.0));
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F10);
+        let e = edge_mid(h, &|a, b| a.x < -59.9 && b.x < -59.9 && (a.y - b.y).abs() < 0.01 && a.y > y1 - 3.0 && (a.z - b.z).abs() > 5.0);
+        if let Some(e) = e {
+            h.click(h.screen_of(e));
+            eprintln!("    back top edge at {e:?}: {} picked", h.st.edge_sel.len());
+            h.key(egui::Key::W);
+            let hot = user_arrow(h, Vec3::X, 6.0);
+            log.note(h, &format!("Edge mode, X arrow: the back top edge pushed forward 6 (arrow: {hot})"), "22-back-slant");
+            if let Ok(path) = std::env::var("FORME_SAVE_EDGE") {
+                // (a move taken back at once: done again for the file, then undone)
+                let n = h.st.doc.features.len();
+                h.st.redo();
+                if h.st.doc.features.len() > n {
+                    std::fs::write(path, serde_json::to_string_pretty(&h.st.doc).unwrap_or_default()).ok();
+                    h.st.undo();
+                }
+                h.settle();
+            }
+        } else {
+            eprintln!("    no back top edge");
+        }
+    }
+    if upto(18) {
+        // 18. a vertex of the grip's foot pulled back 3
+        gun_cam(h, -0.75, -0.2, 260.0, Vec3::new(-30.0, 30.0, 0.0));
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F9);
+        let v = h.st.model.as_ref().and_then(|m| m.edges.iter().flat_map(|e| [e.pts[0], e.pts[e.pts.len() - 1]]).map(Vec3::from).filter(|p| (p.y - gy).abs() < 0.01 && p.z > 11.9).min_by(|a, b| a.x.partial_cmp(&b.x).unwrap()));
+        if let Some(v) = v {
+            h.click(h.screen_of(v));
+            eprintln!("    foot vertex at {v:?}: {} picked", h.st.vert_sel.len());
+            h.key(egui::Key::W);
+            let hot = user_arrow(h, Vec3::X, -3.0);
+            log.note(h, &format!("Vertex mode, X arrow: the foot's back corner pulled back 3 (arrow: {hot})"), "23-foot-vertex");
+        }
+    }
+    if upto(19) {
+        // 19b. the trigger: a Cube drawn under the receiver, inside the guard
+        gun_cam(h, 0.65, -0.5, 240.0, Vec3::new(-15.0, 40.0, 0.0));
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F8);
+        h.key(egui::Key::B);
+        let (a, b) = (w(h, -20.0, y0, -2.0), w(h, -15.0, y0, 2.0));
+        h.drag(a, b, 8, true);
+        h.steps(2);
+        for i in 1..=6 {
+            h.move_to(w(h, -15.0, y0 - 9.0 * i as f32 / 6.0, 2.0));
+        }
+        h.click(w(h, -15.0, y0 - 9.0, 2.0));
+        log.note(h, "Cube drawn under the receiver, 9 down (the trigger)", "23b-trigger");
+        // 19c. the grip's flank: inset, then pushed 1 in (a grip panel)
+        gun_cam(h, 0.9, 0.0, 220.0, Vec3::new(-40.0, 30.0, 0.0));
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F11);
+        let p3 = Vec3::new(-49.0, y0 - 30.0, 12.0);
+        h.click(h.screen_of(p3));
+        eprintln!("    grip flank picked {}", h.st.face_sel.len());
+        h.key(egui::Key::I);
+        log.note(h, "I: inset on the grip's flank", "");
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F11);
+        h.click(h.screen_of(p3));
+        h.hold(Modifiers::SHIFT);
+        h.drag(h.screen_of(p3), h.screen_of(p3 - Vec3::Z * 1.0), 10, true);
+        h.hold(Modifiers::NONE);
+        log.note(h, "Shift + drag: the panel pushed 1 in", "23c-grip-panel");
+        // 19d. the receiver's front upright edge chamfered
+        gun_cam(h, 0.8, 0.2, 240.0, Vec3::new(40.0, 60.0, 0.0));
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F10);
+        h.click(w(h, 60.0, y0 + 8.0, 12.0));
+        eprintln!("    front edge picked {}", h.st.edge_sel.len());
+        h.hold(Modifiers::CTRL);
+        h.key(egui::Key::B);
+        h.hold(Modifiers::NONE);
+        log.note(h, "the receiver's front upright edge, Ctrl + B", "23d-front-chamfer");
+        // 19e. the barrel's side: inset (a band), pulled 1.5 out (a ring)
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F11);
+        let n = Vec3::new(0.0, 0.5f32.sqrt(), 0.5f32.sqrt());
+        let pb = Vec3::new(60.0 + bl * 0.5, yc, 0.0) + n * 8.0;
+        h.click(h.screen_of(pb));
+        eprintln!("    barrel side picked {}", h.st.face_sel.len());
+        h.key(egui::Key::I);
+        log.note(h, "I: inset on the barrel's side", "");
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F11);
+        h.click(h.screen_of(pb));
+        h.hold(Modifiers::SHIFT);
+        h.drag(h.screen_of(pb), h.screen_of(pb + n * 1.5), 10, true);
+        h.hold(Modifiers::NONE);
+        log.note(h, "Shift + drag: the band pulled 1.5 out (a ring on the barrel)", "23e-barrel-ring");
+        // 19f. Object mode: the first vent moved 3 along X by its gizmo (Array and Mirror follow)
+        gun_cam(h, 0.25, 0.15, 260.0, Vec3::new(20.0, 60.0, 0.0));
+        h.key(egui::Key::Escape);
+        h.key(egui::Key::F8);
+        // (a double-click enters the Object, then a click takes the vent alone)
+        let vp = w(h, 18.0, yc + 3.0, 10.0);
+        h.click(vp);
+        h.click(vp);
+        h.steps(2);
+        h.click(vp);
+        eprintln!("    vent click: selection {:?}", h.st.selection.iter().filter_map(|id| h.st.doc.feature(*id).map(|f| f.name.clone())).collect::<Vec<_>>());
+        h.key(egui::Key::W);
+        let t0 = Instant::now();
+        let hot = user_arrow(h, Vec3::X, 3.0);
+        let drag_ms = t0.elapsed().as_secs_f64() * 1e3;
+        log.note(h, &format!("W, X arrow on what the vent's wall gave: moved 3 (arrow: {hot}, the drag's 12 steps {drag_ms:.0} ms)"), "23f-vent-moved");
+    }
+    if upto(19) {
+        // 19. undo six times, redo six times
+        let before = serde_json::to_string(&h.st.doc).unwrap_or_default();
+        h.hold(Modifiers::CTRL);
+        for _ in 0..6 {
+            h.key(egui::Key::Z);
+        }
+        h.hold(Modifiers::NONE);
+        log.note(h, "Ctrl + Z six times", "24-undone");
+        h.hold(Modifiers::CTRL);
+        for _ in 0..6 {
+            h.key(egui::Key::Y);
+        }
+        h.hold(Modifiers::NONE);
+        let same = serde_json::to_string(&h.st.doc).unwrap_or_default() == before;
+        log.note(h, &format!("Ctrl + Y six times: the same document {same}"), "");
+    }
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::F8);
+    h.key(egui::Key::Q);
+    gun_cam(h, 0.65, 0.3, 330.0, Vec3::new(10.0, 45.0, 0.0));
+    // a click on empty space: nothing selected
+    h.click(pos2(700.0, 700.0));
+    h.steps(2);
+    h.shot("gun/25-final-front");
+    gun_cam(h, 0.65 + std::f32::consts::PI, 0.3, 330.0, Vec3::new(10.0, 45.0, 0.0));
+    h.shot("gun/26-final-back");
+    gun_cam(h, -0.5, -0.4, 330.0, Vec3::new(10.0, 45.0, 0.0));
+    h.shot("gun/27-final-below");
+    for f in &h.st.doc.features {
+        eprintln!("    {} ({})", f.name, f.kind_label());
+    }
+    eprintln!("  gun: {} gestures, {} with a problem", log.lines.len(), log.problems);
+    std::fs::write(format!("{}/gun.txt", h.out), log.lines.join("\n") + "\n").ok();
     if let Ok(path) = std::env::var("FORME_SAVE") {
         std::fs::write(path, serde_json::to_string_pretty(&h.st.doc).unwrap_or_default()).ok();
     }
@@ -8053,6 +8517,9 @@ fn main() {
         gear(&mut h);
     }
 
+    if want("gun") {
+        gun(&mut h);
+    }
     if want("user") {
         user(&mut h);
     }

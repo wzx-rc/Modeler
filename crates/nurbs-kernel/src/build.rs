@@ -918,12 +918,76 @@ fn plain_error(e: &str) -> String {
 /// A fillet or chamfer of `edges` on `acc` at `size`: with Only Selected,
 /// cut back to them (`only_selected`).
 fn made_on(acc: &Shape, edges: &[i32], r: &Round, size: f64, fresh: i64) -> Result<Shape, String> {
-    let s = if r.chamfer { acc.chamfer(edges, size, fresh) } else { acc.fillet(edges, size, fresh) }?;
+    let s = match if r.chamfer { acc.chamfer(edges, size, fresh) } else { acc.fillet(edges, size, fresh) } {
+        Ok(s) => s,
+        Err(e) => unlined(acc, edges, r, size, fresh).ok_or(e)?,
+    };
     if r.only {
         only_selected(acc, edges, size, fresh, s)
     } else {
         Ok(s)
     }
+}
+
+/// A fillet or chamfer OpenCascade cannot make where lines drawn on flat
+/// faces (the Knife's, an inset's, an extrusion's base: an edge between two
+/// faces on one plane) end at its edges (28 nov., a pistol modelled the
+/// polygon way: a slanted grip's back edge ending on the base line of its
+/// extrusion gave an invalid solid at any size): those lines are taken out
+/// (`remove_edges`), the fillet made on the edges found again by their
+/// middles (pieces of one edge may be one now), the lines drawn again
+/// (`split`, each stops at the fillet's border) and the pieces named as
+/// they were (`retag_like`). `FORME_NO_UNLINED=1` turns it off.
+fn unlined(acc: &Shape, edges: &[i32], r: &Round, size: f64, fresh: i64) -> Option<Shape> {
+    if std::env::var_os("FORME_NO_UNLINED").is_some() {
+        return None;
+    }
+    let lines = acc.flat_lines();
+    if lines.is_empty() {
+        return None;
+    }
+    let ends = |i: i32| acc.edge(i, 3).map(|e| [DVec3::from_array(e.pts[0]), DVec3::from_array(e.pts[1]), DVec3::from_array(e.pts[2])]);
+    let asked: Vec<[DVec3; 3]> = edges.iter().filter_map(|&i| ends(i)).collect();
+    if asked.len() != edges.len() {
+        return None;
+    }
+    let touch: Vec<(i32, [DVec3; 3])> = lines.iter().filter(|i| !edges.contains(i)).filter_map(|&i| ends(i).map(|e| (i, e))).filter(|(_, l)| [l[0], l[2]].iter().any(|p| asked.iter().any(|q| q[0].distance(*p) < 1e-6 || q[2].distance(*p) < 1e-6))).collect();
+    // (only straight lines can be drawn again)
+    if touch.is_empty() || touch.iter().any(|(_, l)| l[1].distance((l[0] + l[2]) * 0.5) > 1e-6) {
+        return None;
+    }
+    let base = acc.remove_edges(&touch.iter().map(|t| t.0).collect::<Vec<_>>()).ok()?;
+    let count = base.edge_faces().len() as i32;
+    let polys: Vec<(i32, Vec<DVec3>)> = (1..=count).filter_map(|i| base.edge(i, 17).map(|e| (i, e.pts.iter().map(|p| DVec3::from_array(*p)).collect()))).collect();
+    let mut again: Vec<i32> = vec![];
+    for q in &asked {
+        let (i, d) = polys
+            .iter()
+            .map(|(i, pts)| {
+                let d = pts
+                    .windows(2)
+                    .map(|w| {
+                        let ab = w[1] - w[0];
+                        let t = if ab.length_squared() > 0.0 { ((q[1] - w[0]).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                        (w[0] + ab * t).distance(q[1])
+                    })
+                    .fold(f64::MAX, f64::min);
+                (*i, d)
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        if d > 1e-3 {
+            return None;
+        }
+        if !again.contains(&i) {
+            again.push(i);
+        }
+    }
+    let made = if r.chamfer { base.chamfer(&again, size, fresh) } else { base.fillet(&again, size, fresh) }.ok()?;
+    let pts: Vec<[f64; 3]> = touch.iter().flat_map(|(_, l)| [l[0].to_array(), l[2].to_array()]).collect();
+    let segs: Vec<[i32; 2]> = (0..touch.len() as i32).map(|k| [2 * k, 2 * k + 1]).collect();
+    let cut = made.split(&pts, &segs).ok()?;
+    let out = cut.retag_like(acc, fresh).ok()?;
+    out.is_valid().then_some(out)
 }
 
 /// Only Selected (Romain 20 nov., 10 h 54: "forcer à Fillet ou Chamfer que
@@ -3408,10 +3472,13 @@ fn replay_round<'a>(doc: &'a Doc, before: &[&'a Feature], f: &'a Feature, r: &Ro
 /// of the fillet's.
 fn crowded(acc: &Shape, edges: &[i32]) -> Option<(Vec<i32>, usize)> {
     let adj = acc.edge_faces();
+    // (a line drawn on a flat face is no edge of the corner: a fillet runs
+    // through a Knife loop's corner as through a point of its edge)
+    let lines = acc.flat_lines();
     let ends: Vec<(i32, [DVec3; 2])> = (1..=adj.len() as i32)
         .filter(|&i| {
             let f = adj[i as usize - 1];
-            f[0] >= 0 && f[1] >= 0 && f[0] != f[1]
+            f[0] >= 0 && f[1] >= 0 && f[0] != f[1] && (edges.contains(&i) || !lines.contains(&i))
         })
         .filter_map(|i| {
             let e = acc.edge(i, 2)?;
@@ -7151,6 +7218,68 @@ mod tests {
         let t = std::time::Instant::now();
         let m = build(&d, true, false, &[], &mut cache);
         eprintln!("whole again: {:.0} ms, {} faces, cached {}", t.elapsed().as_secs_f64() * 1e3, m.faces.len(), m.cached);
+    }
+
+    #[test]
+    fn a_pistol_modelled_the_polygon_way() {
+        // 28 nov., the scenario `gun` (keys and pointer only): a receiver
+        // cut by Knife loops, a grip extruded and slanted, a guard bridged,
+        // a barrel, a rail, vents in an Array, a Mirror, then fillets and
+        // moves. Three things failed. The grip's back edge (three pieces
+        // across the loops) could not be rounded at any size: its end runs
+        // into the base line the grip's extrusion left on the flank
+        // (`unlined`: the lines there taken out, the fillet made, the
+        // lines drawn again, the pieces named as before). The receiver's
+        // top edge stopped by the rail's wall 2 mm in was refused with
+        // "2 of the 4 edges meeting at one corner" (a Knife loop's corner:
+        // its lines are no edges of the corner, `crowded`), with no size
+        // search: 1.9 mm now. The back top edge moved 8 onto the loop's
+        // line next to it was "the move closes a face to nothing": the
+        // face is gone and its two edges are one (a polygon's weld).
+        forme_occt::catch_signals();
+        let d = Doc::from_json(include_str!("../testdata/gun-28nov.fnurbs")).unwrap();
+        let id = |name: &str| d.features.iter().find(|f| f.name == name).unwrap().id;
+        let of = |m: &Model, id: u32| m.faces.iter().filter(|f| f.tag.is_some_and(|t| t.feature == id)).count();
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        // the grip's fillet on both flanks, the top's on both too
+        assert!(of(&m, id("Fillet")) >= 2 && of(&m, id("Fillet 2")) >= 2, "{} {}", of(&m, id("Fillet")), of(&m, id("Fillet 2")));
+        // (the app took the largest size already; asked at 2 mm again)
+        let mut d3 = d.clone();
+        d3.features.iter_mut().find(|f| f.name == "Fillet 2").unwrap().round.as_mut().unwrap().size = 2.0;
+        let m3 = build(&d3, true, false, &[], &mut Cache::default());
+        assert!(m3.limits.iter().any(|l| l.0 == id("Fillet 2") && (l.1 - 1.9).abs() < 0.06), "{:?} {:?}", m3.limits, m3.errors);
+        // the grip's flank kept its own name next to the fillet (the base
+        // line drawn again, its pieces named as before)
+        let grip = id("Extrude");
+        assert!(of(&m, grip) >= 6, "{}", of(&m, grip));
+        // without the weld the move is refused
+        let mut d2 = d.clone();
+        let cut = d2.features.iter().position(|f| f.name == "Move edge").unwrap();
+        d2.features.truncate(cut + 1);
+        let welded = build(&d2, true, false, &[], &mut Cache::default());
+        assert!(welded.errors.is_empty(), "{:?}", welded.errors);
+        d2.features.truncate(cut);
+        let before = build(&d2, true, false, &[], &mut Cache::default());
+        assert!(welded.faces.len() < before.faces.len(), "{} {}", welded.faces.len(), before.faces.len());
+        assert!(mesh_volume(&welded) < mesh_volume(&before) - 3000.0, "{} {}", mesh_volume(&welded), mesh_volume(&before));
+    }
+
+    #[test]
+    #[ignore]
+    fn errors_probe() {
+        // FORME_DOC=file.fnurbs, FORME_DROP="name,name": the document less
+        // those steps built as the app asks (fine), its errors and faces
+        let Ok(p) = std::env::var("FORME_DOC") else { return };
+        let mut d = Doc::from_json(&std::fs::read_to_string(p).unwrap()).unwrap();
+        let drop: Vec<String> = std::env::var("FORME_DROP").map(|v| v.split(',').map(|s| s.trim().to_string()).collect()).unwrap_or_default();
+        d.features.retain(|f| !drop.contains(&f.name));
+        d.settle_objects(None);
+        // (as the kernel process does: a crash inside OpenCascade is an error)
+        forme_occt::catch_signals();
+        let t = std::time::Instant::now();
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        eprintln!("{} steps, {} faces, {} edges, volume {:.1}, {:.0} ms, errors {:?}, limits {:?}", d.features.len(), m.faces.len(), m.edges.len(), mesh_volume(&m), t.elapsed().as_secs_f64() * 1e3, m.errors, m.limits);
     }
 
     #[test]

@@ -85,6 +85,8 @@ extern "C" {
     fn focc_shell(s: *const FShape, idx: *const c_int, n: c_int, t: c_double, out: c_int, base: i64, arc: c_int) -> *mut FShape;
     fn focc_piece(s: *const FShape, idx: *const c_int, n: c_int, m: *const c_double, tag: i64) -> *mut FShape;
     fn focc_remove_edges(s: *const FShape, idx: *const c_int, n: c_int) -> *mut FShape;
+    fn focc_flat_lines(s: *const FShape, out: *mut c_int, cap: c_int) -> c_int;
+    fn focc_retag_like(s: *const FShape, like: *const FShape, fresh: i64) -> *mut FShape;
     fn focc_face_distance(s: *const FShape, face: c_int, p: *const c_double) -> c_double;
     fn focc_vertex_points(s: *const FShape, xyz: *mut c_double, cap: c_int) -> c_int;
     fn focc_sub_vertices(s: *const FShape, kind: c_int, index: c_int, out: *mut c_int, cap: c_int) -> c_int;
@@ -883,6 +885,23 @@ impl Shape {
     pub fn remove_edges(&self, edges: &[i32]) -> Result<Shape, String> {
         let idx: Vec<c_int> = edges.iter().map(|&i| i as c_int).collect();
         shape(unsafe { focc_remove_edges(self.0, idx.as_ptr(), idx.len() as c_int) })
+    }
+    /// The edges (1-based) between two flat faces on one plane: lines drawn
+    /// on a face (the Knife's, an inset's, an extrusion's base).
+    pub fn flat_lines(&self) -> Vec<i32> {
+        let cap = unsafe { focc_edge_count(self.0) }.max(0) as usize;
+        let mut buf = vec![0 as c_int; cap];
+        let n = unsafe { focc_flat_lines(self.0, buf.as_mut_ptr(), cap as c_int) };
+        if n < 0 {
+            return vec![];
+        }
+        buf.truncate((n as usize).min(cap));
+        buf.into_iter().map(|i| i as i32).collect()
+    }
+    /// Its flat faces named as the flat faces of `like` lying at the same
+    /// place (faces tagged `fresh` aside).
+    pub fn retag_like(&self, like: &Shape, fresh: i64) -> Result<Shape, String> {
+        shape(unsafe { focc_retag_like(self.0, like.0, fresh) })
     }
     /// Distance from a point to a face (None when it cannot be measured).
     pub fn face_distance(&self, face: usize, p: [f64; 3]) -> Option<f64> {
