@@ -250,7 +250,12 @@ impl AppState {
             })
             .collect();
         cands.sort_by(|a, b| a.0.total_cmp(&b.0));
-        cands.into_iter().map(|c| c.1).find(|s| s.kind == SnapKind::Origin || !self.hidden_but(s.pos.as_vec3(), skip))
+        // the world origin catches from behind the part too (a part sits
+        // on it), but not while the pointer is on the part: a Cylinder
+        // drawn on a block's front face went to the origin inside the block
+        // when the origin lay behind the press on screen (28 nov.)
+        let on_part = self.pick_at(p).is_some();
+        cands.into_iter().map(|c| c.1).find(|s| (s.kind == SnapKind::Origin && !on_part) || !self.hidden_but(s.pos.as_vec3(), skip))
     }
 
     /// Whether the part hides a point from the eye, the faces of the
@@ -338,6 +343,11 @@ impl AppState {
             }
             let s = &self.snaps[*i];
             if let Some((k, delta)) = keys.iter().map(|k| (*k, masked(s.pos - *k))).min_by(|x, y| x.1.distance(raw).total_cmp(&y.1.distance(raw))) {
+                // not back against the drag (the arrow grabbed lay on a
+                // point of interest: the corner went up when pulled down)
+                if delta.dot(raw) < 0.0 {
+                    continue;
+                }
                 cands.push((d + s.kind.rank(), k, delta, *i));
             }
         }
@@ -350,6 +360,12 @@ impl AppState {
                 }
                 let s = &self.snaps[*i];
                 let delta = masked(s.pos - *from);
+                // never back against the drag: a corner pulled 1.5 mm down
+                // jumped 4 mm up onto the level of an edge's middle that
+                // lay near it on screen (28 nov.)
+                if delta.dot(raw) < 0.0 {
+                    continue;
+                }
                 // near on screen only, far in depth: the piece would jump
                 let Some(k) = v.project((*from + delta).as_vec3()) else { continue };
                 if (k[0] - m[0]).hypot(k[1] - m[1]) > CATCH * 1.5 {

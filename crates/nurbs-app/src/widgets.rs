@@ -311,24 +311,31 @@ pub fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeI
         let (min, max) = (*range.start(), *range.end());
         let adaptive = suffix == "mm" && min >= 0.0 && max > 20.0;
         let hint = if adaptive { 10.0 } else { max };
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let vw = 78.0;
-            let (lr, _) = ui.allocate_exact_size(vec2((ui.available_width() - vw - 6.0).max(20.0), 22.0), Sense::hover());
-            ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, label, regular(12.5), TEXT2());
-            let r = value_field(ui, v, range.clone(), step, suffix, vw);
-            if r.changed() {
-                out = (true, r.drag_started() || !r.dragged());
+        // one block (Romain 28 nov.: the slider "saute de la seconde ligne
+        // à la première"): in the docked strip's wrapping columns the slider
+        // went to the top of the next column, away from its label
+        let w = ui.available_width();
+        let h = 2.0 + 22.0 + ui.spacing().item_spacing.y + 22.0;
+        ui.allocate_ui_with_layout(vec2(w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_size(vec2(w, h));
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let vw = 78.0;
+                let (lr, _) = ui.allocate_exact_size(vec2((ui.available_width() - vw - 6.0).max(20.0), 22.0), Sense::hover());
+                ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, label, regular(12.5), TEXT2());
+                let r = value_field(ui, v, range.clone(), step, suffix, vw);
+                if r.changed() {
+                    out = (true, r.drag_started() || !r.dragged());
+                }
+            });
+            let (ch, st) = touch_slider(ui, id, v, min, hint.min(max), adaptive, step as f32, w);
+            if ch {
+                out = (true, out.1 || st);
+            } else if st {
+                out.1 = true;
             }
         });
-        let w = ui.available_width();
-        let (ch, st) = touch_slider(ui, id, v, min, hint.min(max), adaptive, step as f32, w);
-        if ch {
-            out = (true, out.1 || st);
-        } else if st {
-            out.1 = true;
-        }
         *v = v.clamp(min, max);
         return out;
     }

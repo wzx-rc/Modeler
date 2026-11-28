@@ -6117,6 +6117,25 @@ FShape* focc_deform(const FShape* s, const int* vidx, const double* xyz, int n) 
                     opencascade::handle<Geom_Curve> mc = opencascade::handle<Geom_Curve>::DownCast(gc->Transformed(tr));
                     BRepBuilderAPI_MakeEdge me(mc, na, nb, t0, t1);
                     if (me.IsDone()) ne = me.Edge();
+                    if (ne.IsNull() && !a.IsSame(b)) {
+                        // an edge a move before this one refitted lies a
+                        // little off its vertices (within its tolerance):
+                        // MakeEdge wants them on the curve; built by hand,
+                        // the vertices' tolerance covering the gap (28 nov.:
+                        // a side moved out next to a corner pulled down)
+                        double gap = std::max(qa.Distance(mc->Value(t0)), qb.Distance(mc->Value(t1)));
+                        if (gap < std::max(1e-3 * size, 10 * BRep_Tool::Tolerance(ef))) {
+                            BRep_Builder eb;
+                            TopoDS_Edge he;
+                            eb.MakeEdge(he, mc, std::max(BRep_Tool::Tolerance(ef), 1e-7));
+                            eb.Range(he, t0, t1);
+                            eb.Add(he, na.Oriented(TopAbs_FORWARD));
+                            eb.Add(he, nb.Oriented(TopAbs_REVERSED));
+                            eb.UpdateVertex(na, gap + 1e-7);
+                            eb.UpdateVertex(nb, gap + 1e-7);
+                            ne = he;
+                        }
+                    }
                 } else if (BRepAdaptor_Curve(ef).GetType() == GeomAbs_Line) {
                     if (qa.Distance(qb) < 1e-4) {
                         set_err("the move folds an edge to nothing");

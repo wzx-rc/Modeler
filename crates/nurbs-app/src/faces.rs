@@ -294,7 +294,19 @@ impl AppState {
                     .map(|&(j, l, w)| (j, l, w.dot(d)))
                     .filter(|&(_, _, c)| c > cos || others == 1)
                     .max_by(|a, b| a.2.total_cmp(&b.2));
-                let Some((j, l, _)) = next else { break };
+                // a corner of four edges with none going straight on (a loop
+                // cut turning round a block's corner): the edge across, the
+                // one sharing no face with this one, as a polygon edge loop
+                // goes through a vertex of four
+                let across = || {
+                    let f = m.edges[cur].faces;
+                    let mut far = here.iter().filter(|&&(j, _, _)| m.edges[j].faces.iter().all(|x| !f.contains(x)));
+                    match (far.next(), far.next()) {
+                        (Some(&(j, l, _)), None) if others == 3 => Some((j, l, 0.0)),
+                        _ => None,
+                    }
+                };
+                let Some((j, l, _)) = next.or_else(across) else { break };
                 out.push(j);
                 cur = j;
                 (p, d) = end(j, !l);

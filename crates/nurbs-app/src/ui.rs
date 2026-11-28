@@ -1985,6 +1985,12 @@ fn context_bar_at(st: &AppState) -> Option<egui::Pos2> {
     if st.selected_push().is_some() || st.selected_array().is_some() {
         return None;
     }
+    // an operation selected in a component mode (the move just made, a
+    // fillet): the bar sat on its gizmo, where the next click on a
+    // component lands, and that click deleted the step (28 nov.)
+    if st.sel_mode != SelMode::Object && !st.selection.iter().any(|id| st.doc.feature(*id).map(|f| f.is_solid()).unwrap_or(false)) {
+        return None;
+    }
     let b = st.doc.features.iter().filter(|f| st.selection.contains(&f.id)).map(|f| f.bounds()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
     let (lo, hi) = b?;
     let view = st.view();
@@ -2525,6 +2531,17 @@ fn dock_at(ctx: &egui::Context, st: &AppState, area: &str, w: f32) -> egui::Pos2
     let sub = ctx.memory(|m| m.area_rect(Id::new("components"))).filter(|r| r.max.y > top && ctx.memory(|m| m.areas().is_visible(&egui::LayerId::new(Order::Middle, Id::new("components")))));
     let left = sub.map(|r| r.max.x + 8.0).unwrap_or(vr[0] + 8.0).max(vr[0] + 8.0);
     let right = vr[2] - 8.0;
+    if area == "op-pop" {
+        // the operation strip keeps its left edge (Romain 28 nov.: the
+        // fillet's slider "saute" when the fillet is made): right of the
+        // place the floating Sub Outliner takes, shown or not, and not
+        // centred, since its width changes with what it shows; a press on
+        // a slider that makes the step finds the slider still under it
+        let slot = if st.settings.show_tree && !st.settings.sub_fixed { screen.min.x + EDGE + LEFT_W + 8.0 + 242.0 + 8.0 } else { left };
+        let _ = cx;
+        let left = slot.max(vr[0] + 8.0);
+        return pos2(left.min((right - w).max(vr[0] + 8.0)), top);
+    }
     pos2((cx - w * 0.5).clamp(left, (right - w).max(left)), top)
 }
 
@@ -2574,7 +2591,8 @@ fn op_window(ctx: &egui::Context, st: &mut AppState) {
                     let Some(f) = st.doc.feature(id).cloned() else { return };
                     let together = if f.push.is_some() { st.selected_pushes().len() } else { 1 };
                     let title = if together > 1 { format!("{} + {} more", f.name, together - 1) } else { f.name.clone() };
-                    op_title(ui, &title, f.kind_label());
+                    let edges = f.round.as_ref().map(|r| format!("{} edge{}", r.edges.len(), if r.edges.len() > 1 { "s" } else { "" }));
+                    op_title(ui, &title, edges.as_deref().unwrap_or(f.kind_label()));
                     // a curve of a 2D boolean: back to it
                     if let Some(b) = st.curve_inside(f.id).map(|b| (b.id, b.name.clone())) {
                         let r = ui.add(egui::Label::new(egui::RichText::new(format!("‹ In {}", b.1)).font(medium(12.0)).color(LABEL())).sense(Sense::click()));
@@ -2652,6 +2670,7 @@ fn mirror_side_row(ui: &mut Ui, st: &mut AppState, f: &nurbs_kernel::Feature) {
 /// not say it already ("Array 2" is an Array).
 fn op_title(ui: &mut Ui, name: &str, kind: &str) {
     ui.horizontal(|ui| {
+        ui.set_height(22.0);
         ui.label(egui::RichText::new(name).font(semibold(15.0)).color(TEXT_STRONG()));
         if !kind.is_empty() && !name.starts_with(kind) {
             chip_label(ui, kind, RAISED(), LABEL());
@@ -4790,14 +4809,16 @@ fn round_card(ui: &mut Ui, st: &mut AppState) {
     };
     if existing.is_none() {
         ui.horizontal(|ui| {
+            ui.set_height(22.0);
             let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 5.0, EDGE_SEL);
             let title = if n > 1 { format!("{n} edges picked") } else { "Edge picked".to_string() };
             ui.label(egui::RichText::new(title).font(semibold(14.0)).color(TEXT()));
         });
-    } else {
-        section(ui, &format!("{} edge{}", n, if n > 1 { "s" } else { "" }));
     }
+    // a fillet selected: its edge count is by its title, so its controls
+    // sit exactly where the picked edges' were (the slider pressed to make
+    // it does not move under the pointer)
     ui.add_space(4.0);
     let kinds = [(false, "Fillet", EDGE_SEL), (true, "Chamfer", EDGE_SEL)];
     if let Some(c) = segmented(ui, &kinds, chamfer, 36.0) {

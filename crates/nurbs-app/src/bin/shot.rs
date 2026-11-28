@@ -1002,6 +1002,277 @@ fn object(h: &mut Harness) {
     eprintln!("  written {path}");
 }
 
+/// What a user's gesture left: the new journal lines, the model's errors,
+/// the toast. One line in the log; "!!" when something was refused.
+struct UserLog {
+    lines: Vec<String>,
+    seen: usize,
+    problems: usize,
+}
+
+impl UserLog {
+    fn note(&mut self, h: &mut Harness, label: &str, shot: &str) {
+        let t0 = Instant::now();
+        h.steps(2);
+        h.settle();
+        h.steps(3);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        let all: Vec<String> = h.st.journal.iter().map(|j| format!("{} {}{}", j.kind, j.what, if j.errors.is_empty() { String::new() } else { format!(" [{}]", j.errors.join(" | ")) })).collect();
+        let fresh: Vec<String> = all.iter().skip(self.seen.min(all.len())).cloned().collect();
+        self.seen = all.len();
+        let m = h.st.model.as_ref();
+        let errors = m.map(|m| m.errors.clone()).unwrap_or_default();
+        let toast = h.st.toast.as_ref().map(|t| format!("{}{}", if t.warn { "WARN " } else { "" }, t.text)).unwrap_or_default();
+        let bad = fresh.iter().any(|l| l.starts_with("auto-undo")) || !errors.is_empty() || toast.starts_with("WARN");
+        if bad {
+            self.problems += 1;
+        }
+        let line = format!("{} {label}: {} faces, {} edges, {} steps, {ms:.0} ms | journal {:?} | errors {:?} | toast {:?}", if bad { "!!" } else { "ok" }, m.map(|m| m.faces.len()).unwrap_or(0), m.map(|m| m.edges.len()).unwrap_or(0), h.st.doc.features.len(), fresh, errors, toast);
+        eprintln!("  {line}");
+        self.lines.push(line);
+        if !shot.is_empty() {
+            h.shot(&format!("user/{shot}"));
+        }
+    }
+}
+
+/// The move gizmo's arrow along `axis` dragged by `mm` (real pointer events).
+fn user_arrow(h: &mut Harness, axis: Vec3, mm: f32) -> bool {
+    h.steps(2);
+    let Some(pivot) = h.st.pivot() else { return false };
+    let pivot = pivot.as_vec3();
+    let v = h.st.view();
+    let k = v.pixel_size_at((pivot - v.eye).length()) * 78.0;
+    let a = h.screen_of(pivot + axis * k * 0.8);
+    let b = h.screen_of(pivot + axis * (k * 0.8 + mm));
+    h.move_to(a);
+    h.steps(2);
+    let hot = h.st.hot_handle.is_some();
+    h.drag(a, b, 12, true);
+    hot
+}
+
+/// A user models a small handheld radio the polygon way (Romain 28 nov.:
+/// "Refait des test de modélisations d'un objet en simulant un utilisateur…
+/// se rapprocher du feeling de la modélisation polygonale"): keys and
+/// pointer events only, each gesture logged with what the app answered.
+fn user(h: &mut Harness) {
+    let mut log = UserLog { lines: vec![], seen: 0, problems: 0 };
+    h.reset(Doc::default(), "Radio");
+    h.st.camera.target = Vec3::new(0.0, 48.0, 0.0);
+    h.st.camera.yaw = 0.65;
+    h.st.camera.pitch = 0.45;
+    h.st.camera.dist = 230.0;
+    h.steps(3);
+    let w = |h: &Harness, x: f32, y: f32, z: f32| h.screen_of(Vec3::new(x, y, z));
+    // 1. the body: Cube, base dragged on the ground, height by the pointer
+    h.key(egui::Key::B);
+    let (a, b) = (w(h, -20.0, 0.0, -10.0), w(h, 20.0, 0.0, 10.0));
+    h.drag(a, b, 10, true);
+    h.steps(2);
+    let top = w(h, 20.0, 60.0, 10.0);
+    for i in 1..=10 {
+        h.move_to(b + (top - b) * (i as f32 / 10.0));
+    }
+    h.click(top);
+    log.note(h, "Cube 40 x 60 x 20 drawn", "01-body");
+    // the height the pointer gave (on the grid)
+    let top_y = h.st.doc.features.first().map(|f| match f.prim { Prim::Box { y, .. } => y as f32, _ => 60.0 }).unwrap_or(60.0);
+    eprintln!("    height {top_y}");
+    // 2. Face mode, the top face: Inset (I) then Shift + drag up (the antenna's foot)
+    h.key(egui::Key::F11);
+    let p = w(h, 0.0, top_y, 0.0);
+    h.steps(40);
+    h.move_to(p);
+    h.steps(2);
+    eprintln!("    hover: face {:?}, handle {:?}, over ui {}", h.st.hover_face, h.st.hot_handle, h.ctx.is_pointer_over_egui());
+    h.click(p);
+    log.note(h, "Face mode, top face clicked", "");
+    eprintln!("    faces picked {}", h.st.face_sel.len());
+    h.key(egui::Key::I);
+    log.note(h, "I: inset on the top", "02-inset-top");
+    // the inset's inner face picked, pulled up by Shift + drag
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::F11);
+    h.click(p);
+    h.steps(2);
+    h.hold(Modifiers::SHIFT);
+    h.drag(p, w(h, 0.0, top_y + 8.0, 0.0), 12, true);
+    h.hold(Modifiers::NONE);
+    log.note(h, "Shift + drag: the inner face extruded 8 up", "03-extrude-top");
+    // 3. the front face (+Z): inset, then pushed in (the screen's recess)
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::F11);
+    let fr = w(h, 0.0, 38.0, 10.0);
+    h.click(fr);
+    h.key(egui::Key::I);
+    log.note(h, "I: inset on the front", "");
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::F11);
+    h.click(fr);
+    h.hold(Modifiers::SHIFT);
+    h.drag(fr, w(h, 0.0, 38.0, 8.5), 12, true);
+    h.hold(Modifiers::NONE);
+    log.note(h, "Shift + drag: the front's inner face pushed in", "04-screen");
+    // 4. the Knife: a loop cut round the body at a third of its height
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::K);
+    let e = w(h, 20.0, 20.0, 10.0);
+    h.hold(Modifiers::CTRL | Modifiers::SHIFT);
+    h.move_to(e);
+    h.steps(2);
+    h.shot("user/05-loop-preview");
+    h.click(e);
+    h.hold(Modifiers::NONE);
+    log.note(h, "Knife, Ctrl + Shift + click: loop cut at y 20", "06-loop");
+    h.key(egui::Key::Escape);
+    // 5. Edge mode: the loop's edge on the +X side double-clicked (its loop), moved up 5
+    h.key(egui::Key::F10);
+    let le = w(h, 20.0, 20.0, 0.0);
+    h.click(le);
+    h.click(le);
+    log.note(h, "Edge mode, double-click on the loop's edge", "07-loop-picked");
+    eprintln!("    edges picked {}", h.st.edge_sel.len());
+    h.key(egui::Key::W);
+    let hot = user_arrow(h, Vec3::Y, 5.0);
+    log.note(h, &format!("W, Y arrow: the loop moved up 5 (arrow under the pointer: {hot})"), "08-loop-moved");
+    // 6. one edge of the side pulled out (Move edge along X)
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::F10);
+    let le = h.st.model.as_ref().and_then(|m| m.edges.iter().filter(|e| !e.seam && e.pts.len() >= 2).map(|e| (e.pts[0], e.pts[e.pts.len() - 1])).find(|(a, b)| (a[0] - 20.0).abs() < 0.01 && (b[0] - 20.0).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01 && a[1] > 5.0 && a[1] < 22.0)).map(|(a, b)| Vec3::new(20.0, a[1], (a[2] + b[2]) * 0.5));
+    if let Some(le) = le {
+        h.click(h.screen_of(le));
+        eprintln!("    edge at {le:?}, picked {}", h.st.edge_sel.len());
+        let hot = user_arrow(h, Vec3::X, 4.0);
+        log.note(h, &format!("X arrow: the side's loop edge pulled out 4 (arrow: {hot})"), "09-edge-out");
+    } else {
+        eprintln!("    no loop edge on the +X side");
+    }
+    // 7. Vertex mode: a top corner pulled in
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::F9);
+    h.click(w(h, 20.0, top_y, 10.0));
+    eprintln!("    vertices picked {}", h.st.vert_sel.len());
+    let hot = user_arrow(h, Vec3::X, -5.0);
+    log.note(h, &format!("Vertex mode, X arrow: a top corner pulled in 5, past the inset's line 2 mm in (arrow: {hot})"), "10-vertex-too-far");
+    h.steps(200);
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::F9);
+    h.click(w(h, 20.0, top_y, 10.0));
+    let hot = user_arrow(h, Vec3::Y, -1.5);
+    log.note(h, &format!("Vertex mode, Y arrow: the same corner pulled down 1.5 (arrow: {hot})"), "10-vertex");
+    h.steps(200);
+    // 8. Edge mode: the two back upright edges, Ctrl + F, then the strip's slider
+    h.key(egui::Key::Escape);
+    h.st.camera.yaw = 0.65 + std::f32::consts::PI;
+    h.steps(3);
+    h.key(egui::Key::F10);
+    h.click(w(h, -20.0, 10.0, -10.0));
+    h.hold(Modifiers::SHIFT);
+    h.click(w(h, 20.0, 10.0, -10.0));
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("    back edges picked {}", h.st.edge_sel.len());
+    h.shot("user/11-edges-picked");
+    // the Radius slider of the docked strip pressed while the edges are
+    // only picked: the fillet is made and the slider must stay under the
+    // pointer for the rest of the drag
+    let strip = |h: &Harness| h.ctx.memory(|m| m.area_rect(egui::Id::new("op-pop")));
+    if let Some(r) = strip(h) {
+        let at = |t: f32| pos2(r.min.x + 21.0 + t * 230.0, r.min.y + 123.0);
+        h.press(at(0.15), true);
+        let mut sizes = vec![];
+        for i in 1..=14 {
+            h.move_to(at(0.15 + 0.03 * i as f32));
+            h.steps(2);
+            sizes.push(h.st.doc.features.iter().rev().find_map(|f| f.round.as_ref().map(|r| r.size)).unwrap_or(0.0));
+        }
+        h.shot("user/12-slider-held");
+        let r2 = strip(h);
+        h.press(at(0.57), false);
+        let mono = sizes.windows(2).all(|p| p[1] + 1e-9 >= p[0]);
+        log.note(h, &format!("the Radius slider pressed on picked edges and dragged: sizes {:?}, growing {mono}, the strip moved {:?}", sizes.iter().map(|s| (s * 100.0).round() / 100.0).collect::<Vec<_>>(), r2.map(|q| q.min - r.min)), "13-fillet");
+    } else {
+        eprintln!("    no operation strip");
+    }
+    // 9. the front's upright edges: Ctrl + F (one step at the last size)
+    h.key(egui::Key::Escape);
+    h.st.camera.yaw = 0.65;
+    h.steps(3);
+    h.key(egui::Key::F10);
+    h.click(w(h, -20.0, 10.0, 10.0));
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::F);
+    h.hold(Modifiers::NONE);
+    log.note(h, "Ctrl + F on the front left upright edge", "14-ctrl-f");
+    // 10. Ctrl + B: the antenna foot's top edge chamfered
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::F10);
+    let te = h.st.model.as_ref().and_then(|m| m.edges.iter().filter(|e| e.pts.len() >= 2).map(|e| (Vec3::from(e.pts[0]), Vec3::from(e.pts[e.pts.len() - 1]))).filter(|(a, b)| (a.y - top_y - 8.0).abs() < 0.01 && (b.y - top_y - 8.0).abs() < 0.01).map(|(a, b)| (a + b) * 0.5).max_by(|a, b| (a.x + a.z).partial_cmp(&(b.x + b.z)).unwrap()));
+    if let Some(te) = te {
+        h.click(h.screen_of(te));
+        h.click(h.screen_of(te));
+        eprintln!("    antenna top loop: {} edges", h.st.edge_sel.len());
+        h.hold(Modifiers::CTRL);
+        h.key(egui::Key::B);
+        h.hold(Modifiers::NONE);
+        log.note(h, "double-click the foot's top edge, Ctrl + B", "15-chamfer");
+    } else {
+        eprintln!("    no top edge at y 68");
+    }
+    // 11. a knob: a Cylinder drawn on the front face, below the screen
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::F8);
+    h.key(egui::Key::C);
+    let c = w(h, 8.0, 10.0, 10.0);
+    h.drag(c, w(h, 12.0, 10.0, 10.0), 8, true);
+    h.steps(2);
+    let up = w(h, 12.0, 10.0, 14.0);
+    h.move_to(up);
+    h.steps(2);
+    h.click(up);
+    log.note(h, "Cylinder drawn on the front face (a knob)", "16-knob");
+    // 12. the side face pulled out in Face mode with the gizmo
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::F11);
+    h.click(w(h, 20.0, 40.0, 0.0));
+    eprintln!("    side faces picked {}", h.st.face_sel.len());
+    h.key(egui::Key::W);
+    let hot = user_arrow(h, Vec3::X, 3.0);
+    log.note(h, &format!("Face mode, X arrow: the side's upper face moved out 3 (arrow: {hot})"), "17-face-moved");
+    // 13. undo five times, redo five times: the same document
+    let before = serde_json::to_string(&h.st.doc).unwrap_or_default();
+    h.hold(Modifiers::CTRL);
+    for _ in 0..5 {
+        h.key(egui::Key::Z);
+    }
+    h.hold(Modifiers::NONE);
+    log.note(h, "Ctrl + Z five times", "18-undone");
+    h.hold(Modifiers::CTRL);
+    for _ in 0..5 {
+        h.key(egui::Key::Y);
+    }
+    h.hold(Modifiers::NONE);
+    let same = serde_json::to_string(&h.st.doc).unwrap_or_default() == before;
+    log.note(h, &format!("Ctrl + Y five times: the same document {same}"), "19-redone");
+    // 14. Object mode: the whole radio seen from both sides
+    h.key(egui::Key::Escape);
+    h.key(egui::Key::F8);
+    h.steps(2);
+    h.shot("user/20-final-front");
+    h.st.camera.yaw = 0.65 + std::f32::consts::PI;
+    h.steps(3);
+    h.shot("user/21-final-back");
+    for f in &h.st.doc.features {
+        eprintln!("    {} ({})", f.name, f.kind_label());
+    }
+    eprintln!("  user: {} gestures, {} with a problem", log.lines.len(), log.problems);
+    std::fs::write(format!("{}/user.txt", h.out), log.lines.join("\n") + "\n").ok();
+    if let Ok(path) = std::env::var("FORME_SAVE") {
+        std::fs::write(path, serde_json::to_string_pretty(&h.st.doc).unwrap_or_default()).ok();
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|a| a == "--serve").unwrap_or(false) {
@@ -7780,6 +8051,10 @@ fn main() {
 
     if want("gear") {
         gear(&mut h);
+    }
+
+    if want("user") {
+        user(&mut h);
     }
 
     if want("library") {

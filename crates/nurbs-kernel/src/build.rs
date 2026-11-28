@@ -1575,6 +1575,22 @@ fn tweak_unrounded(doc: &Doc, acc: &Shape, f: &Feature, t: &Tweak) -> Result<Sha
     rids.sort_by_key(|id| doc.features.iter().position(|g| g.id == *id));
     let faces: Vec<usize> = (0..acc.face_count()).filter(|&i| round_of(i).is_some_and(|g| rids.contains(&g.id))).collect();
     mark(&step("unround", f));
+    // OpenCascade's defeaturing carries the faces round the fillets on to
+    // close the gap: it cannot with a face that has no surface to carry on
+    // (one a move bent into a spline), and takes 10 s and more to say so
+    // (28 nov., a side moved out next to a fillet whose top a vertex's
+    // move had bent: 12.6 s, then refused)
+    for fs in acc.edge_faces() {
+        if fs[0] < 0 || fs[1] < 0 {
+            continue;
+        }
+        for (a, b) in [(fs[0] as usize, fs[1] as usize), (fs[1] as usize, fs[0] as usize)] {
+            let free = acc.face_info(b).is_some_and(|i| matches!(i.kind, OccSurf::Plane | OccSurf::Cylinder | OccSurf::Cone | OccSurf::Sphere | OccSurf::Torus));
+            if faces.contains(&a) && !faces.contains(&b) && !free && std::env::var_os("FORME_UNROUND_ANY").is_none() {
+                return Err("a bent face runs along the fillet".into());
+            }
+        }
+    }
     let mut base = acc.defeature(&faces)?;
     // the Knife's straight lines between two pieces of one face that ran
     // to those faces: the pieces were made one again; cut again, the line
