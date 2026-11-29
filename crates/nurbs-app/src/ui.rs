@@ -2485,7 +2485,7 @@ fn shell_card(ui: &mut Ui, st: &mut AppState, f: &nurbs_kernel::Feature) {
     if let Some(e) = st.feature_error(f) {
         ui.label(egui::RichText::new(e).font(regular(12.0)).color(carve()));
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() && st.push.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -2514,7 +2514,7 @@ fn mirror_card(ui: &mut Ui, st: &mut AppState, f: &nurbs_kernel::Feature) {
         st.set_mirror(nurbs_kernel::Mirror { flip: !m.flip, ..m }, true);
         st.end_live();
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() && st.push.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -2613,7 +2613,7 @@ fn array_card(ui: &mut Ui, st: &mut AppState, f: &nurbs_kernel::Feature) {
         }
     });
     note(ui, "An operation on any copy is made on all of them");
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() && st.push.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -3604,7 +3604,7 @@ fn properties(ui: &mut Ui, st: &mut AppState) {
             let any_down = ui.input(|i| i.pointer.any_down());
             section(ui, "Position and rotation");
             position_rows(ui, st, &f);
-            if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+            if !any_down && st.is_live() && !st.gesture_live() {
                 st.end_live();
             }
         }
@@ -3617,7 +3617,7 @@ fn properties(ui: &mut Ui, st: &mut AppState) {
     if fold_section(ui, "Position and rotation", "position-open") {
         position_rows(ui, st, &f);
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -3825,7 +3825,7 @@ fn shape_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
         }
         Prim::Path { .. } => {}
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
     // a plain Cube or Cylinder: made a linked object (NURBS, Poly, Sculpt)
@@ -3934,7 +3934,7 @@ fn curve_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             }
         }
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
     if f.is_path() {
@@ -3982,7 +3982,7 @@ fn extruded_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     if r.on_hover_text("Back to a curve (its settings kept)").clicked() {
         st.flatten_curve(id);
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -4115,7 +4115,7 @@ fn curve_make_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     if let Some(e) = st.feature_error(f) {
         ui.label(egui::RichText::new(e).font(regular(12.0)).color(carve()));
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -4236,7 +4236,7 @@ fn path_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             });
         }
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -4331,7 +4331,7 @@ fn round_card(ui: &mut Ui, st: &mut AppState) {
             st.edge_sel.clear();
         }
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -4395,7 +4395,7 @@ fn push_card(ui: &mut Ui, st: &mut AppState) {
     if ch {
         st.set_push(p.inset, depth as f64, start || !st.is_live());
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() && st.push.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -4473,7 +4473,7 @@ fn vertex_card(ui: &mut Ui, st: &mut AppState) {
                 }
             }
         }
-        if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() && st.push.is_none() {
+        if !any_down && st.is_live() && !st.gesture_live() {
             st.end_live();
         }
         return;
@@ -4516,7 +4516,7 @@ fn tweak_card(ui: &mut Ui, st: &mut AppState, id: FeatureId) {
             });
         }
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() && st.push.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }

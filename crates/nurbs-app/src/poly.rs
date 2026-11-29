@@ -9,7 +9,7 @@
 use crate::meshes::{refit, smoothed, to_unit, world_points};
 use crate::state::{AppState, Handle, SelMode};
 use glam::{DVec3, Vec3};
-use nurbs_kernel::mesh::{delete_faces, edge_key, edge_ring, extrude_faces, inset_faces, loop_cut, poly_centre, poly_cube, poly_cylinder, poly_normal, poly_plane, quad_sphere, triangulated, MeshData, MeshKind};
+use nurbs_kernel::mesh::{delete_faces, edge_key, extrude_faces, inset_faces, poly_centre, poly_cube, poly_cylinder, poly_normal, poly_plane, quad_sphere, triangulated, MeshData, MeshKind};
 use nurbs_kernel::{Feature, FeatureId};
 
 /// A linked surface's control points kept in place when its Poly layer's
@@ -582,16 +582,37 @@ impl AppState {
         self.tool = crate::state::Tool::PolyLoop;
     }
 
-    /// Insert Edge Loop: across the ring of the edge under the pointer.
+    /// Insert Edge Loop: across the ring of the edge under the pointer, at
+    /// the pointer's place along it (Maya's; its middle within 6 points of
+    /// it).
     pub fn poly_loop_at(&mut self, p: [f32; 2]) -> bool {
         let Some((id, e)) = (PolyProbe { st: self }).edge_at(p) else { return false };
+        let t = self.loop_fraction(p, id, e);
         let mut made = vec![];
         self.poly_edit("Insert edge loop", id, |pts, faces, _| {
-            made = loop_cut(pts, faces, e);
+            made = nurbs_kernel::mesh::loop_cut_at(pts, faces, e, t);
         });
         self.poly_sel = Some(PolySel { id, edges: made, ..Default::default() });
         self.sel_mode = SelMode::Edge;
         true
+    }
+
+    /// Where along the edge `e` (from its first point) the pointer is: the
+    /// middle within 6 points of it, else where the pointer's ray passes
+    /// nearest the edge.
+    fn loop_fraction(&self, p: [f32; 2], id: FeatureId, e: (u32, u32)) -> f32 {
+        let Some(f) = self.doc.feature(id) else { return 0.5 };
+        let pts = world_points(f);
+        let (Some(a), Some(b)) = (pts.get(e.0 as usize).copied(), pts.get(e.1 as usize).copied()) else { return 0.5 };
+        let v = self.view();
+        if let Some(mid) = v.project((a + b) * 0.5) {
+            if (mid[0] - p[0]).hypot(mid[1] - p[1]) < 6.0 {
+                return 0.5;
+            }
+        }
+        let (ro, rd) = self.ray(p);
+        let len = (b - a).length().max(1e-6);
+        crate::state::closest_on_line(a.as_dvec3(), ((b - a) / len).as_dvec3(), ro, rd).map(|s| s as f32 / len).unwrap_or(0.5).clamp(0.03, 0.97)
     }
 
     /// The loop a click would insert (shown under the pointer).
@@ -600,14 +621,11 @@ impl AppState {
         let Some((id, e)) = (PolyProbe { st: self }).edge_at(p) else { return vec![] };
         let Some(f) = self.doc.feature(id) else { return vec![] };
         let Some(m) = f.mesh.as_ref() else { return vec![] };
-        let pts = world_points(f);
-        let (ring, closed) = edge_ring(&m.faces, e);
-        let mids: Vec<Vec3> = ring.iter().map(|e| (pts[e.0 as usize] + pts[e.1 as usize]) * 0.5).collect();
-        let mut out: Vec<(Vec3, Vec3)> = mids.windows(2).map(|w| (w[0], w[1])).collect();
-        if closed && mids.len() > 2 {
-            out.push((mids[mids.len() - 1], mids[0]));
-        }
-        out
+        let t = self.loop_fraction(p, id, e);
+        let mut pts = world_points(f);
+        let mut faces = m.faces.clone();
+        let made = nurbs_kernel::mesh::loop_cut_at(&mut pts, &mut faces, e, t);
+        made.iter().map(|e| (pts[e.0 as usize], pts[e.1 as usize])).collect()
     }
 
     /// Subdivide (Catmull-Clark once) the selected Poly meshes.

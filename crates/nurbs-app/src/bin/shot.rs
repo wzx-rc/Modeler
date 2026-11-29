@@ -332,6 +332,9 @@ fn main() {
     if want("common-") || only.iter().any(|o| o == "common") {
         common_base(&mut h);
     }
+    if want("pgun") {
+        pgun(&mut h);
+    }
     if want("pbevel") {
         poly_bevel(&mut h);
     }
@@ -7460,4 +7463,613 @@ fn linked_complex(h: &mut Harness) {
     h.steps(8);
     h.shot("lsurfx-18-back-poly");
     eprintln!("lsurfx: undo {:?}", h.st.undo_labels().iter().rev().take(12).collect::<Vec<_>>());
+}
+
+// ---------------------------------------------------------------------
+// A pistol modelled in the Poly tab the box-modelling way (Romain 29 nov.:
+// "une modélisation polygonale de test… comme on vient de faire avec
+// NURBS mais dans l'espace Polygonale"): keys and pointer events only,
+// each gesture logged with the mesh's topology checked.
+
+/// The first Poly mesh of the document: its points (world) and faces.
+fn pgun_mesh(h: &Harness) -> Option<(nurbs_kernel::FeatureId, Vec<Vec3>, Vec<Vec<u32>>)> {
+    let f = h.st.doc.features.iter().find(|f| f.mesh.as_ref().map(|m| m.kind == nurbs_kernel::mesh::MeshKind::Poly).unwrap_or(false))?;
+    Some((f.id, nurbs_app::meshes::world_points(f), f.mesh.as_ref()?.faces.clone()))
+}
+
+/// What is wrong with a polygon mesh's topology (empty: nothing).
+fn pgun_check(pts: &[Vec3], faces: &[Vec<u32>]) -> (String, usize) {
+    use std::collections::HashMap;
+    let mut directed: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut undirected: HashMap<(u32, u32), usize> = HashMap::new();
+    let (mut degenerate, mut short, mut flat_bad) = (0, 0, 0);
+    let mut vol = 0.0f64;
+    let size = {
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for p in pts {
+            lo = lo.min(*p);
+            hi = hi.max(*p);
+        }
+        (hi - lo).length().max(1e-3)
+    };
+    let mut used = vec![false; pts.len()];
+    for f in faces {
+        let mut s = f.clone();
+        s.sort();
+        s.dedup();
+        if f.len() < 3 || s.len() != f.len() {
+            degenerate += 1;
+            continue;
+        }
+        let n = nurbs_kernel::mesh::poly_normal(pts, f).normalize_or_zero();
+        let mut area = Vec3::ZERO;
+        for i in 1..f.len() - 1 {
+            let (a, b, c) = (pts[f[0] as usize], pts[f[i] as usize], pts[f[i + 1] as usize]);
+            area += (b - a).cross(c - a);
+            vol += a.as_dvec3().dot(b.as_dvec3().cross(c.as_dvec3())) / 6.0;
+        }
+        if area.length() < 1e-6 * size * size {
+            degenerate += 1;
+        }
+        // a face far from flat (its points off its plane by 2 % of its size)
+        if f.len() > 4 {
+            let c = nurbs_kernel::mesh::poly_centre(pts, f);
+            let r = f.iter().map(|v| (pts[*v as usize] - c).length()).fold(0.0f32, f32::max);
+            let dev = f.iter().map(|v| (pts[*v as usize] - c).dot(n).abs()).fold(0.0f32, f32::max);
+            if dev > 0.02 * r.max(1e-3) + 1e-4 {
+                flat_bad += 1;
+                if std::env::var("FORME_PGUN_BENT").is_ok() {
+                    eprintln!("  bent {}-gon at ({:.2}, {:.2}, {:.2}) size {:.2} off its plane by {:.3}: {:?}", f.len(), c.x, c.y, c.z, r, dev, f.iter().map(|v| { let p = pts[*v as usize]; format!("({:.2},{:.2},{:.2})", p.x, p.y, p.z) }).collect::<Vec<_>>());
+                }
+            }
+        }
+        for i in 0..f.len() {
+            let (a, b) = (f[i], f[(i + 1) % f.len()]);
+            used[a as usize] = true;
+            *directed.entry((a, b)).or_default() += 1;
+            *undirected.entry((a.min(b), a.max(b))).or_default() += 1;
+            if (pts[a as usize] - pts[b as usize]).length() < 1e-4 * size {
+                short += 1;
+            }
+        }
+    }
+    let open = undirected.values().filter(|c| **c == 1).count();
+    let nonman = undirected.values().filter(|c| **c > 2).count();
+    let flips = directed.values().filter(|c| **c > 1).count();
+    let unused = used.iter().filter(|u| !**u).count();
+    let quads = faces.iter().filter(|f| f.len() == 4).count();
+    let tris = faces.iter().filter(|f| f.len() == 3).count();
+    let ngons = faces.iter().filter(|f| f.len() > 4).count();
+    let mut s = format!("{} faces ({} quads, {} tris, {} n-gons), {} points, volume {:.0} mm3", faces.len(), quads, tris, ngons, pts.len(), vol);
+    let mut bad = 0;
+    for (n, what) in [(open, "open edges"), (nonman, "edges of 3+ faces"), (flips, "edges turned the same way twice"), (degenerate, "degenerate faces"), (short, "zero-length edges"), (unused, "points of no face"), (flat_bad, "bent n-gons")] {
+        if n > 0 {
+            s += &format!(", {n} {what}");
+            bad += n;
+        }
+    }
+    if vol <= 0.0 && open == 0 {
+        s += ", turned inside out";
+        bad += 1;
+    }
+    (s, bad)
+}
+
+struct PLog {
+    lines: Vec<String>,
+    n: usize,
+    undo: usize,
+    problems: usize,
+}
+
+impl PLog {
+    /// One gesture done: its line in pgun.txt and a shot. `change`: the
+    /// gesture should have made one undo step; `open_ok`: open edges are
+    /// expected (faces deleted).
+    fn note(&mut self, h: &mut Harness, what: &str, shot: &str, change: bool, open_ok: bool) {
+        h.steps(3);
+        self.n += 1;
+        let labels = h.st.undo_labels();
+        let made = labels.len() > self.undo;
+        let top = labels.last().cloned().unwrap_or_default();
+        self.undo = labels.len();
+        let (topo, bad) = match pgun_mesh(h) {
+            Some((_, p, f)) => pgun_check(&p, &f),
+            None => ("no Poly mesh".into(), 1),
+        };
+        let toast = h.st.toast.as_ref().filter(|t| t.until > h.st.now).map(|t| format!(" | toast{}: {}", if t.warn { " WARN" } else { "" }, t.text)).unwrap_or_default();
+        let bad = if open_ok && topo.contains("open edges") && !topo.contains("edges of 3+") { 0 } else { bad };
+        let wrong = bad > 0 || (change && !made) || toast.contains("WARN");
+        if wrong {
+            self.problems += 1;
+        }
+        let sel = h.st.poly_sel.as_ref().map(|s| format!(" | picked {}v {}e {}f", s.verts.len(), s.edges.len(), s.faces.len())).unwrap_or_default();
+        let line = format!("{}{:02} {} | {} | undo: {}{}{}", if wrong { "!! " } else { "" }, self.n, what, topo, if made { top } else { "(none)".into() }, sel, toast);
+        eprintln!("PGUN {line}");
+        self.lines.push(line);
+        h.shot(&format!("pgun/{:02}-{shot}", self.n));
+    }
+}
+
+/// The screen point of the move gizmo's arrow `axis` (0 X, 1 Y, 2 Z),
+/// found by the view's own hit test along its line.
+fn pgun_arrow(h: &mut Harness, axis: usize) -> Option<Pos2> {
+    use nurbs_app::state::Handle;
+    h.steps(2);
+    let pivot = h.st.pivot()?.as_vec3();
+    let c = h.screen_of(pivot);
+    let d = h.screen_of(pivot + Vec3::AXES[axis] * 1.0) - c;
+    let d = d / d.length().max(1e-6);
+    for i in 4..200 {
+        let p = c + d * i as f32;
+        if nurbs_app::viewport::handle_at(&h.st, p) == Some(Handle::Axis(axis)) {
+            return Some(p + d * 6.0);
+        }
+    }
+    None
+}
+
+/// The arrow dragged by `mm` along its axis (the pointer moved on screen
+/// as that many millimetres there).
+fn pgun_move(h: &mut Harness, axis: usize, mm: f32) -> bool {
+    let Some(a) = pgun_arrow(h, axis) else { return false };
+    let pivot = h.st.pivot().unwrap().as_vec3();
+    let d = h.screen_of(pivot + Vec3::AXES[axis] * mm) - h.screen_of(pivot);
+    h.move_to(a);
+    h.steps(2);
+    h.drag(a, a + d, 14, true);
+    h.steps(2);
+    true
+}
+
+/// The face of the Poly mesh whose centre is nearest `at` among those
+/// facing `n`: its centre.
+fn pgun_face(h: &Harness, at: Vec3, n: Vec3) -> Option<Vec3> {
+    let (_, p, f) = pgun_mesh(h)?;
+    f.iter()
+        .filter(|q| nurbs_kernel::mesh::poly_normal(&p, q).dot(n) > 0.8)
+        .map(|q| nurbs_kernel::mesh::poly_centre(&p, q))
+        .min_by(|a, b| (*a - at).length().total_cmp(&(*b - at).length()))
+}
+
+/// The edge of the Poly mesh whose middle is nearest `at`: its ends.
+fn pgun_edge(h: &Harness, at: Vec3) -> Option<(Vec3, Vec3)> {
+    let (_, p, f) = pgun_mesh(h)?;
+    let mut best: Option<(f32, Vec3, Vec3)> = None;
+    for q in &f {
+        for i in 0..q.len() {
+            let (a, b) = (p[q[i] as usize], p[q[(i + 1) % q.len()] as usize]);
+            let d = ((a + b) * 0.5 - at).length();
+            if best.map(|x| d < x.0).unwrap_or(true) {
+                best = Some((d, a, b));
+            }
+        }
+    }
+    best.map(|x| (x.1, x.2))
+}
+
+fn pgun_vertex(h: &Harness, at: Vec3) -> Option<Vec3> {
+    let (_, p, _) = pgun_mesh(h)?;
+    p.iter().copied().min_by(|a, b| (*a - at).length().total_cmp(&(*b - at).length()))
+}
+
+fn pgun_cam(h: &mut Harness, target: Vec3, yaw: f32, pitch: f32, dist: f32) {
+    h.st.camera.target = target;
+    h.st.camera.yaw = yaw;
+    h.st.camera.pitch = pitch;
+    h.st.camera.dist = dist;
+    h.steps(3);
+}
+
+fn pgun(h: &mut Harness) {
+    use egui::Key;
+    let upto: usize = std::env::var("FORME_PGUN_UPTO").ok().and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
+    let mut log = PLog { lines: vec![], n: 0, undo: 0, problems: 0 };
+    h.reset(Doc::default(), "Poly gun");
+    h.key(Key::F3);
+    h.steps(2);
+    pgun_cam(h, Vec3::new(0.0, 10.0, 0.0), 0.45, 0.32, 200.0);
+    log.undo = h.st.undo_labels().len();
+    macro_rules! stop {
+        () => {
+            if log.n >= upto {
+                return pgun_end(h, log);
+            }
+        };
+    }
+    // 1. a cube, 20 mm, on the view's target
+    h.key(Key::B);
+    h.steps(2);
+    pgun_cam(h, Vec3::new(20.0, 5.0, 0.0), 0.45, 0.32, 200.0);
+    log.note(h, "B: a Poly cube", "cube", true, false);
+    stop!();
+    // 2. the receiver: its +X face moved 40 along X (Face mode, W)
+    h.key(Key::Num3);
+    h.key(Key::W);
+    let c = pgun_face(h, Vec3::new(10.0, 10.0, 0.0), Vec3::X).unwrap();
+    h.click(h.screen_of(c));
+    let ok = pgun_move(h, 0, 40.0);
+    log.note(h, &format!("Face mode, the +X face picked, its X arrow dragged 40 mm{}", if ok { "" } else { " (ARROW NOT FOUND)" }), "front-out", true, false);
+    stop!();
+    // 3. thinner: the +Z face moved in by 4, the -Z face by 4
+    let c = pgun_face(h, Vec3::new(30.0, 10.0, 10.0), Vec3::Z).unwrap();
+    h.click(h.screen_of(c));
+    pgun_move(h, 2, -4.0);
+    log.note(h, "the +Z face moved -4 along Z", "side-in", true, false);
+    stop!();
+    pgun_cam(h, Vec3::new(20.0, 5.0, 0.0), 0.45 + std::f32::consts::PI, 0.32, 200.0);
+    let c = pgun_face(h, Vec3::new(30.0, 10.0, -10.0), -Vec3::Z).unwrap();
+    h.click(h.screen_of(c));
+    pgun_move(h, 2, 4.0);
+    log.note(h, "seen from the back, the -Z face moved +4", "back-in", true, false);
+    stop!();
+    // 4. loops across the length: the Cut tool, Ctrl + click on the top
+    // front edge at x = -1, 13 and 28
+    pgun_cam(h, Vec3::new(20.0, 5.0, 0.0), 0.45, 0.32, 200.0);
+    h.key(Key::K);
+    h.hold(Modifiers::CTRL);
+    for x in [-1.0, 13.0, 28.0] {
+        let p = h.screen_of(Vec3::new(x, 20.0, 6.0));
+        h.move_to(p);
+        h.steps(2);
+        h.click(p);
+    }
+    h.hold(Modifiers::NONE);
+    h.key(Key::Enter);
+    log.note(h, "K, Ctrl + click on the top front edge at x -1, 13, 28: three loops", "loops", true, false);
+    stop!();
+    // 5. Ctrl + R on the front vertical edge, the pointer low on it
+    h.hold(Modifiers::CTRL);
+    h.key(Key::R);
+    h.hold(Modifiers::NONE);
+    let p = h.screen_of(Vec3::new(50.0, 5.0, 6.0));
+    h.move_to(p);
+    h.steps(2);
+    h.click(p);
+    let ys: Vec<String> = pgun_mesh(h).map(|(_, p, _)| p.iter().filter(|v| (v.x - 50.0).abs() < 0.01 && (v.z - 6.0).abs() < 0.01).map(|v| format!("{:.1}", v.y)).collect()).unwrap_or_default();
+    log.note(h, &format!("Ctrl + R, a click on the front's vertical edge at y = 5: points on that edge now at y {}", ys.join(", ")), "loop-r", true, false);
+    stop!();
+    // 6. the grip: seen from below, the bottom face between x -1 and 13
+    // extruded down 36 (Ctrl + E, the pointer down, a click)
+    pgun_cam(h, Vec3::new(10.0, -10.0, 0.0), 0.55, -0.35, 220.0);
+    h.key(Key::Num3);
+    let c = pgun_face(h, Vec3::new(6.0, 0.0, 0.0), -Vec3::Y).unwrap();
+    h.click(h.screen_of(c));
+    let a = h.screen_of(c);
+    let b = h.screen_of(c - Vec3::Y * 36.0);
+    h.move_to(a);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::E);
+    h.hold(Modifiers::NONE);
+    for i in 1..=12 {
+        h.move_to(a + (b - a) * (i as f32 / 12.0));
+    }
+    h.click(b);
+    let low = pgun_mesh(h).map(|(_, p, _)| p.iter().map(|v| v.y).fold(f32::MAX, f32::min)).unwrap_or(0.0);
+    log.note(h, &format!("from below, the bottom face at x -1..13 extruded down by Ctrl + E: lowest point y {low:.2}"), "grip", true, false);
+    stop!();
+    // 7. its bottom face moved back 10 along X (a slanted grip)
+    let c = pgun_face(h, Vec3::new(6.0, low, 0.0), -Vec3::Y).unwrap();
+    h.click(h.screen_of(c));
+    pgun_move(h, 0, -10.0);
+    log.note(h, "the grip's bottom face moved -10 along X", "grip-slant", true, false);
+    stop!();
+    // 8. a loop round the grip: Ctrl + R on its front edge
+    let (e0, e1) = pgun_edge(h, Vec3::new(8.0, -18.0, 6.0)).unwrap();
+    h.hold(Modifiers::CTRL);
+    h.key(Key::R);
+    h.hold(Modifiers::NONE);
+    let p = h.screen_of((e0 + e1) * 0.5);
+    h.move_to(p);
+    h.steps(2);
+    h.click(p);
+    log.note(h, "Ctrl + R on the grip's front edge: a loop round the grip", "grip-loop", true, false);
+    stop!();
+    // 9. the trigger: the bottom face at x 13..28 inset (I, the pointer in)
+    // then extruded down 9
+    h.key(Key::Num3);
+    let c = pgun_face(h, Vec3::new(20.5, 0.0, 0.0), -Vec3::Y).unwrap();
+    h.click(h.screen_of(c));
+    let cs = h.screen_of(c);
+    h.move_to(cs + vec2(110.0, 0.0));
+    h.key(Key::I);
+    for i in 1..=8 {
+        h.move_to(cs + vec2(110.0 - 50.0 * i as f32 / 8.0, 0.0));
+    }
+    h.click(cs + vec2(60.0, 0.0));
+    log.note(h, "the bottom face at x 13..28 inset by I", "trigger-inset", true, false);
+    stop!();
+    let a = h.screen_of(c);
+    let b = h.screen_of(c - Vec3::Y * 9.0);
+    h.move_to(a);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::E);
+    h.hold(Modifiers::NONE);
+    for i in 1..=8 {
+        h.move_to(a + (b - a) * (i as f32 / 8.0));
+    }
+    h.click(b);
+    log.note(h, "the inset face extruded down 9: the trigger", "trigger", true, false);
+    stop!();
+    // 10. the barrel: the upper front face inset then pulled 30 along X
+    pgun_cam(h, Vec3::new(40.0, 10.0, 0.0), 0.9, 0.25, 200.0);
+    let c = pgun_face(h, Vec3::new(50.0, 15.0, 0.0), Vec3::X).unwrap();
+    h.click(h.screen_of(c));
+    let cs = h.screen_of(c);
+    h.move_to(cs + vec2(90.0, 0.0));
+    h.key(Key::I);
+    for i in 1..=8 {
+        h.move_to(cs + vec2(90.0 - 30.0 * i as f32 / 8.0, 0.0));
+    }
+    h.click(cs + vec2(60.0, 0.0));
+    let a = h.screen_of(c);
+    let b = h.screen_of(c + Vec3::X * 30.0);
+    h.move_to(a);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::E);
+    h.hold(Modifiers::NONE);
+    for i in 1..=12 {
+        h.move_to(a + (b - a) * (i as f32 / 12.0));
+    }
+    h.click(b);
+    let front = pgun_mesh(h).map(|(_, p, _)| p.iter().map(|v| v.x).fold(f32::MIN, f32::max)).unwrap_or(0.0);
+    log.note(h, &format!("the upper front face inset (I) then extruded along X (Ctrl + E): front at x {front:.2}"), "barrel", true, false);
+    stop!();
+    // 11. the bore: the barrel's tip inset then pushed in 20
+    let c = pgun_face(h, Vec3::new(front, 15.0, 0.0), Vec3::X).unwrap();
+    h.click(h.screen_of(c));
+    let cs = h.screen_of(c);
+    h.move_to(cs + vec2(70.0, 0.0));
+    h.key(Key::I);
+    for i in 1..=8 {
+        h.move_to(cs + vec2(70.0 - 30.0 * i as f32 / 8.0, 0.0));
+    }
+    h.click(cs + vec2(40.0, 0.0));
+    let a = h.screen_of(c);
+    let b = h.screen_of(c - Vec3::X * 20.0);
+    h.move_to(a);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::E);
+    h.hold(Modifiers::NONE);
+    for i in 1..=12 {
+        h.move_to(a + (b - a) * (i as f32 / 12.0));
+    }
+    h.click(b);
+    log.note(h, "the barrel's tip inset then pushed in 20 (the bore)", "bore", true, false);
+    stop!();
+    // 12. the rail: the top face at x 28..50 inset, pulled up 3
+    pgun_cam(h, Vec3::new(30.0, 10.0, 0.0), 0.45, 0.55, 200.0);
+    let c = pgun_face(h, Vec3::new(39.0, 20.0, 0.0), Vec3::Y).unwrap();
+    h.click(h.screen_of(c));
+    let cs = h.screen_of(c);
+    h.move_to(cs + vec2(120.0, 0.0));
+    h.key(Key::I);
+    for i in 1..=8 {
+        h.move_to(cs + vec2(120.0 - 40.0 * i as f32 / 8.0, 0.0));
+    }
+    h.click(cs + vec2(80.0, 0.0));
+    let a = h.screen_of(c);
+    let b = h.screen_of(c + Vec3::Y * 3.0);
+    h.move_to(a);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::E);
+    h.hold(Modifiers::NONE);
+    for i in 1..=8 {
+        h.move_to(a + (b - a) * (i as f32 / 8.0));
+    }
+    h.click(b);
+    log.note(h, "the top face at x 28..50 inset and pulled up 3 (the rail)", "rail", true, false);
+    stop!();
+    // 13. a slot panel on the flank: the Cut tool across the +Z face at
+    // x 28..50, from the top-loop edge to the bottom one, twice
+    pgun_cam(h, Vec3::new(30.0, 10.0, 0.0), 0.2, 0.15, 170.0);
+    h.key(Key::K);
+    for y in [20.0f32, 5.0] {
+        let p = h.screen_of(Vec3::new(33.0, y, 6.0));
+        h.move_to(p);
+        h.steps(2);
+        h.click(p);
+    }
+    h.key(Key::Enter);
+    log.note(h, "K: two clicks on the flank's top edge and the loop at y 5, at x 33, Enter: a cut across the face", "cut", true, false);
+    stop!();
+    // 14. the receiver's back top edge bevelled: Edge mode, click, Ctrl + B,
+    // the pointer to the right, 3 segments, a click
+    pgun_cam(h, Vec3::new(10.0, 10.0, 0.0), -0.6, 0.35, 200.0);
+    h.key(Key::Q);
+    h.key(Key::Num2);
+    let (e0, e1) = pgun_edge(h, Vec3::new(-10.0, 20.0, 0.0)).unwrap();
+    let p = h.screen_of((e0 + e1) * 0.5);
+    h.click(p);
+    h.move_to(p);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::B);
+    h.hold(Modifiers::NONE);
+    for i in 1..=10 {
+        h.move_to(p + vec2(6.0 * i as f32, 0.0));
+    }
+    h.key(Key::CloseBracket);
+    h.key(Key::CloseBracket);
+    h.steps(2);
+    h.click(p + vec2(60.0, 0.0));
+    log.note(h, "Edge mode, the back top edge picked, Ctrl + B, the pointer 60 points right, ] twice, a click", "bevel-back", true, false);
+    stop!();
+    // 15. the receiver's two top long edges and the back's bevelled run: the
+    // top front edge and the top rear edge picked with Shift, Ctrl + B
+    pgun_cam(h, Vec3::new(20.0, 10.0, 0.0), 0.45, 0.45, 200.0);
+    h.key(Key::Num2);
+    let (e0, e1) = pgun_edge(h, Vec3::new(5.0, 20.0, 6.0)).unwrap();
+    let p0 = h.screen_of((e0 + e1) * 0.5);
+    h.click(p0);
+    let (e0, e1) = pgun_edge(h, Vec3::new(20.0, 20.0, 6.0)).unwrap();
+    h.hold(Modifiers::SHIFT);
+    h.click(h.screen_of((e0 + e1) * 0.5));
+    h.hold(Modifiers::NONE);
+    h.move_to(p0);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::B);
+    h.hold(Modifiers::NONE);
+    for i in 1..=8 {
+        h.move_to(p0 + vec2(5.0 * i as f32, 0.0));
+    }
+    h.click(p0 + vec2(40.0, 0.0));
+    log.note(h, "two pieces of the top front edge (x -1..13, 13..28) picked with Shift, Ctrl + B: their bevel meets the back's", "bevel-top", true, false);
+    stop!();
+    // 16. the muzzle: the barrel's ring face (Face mode) chamfered
+    pgun_cam(h, Vec3::new(60.0, 12.0, 0.0), 1.0, 0.2, 150.0);
+    h.key(Key::Num3);
+    let c = pgun_face(h, Vec3::new(front, 18.0, 0.0), Vec3::X).unwrap();
+    let cp = h.screen_of(c);
+    h.click(cp);
+    h.move_to(cp);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::B);
+    h.hold(Modifiers::NONE);
+    h.key(Key::C);
+    for i in 1..=6 {
+        h.move_to(cp + vec2(4.0 * i as f32, 0.0));
+    }
+    h.click(cp + vec2(24.0, 0.0));
+    log.note(h, "Face mode, a muzzle face picked, Ctrl + B, C (rounded), the pointer right, a click", "muzzle", true, false);
+    pgun_cam(h, Vec3::new(front, 15.0, 0.0), 1.1, 0.35, 45.0);
+    h.shot(&format!("pgun/{:02}b-muzzle-close", log.n));
+    stop!();
+    // 17. a vertex: the grip's back bottom corner pulled back 4
+    pgun_cam(h, Vec3::new(5.0, -15.0, 0.0), 0.45, -0.1, 200.0);
+    h.key(Key::Num1);
+    let v = pgun_vertex(h, Vec3::new(-11.0, -36.0, 6.0)).unwrap();
+    h.click(h.screen_of(v));
+    h.key(Key::W);
+    pgun_move(h, 0, -4.0);
+    log.note(h, &format!("Vertex mode, W, the grip's back bottom corner ({:.1}, {:.1}, {:.1}) pulled -4 along X", v.x, v.y, v.z), "vertex", true, false);
+    stop!();
+    // two faces apart inset together then pushed in (vents)
+    pgun_cam(h, Vec3::new(10.0, 3.0, 0.0), 0.3, 0.15, 160.0);
+    h.key(Key::Num3);
+    let c1 = pgun_face(h, Vec3::new(-5.5, 2.5, 6.0), Vec3::Z).unwrap();
+    let c2 = pgun_face(h, Vec3::new(20.5, 2.5, 6.0), Vec3::Z).unwrap();
+    h.click(h.screen_of(c1));
+    h.hold(Modifiers::SHIFT);
+    h.click(h.screen_of(c2));
+    h.hold(Modifiers::NONE);
+    let cs = h.screen_of(c2);
+    h.move_to(cs + vec2(80.0, 0.0));
+    h.key(Key::I);
+    for i in 1..=8 {
+        h.move_to(cs + vec2(80.0 - 40.0 * i as f32 / 8.0, 0.0));
+    }
+    h.click(cs + vec2(40.0, 0.0));
+    let a = h.screen_of(c2);
+    let b = h.screen_of(c2 - Vec3::Z * 1.5);
+    h.move_to(a);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::E);
+    h.hold(Modifiers::NONE);
+    let b = a + (b - a).normalized() * 40.0;
+    for i in 1..=8 {
+        h.move_to(a + (b - a) * (i as f32 / 8.0));
+    }
+    h.click(b);
+    log.note(h, "two flank faces apart picked (click, Shift + click), I, then Ctrl + E inwards: two vents", "vents", true, false);
+    stop!();
+    // the grip's front vertical edges rounded: Edge mode, both picked,
+    // Ctrl + B, C (rounded), ] twice (3 segments), a click
+    pgun_cam(h, Vec3::new(5.0, -18.0, 0.0), 0.9, 0.1, 170.0);
+    h.key(Key::Num2);
+    let mut first = true;
+    for z in [6.0f32, -6.0] {
+        if let Some((e0, e1)) = pgun_edge(h, Vec3::new(10.0, -27.0, z)) {
+            let p = h.screen_of((e0 + e1) * 0.5);
+            if !first {
+                h.hold(Modifiers::SHIFT);
+            }
+            h.click(p);
+            h.hold(Modifiers::NONE);
+            first = false;
+        }
+    }
+    let p0 = h.screen_of(Vec3::new(8.0, -27.0, 6.0));
+    h.move_to(p0);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::B);
+    h.hold(Modifiers::NONE);
+    if h.st.poly_bevel.as_ref().map(|b| b.chamfer).unwrap_or(false) {
+        h.key(Key::C);
+    }
+    h.key(Key::CloseBracket);
+    h.key(Key::CloseBracket);
+    for i in 1..=8 {
+        h.move_to(p0 + vec2(4.0 * i as f32, 0.0));
+    }
+    h.click(p0 + vec2(32.0, 0.0));
+    let picked = h.st.poly_bevel.as_ref().map(|b| format!("{} edges, {} mm, {} segments, {}", b.edges.len(), crate_fmt(b.made), b.segments, if b.chamfer { "chamfer" } else { "rounded" })).unwrap_or_default();
+    log.note(h, &format!("Edge mode, the grip's two lower front edges picked, Ctrl + B, rounded, 3 segments, a click ({picked})"), "grip-round", true, false);
+    stop!();
+    // a loop round the grip through its rounded edges
+    let (e0, e1) = pgun_edge(h, Vec3::new(-9.0, -27.0, 6.0)).unwrap();
+    h.hold(Modifiers::CTRL);
+    h.key(Key::R);
+    h.hold(Modifiers::NONE);
+    let p = h.screen_of(e0.lerp(e1, 0.3));
+    h.move_to(p);
+    h.steps(2);
+    h.shot(&format!("pgun/{:02}b-loop-preview", log.n));
+    h.click(p);
+    log.note(h, "Ctrl + R on the grip's lower back edge: a loop round the grip through the rounded rows", "grip-loop2", true, false);
+    stop!();
+    // 18. a face deleted (the ejection port) then undone
+    pgun_cam(h, Vec3::new(20.0, 10.0, 0.0), 0.3, 0.3, 200.0);
+    h.key(Key::Num3);
+    let c = pgun_face(h, Vec3::new(20.5, 15.0, 6.0), Vec3::Z).unwrap();
+    h.click(h.screen_of(c));
+    h.key(Key::Delete);
+    log.note(h, "a flank face picked, Delete", "deleted", true, true);
+    stop!();
+    h.hold(Modifiers::CTRL);
+    h.key(Key::Z);
+    h.hold(Modifiers::NONE);
+    log.undo = h.st.undo_labels().len();
+    log.note(h, "Ctrl + Z: the face back", "undone", false, false);
+    stop!();
+    // 19. the smooth preview (Alt + S), Object mode
+    h.key(Key::Num4);
+    h.hold(Modifiers::ALT);
+    h.key(Key::S);
+    h.hold(Modifiers::NONE);
+    log.note(h, "Object mode, Alt + S: the smooth preview", "smooth", false, false);
+    stop!();
+    h.hold(Modifiers::ALT);
+    h.key(Key::S);
+    h.hold(Modifiers::NONE);
+    // the rail's SUBDIVIDE card (Catmull-Clark once), then undone
+    h.click(pos2(1507.0, 504.0));
+    log.note(h, "the rail's SUBDIVIDE card", "subdivided", true, false);
+    stop!();
+    h.hold(Modifiers::CTRL);
+    h.key(Key::Z);
+    h.hold(Modifiers::NONE);
+    log.undo = h.st.undo_labels().len();
+    // 20. the whole thing from three sides
+    h.st.selection.clear();
+    h.st.poly_sel = None;
+    pgun_cam(h, Vec3::new(25.0, -5.0, 0.0), 0.45, 0.3, 230.0);
+    log.note(h, "Q, nothing picked: the gun", "final-front", false, false);
+    pgun_cam(h, Vec3::new(25.0, -5.0, 0.0), 0.45 + std::f32::consts::PI, 0.3, 230.0);
+    log.note(h, "seen from the other side", "final-back", false, false);
+    pgun_cam(h, Vec3::new(25.0, -5.0, 0.0), 0.8, -0.45, 230.0);
+    log.note(h, "seen from below", "final-below", false, false);
+    pgun_end(h, log);
+}
+
+fn crate_fmt(x: f32) -> String {
+    format!("{x:.2}")
+}
+
+fn pgun_end(h: &mut Harness, log: PLog) {
+    let text = format!("{}\n{} gestures, {} with a problem\nundo: {:?}\n", log.lines.join("\n"), log.n, log.problems, h.st.undo_labels());
+    std::fs::write(format!("{}/pgun.txt", h.out), &text).ok();
+    eprintln!("PGUN {} gestures, {} with a problem", log.n, log.problems);
+    if let Ok(path) = std::env::var("FORME_SAVE") {
+        std::fs::write(&path, serde_json::to_string(&h.st.doc).unwrap_or_default()).ok();
+    }
 }

@@ -110,7 +110,7 @@ fn dist_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 }
 
 /// The handle under the pointer: a size handle, an arrow, a plane square.
-fn handle_at(st: &AppState, p: Pos2) -> Option<Handle> {
+pub fn handle_at(st: &AppState, p: Pos2) -> Option<Handle> {
     // the selected Shell's dot (or its line across the wall)
     if let Some(g) = st.shell_grip() {
         if let (Some(a), Some(b)) = (world(st, g.from), world(st, g.at)) {

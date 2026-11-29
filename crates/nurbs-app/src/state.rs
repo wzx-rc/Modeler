@@ -1585,6 +1585,24 @@ impl AppState {
         self.live_before.is_some()
     }
 
+    /// A gesture that ends its own live edit is under way (a panel must
+    /// not end it when no button is down: a Poly cut, pull or bevel lasts
+    /// over several clicks and moves with no button held).
+    pub fn gesture_live(&self) -> bool {
+        self.drag.is_some()
+            || self.creation.is_some()
+            || self.push.is_some()
+            || self.curve_pull.is_some()
+            || self.round_drag.is_some()
+            || self.face_drag.is_some()
+            || self.stroke.is_some()
+            || self.poly_drag.is_some()
+            || self.poly_pull.is_some()
+            || self.poly_cut.is_some()
+            || self.poly_bevel.as_ref().map(|b| b.live).unwrap_or(false)
+            || self.sdf_drag.is_some()
+    }
+
     /// The name of the live change under way.
     pub fn live_label(&self) -> Option<&str> {
         self.live_before.as_ref().map(|(l, _)| l.as_str())

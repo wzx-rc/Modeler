@@ -707,7 +707,15 @@ pub fn bevel(pts: &mut Vec<Vec3>, faces: &mut Vec<Vec<u32>>, edges: &[(u32, u32)
     }
     for (pi, p) in plans.iter().enumerate() {
         for cap in &p.caps {
-            out.push((cap.iter().map(|it| map(pi, *it)).collect(), true));
+            let f: Vec<u32> = cap.iter().map(|it| map(pi, *it)).collect();
+            // a corner polygon far from flat (an irregular corner: a profile
+            // round a sharp edge meeting a flat strip, as at a muzzle's
+            // inset ring) is a fan of triangles round its middle, so it
+            // shades as one smooth piece
+            match bent_fan(pts, &f) {
+                Some(tris) => out.extend(tris.into_iter().map(|t| (t, true))),
+                None => out.push((f, true)),
+            }
         }
     }
     // tidy: repeated corners out, slivers dropped
@@ -728,6 +736,30 @@ pub fn bevel(pts: &mut Vec<Vec3>, faces: &mut Vec<Vec<u32>>, edges: &[(u32, u32)
     }
     compact_points(pts, faces);
     Some(BevelResult { faces: made, width: w, clamped: w < o.width - 1e-5, edges: bev.len() })
+}
+
+/// A polygon of more than four points whose points leave its mean plane by
+/// more than 2 % of its size: triangles round a new point at its middle
+/// (added to `pts`). None when it is flat enough.
+fn bent_fan(pts: &mut Vec<Vec3>, f: &[u32]) -> Option<Vec<Vec<u32>>> {
+    let mut g = f.to_vec();
+    g.dedup();
+    while g.len() > 1 && g.first() == g.last() {
+        g.pop();
+    }
+    if g.len() <= 4 {
+        return None;
+    }
+    let n = poly_normal(pts, &g).normalize_or_zero();
+    let c = g.iter().map(|v| pts[*v as usize]).sum::<Vec3>() / g.len() as f32;
+    let r = g.iter().map(|v| (pts[*v as usize] - c).length()).fold(0.0f32, f32::max);
+    let dev = g.iter().map(|v| (pts[*v as usize] - c).dot(n).abs()).fold(0.0f32, f32::max);
+    if n == Vec3::ZERO || dev <= 0.02 * r {
+        return None;
+    }
+    let ci = pts.len() as u32;
+    pts.push(c);
+    Some((0..g.len()).map(|i| vec![g[i], g[(i + 1) % g.len()], ci]).collect())
 }
 
 /// Drops the points no face uses (indices renumbered).
@@ -789,6 +821,40 @@ mod tests {
 
     fn euler(pts: &[Vec3], faces: &[Vec<u32>]) -> i64 {
         pts.len() as i64 - all_edges(faces).len() as i64 + faces.len() as i64
+    }
+
+    /// A muzzle (Romain 29 nov., the Poly gun): a box's end inset and its
+    /// middle pushed in, then one face of the ring round the bore picked
+    /// and bevelled (its four edges: the outer and inner rims, two flat
+    /// diagonals): the irregular corners come out as flat pieces.
+    #[test]
+    fn muzzle_ring_face_bevelled() {
+        use crate::mesh::inset_faces;
+        for (n, chamfer) in [(1, true), (3, false), (3, true)] {
+            let (mut p, mut f) = poly_cube(16.0);
+            let top = f.iter().position(|q| poly_normal(&p, q).y > 0.9).unwrap() as u32;
+            let inner = inset_faces(&mut p, &mut f, &[top], 0.4);
+            extrude_faces(&mut p, &mut f, &inner, -10.0);
+            // a ring face: one with an edge on the box's top border
+            let ring = f
+                .iter()
+                .position(|q| poly_normal(&p, q).y > 0.9 && q.iter().filter(|v| p[**v as usize].y > 15.99 && (p[**v as usize].x.abs() > 7.99 || p[**v as usize].z.abs() > 7.99)).count() == 2)
+                .unwrap();
+            let q = f[ring].clone();
+            let e: Vec<(u32, u32)> = (0..q.len()).map(|i| edge_key(q[i], q[(i + 1) % q.len()])).collect();
+            bevel(&mut p, &mut f, &e, BevelOptions { width: 0.6, segments: n, chamfer }).unwrap();
+            assert!(closed(&f), "n {n}");
+            assert_eq!(euler(&p, &f), 2);
+            for q in &f {
+                if q.len() > 4 {
+                    let nn = poly_normal(&p, q).normalize();
+                    let c = poly_centre(&p, q);
+                    let r = q.iter().map(|v| (p[*v as usize] - c).length()).fold(0.0f32, f32::max);
+                    let dev = q.iter().map(|v| (p[*v as usize] - c).dot(nn).abs()).fold(0.0f32, f32::max);
+                    assert!(dev <= 0.02 * r + 1e-4, "n {n} chamfer {chamfer}: a {}-gon off its plane by {dev} (size {r})", q.len());
+                }
+            }
+        }
     }
 
     #[test]
