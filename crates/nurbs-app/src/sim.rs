@@ -28,7 +28,7 @@ pub struct Sim {
     pub done: bool,
 }
 
-const STEPS: [&str; 18] = [
+const STEPS: [&str; 22] = [
     "empty",
     "tap-soft",
     "bean-added",
@@ -46,6 +46,10 @@ const STEPS: [&str; 18] = [
     "pencil-frame",
     "mode-edges",
     "light",
+    "gun-opened",
+    "gun-picked",
+    "gun-drag",
+    "gun-released",
     "end",
 ];
 
@@ -176,6 +180,32 @@ impl Sim {
                 }
             }
             "light" => st.settings.light = true,
+            // a real part dragged (29 nov., Romain: "La version iPad rame
+            // beaucoup dès qu'on déplace un objet"): the pistol of 28 nov.,
+            // its first block dragged along X by the move gizmo's arrow for
+            // 3 s; the times go to perf.txt like any gesture
+            "gun-opened" => {
+                if let Ok(d) = nurbs_kernel::doc::Doc::from_json(include_str!("../../nurbs-kernel/testdata/gun-28nov.fnurbs")) {
+                    st.settings.light = false;
+                    st.open("Gun", d);
+                    st.frame_all();
+                }
+            }
+            "gun-picked" => {
+                st.sel_mode = crate::state::SelMode::Object;
+                st.selection = vec![1];
+                st.set_gizmo(crate::state::GizmoMode::Move);
+            }
+            "gun-drag" => {
+                if let Some(pivot) = st.pivot() {
+                    let pivot = pivot.as_vec3();
+                    let v = st.view();
+                    let k = v.pixel_size_at((pivot - v.eye).length()) * 78.0;
+                    if let (Some(a), Some(b)) = (v.project(pivot + Vec3::X * k * 0.8), v.project(pivot + Vec3::X * k * 1.8)) {
+                        self.drag = Some((egui::pos2(a[0], a[1]), egui::pos2(b[0], b[1]), now, 3.0, false));
+                    }
+                }
+            }
             _ => {}
         }
     }

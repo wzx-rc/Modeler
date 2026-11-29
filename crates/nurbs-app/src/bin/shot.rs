@@ -8530,8 +8530,22 @@ fn main() {
         // meanwhile and how long the last took; then the fine model
         if let Ok(p) = std::env::var("FORME_DOC") {
             let d = Doc::from_json(&std::fs::read_to_string(p).unwrap()).unwrap();
+            // FORME_IPAD=1: as the iPad runs it (Studio, touch, manual tools,
+            // History off); FORME_SMALL=1: a small picture, so the software
+            // GPU weighs little against the work on the processor
+            if std::env::var_os("FORME_SMALL").is_some() {
+                h.size = [1112.0, 834.0];
+                h.ppp = 1.0;
+            }
             let t0 = Instant::now();
             h.reset(d, "Scene");
+            if std::env::var_os("FORME_IPAD").is_some() {
+                h.st.touch.on = true;
+                h.st.manual_only = true;
+                h.st.settings.studio = true;
+                h.st.settings.history_off = true;
+                h.steps(3);
+            }
             let m = h.st.model.clone();
             eprintln!("  loaded and built in {:.2} s: {} faces, {} triangles, {} edges, {} errors", t0.elapsed().as_secs_f64(), m.as_ref().map_or(0, |m| m.faces.len()), m.as_ref().map_or(0, |m| m.triangles.len()), m.as_ref().map_or(0, |m| m.edges.len()), m.as_ref().map_or(0, |m| m.errors.len()));
             let last = h.st.doc.features.iter().rev().find(|f| f.is_solid()).map(|f| f.id).unwrap_or(1);

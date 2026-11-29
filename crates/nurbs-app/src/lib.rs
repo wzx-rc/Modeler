@@ -52,6 +52,7 @@ pub mod tab_anim;
 pub mod sim;
 pub mod sdf;
 pub mod common;
+pub mod perf_log;
 
 pub use state::AppState;
 

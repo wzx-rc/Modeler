@@ -428,6 +428,10 @@ fn worker(shared: Arc<Shared>, exe: PathBuf) {
 #[cfg(feature = "occ")]
 fn local_worker(shared: Arc<Shared>, skip: Vec<String>, step_file: PathBuf) {
     use crate::build::{build, Cache};
+    // OpenCascade's booleans on all the cores, as the kernel process does
+    // (29 nov.: on the iPad they ran on one, "la version iPad rame beaucoup
+    // dès qu'on déplace un objet"); FORME_BOP_PARALLEL=0: on one
+    forme_occt::set_parallel(Some(std::env::var("FORME_BOP_PARALLEL").map(|v| v != "0").unwrap_or(true)));
     let mut cache = Cache::default();
     loop {
         let job = {

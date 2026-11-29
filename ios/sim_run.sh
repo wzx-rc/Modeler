@@ -40,5 +40,6 @@ done
 cp "$DATA/Documents/sim-log.txt" "$OUT/" 2>/dev/null || true
 cp "$DATA/Documents/crash.log" "$OUT/" 2>/dev/null || true
 cp "$DATA/Documents/journal.jsonl" "$OUT/" 2>/dev/null || true
+cp "$DATA/Documents/perf.txt" "$OUT/" 2>/dev/null || true
 xcrun simctl io "$UDID" screenshot "$OUT/final.png" >/dev/null 2>&1 || true
 ls -la "$OUT"

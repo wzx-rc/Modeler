@@ -43,6 +43,9 @@ struct App {
     sim: Option<nurbs_app::sim::Sim>,
     /// another frame wanted (asked in `about_to_wait`)
     again: bool,
+    /// The frame times written to perf.txt (made with the first frame,
+    /// which knows the screen).
+    perf_log: Option<nurbs_app::perf_log::PerfLog>,
     _proxy: EventLoopProxy<()>,
 }
 
@@ -108,7 +111,7 @@ impl App {
             }
         }
         let saved = ((st.version, st.looks_rev), 0.0);
-        App { window: None, gfx: None, st, ctx, egui_state: None, t0: Instant::now(), redraw_until: 0.0, last_frame: 0.0, saved, sim: nurbs_app::sim::Sim::from_env(), again: true, _proxy: proxy }
+        App { window: None, gfx: None, st, ctx, egui_state: None, t0: Instant::now(), redraw_until: 0.0, last_frame: 0.0, saved, sim: nurbs_app::sim::Sim::from_env(), again: true, perf_log: None, _proxy: proxy }
     }
 
     fn now(&self) -> f64 {
@@ -158,7 +161,9 @@ impl App {
             self.frame_minimized();
             return;
         }
+        let t_idle = std::time::Instant::now();
         self.idle();
+        let idle_ms = t_idle.elapsed().as_secs_f32() * 1000.0;
         let (Some(window), Some(gfx), Some(es)) = (self.window.clone(), self.gfx.as_mut(), self.egui_state.as_mut()) else {
             return;
         };
@@ -186,7 +191,10 @@ impl App {
         let ui_ms = t_ui.elapsed().as_secs_f32() * 1000.0;
         es.handle_platform_output(&window, std::mem::take(&mut out.platform_output));
         let ppp = out.pixels_per_point;
+        let t_tess = std::time::Instant::now();
         let paint = self.ctx.tessellate(std::mem::take(&mut out.shapes), ppp);
+        let tess_ms = t_tess.elapsed().as_secs_f32() * 1000.0;
+        let t_acquire = std::time::Instant::now();
         let frame = match gfx.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             _ => {
@@ -195,6 +203,7 @@ impl App {
                 return;
             }
         };
+        let acquire_ms = t_acquire.elapsed().as_secs_f32() * 1000.0;
         let view = frame.texture.create_view(&Default::default());
         let t_draw = std::time::Instant::now();
         gfx.drawer.render(&gfx.device, &gfx.queue, &view, [gfx.config.width, gfx.config.height], ppp, &self.st, &paint, &mut out.textures_delta);
@@ -205,6 +214,20 @@ impl App {
         let between = ((t - self.last_frame) * 1000.0) as f32;
         self.last_frame = t;
         self.st.perf.add(between, ui_ms, draw_ms);
+        // the same times to perf.txt (one line a gesture)
+        let log = self.perf_log.get_or_insert_with(|| {
+            let s = window.inner_size();
+            let header = format!("{} · screen {}x{} px, scale {:.1} · {}", nurbs_app::version_title(), s.width, s.height, window.scale_factor(), std::env::consts::OS);
+            nurbs_app::perf_log::PerfLog::new(files::documents_dir(), header)
+        });
+        let st = &self.st;
+        let live = st.interacting || st.touch.active() || st.is_live();
+        let (fine, tris) = st.model.as_ref().map_or((false, 0), |m| (m.fine, m.triangles.len()));
+        let times = nurbs_app::perf_log::FrameTimes { between, idle: idle_ms, ui: ui_ms, tess: tess_ms, acquire: acquire_ms, draw: draw_ms };
+        log.frame(t, live, times, st.model_gen, st.round_ms, fine, tris, || {
+            let last = st.journal.back().map(|j| j.what.clone()).unwrap_or_default();
+            format!("{:?} · {} features · {}", st.workspace, st.doc.features.len(), last)
+        });
         // pictures asked by Claude: the view alone, offscreen
         if !self.st.link.captures.is_empty() {
             let (device, queue, format, drawer) = (&gfx.device, &gfx.queue, gfx.config.format, &mut gfx.drawer);

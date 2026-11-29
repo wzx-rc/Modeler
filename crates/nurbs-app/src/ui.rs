@@ -2582,7 +2582,8 @@ fn context_bar_at(st: &AppState) -> Option<egui::Pos2> {
     let vr = st.view_rect;
     // below the hint line at the top of the view (a group's bar goes above it)
     let room = if st.shown_group().is_some() { 126.0 } else { 84.0 };
-    Some(pos2(((x0 + x1) * 0.5).clamp(vr[0] + 120.0, vr[2] - 120.0), (top - 16.0).clamp(vr[1] + room, vr[3] - 40.0)))
+    // a small view: the bounds may cross (clamp would panic)
+    Some(pos2(((x0 + x1) * 0.5).max(vr[0] + 120.0).min(vr[2] - 120.0), (top - 16.0).max(vr[1] + room).min(vr[3] - 40.0)))
 }
 
 fn context_bar(ctx: &egui::Context, st: &mut AppState) {

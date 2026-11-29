@@ -869,7 +869,8 @@ pub(super) fn bar_at(st: &AppState) -> Option<egui::Pos2> {
     }
     let vr = st.view_rect;
     let room = if st.shown_group().is_some() { 150.0 } else { 120.0 };
-    Some(pos2(((x0 + x1) * 0.5).clamp(vr[0] + 220.0, vr[2] - 220.0), (top - 24.0).clamp(vr[1] + room, vr[3] - 160.0)))
+    // a small view: the bounds may cross (clamp would panic)
+    Some(pos2(((x0 + x1) * 0.5).max(vr[0] + 220.0).min(vr[2] - 220.0), (top - 24.0).max(vr[1] + room).min(vr[3] - 160.0)))
 }
 
 /// One labelled button of the action bar (an icon over its label).
