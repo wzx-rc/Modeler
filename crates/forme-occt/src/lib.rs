@@ -46,50 +46,70 @@ extern "C" {
     fn focc_round(s: *const FShape, idx: *const c_int, n: c_int, r: c_double, fresh: i64) -> *mut FShape;
     fn focc_bevel(s: *const FShape, idx: *const c_int, n: c_int, d: c_double, fresh: i64) -> *mut FShape;
     fn focc_transform(s: *const FShape, m: *const c_double) -> *mut FShape;
+    fn focc_place(s: *const FShape, m: *const c_double) -> *mut FShape;
     fn focc_fuse(a: *const FShape, b: *const FShape) -> *mut FShape;
+    fn focc_fuse_checked(a: *const FShape, b: *const FShape) -> *mut FShape;
+    fn focc_fuse_each(a: *const FShape, b: *const FShape) -> *mut FShape;
+    fn focc_cut_each(a: *const FShape, b: *const FShape) -> *mut FShape;
     fn focc_cut(a: *const FShape, b: *const FShape) -> *mut FShape;
     fn focc_common(a: *const FShape, b: *const FShape) -> *mut FShape;
     fn focc_region_cut(xy: *const c_double, smooth: *const c_int, cut: *const c_int, abm: *const c_double, n: c_int) -> *mut FShape;
     fn focc_outline_wire(xy: *const c_double, smooth: *const c_int, cut: *const c_int, abm: *const c_double, n: c_int, open: c_int) -> *mut FShape;
     fn focc_revolve(s: *const FShape, o: *const c_double, d: *const c_double, angle: c_double) -> *mut FShape;
     fn focc_form(poles: *const c_double, nu: c_int, nv: c_int) -> *mut FShape;
+    fn focc_cable(pts: *const c_double, n: c_int, r: c_double) -> *mut FShape;
     fn focc_loft(secs: *const *const FShape, n: c_int, solid: c_int, ruled: c_int) -> *mut FShape;
+    fn focc_fillet2d(s: *const FShape, xyz: *const c_double, size: *const c_double, n: c_int, tol: c_double, done: *mut c_int) -> *mut FShape;
     fn focc_section_count(s: *const FShape) -> c_int;
     fn focc_section_edge(s: *const FShape, k: c_int) -> c_int;
     fn focc_edge_count(s: *const FShape) -> c_int;
     fn focc_edge_faces(s: *const FShape, out: *mut c_int, cap: c_int) -> c_int;
     fn focc_edge_sample(s: *const FShape, index: c_int, n: c_int, xyz: *mut c_double) -> c_int;
-    fn focc_fillet_tension(s: *const FShape, tags: *const i64, rhos: *const c_double, n: c_int, done: *mut c_int, total: *mut c_int, tight: *mut c_double) -> *mut FShape;
+    fn focc_fillet_tension(s: *const FShape, before: *const FShape, tags: *const i64, rhos: *const c_double, n: c_int, done: *mut c_int, total: *mut c_int, tight: *mut c_double) -> *mut FShape;
     fn focc_fillet(s: *const FShape, idx: *const c_int, n: c_int, r: c_double, fresh: i64) -> *mut FShape;
     fn focc_fillet_multi(s: *const FShape, idx: *const c_int, r: *const c_double, tags: *const i64, n: c_int, fresh: i64) -> *mut FShape;
     fn focc_chamfer(s: *const FShape, idx: *const c_int, n: c_int, d: c_double, fresh: i64) -> *mut FShape;
     fn focc_inset_face(s: *const FShape, face: c_int, d: c_double) -> *mut FShape;
+    fn focc_inset_curved(s: *const FShape, face: c_int, d: c_double) -> *mut FShape;
     fn focc_extrude(s: *const FShape, dx: c_double, dy: c_double, dz: c_double) -> *mut FShape;
     fn focc_thicken_face(s: *const FShape, index: c_int, t: c_double, base: i64, top: i64, side: i64) -> *mut FShape;
     fn focc_move_face(s: *const FShape, index: c_int, d: c_double) -> *mut FShape;
     fn focc_imprint(s: *const FShape, tool: *const FShape) -> *mut FShape;
     fn focc_edge_point(s: *const FShape, edge: c_int, f: f64, xyz: *mut f64) -> c_int;
     fn focc_split(s: *const FShape, pts: *const f64, n: c_int, segs: *const c_int, nseg: c_int) -> *mut FShape;
+    fn focc_project_imprint(s: *const FShape, curve: *const FShape, dir: *const f64, ext: f64) -> *mut FShape;
+    fn focc_project_tool(curve: *const FShape, dir: *const f64, lo: *const f64, hi: *const f64, side: c_int) -> *mut FShape;
     fn focc_remove_faces(s: *const FShape, idx: *const c_int, n: c_int) -> *mut FShape;
+    fn focc_fill_holes(s: *const FShape, pts: *const c_double, n: c_int, fresh: i64) -> *mut FShape;
     fn focc_defeature(s: *const FShape, idx: *const c_int, n: c_int) -> *mut FShape;
     fn focc_shell(s: *const FShape, idx: *const c_int, n: c_int, t: c_double, out: c_int, base: i64, arc: c_int) -> *mut FShape;
     fn focc_piece(s: *const FShape, idx: *const c_int, n: c_int, m: *const c_double, tag: i64) -> *mut FShape;
     fn focc_remove_edges(s: *const FShape, idx: *const c_int, n: c_int) -> *mut FShape;
+    fn focc_flat_lines(s: *const FShape, out: *mut c_int, cap: c_int) -> c_int;
+    fn focc_retag_like(s: *const FShape, like: *const FShape, fresh: i64) -> *mut FShape;
     fn focc_face_distance(s: *const FShape, face: c_int, p: *const c_double) -> c_double;
     fn focc_vertex_points(s: *const FShape, xyz: *mut c_double, cap: c_int) -> c_int;
     fn focc_sub_vertices(s: *const FShape, kind: c_int, index: c_int, out: *mut c_int, cap: c_int) -> c_int;
     fn focc_move_vertices(s: *const FShape, idx: *const c_int, xyz: *const c_double, n: c_int) -> *mut FShape;
+    fn focc_deform(s: *const FShape, idx: *const c_int, xyz: *const c_double, n: c_int) -> *mut FShape;
     fn focc_move_lumps(s: *const FShape, idx: *const c_int, n: c_int, m: *const c_double) -> *mut FShape;
     fn focc_lumps_of(s: *const FShape, solids: c_int) -> *mut FShape;
     fn focc_face_count(s: *const FShape) -> c_int;
     fn focc_face_info(s: *const FShape, index: c_int, out: *mut c_double) -> c_int;
     fn focc_face_box(s: *const FShape, index: c_int, out: *mut c_double) -> c_int;
+    fn focc_lump_boxes(s: *const FShape, out: *mut c_double, cap: c_int) -> c_int;
+    fn focc_simplified(s: *const FShape) -> *mut FShape;
+    fn focc_keep_lines(tags: *const i64, n: c_int);
+    fn focc_catch_signals();
+    fn focc_set_parallel(on: c_int);
     fn focc_set_tags(s: *mut FShape, tags: *const i64, n: c_int);
     fn focc_face_tag(s: *const FShape, index: c_int) -> i64;
     fn focc_topo(s: *const FShape, defl: c_double, angle: c_double) -> *mut FBuf;
     fn focc_buf_len(b: *const FBuf) -> c_int;
     fn focc_buf_data(b: *const FBuf) -> *const u8;
     fn focc_buf_free(b: *mut FBuf);
+    fn focc_to_brep(s: *const FShape) -> *mut FBuf;
+    fn focc_from_brep(data: *const u8, len: c_int) -> *mut FShape;
     fn focc_quad_topo(s: *const FShape) -> *mut FBuf;
     fn focc_edge_on_face(s: *const FShape, face: c_int, edge: c_int, reversed: c_int, n: c_int, t: *const c_double, xyz: *mut c_double, uv: *mut c_double) -> c_int;
     fn focc_face_project(s: *const FShape, face: c_int, n: c_int, xyz: *const c_double, out: *mut c_double) -> c_int;
@@ -165,6 +185,26 @@ pub struct Tight {
 
 /// A B-rep shape (solid) owned on the C++ side.
 pub struct Shape(*mut FShape);
+
+/// The tags of the faces whose outline is a line drawn on purpose (an
+/// inset left as a line): from now on, on this thread, no union, cut or
+/// clean-up makes such a face one with the face round it.
+pub fn keep_lines(tags: &[i64]) {
+    unsafe { focc_keep_lines(tags.as_ptr(), tags.len() as c_int) }
+}
+
+/// OpenCascade's signal handlers set for this process (and this thread):
+/// an access violation inside one of its algorithms is then an `Err`, not
+/// a dead process. For the kernel process; floating-point traps stay off.
+pub fn catch_signals() {
+    unsafe { focc_catch_signals() }
+}
+
+/// OpenCascade's booleans on several threads (true), on one (false), or
+/// as FORME_BOP_PARALLEL says (None, the default).
+pub fn set_parallel(on: Option<bool>) {
+    unsafe { focc_set_parallel(on.map(|b| b as c_int).unwrap_or(-1)) }
+}
 
 // the C++ side keeps no global state per shape: a shape can move to another thread
 unsafe impl Send for Shape {}
@@ -479,6 +519,17 @@ impl Shape {
         shape(unsafe { focc_region_cut(xy.as_ptr(), sm.as_ptr(), ck.as_ptr(), abm.as_ptr(), points.len() as c_int) })
     }
 
+    /// Corners of flat faces rounded (size > 0) or cut (size < 0): the
+    /// vertex nearest each point within `tol`. The shape, and which
+    /// corners were made.
+    pub fn fillet2d(&self, corners: &[([f64; 3], f64)], tol: f64) -> Result<(Shape, Vec<bool>), String> {
+        let xyz: Vec<f64> = corners.iter().flat_map(|c| c.0).collect();
+        let size: Vec<f64> = corners.iter().map(|c| c.1).collect();
+        let mut done: Vec<c_int> = vec![0; corners.len()];
+        let s = shape(unsafe { focc_fillet2d(self.0, xyz.as_ptr(), size.as_ptr(), corners.len() as c_int, tol, done.as_mut_ptr()) })?;
+        Ok((s, done.iter().map(|d| *d != 0).collect()))
+    }
+
     /// The outline of `prism_cuts` as a wire in the XY plane, open (a
     /// path: its first point to its last, the ends plain) or closed.
     pub fn outline_wire(points: &[[f64; 2]], smooth: &[bool], cuts: &[Option<(CutKind, [f64; 2], [f64; 2], [f64; 2])>], open: bool) -> Result<Shape, String> {
@@ -502,6 +553,12 @@ impl Shape {
         }
         let v: Vec<f64> = poles.iter().flatten().copied().collect();
         shape(unsafe { focc_form(v.as_ptr(), nu as c_int, nv as c_int) })
+    }
+    /// A cable: a disc of radius `r` swept along the smooth curve through
+    /// `pts` (world), its ends capped: a solid.
+    pub fn cable(pts: &[[f64; 3]], r: f64) -> Result<Shape, String> {
+        let v: Vec<f64> = pts.iter().flatten().copied().collect();
+        shape(unsafe { focc_cable(v.as_ptr(), pts.len() as c_int, r) })
     }
     /// A loft through `secs` in order (wires, or faces: their outline): a
     /// solid when `solid`, else a sheet; `ruled`: straight between them.
@@ -553,6 +610,14 @@ impl Shape {
 
     /// Copy moved by an affine map: 3 rows of 4 (rotation × uniform scale,
     /// a mirror allowed, then translation).
+    /// An Object put in place: a move and a turn only locate it (its
+    /// triangulation kept), a scale copies it, a stretch (a map that does
+    /// not keep angles) makes it of BSplines.
+    pub fn placed(&self, rows: [[f64; 4]; 3]) -> Result<Shape, String> {
+        let m: Vec<f64> = rows.iter().flatten().copied().collect();
+        shape(unsafe { focc_place(self.0, m.as_ptr()) })
+    }
+
     pub fn transformed(&self, rows: [[f64; 4]; 3]) -> Result<Shape, String> {
         let m: Vec<f64> = rows.iter().flatten().copied().collect();
         shape(unsafe { focc_transform(self.0, m.as_ptr()) })
@@ -601,8 +666,26 @@ impl Shape {
     pub fn fuse(&self, other: &Shape) -> Result<Shape, String> {
         self.solid_boolean(other, focc_fuse)
     }
+    /// A union whose clean-up (faces of one surface made one) is checked
+    /// with BRepCheck, tens of ms on a big part: where it gives an invalid
+    /// face, the faces that went into it stay apart (a Mirror's half and
+    /// its image, whose two halves of a hole's wall, one of them mirrored,
+    /// made a face with an open wire).
+    pub fn fuse_checked(&self, other: &Shape) -> Result<Shape, String> {
+        self.solid_boolean(other, focc_fuse_checked)
+    }
     pub fn cut(&self, tool: &Shape) -> Result<Shape, String> {
         self.solid_boolean(tool, focc_cut)
+    }
+    /// A union with each solid of `tools` (a compound, `compound`) taken
+    /// as a tool of its own, in one boolean: several extrusions of one
+    /// gesture, which may overlap each other.
+    pub fn fuse_each(&self, tools: &Shape) -> Result<Shape, String> {
+        self.solid_boolean(tools, focc_fuse_each)
+    }
+    /// The same, each cut.
+    pub fn cut_each(&self, tools: &Shape) -> Result<Shape, String> {
+        self.solid_boolean(tools, focc_cut_each)
     }
     /// What the two have in common (the Curves set's Intersect: two flat
     /// regions).
@@ -660,12 +743,18 @@ impl Shape {
     /// each fillet how many of its faces took it out of how many. Two
     /// fillets meeting in a mitre go together when their tensions agree.
     pub fn fillet_tension(&self, fillets: &[(i64, f64)]) -> Result<(Shape, Vec<Tension>), String> {
+        self.fillet_tension_since(None, fillets)
+    }
+    /// The same, `before` the shape the fillets were made on: a face of
+    /// theirs that was there already, as it is now, is left alone and not
+    /// counted (another copy's of an Array: it has its tension).
+    pub fn fillet_tension_since(&self, before: Option<&Shape>, fillets: &[(i64, f64)]) -> Result<(Shape, Vec<Tension>), String> {
         let tags: Vec<i64> = fillets.iter().map(|f| f.0).collect();
         let rhos: Vec<f64> = fillets.iter().map(|f| f.1).collect();
         let mut done = vec![0 as c_int; fillets.len()];
         let mut total = vec![0 as c_int; fillets.len()];
         let mut tight = vec![0.0 as c_double; 4 * fillets.len()];
-        let s = shape(unsafe { focc_fillet_tension(self.0, tags.as_ptr(), rhos.as_ptr(), fillets.len() as c_int, done.as_mut_ptr(), total.as_mut_ptr(), tight.as_mut_ptr()) })?;
+        let s = shape(unsafe { focc_fillet_tension(self.0, before.map_or(std::ptr::null(), |b| b.0 as *const FShape), tags.as_ptr(), rhos.as_ptr(), fillets.len() as c_int, done.as_mut_ptr(), total.as_mut_ptr(), tight.as_mut_ptr()) })?;
         Ok((
             s,
             (0..fillets.len())
@@ -703,6 +792,11 @@ impl Shape {
     pub fn inset_face(&self, face: usize, d: f64) -> Result<Shape, String> {
         shape(unsafe { focc_inset_face(self.0, face as c_int, d) })
     }
+    /// An inset on a curved face (`focc_inset_curved`): its outline moved
+    /// in by `d` along the face, as a face (or several) on its surface.
+    pub fn inset_curved(&self, face: usize, d: f64) -> Result<Shape, String> {
+        shape(unsafe { focc_inset_curved(self.0, face as c_int, d) })
+    }
     /// A face swept along `v` into a solid.
     pub fn extrude(&self, v: [f64; 3]) -> Result<Shape, String> {
         shape(unsafe { focc_extrude(self.0, v[0], v[1], v[2]) })
@@ -736,6 +830,20 @@ impl Shape {
         let s: Vec<c_int> = segs.iter().flatten().map(|&i| i as c_int).collect();
         shape(unsafe { focc_split(self.0, flat.as_ptr(), pts.len() as c_int, s.as_ptr(), segs.len() as c_int) })
     }
+    /// Project curve, drawn on the part: `curve` (a wire, or a region's
+    /// face) swept along `dir`, the faces it meets first seen from that
+    /// side split along it (both pieces keep their tag); an open curve's
+    /// ends carried on `ext` mm along their tangents.
+    pub fn project_imprint(&self, curve: &Shape, dir: [f64; 3], ext: f64) -> Result<Shape, String> {
+        shape(unsafe { focc_project_imprint(self.0, curve.0, dir.as_ptr(), ext) })
+    }
+    /// Project curve, cut: the solid `curve` sweeps along `dir` through a
+    /// part whose box is lo..hi (a region's face swept; an open wire
+    /// carried on past the part along its ends' tangents and closed far
+    /// away on the `side` (±1) of its chord, along ±dir × chord). Untagged.
+    pub fn project_tool(curve: &Shape, dir: [f64; 3], lo: [f64; 3], hi: [f64; 3], side: i32) -> Result<Shape, String> {
+        shape(unsafe { focc_project_tool(curve.0, dir.as_ptr(), lo.as_ptr(), hi.as_ptr(), side as c_int) })
+    }
     /// Faces (0-based) taken away, the faces round them grown to close the
     /// part again (a fillet's faces: its edges sharp again).
     pub fn defeature(&self, faces: &[usize]) -> Result<Shape, String> {
@@ -765,11 +873,35 @@ impl Shape {
         let idx: Vec<c_int> = faces.iter().map(|&i| i as c_int).collect();
         shape(unsafe { focc_remove_faces(self.0, idx.as_ptr(), idx.len() as c_int) })
     }
+    /// Fill Hole: the open border nearest each point closed by a face (flat
+    /// when it is, else a filling), sewn on; a shell that closes is a solid
+    /// again. The new faces tagged `fresh`, `fresh + 1`…
+    pub fn fill_holes(&self, pts: &[[f64; 3]], fresh: i64) -> Result<Shape, String> {
+        let flat: Vec<f64> = pts.iter().flatten().copied().collect();
+        shape(unsafe { focc_fill_holes(self.0, flat.as_ptr(), pts.len() as c_int, fresh) })
+    }
     /// Edges (1-based) taken out: the two faces each parts made one (they
     /// must lie on one surface).
     pub fn remove_edges(&self, edges: &[i32]) -> Result<Shape, String> {
         let idx: Vec<c_int> = edges.iter().map(|&i| i as c_int).collect();
         shape(unsafe { focc_remove_edges(self.0, idx.as_ptr(), idx.len() as c_int) })
+    }
+    /// The edges (1-based) between two flat faces on one plane: lines drawn
+    /// on a face (the Knife's, an inset's, an extrusion's base).
+    pub fn flat_lines(&self) -> Vec<i32> {
+        let cap = unsafe { focc_edge_count(self.0) }.max(0) as usize;
+        let mut buf = vec![0 as c_int; cap];
+        let n = unsafe { focc_flat_lines(self.0, buf.as_mut_ptr(), cap as c_int) };
+        if n < 0 {
+            return vec![];
+        }
+        buf.truncate((n as usize).min(cap));
+        buf.into_iter().map(|i| i as i32).collect()
+    }
+    /// Its flat faces named as the flat faces of `like` lying at the same
+    /// place (faces tagged `fresh` aside).
+    pub fn retag_like(&self, like: &Shape, fresh: i64) -> Result<Shape, String> {
+        shape(unsafe { focc_retag_like(self.0, like.0, fresh) })
     }
     /// Distance from a point to a face (None when it cannot be measured).
     pub fn face_distance(&self, face: usize, p: [f64; 3]) -> Option<f64> {
@@ -814,6 +946,15 @@ impl Shape {
         let xyz: Vec<f64> = moves.iter().flat_map(|m| m.1).collect();
         shape(unsafe { focc_move_vertices(self.0, idx.as_ptr(), xyz.as_ptr(), idx.len() as c_int) })
     }
+    /// Vertices moved as Maya moves them (23 nov.): every edge and face
+    /// touching them follows, carried, kept on its surface, flat, or bent
+    /// into a smooth surface through its new outline; a flat face's holes
+    /// go with it. Faces in the same order (tags kept).
+    pub fn deform(&self, moves: &[(i32, [f64; 3])]) -> Result<Shape, String> {
+        let idx: Vec<c_int> = moves.iter().map(|m| m.0).collect();
+        let xyz: Vec<f64> = moves.iter().flat_map(|m| m.1).collect();
+        shape(unsafe { focc_deform(self.0, idx.as_ptr(), xyz.as_ptr(), idx.len() as c_int) })
+    }
     pub fn face_count(&self) -> usize {
         unsafe { focc_face_count(self.0) }.max(0) as usize
     }
@@ -832,10 +973,47 @@ impl Shape {
         (k >= 0).then(|| ([d[0], d[1], d[2]], [d[3], d[4], d[5]]))
     }
 
+    /// Its faces of one surface made one, as a union or a cut leaves the
+    /// whole part (the edges between two faces of one tag kept).
+    pub fn simplified(&self) -> Result<Shape, String> {
+        shape(unsafe { focc_simplified(self.0) })
+    }
+
+    /// The boxes (min, max) of its lumps: each solid, and each shell or
+    /// face beside them (from the geometry, a little wide on splines).
+    pub fn lump_boxes(&self) -> Vec<([f64; 3], [f64; 3])> {
+        let mut d = vec![0.0f64; 6 * 16];
+        let mut n = unsafe { focc_lump_boxes(self.0, d.as_mut_ptr(), 16) };
+        if n > 16 {
+            d = vec![0.0f64; 6 * n as usize];
+            n = unsafe { focc_lump_boxes(self.0, d.as_mut_ptr(), n) };
+        }
+        (0..n.max(0) as usize).map(|i| ([d[6 * i], d[6 * i + 1], d[6 * i + 2]], [d[6 * i + 3], d[6 * i + 4], d[6 * i + 5]])).collect()
+    }
+
     /// Names the faces (one tag per face, in face order). Transforms,
     /// booleans and fillets pass each face's tag on to what it becomes.
     pub fn set_tags(&mut self, tags: &[i64]) {
         unsafe { focc_set_tags(self.0, tags.as_ptr(), tags.len() as c_int) }
+    }
+
+    /// The shape as BRep text (Delete History keeps it in the document).
+    pub fn to_brep(&self) -> Result<String, String> {
+        let b = unsafe { focc_to_brep(self.0) };
+        if b.is_null() {
+            return Err(last_error());
+        }
+        unsafe {
+            let bytes = std::slice::from_raw_parts(focc_buf_data(b), focc_buf_len(b).max(0) as usize).to_vec();
+            focc_buf_free(b);
+            String::from_utf8(bytes).map_err(|_| "BRep text not UTF-8".to_string())
+        }
+    }
+
+    /// A shape read back from `to_brep`'s text (its faces in the same
+    /// order, untagged).
+    pub fn from_brep(text: &str) -> Result<Shape, String> {
+        shape(unsafe { focc_from_brep(text.as_ptr(), text.len() as c_int) })
     }
 
     pub fn face_tag(&self, index: usize) -> i64 {

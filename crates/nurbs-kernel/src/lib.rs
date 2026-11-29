@@ -25,6 +25,7 @@ pub mod build;
 #[cfg(feature = "occ")]
 pub mod quads;
 
-pub use doc::{Array, ArrayKind, Comp, Doc, EdgeRef, FaceRef, Feature, FeatureId, Form, FormKind, Knife, KnifePoint, Loft, Makes, MaterialLook, Mirror, Op, Paint, Prim, Profile, Push, RefMesh, Revolve, Round, Sheet, Shell, Tweak};
+pub use doc::{Array, ArrayKind, BoolCorner, Bridge, Cable, Comp, Doc, EdgeRef, FaceRef, Feature, FeatureId, Form, FormKind, Frozen, Group, Knife, KnifePoint, Loft, Makes, MaterialLook, Mirror, Object, Op, Paint, Prim, Profile, Project, Push, RefMesh, Revolve, Round, Sheet, Shell, Sim, Sym, Tweak};
+pub use doc::{mat_to_rows, rows_to_mat};
 pub use mesh::{MeshData, MeshKind, MeshRef};
-pub use model::{Edge, Face, FaceTag, Model, Quads};
+pub use model::{Baked, Edge, Face, FaceTag, Model, Quads};

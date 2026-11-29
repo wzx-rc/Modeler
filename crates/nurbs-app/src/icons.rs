@@ -6,6 +6,8 @@ use egui::{epaint::PathStroke, pos2, vec2, Color32, Painter, Pos2, Rect, Shape, 
 pub enum Icon {
     /// Align (3ds Max's): two bars lined up on a line.
     Align,
+    /// Delete History (Maya's): a stack of steps pressed into one block.
+    Freeze,
     Select,
     Box,
     Cylinder,
@@ -47,6 +49,8 @@ pub enum Icon {
     Move,
     /// Scale gizmo (R).
     Scale,
+    /// The universal box: a square with an arrow, an arc and a corner.
+    Universal,
     /// Sketch (Forme NURBS): an outline of corners and a curve, its points.
     Sketch,
     /// Path: an open curve with a rounded corner, its two ends.
@@ -120,6 +124,19 @@ pub enum Icon {
     Subdivide,
     SmoothMesh,
     ToSculpt,
+    /// A group: two shapes inside the corners of a box.
+    Group,
+    /// A group closed (a padlock shut) or open (its shackle free).
+    Lock,
+    Unlock,
+    /// The navigation island (`nav.rs`): a magnifier (zoom), four arrows
+    /// (pan).
+    Zoom,
+    Pan,
+    /// The Library (`library.rs`): a shelf of three samples.
+    Library,
+    /// The Cable (`cable.rs`): a hanging cable between two plugs.
+    Cable,
 }
 
 struct Pen<'a> {
@@ -256,6 +273,15 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.closed(&sq(4.5, 13.0));
             pen.closed(&sq(10.0, 10.0));
             pen.closed(&sq(15.5, 7.0));
+        }
+        Icon::Freeze => {
+            // three thin steps above, an arrow down, one solid block
+            pen.line(&[(5.0, 3.5), (15.0, 3.5)]);
+            pen.line(&[(5.0, 6.0), (15.0, 6.0)]);
+            pen.line(&[(10.0, 7.5), (10.0, 10.5)]);
+            pen.line(&[(8.0, 9.0), (10.0, 11.0), (12.0, 9.0)]);
+            pen.closed(&[(4.0, 12.5), (16.0, 12.5), (16.0, 17.0), (4.0, 17.0)]);
+            pen.fill(&[(4.0, 12.5), (16.0, 12.5), (16.0, 17.0), (4.0, 17.0)], 0.35);
         }
         Icon::Shell => {
             // a cup in section: its walls and floor, open at the top
@@ -724,6 +750,60 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 })
                 .collect();
             pen.line(&pts);
+        }
+        Icon::Library => {
+            pen.closed(&[(3.0, 3.0), (8.5, 3.0), (8.5, 8.5), (3.0, 8.5)]);
+            pen.circle(14.25, 5.75, 2.9);
+            pen.closed(&[(3.0, 11.5), (8.5, 11.5), (8.5, 17.0), (3.0, 17.0)]);
+            pen.line(&[(11.5, 17.0), (14.25, 11.5), (17.0, 17.0), (11.5, 17.0)]);
+        }
+        Icon::Cable => {
+            pen.closed(&[(2.5, 4.0), (5.5, 4.0), (5.5, 7.5), (2.5, 7.5)]);
+            pen.closed(&[(14.5, 4.0), (17.5, 4.0), (17.5, 7.5), (14.5, 7.5)]);
+            pen.line(&[(4.0, 7.5), (4.2, 10.5), (5.2, 13.2), (7.0, 15.0), (10.0, 15.8), (13.0, 15.0), (14.8, 13.2), (15.8, 10.5), (16.0, 7.5)]);
+        }
+        Icon::Group => {
+            for (cx, cy, dx, dy) in [(2.5, 2.5, 1.0, 1.0), (17.5, 2.5, -1.0, 1.0), (17.5, 17.5, -1.0, -1.0), (2.5, 17.5, 1.0, -1.0)] {
+                pen.line(&[(cx + 3.6 * dx, cy), (cx, cy), (cx, cy + 3.6 * dy)]);
+            }
+            pen.closed(&[(5.6, 5.6), (11.2, 5.6), (11.2, 11.2), (5.6, 11.2)]);
+            pen.circle(12.2, 12.2, 2.9);
+        }
+        Icon::Lock | Icon::Unlock => {
+            pen.closed(&[(4.5, 9.2), (15.5, 9.2), (15.5, 17.0), (4.5, 17.0)]);
+            pen.dot(10.0, 13.1, 1.15);
+            if icon == Icon::Lock {
+                pen.arc(10.0, 6.6, 3.4, 3.8, PI, 2.0 * PI);
+                pen.line(&[(6.6, 6.6), (6.6, 9.2)]);
+                pen.line(&[(13.4, 6.6), (13.4, 9.2)]);
+            } else {
+                // the shackle swung open: its left leg holds, the right end is free
+                pen.arc(10.0, 5.2, 3.4, 3.2, PI, 2.0 * PI);
+                pen.line(&[(6.6, 5.2), (6.6, 9.2)]);
+                pen.line(&[(13.4, 5.2), (13.4, 6.4)]);
+            }
+        }
+        Icon::Zoom => {
+            pen.circle(8.6, 8.6, 5.6);
+            pen.line(&[(12.7, 12.7), (17.0, 17.0)]);
+            pen.line(&[(6.0, 8.6), (11.2, 8.6)]);
+            pen.line(&[(8.6, 6.0), (8.6, 11.2)]);
+        }
+        Icon::Pan => {
+            pen.line(&[(10.0, 2.5), (10.0, 17.5)]);
+            pen.line(&[(2.5, 10.0), (17.5, 10.0)]);
+            for (x, y, dx, dy) in [(10.0, 2.5, 0.0, 1.0), (10.0, 17.5, 0.0, -1.0), (2.5, 10.0, 1.0, 0.0), (17.5, 10.0, -1.0, 0.0)] {
+                // the arrow's two barbs, square to its line
+                pen.line(&[(x + 2.6 * dx - 2.6 * dy, y + 2.6 * dy - 2.6 * dx), (x, y), (x + 2.6 * dx + 2.6 * dy, y + 2.6 * dy + 2.6 * dx)]);
+            }
+        }
+        Icon::Universal => {
+            // a box with an arrow out of its side, an arc on its corner
+            pen.closed(&[(3.0, 7.0), (13.0, 7.0), (13.0, 17.0), (3.0, 17.0)]);
+            pen.line(&[(13.0, 12.0), (18.0, 12.0)]);
+            pen.line(&[(16.0, 10.0), (18.0, 12.0), (16.0, 14.0)]);
+            pen.arc(13.0, 7.0, 4.5, 4.5, -std::f32::consts::FRAC_PI_2, 0.0);
+            pen.closed(&[(7.0, 11.0), (9.0, 11.0), (9.0, 13.0), (7.0, 13.0)]);
         }
         Icon::Scale => {
             // a small square growing into a big one

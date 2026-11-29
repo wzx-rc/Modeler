@@ -1,3 +1,8 @@
+// No console window behind the app on Windows (Romain 24 nov., 10 h:
+// "possible de pas avoir cette fenêtre"); a debug build keeps it for its
+// prints. The kernel process is started with CREATE_NO_WINDOW already.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 // Forme NURBS: the desktop app (the iPad will come with the kernel linked
 // in the app, no child process there).
 
@@ -46,6 +51,8 @@ impl App {
             Err(_) => AppState::new(Default::default(), "Untitled", kernel),
         };
         st.settings = nurbs_app::settings::Settings::load();
+        // its model from the last time, shown while the kernel builds it
+        st.show_saved_model();
         // the debug journal written as it goes (the last run's kept beside)
         let jf = files::documents_dir().join("journal.jsonl");
         let _ = std::fs::rename(&jf, files::documents_dir().join("journal-prev.jsonl"));
@@ -93,6 +100,7 @@ impl App {
             let _ = files::save(&self.st.doc, files::SESSION);
             self.saved = (stamp, now);
         }
+        self.st.keep_model();
     }
 
     /// Minimized (20 nov., 11 h 28: the app minimized answered neither the
@@ -122,6 +130,13 @@ impl App {
         let (Some(window), Some(gfx), Some(es)) = (self.window.clone(), self.gfx.as_mut(), self.egui_state.as_mut()) else {
             return;
         };
+        // the interface's size: the base (a bit tighter than egui's, Romain
+        // works on a 4K screen) times the Settings' Interface size
+        let base: f32 = std::env::var("FORME_ZOOM").ok().and_then(|v| v.parse().ok()).unwrap_or(0.9);
+        let want = base * self.st.settings.ui_scale.clamp(0.35, 1.75);
+        if (self.ctx.zoom_factor() - want).abs() > 1e-4 {
+            self.ctx.set_zoom_factor(want);
+        }
         let raw = es.take_egui_input(&window);
         let st = &mut self.st;
         let mut out = self.ctx.run_pass(raw, |ctx| nurbs_app::run(ctx, st));
@@ -200,6 +215,24 @@ impl ApplicationHandler<()> for App {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(window) = self.window.clone() else { return };
+        // a pen's touches (Windows Ink) given to egui as the mouse's events,
+        // its barrel button noted (`pen.rs`); a mouse event gives the
+        // pointer back to the mouse
+        if let WindowEvent::Touch(t) = &event {
+            if let Some(evs) = nurbs_app::pen::as_mouse(t) {
+                if let Some(es) = self.egui_state.as_mut() {
+                    for e in &evs {
+                        let _ = es.on_window_event(&window, e);
+                    }
+                }
+                self.redraw_until = self.now() + 0.25;
+                window.request_redraw();
+                return;
+            }
+        }
+        if matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }) {
+            nurbs_app::pen::mouse_seen();
+        }
         if let Some(es) = self.egui_state.as_mut() {
             let _ = es.on_window_event(&window, &event);
         }

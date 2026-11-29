@@ -60,6 +60,16 @@ pub fn secondary_btn(ui: &mut Ui, label: &str, width: f32) -> Response {
     resp
 }
 
+/// A small toggle button of a row (lit when on).
+pub fn seg_button(ui: &mut Ui, label: &str, on: bool, width: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+    let p = ui.painter();
+    let fill = if on { RAISED() } else if resp.hovered() { WELL() } else { Color32::TRANSPARENT };
+    p.rect(rect.shrink(0.5), 7.0, fill, Stroke::new(1.0, if on { TEXT2() } else { DIVIDER() }), StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, label, medium(12.0), if on { TEXT() } else { LABEL() });
+    resp
+}
+
 /// Segmented control. Returns the picked value.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, items: &[(T, &str, Color32)], current: T, height: f32) -> Option<T> {
     let height = if DESK { height.min(28.0) } else { height };
@@ -301,24 +311,31 @@ pub fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeI
         let (min, max) = (*range.start(), *range.end());
         let adaptive = suffix == "mm" && min >= 0.0 && max > 20.0;
         let hint = if adaptive { 10.0 } else { max };
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let vw = 78.0;
-            let (lr, _) = ui.allocate_exact_size(vec2((ui.available_width() - vw - 6.0).max(20.0), 22.0), Sense::hover());
-            ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, label, regular(12.5), TEXT2());
-            let r = value_field(ui, v, range.clone(), step, suffix, vw);
-            if r.changed() {
-                out = (true, r.drag_started() || !r.dragged());
+        // one block (Romain 28 nov.: the slider "saute de la seconde ligne
+        // à la première"): in the docked strip's wrapping columns the slider
+        // went to the top of the next column, away from its label
+        let w = ui.available_width();
+        let h = 2.0 + 22.0 + ui.spacing().item_spacing.y + 22.0;
+        ui.allocate_ui_with_layout(vec2(w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_size(vec2(w, h));
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let vw = 78.0;
+                let (lr, _) = ui.allocate_exact_size(vec2((ui.available_width() - vw - 6.0).max(20.0), 22.0), Sense::hover());
+                ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, label, regular(12.5), TEXT2());
+                let r = value_field(ui, v, range.clone(), step, suffix, vw);
+                if r.changed() {
+                    out = (true, r.drag_started() || !r.dragged());
+                }
+            });
+            let (ch, st) = touch_slider(ui, id, v, min, hint.min(max), adaptive, step as f32, w);
+            if ch {
+                out = (true, out.1 || st);
+            } else if st {
+                out.1 = true;
             }
         });
-        let w = ui.available_width();
-        let (ch, st) = touch_slider(ui, id, v, min, hint.min(max), adaptive, step as f32, w);
-        if ch {
-            out = (true, out.1 || st);
-        } else if st {
-            out.1 = true;
-        }
         *v = v.clamp(min, max);
         return out;
     }
@@ -408,6 +425,12 @@ pub fn chip(ui: &mut Ui, icon: Option<Icon>, label: &str, on: bool, tip: &str) -
 
 /// Inline segmented control sized by its labels (28 pt): (value, label, key hint).
 pub fn seg_inline<T: PartialEq + Copy>(ui: &mut Ui, id: &str, items: &[(T, &str, &str)], current: T) -> Option<T> {
+    seg_inline_tinted(ui, id, items, current, &[])
+}
+
+/// `seg_inline` whose active item is lightly tinted with its own colour
+/// (`colors[i]`; none: the plain raised look), e.g. X / Y / Z in the axes'.
+pub fn seg_inline_tinted<T: PartialEq + Copy>(ui: &mut Ui, id: &str, items: &[(T, &str, &str)], current: T, colors: &[Color32]) -> Option<T> {
     let font = medium(12.5);
     let widths: Vec<f32> = items
         .iter()
@@ -424,13 +447,22 @@ pub fn seg_inline<T: PartialEq + Copy>(ui: &mut Ui, id: &str, items: &[(T, &str,
         let resp = ui.interact(r, Id::new((id, i)), Sense::click());
         let on = *v == current;
         let p = ui.painter();
+        let col = colors.get(i).copied();
         if on {
-            p.rect(r, 6.0, RAISED(), Stroke::new(1.0, pick(Color32::from_rgb(0x35, 0x3A, 0x42), Color32::from_rgb(0xCD, 0xD2, 0xD8))), StrokeKind::Inside);
+            match col {
+                Some(c) => p.rect(r, 6.0, tint(c, 0.22), Stroke::new(1.0, tint(c, 0.55)), StrokeKind::Inside),
+                None => p.rect(r, 6.0, RAISED(), Stroke::new(1.0, pick(Color32::from_rgb(0x35, 0x3A, 0x42), Color32::from_rgb(0xCD, 0xD2, 0xD8))), StrokeKind::Inside),
+            };
         } else if resp.hovered() {
             p.rect_filled(r, 6.0, tint(RAISED(), 0.6));
         }
         let tx = r.min.x + 11.0;
-        let g = p.layout_no_wrap(l.to_string(), font.clone(), if on { TEXT() } else { TEXT2() });
+        let fg = match (on, col) {
+            (true, Some(c)) => c,
+            (true, None) => TEXT(),
+            _ => TEXT2(),
+        };
+        let g = p.layout_no_wrap(l.to_string(), font.clone(), fg);
         let gw = g.size().x;
         p.galley(pos2(tx, r.center().y - g.size().y * 0.5), g, TEXT());
         if !k.is_empty() {
