@@ -44,6 +44,11 @@ pub enum Tool {
     Align,
     /// The selected Shell's faces to open, clicked one by one (`shell.rs`).
     ShellPick,
+    /// The Cable (H): points clicked on the faces, Enter makes the cable
+    /// (`cable.rs`).
+    Cable,
+    /// A Library sample placed with clicks on the faces (`library.rs`).
+    Place,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,11 +147,17 @@ pub struct BasePlane {
     /// square to the world axis nearest its normal; a Carve made on it goes
     /// through it (as far below as above).
     pub sheet: bool,
+    /// Tangent to a curved face of the part (a cylinder's side, a fillet,
+    /// a surface) where the pointer is.
+    pub tangent: bool,
+    /// Through the scan's middle, facing the view (a Cube on the scan,
+    /// Romain 25 nov.): the Cube's depth grows both ways from it.
+    pub centred: bool,
 }
 
 impl BasePlane {
     pub fn ground() -> BasePlane {
-        BasePlane { origin: DVec3::ZERO, u: DVec3::X, n: DVec3::Y, v: DVec3::Z, face: None, scan: None, sheet: false }
+        BasePlane { origin: DVec3::ZERO, u: DVec3::X, n: DVec3::Y, v: DVec3::Z, face: None, scan: None, sheet: false, tangent: false, centred: false }
     }
     /// Where it lies, for the pointer's chip.
     pub fn label(&self) -> &'static str {
@@ -154,9 +165,12 @@ impl BasePlane {
             return "on the surface";
         }
         match (self.face, self.scan) {
+            _ if self.centred => "the scan's middle, facing the view",
+            (Some(_), _) if self.tangent => "tangent to the face",
             (Some(_), _) => "on the face",
             (None, Some(true)) => "on the scan's face",
             (None, Some(false)) => "tangent to the scan",
+            (None, None) if self.n.y.abs() < 0.99 => "facing the view",
             (None, None) => "on the ground",
         }
     }
@@ -171,7 +185,7 @@ impl BasePlane {
         let pick = if n.x.abs() < 0.9 { DVec3::X } else { DVec3::Z };
         let u = (pick - n * pick.dot(n)).normalize();
         // (u, n, v) right-handed like (X, Y, Z)
-        BasePlane { origin, u, n, v: u.cross(n), face, scan: None, sheet: false }
+        BasePlane { origin, u, n, v: u.cross(n), face, scan: None, sheet: false, tangent: false, centred: false }
     }
     pub fn to_plane(&self, p: DVec3) -> [f64; 2] {
         let d = p - self.origin;
@@ -217,6 +231,9 @@ pub struct Creation {
     pub profile: Option<Profile>,
     /// A curve of the Curves set (`kind` is Path): no height phase.
     pub curve: Option<CurveKind>,
+    /// A Cube on the scan's middle plane (`BasePlane::centred`): half the
+    /// scan's depth under its outline, where its depth starts and catches.
+    pub fit: Option<f64>,
 }
 
 /// A closed curve or 2D boolean pulled into a solid (step 3 of the Curves
@@ -417,6 +434,9 @@ pub enum Handle {
     ArrayAngle,
     /// The selected Shell's grip: its dot across the wall, the thickness.
     ShellThick,
+    /// Y on a vertex alone: its arrow along the n-th edge leaving it
+    /// (`slide_dirs`); dragged, a move along that edge.
+    Slide(u8),
 }
 
 /// The directions a move handle may take: along its axis, in its plane, or
@@ -441,6 +461,17 @@ pub enum GizmoMode {
     Move,
     Rotate,
     Scale,
+    /// T (Maya's Mesh > Transform, Romain 24 nov.): in a component mode one
+    /// green arrow along the picked components' normal, each moved along
+    /// its own; in Object mode the move gizmo.
+    Transform,
+    /// Y (Romain 24 nov., 10 h 21: "un qui regroupe en même temps le
+    /// Translate, rotate et scale", in the Scale's box spirit): the box round
+    /// what is picked, in its own frame: an arrow out of each side moves
+    /// along it, an arc on each edge's middle turns round the axis along
+    /// that edge, the side squares scale one side, the white cube all,
+    /// the ring round it moves in the plane facing the eye.
+    Universal,
 }
 
 impl GizmoMode {
@@ -450,6 +481,8 @@ impl GizmoMode {
             GizmoMode::Move => "Move",
             GizmoMode::Rotate => "Rotate",
             GizmoMode::Scale => "Scale",
+            GizmoMode::Transform => "Transform",
+            GizmoMode::Universal => "Universal",
         }
     }
 }
@@ -484,6 +517,15 @@ pub struct Drag {
     /// The groups whose shapes are all moved, as they were: their own
     /// transform goes with them (`groups.rs`).
     pub groups: Vec<nurbs_kernel::Group>,
+    /// Whole Objects moved, turned or scaled as one (Romain 24 nov.: "une
+    /// seule entité comme si je scale un mesh"): each as it was, with all
+    /// of its features as they were; the drag sets its transform and
+    /// carries them all (`apply_objects`).
+    pub objects: Vec<(nurbs_kernel::Object, Vec<Feature>)>,
+    /// The Scale tool's Legacy option on for this drag (`Settings.scale_legacy`)
+    /// and each extrusion's face normal then (as kept: `push_kept_normal`).
+    pub legacy: bool,
+    pub grow: Vec<(FeatureId, DVec3)>,
 }
 
 /// A fillet or chamfer sized by a drag on screen (Rectify's Radius
@@ -500,6 +542,11 @@ pub struct FaceDrag {
     pub px: f64,
     /// The size now (shown by the pointer).
     pub size: f64,
+    /// The steps made with it on the other picked faces or edges (an
+    /// inset: the same size; an edge pull: each its own edge).
+    pub others: Vec<FeatureId>,
+    /// An edge pull: each other step's own way out (its edge's normal).
+    pub dirs: Vec<DVec3>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -529,6 +576,10 @@ pub struct RoundDrag {
     /// went down, the tension then); the tension now (0: circular).
     pub tension_from: Option<([f32; 2], f64)>,
     pub tension: f64,
+    /// The way the drag first went on screen (unit): the size follows the
+    /// pointer's travel along it, signed, so going back past the press
+    /// keeps making it smaller (Romain 24 nov., 11 h 06).
+    pub dir: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -572,6 +623,24 @@ pub struct Toast {
     pub text: String,
     pub until: f64,
     pub warn: bool,
+    /// Buttons in the toast (a click does it and closes the toast).
+    pub acts: Vec<(String, ToastAct)>,
+}
+
+/// What a toast's button does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ToastAct {
+    /// That step made on its own side of the Mirror only.
+    OneSide(FeatureId),
+    /// Every step after the Mirrors made on its own side only, this one too.
+    MirrorSingle(FeatureId),
+    /// The holes a Delete faces step left, filled (Fill hole).
+    FillDeleted(FeatureId),
+    /// History just turned off: the shapes that still have operations
+    /// folded into one solid each (`fold_all_history`).
+    FoldAll,
+    /// That stretched Object's stretch put into its features.
+    Freeze(FeatureId),
 }
 
 /// One line of the debug journal (Romain, 20 nov. 6 h 15: "un Interactive
@@ -697,6 +766,9 @@ pub struct AppState {
     /// Only Selected for the fillets and chamfers made next (Romain 20
     /// nov., 10 h 54): the picked edges alone, not those tangent to them.
     pub round_only: bool,
+    /// The newest step the "made on both sides" toast was said for (a
+    /// step made after a Mirror).
+    pub mirror_told: FeatureId,
     /// The Surface tool's points: put on the reference under the pointer
     /// (true), else locked on the plane under its first point.
     pub surface_on_scan: bool,
@@ -706,6 +778,15 @@ pub struct AppState {
     /// the form drawn from its poles until the kernel's model of it comes.
     pub form: crate::forms::FormSettings,
     pub form_brush: Option<crate::forms::Sculpt>,
+    /// The next cable's radius and slack; the points of the one being drawn.
+    pub cable: crate::cable::CableSettings,
+    pub cable_draw: Option<Vec<DVec3>>,
+    /// The last Library copy placed (its sample, its frame): the same again
+    /// at the same place is refused.
+    pub last_place: Option<(usize, DMat4)>,
+    /// The Library's samples and island; the place tool under way.
+    pub library: crate::library::Library,
+    pub place: Option<crate::library::Placing>,
     pub form_shown: Option<FeatureId>,
     /// Counts the changes of the balls' looks (they do not go to the
     /// kernel, so `version` does not move; the session save reads it).
@@ -728,6 +809,10 @@ pub struct AppState {
     /// A change waiting for its build: (document version, the steps it
     /// made or changed, the errors before it).
     pending_check: Option<(u64, Vec<FeatureId>, Vec<String>)>,
+    /// The errors of the last fine model (a live gesture's builds are
+    /// coarse, so these are from before it): what a change is checked
+    /// against.
+    fine_errors: Option<Vec<String>>,
     /// The Surface's outline: straight sides (false) or SplitIt's curve
     /// through the points.
     pub surface_curve: bool,
@@ -745,6 +830,8 @@ pub struct AppState {
     /// The loop cut a click would make (the Knife; Ctrl: round the part):
     /// its points and whether it closes.
     pub knife_preview: Option<(Vec<DVec3>, bool)>,
+    /// The line the Knife's next point is lined up on (Shift)
+    pub knife_guide: Option<crate::knife::KnifeGuide>,
     /// The last tool armed (G calls it again).
     pub last_tool: Option<Tool>,
     pub hover_feature: Option<FeatureId>,
@@ -754,6 +841,10 @@ pub struct AppState {
     /// group's shapes all picked one by one are not the group. A closed
     /// group needs none: its shapes selected are the group.
     pub group_sel: Option<FeatureId>,
+    /// The Object entered by a double-click (its shapes picked one by one),
+    /// and the one last worked on (a new shape touching it goes in it).
+    pub open_object: Option<FeatureId>,
+    pub last_object: Option<FeatureId>,
     pub hover_hit: Option<Hit>,
     pub tool: Tool,
     /// Add or Carve for new shapes.
@@ -769,6 +860,22 @@ pub struct AppState {
     pub gizmo: GizmoMode,
     /// The rotation or scale under way, as shown by the gizmo.
     pub gizmo_readout: Option<String>,
+    /// The move gizmo's axes while a drag lasts (taken when it begins:
+    /// the components' own frame turns as they move).
+    pub drag_rot: DQuat,
+    /// Y on a vertex alone: the edge its drag slides along (`move_frame`).
+    pub slide_dir: Option<DVec3>,
+    /// While a drag lasts in Object mode: the selection's box middle less
+    /// its shapes' own (in the scale frame), taken at its start.
+    pub pivot_gap: Option<DVec3>,
+    /// `element_points` kept for one model and one list of elements.
+    pub points_cache: std::cell::RefCell<Option<(usize, Vec<FeatureId>, Arc<Vec<DVec3>>)>>,
+    /// Moves along their normals (`begin_normals_drag`): the first
+    /// component's own normal (the drag follows the gizmo's mean one).
+    pub face_drag_first: Option<DVec3>,
+    /// The components a T drag moves each along its own normal, with it:
+    /// picked again where it took them when it ends (Maya keeps them).
+    pub normals_picked: Vec<(nurbs_kernel::Comp, DVec3)>,
     /// The marking menu (right button), open or flashing.
     pub marking: crate::marking::Marking,
     /// A material ball dragged from the materials island, and what it
@@ -796,6 +903,13 @@ pub struct AppState {
     /// Each request sent lately, with its shapes' frames (the drag's
     /// preview, `drag_preview`).
     sent_frames: Vec<(u64, Vec<(FeatureId, DMat4)>)>,
+    /// Each request sent lately, with its extrusions' depths (`push_preview`).
+    sent_depths: Vec<(u64, Vec<(FeatureId, f64)>)>,
+    /// The document whose model was last kept or shown from the cache
+    /// (`keep_model`).
+    saved_model: Option<u64>,
+    /// The model `keep_model` last looked at.
+    kept_serial: u64,
     /// Kernel round trip of the last model (ms).
     pub round_ms: f32,
     /// The frame's times measured by the host (`Settings.show_perf`).
@@ -808,10 +922,18 @@ pub struct AppState {
     pub interacting: bool,
     pub renaming: bool,
     pub files_open: bool,
+    /// The Settings window (the gear at the top right).
+    pub settings_open: bool,
+    /// The interface's size being dragged in the Settings window: applied
+    /// when the button is let go (the layout would move under the pointer).
+    pub ui_scale_edit: Option<f32>,
     pub save_name: String,
     pub panel_visible: bool,
     /// The outliner's element whose operations show in its second column.
     pub outline_focus: Option<FeatureId>,
+    /// The element last worked on (its faces, edges or the shape picked):
+    /// a material ball clicked with nothing picked goes to it.
+    pub last_element: Option<FeatureId>,
     /// Quads view: the part as the kernel's quad mesh (fillets in orange).
     pub quads: bool,
     /// Remesh view (the « Export converter », `nurbs_kernel::remesh`, kept
@@ -941,6 +1063,10 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(doc: Doc, name: &str, kernel: Kernel) -> AppState {
+        // every shape in an Object (an older document split as it builds)
+        let mut doc = doc;
+        doc.settle_objects(None);
+        let told = doc.features.iter().map(|f| f.id).max().unwrap_or(0);
         AppState {
             doc,
             doc_name: name.to_string(),
@@ -962,10 +1088,16 @@ impl AppState {
             hover_edge: None,
             round_chamfer: false,
             round_only: false,
+            mirror_told: told,
             surface_on_scan: false,
             slot_on_scan: false,
             form: Default::default(),
             form_brush: None,
+            cable: Default::default(),
+            cable_draw: None,
+            last_place: None,
+            library: Default::default(),
+            place: None,
             form_shown: None,
             looks_rev: 0,
             look_live: None,
@@ -976,6 +1108,7 @@ impl AppState {
             journal_file: None,
             journal_seen: (String::new(), String::new()),
             pending_check: None,
+            fine_errors: None,
             surface_curve: false,
             round_drag: None,
             face_drag: None,
@@ -983,10 +1116,13 @@ impl AppState {
             knife_hover: None,
             knife_hover_point: false,
             knife_preview: None,
+            knife_guide: None,
             last_tool: None,
             hover_feature: None,
             hover_also: vec![],
             group_sel: None,
+            open_object: None,
+            last_object: None,
             hover_hit: None,
             tool: Tool::Select,
             mode: Op::Add,
@@ -996,6 +1132,12 @@ impl AppState {
             drag: None,
             gizmo: GizmoMode::Move,
             gizmo_readout: None,
+            drag_rot: DQuat::IDENTITY,
+            slide_dir: None,
+            pivot_gap: None,
+            points_cache: Default::default(),
+            face_drag_first: None,
+            normals_picked: vec![],
             marking: Default::default(),
             mat_drag: None,
             hot_handle: None,
@@ -1011,6 +1153,9 @@ impl AppState {
             vert_hidden: Default::default(),
             submitted: 0,
             sent_frames: vec![],
+            sent_depths: vec![],
+            saved_model: None,
+            kept_serial: u64::MAX,
             round_ms: 0.0,
             perf: Perf::default(),
             settings: Settings::default(),
@@ -1019,9 +1164,12 @@ impl AppState {
             interacting: false,
             renaming: false,
             files_open: false,
+            settings_open: false,
+            ui_scale_edit: None,
             save_name: name.to_string(),
             panel_visible: true,
             outline_focus: None,
+            last_element: None,
             quads: false,
             remesh_on: false,
             remesh_target: 1500,
@@ -1191,6 +1339,45 @@ impl AppState {
         self.model_gen += 1;
     }
 
+    /// The kernel's model of this document kept from a session before
+    /// (`files::load_model`), shown at once while the kernel builds it
+    /// (the same serial as its answer, which then takes its place).
+    pub fn show_saved_model(&mut self) {
+        if self.doc.features.is_empty() {
+            return;
+        }
+        let key = crate::files::model_key(&self.doc);
+        let Some(mut m) = crate::files::load_model(key) else { return };
+        m.serial = self.version * 4 + 2;
+        m.fine = true;
+        self.fine_errors = Some(m.errors.clone());
+        self.picker = Picker::new(&m);
+        let m = Arc::new(m);
+        self.picker.start(&m);
+        self.model = Some(m);
+        self.model_gen += 1;
+        self.saved_model = Some(key);
+        self.record("model", "shown from the cache while the kernel builds");
+    }
+
+    /// The fine model of the document as it is, kept for the next time it
+    /// is opened (written in a thread; once per model).
+    pub fn keep_model(&mut self) {
+        let Some(m) = self.model.clone() else { return };
+        if !m.fine || m.serial / 4 != self.version || self.is_live() || self.isolate.is_some() || self.doc.features.is_empty() || self.kept_serial == m.serial {
+            return;
+        }
+        self.kept_serial = m.serial;
+        let key = crate::files::model_key(&self.doc);
+        if self.saved_model == Some(key) {
+            return;
+        }
+        self.saved_model = Some(key);
+        std::thread::spawn(move || {
+            let _ = crate::files::save_model(key, &m);
+        });
+    }
+
     /// The model on screen with only the faces of features `keep` (and the
     /// edges between them).
     fn filtered_model(&self, keep: &[FeatureId]) -> Option<Model> {
@@ -1295,7 +1482,7 @@ impl AppState {
             if let Some((lo, hi)) = f.mesh.as_ref().and_then(|_| crate::meshes::world_bounds(f)) {
                 pts.push(lo);
                 pts.push(hi);
-            } else if f.is_solid() && (!shown || f.op == Op::Carve) {
+            } else if f.is_solid() && (!shown || f.op != Op::Add) {
                 let (lo, hi) = f.bounds();
                 pts.push(lo.as_vec3());
                 pts.push(hi.as_vec3());
@@ -1400,13 +1587,15 @@ impl AppState {
     pub(crate) fn touched(&mut self) {
         // the curves follow their settings and boxes
         self.doc.regen_curves();
-        // a shape gone leaves its group
+        // a shape gone leaves its group; every shape in one Object
         self.doc.clean_groups();
+        self.doc.settle_objects(self.last_object);
         self.keep_markers();
         // an operation made on an Array's copy: on every copy
         if self.doc.keep_arrays() {
             self.toast("Made on the original and every copy of its Array", false);
         }
+        self.tell_mirror_side();
         self.version += 1;
     }
 
@@ -1481,7 +1670,14 @@ impl AppState {
         if let Some(e) = self.journal.back_mut() {
             e.steps = steps.clone();
         }
-        let prev = self.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        // the errors from before are the last fine model's: a live drag's
+        // coarse builds had the moved step's own error already, so a move
+        // dragged with the gizmo that failed was never taken back (Romain
+        // 23 nov., 7 h 05, six Undo by hand); but a step that failed before
+        // the change and is only carried by it (an old Move face of the
+        // element moved) is not new, else every move of its element was
+        // taken back (23 nov., 18 h 35)
+        let prev = self.fine_errors.clone().or_else(|| self.model.as_ref().map(|m| m.errors.clone())).unwrap_or_default();
         self.pending_check = Some((self.version, steps, prev));
     }
 
@@ -1555,12 +1751,27 @@ impl AppState {
         // a move, or a Delete faces / edges, that fails is taken back at
         // once with its reason (20 nov., 11 h 48: "1 edge deleted" was said
         // while the build refused it, and the steps piled up)
-        let undoable = |f: &Feature| f.tweak.as_ref().map(|t| !t.copy).unwrap_or(false) || f.cut.as_ref().map(|k| !k.remove_edges.is_empty() || !k.remove_faces.is_empty()).unwrap_or(false);
-        let failed = steps.iter().filter_map(|id| self.doc.feature(*id)).filter(|f| undoable(f)).find_map(|f| new.iter().find(|e| e.starts_with(&format!("{}:", f.name))).cloned());
+        let undoable = |f: &Feature| f.tweak.as_ref().map(|t| !t.copy).unwrap_or(false) || f.cut.as_ref().map(|k| !k.remove_edges.is_empty() || !k.remove_faces.is_empty() || !k.fill.is_empty()).unwrap_or(false);
+        let failed = steps
+            .iter()
+            .filter_map(|id| self.doc.feature(*id))
+            .filter(|f| undoable(f))
+            .filter(|f| {
+                let n = format!("{}:", f.name);
+                !prev.iter().any(|e| e.starts_with(&n))
+            })
+            .find_map(|f| new.iter().find(|e| e.starts_with(&format!("{}:", f.name))).cloned());
         if let Some(err) = failed {
             self.undo_doc();
             self.record("auto-undo", &err);
             self.toast(&format!("{err} · undone"), true);
+            return;
+        }
+        // history off: the operations just made folded into their shapes
+        // (those that failed keep their history, to be seen and mended)
+        if self.settings.history_off {
+            let ok: Vec<FeatureId> = steps.iter().copied().filter(|id| self.doc.feature(*id).is_some_and(|f| !new.iter().any(|e| e.starts_with(&format!("{}:", f.name))))).collect();
+            self.fold_history(&ok);
         }
     }
 
@@ -1605,6 +1816,24 @@ impl AppState {
     /// with the document (an edit, an undo) goes with that step. Not while
     /// a gesture is under way (it ends as one step).
     fn sync_selection(&mut self) {
+        // the element last worked on
+        let tag = self.face_sel.first().map(|r| r.tag).or_else(|| self.edge_sel.first().map(|e| e.faces[0]));
+        if let Some(x) = tag.and_then(FaceTag::unpack) {
+            self.last_element = Some(self.element_of(x.feature));
+        } else if let Some(id) = self.selection.first() {
+            self.last_element = Some(self.element_of(*id));
+        }
+        // the Object worked on; an Object entered is left once nothing of
+        // it is picked
+        if let Some(o) = self.last_element.and_then(|e| self.doc.object_of(e)) {
+            self.last_object = Some(o);
+        }
+        if let Some(o) = self.open_object {
+            let inside = |id: &FeatureId| self.doc.object_of(self.element_of(*id)) == Some(o);
+            if self.doc.object(o).is_none() || (self.sel_mode == SelMode::Object && !self.selection.iter().any(inside) && self.drag.is_none()) {
+                self.open_object = None;
+            }
+        }
         let now = self.sel_state();
         if self.version != self.sel_version {
             self.sel_version = self.version;
@@ -1618,8 +1847,10 @@ impl AppState {
             return;
         }
         let before = std::mem::replace(&mut self.sel_seen, now);
+        // the steps undone are kept: only a change of the document drops
+        // them (Romain, 24 nov.: the history kept greyed, to go back into
+        // it as in ZBrush)
         self.undo.push(UndoStep { label: "Select".into(), doc: None, sel: before });
-        self.redo.clear();
     }
 
     /// Redoes up to the next change of the document.
@@ -1689,7 +1920,10 @@ impl AppState {
         let doc = u.doc.map(|d| {
             // only the groups differ (the kernel does not use them): the
             // part is not built again
-            let quiet = d.features == self.doc.features && d.paint == self.doc.paint && d.looks == self.doc.looks && d.reference == self.doc.reference;
+            // (an Object's members and transform are built: Romain 24 nov.,
+            // 13 h 09, a Scale undone stayed on screen)
+            let same_objects = d.objects.len() == self.doc.objects.len() && d.objects.iter().zip(&self.doc.objects).all(|(a, b)| a.id == b.id && a.members == b.members && a.frame == b.frame && a.stretch == b.stretch);
+            let quiet = d.features == self.doc.features && same_objects && d.paint == self.doc.paint && d.looks == self.doc.looks && d.reference == self.doc.reference;
             let now = std::mem::replace(&mut self.doc, d);
             if quiet {
                 self.looks_rev += 1;
@@ -1773,10 +2007,14 @@ impl AppState {
             let n = faces.len();
             let mut id = 0;
             self.edit("Delete faces", |d| {
-                id = d.add_knife(Knife { pts: vec![], segs: vec![], remove_faces: faces, remove_edges: vec![] }, "Delete faces");
+                id = d.add_knife(Knife { pts: vec![], segs: vec![], remove_faces: faces, remove_edges: vec![], fill: vec![] }, "Delete faces");
             });
             self.selection = vec![id];
             self.toast(&format!("{n} face{} deleted: the part is open there", if n > 1 { "s" } else { "" }), false);
+            if let Some(t) = self.toast.as_mut() {
+                t.acts = vec![("Fill hole".into(), ToastAct::FillDeleted(id))];
+                t.until = t.until.max(self.now + 6.0);
+            }
             return;
         }
         if self.sel_mode == SelMode::Edge && !self.edge_sel.is_empty() {
@@ -1784,7 +2022,7 @@ impl AppState {
             let n = edges.len();
             let mut id = 0;
             self.edit("Delete edges", |d| {
-                id = d.add_knife(Knife { pts: vec![], segs: vec![], remove_faces: vec![], remove_edges: edges }, "Delete edges");
+                id = d.add_knife(Knife { pts: vec![], segs: vec![], remove_faces: vec![], remove_edges: edges, fill: vec![] }, "Delete edges");
             });
             self.selection = vec![id];
             self.toast(&format!("{n} edge{} deleted", if n > 1 { "s" } else { "" }), false);
@@ -1830,6 +2068,252 @@ impl AppState {
         self.edit("Remove leftover operations", |d| d.remove(&ids));
         self.selection.retain(|s| !ids.contains(s));
         self.toast(&format!("{n} operation{} of deleted shapes removed · Ctrl + Z brings {} back", if n > 1 { "s" } else { "" }, if n > 1 { "them" } else { "it" }), false);
+    }
+
+    /// Delete History (Maya's; Romain 23 nov., 18 h 39): each element
+    /// picked becomes one solid with what its operations made, and they go.
+    /// The kernel builds it alone and sends it (`Model.baked`), then
+    /// `apply_baked` changes the document; one undo step brings it all
+    /// back. An Array, a Mirror or a Shell stays (they act on more than
+    /// it).
+    pub fn delete_history(&mut self) {
+        let els: Vec<FeatureId> = {
+            let mut v: Vec<FeatureId> = self.picked_elements().into_iter().map(|id| self.element_of(id)).filter(|id| self.doc.feature(*id).is_some_and(|f| f.is_solid() && !f.is_path() && !f.is_sheet())).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let plan = self.bake_plan(&els);
+        if plan.is_empty() {
+            self.toast(if els.is_empty() { "Delete History: pick a shape first" } else { "Delete History: no operation to fold into it" }, false);
+            return;
+        }
+        let names: Vec<String> = plan.iter().filter_map(|(id, _)| self.doc.feature(*id).map(|f| f.name.clone())).collect();
+        self.edit("Delete History", |d| {
+            for (el, ops) in &plan {
+                if let Some(f) = d.feature_mut(*el) {
+                    f.bake = ops.clone();
+                }
+            }
+        });
+        self.toast(&format!("Delete History: {} being made one solid…", names.join(", ")), false);
+    }
+
+    /// The shapes History off can fold that still have operations, those
+    /// with an operation in error left out (kept to be mended).
+    pub fn foldable_elements(&self) -> Vec<FeatureId> {
+        let errs = self.fine_errors.clone().or_else(|| self.model.as_ref().map(|m| m.errors.clone())).unwrap_or_default();
+        let failing = |id: FeatureId| self.doc.feature(id).is_some_and(|f| errs.iter().any(|e| e.starts_with(&format!("{}:", f.name))));
+        let els: Vec<FeatureId> = self
+            .doc
+            .features
+            .iter()
+            .filter(|f| f.is_solid() && !f.is_path() && !f.is_sheet() && f.sym.is_none() && f.bake.is_empty() && f.visible && !f.suspended)
+            .map(|f| f.id)
+            .filter(|el| {
+                let ops = self.history_ops(*el);
+                !ops.is_empty() && !failing(*el) && !ops.iter().any(|id| failing(*id) || self.doc.feature(*id).is_some_and(|g| g.one_side || g.mirror.is_some() || g.array.is_some() || g.shell.is_some()))
+            })
+            .collect();
+        self.bake_plan(&els).into_iter().map(|p| p.0).collect()
+    }
+
+    /// History turned off by hand: what already has a history folded too,
+    /// only when asked (the toast's button), one undo step.
+    pub fn fold_all_history(&mut self) {
+        let els = self.foldable_elements();
+        let plan = self.bake_plan(&els);
+        if plan.is_empty() {
+            self.toast("Nothing left to fold", false);
+            return;
+        }
+        let n = plan.len();
+        self.edit("Fold history", |d| {
+            for (el, ops) in &plan {
+                if let Some(f) = d.feature_mut(*el) {
+                    f.bake = ops.clone();
+                }
+            }
+        });
+        self.toast(&format!("History off: {n} shape{} being made one solid each…", if n > 1 { "s" } else { "" }), false);
+    }
+
+    /// History off (`Settings.history_off`): the shapes the operations of
+    /// an edit just made work on, each folded into one solid with all its
+    /// operations, as Delete History does, with no undo step of its own
+    /// (the edit's undo brings its history back). Not a shape with its own
+    /// symmetry, nor one with a step made on one side of a Mirror (folded,
+    /// the Mirror would make it on both).
+    fn fold_history(&mut self, steps: &[FeatureId]) {
+        let op = |f: &Feature| !f.is_solid() && f.mirror.is_none() && f.array.is_none() && f.shell.is_none();
+        let mut els: Vec<FeatureId> = steps.iter().filter(|id| self.doc.feature(**id).is_some_and(op)).map(|id| self.element_of(*id)).collect();
+        els.sort_unstable();
+        els.dedup();
+        els.retain(|el| {
+            self.doc.feature(*el).is_some_and(|f| f.is_solid() && !f.is_path() && !f.is_sheet() && f.sym.is_none() && f.bake.is_empty()) && !self.history_ops(*el).iter().any(|id| self.doc.feature(*id).is_some_and(|g| g.one_side))
+        });
+        let plan = self.bake_plan(&els);
+        if plan.is_empty() {
+            return;
+        }
+        for (el, ops) in &plan {
+            if let Some(f) = self.doc.feature_mut(*el) {
+                f.bake = ops.clone();
+            }
+        }
+        self.record("history off", &format!("folding {:?}", plan.iter().map(|p| p.0).collect::<Vec<_>>()));
+        self.touched();
+    }
+
+    /// What Delete History folds into each element: its operations, and the
+    /// holes cut in it before the last of them with their own.
+    fn bake_plan(&self, els: &[FeatureId]) -> Vec<(FeatureId, Vec<FeatureId>)> {
+        els
+            .iter()
+            .map(|&el| {
+                let ops = self.history_ops(el);
+                if ops.is_empty() {
+                    return (el, ops);
+                }
+                // the holes cut in it before its last operation, with their
+                // operations: built with it, as they were (a fillet made
+                // after a hole stops at it)
+                let mut all = ops.clone();
+                for c in self.carves_in(el, &ops) {
+                    all.push(c);
+                    all.extend(self.element_ops(c));
+                }
+                (el, all)
+            })
+            .filter(|(_, ops)| !ops.is_empty())
+            .collect()
+    }
+
+    /// The Carve shapes made before the last of `ops` whose box meets the
+    /// element as the part shows it.
+    fn carves_in(&self, el: FeatureId, ops: &[FeatureId]) -> Vec<FeatureId> {
+        let pos = |id: FeatureId| self.doc.features.iter().position(|f| f.id == id);
+        let Some(last) = ops.iter().chain(std::iter::once(&el)).filter_map(|id| pos(*id)).max() else { return vec![] };
+        let Some((lo, hi)) = self.element_box(el) else { return vec![] };
+        self.doc.features[..last]
+            .iter()
+            .filter(|f| f.op == Op::Carve && f.is_solid() && !f.is_path() && f.visible && !f.suspended)
+            .filter(|f| {
+                let (a, b) = f.bounds();
+                a.cmple(hi + 0.5).all() && b.cmpge(lo - 0.5).all()
+            })
+            .map(|f| f.id)
+            .collect()
+    }
+
+    /// A Carve Delete History takes away with the element: it cuts no other
+    /// added shape (else it stays, and cuts the same place again).
+    fn carve_folded(&self, el: FeatureId, c: FeatureId) -> bool {
+        let Some(cf) = self.doc.feature(c) else { return false };
+        let (a, b) = cf.bounds();
+        !self.doc.features.iter().any(|f| f.id != el && f.op == Op::Add && f.is_solid() && !f.is_path() && f.visible && {
+            let (lo, hi) = f.bounds();
+            a.cmple(hi).all() && b.cmpge(lo).all()
+        })
+    }
+
+    /// The box of an element's faces in the part shown.
+    fn element_box(&self, el: FeatureId) -> Option<(DVec3, DVec3)> {
+        let m = self.model.as_ref()?;
+        let mine: Vec<bool> = m.faces.iter().map(|f| f.tag.is_some_and(|t| self.element_of(t.feature) == el)).collect();
+        let (mut lo, mut hi) = (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN));
+        for (t, &fi) in m.triangles.iter().zip(&m.tri_face) {
+            if mine.get(fi as usize).copied().unwrap_or(false) {
+                for &v in t {
+                    let p = DVec3::from_array(m.positions[v as usize].map(|x| x as f64));
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
+        (lo.x <= hi.x).then_some((lo, hi))
+    }
+
+    /// The operations Delete History folds into an element: its own
+    /// (`element_ops`) less an Array, a Mirror or a Shell.
+    fn history_ops(&self, el: FeatureId) -> Vec<FeatureId> {
+        self.element_ops(el).into_iter().filter(|id| self.doc.feature(*id).is_some_and(|g| g.array.is_none() && g.mirror.is_none() && g.shell.is_none())).collect()
+    }
+
+    /// The kernel's frozen solids put in the document (no undo step of its
+    /// own: the one Delete History made brings everything back).
+    fn apply_baked(&mut self, baked: &[nurbs_kernel::Baked]) {
+        let mut done: Vec<(String, usize)> = vec![];
+        let mut gone: Vec<FeatureId> = vec![];
+        for bk in baked {
+            let Some(f) = self.doc.feature(bk.id) else { continue };
+            if f.bake.is_empty() {
+                continue;
+            }
+            if !bk.error.is_empty() || bk.brep.is_empty() {
+                let name = f.name.clone();
+                if let Some(g) = self.doc.feature_mut(bk.id) {
+                    g.bake.clear();
+                }
+                self.toast(&format!("Delete History: {name} could not be made one solid ({})", bk.error), true);
+                continue;
+            }
+            // every operation of it goes, those left out or hidden too, and
+            // the holes that cut it alone (one that cuts another shape too
+            // stays: it cuts the same place again)
+            let kept: Vec<FeatureId> = f.bake.iter().copied().filter(|c| self.doc.feature(*c).is_some_and(|g| g.is_solid()) && !self.carve_folded(bk.id, *c)).collect();
+            let kept: Vec<FeatureId> = kept.iter().flat_map(|c| std::iter::once(*c).chain(self.element_ops(*c))).collect();
+            let mut ops: Vec<FeatureId> = f.bake.iter().copied().filter(|id| !kept.contains(id)).collect();
+            for id in self.history_ops(bk.id) {
+                if !ops.contains(&id) {
+                    ops.push(id);
+                }
+            }
+            let mut drop: Vec<FeatureId> = ops.clone();
+            drop.push(bk.id);
+            // the faces' own materials follow by place
+            let old: Vec<(i64, u32)> = self.doc.paint.iter().map(|p| (p.tag, p.material)).collect();
+            let mut paint: Vec<nurbs_kernel::Paint> = self.doc.paint.iter().filter(|p| !FaceTag::unpack(p.tag).is_some_and(|t| drop.contains(&t.feature))).cloned().collect();
+            for (k, t) in bk.old_tags.iter().enumerate() {
+                if let Some((_, m)) = old.iter().find(|(tag, _)| tag == t) {
+                    paint.push(nurbs_kernel::Paint { tag: FaceTag { feature: bk.id, sub: k.min(65000) as u16 }.pack(), material: *m });
+                }
+            }
+            self.doc.paint = paint;
+            self.doc.features.retain(|g| !ops.contains(&g.id));
+            if let Some(g) = self.doc.feature_mut(bk.id) {
+                g.bake.clear();
+                g.frozen = Some(nurbs_kernel::Frozen { brep: bk.brep.clone(), size: bk.size });
+                g.prim = Prim::Box { x: bk.size[0], y: bk.size[1], z: bk.size[2] };
+                g.origin = DVec3::from_array(bk.origin);
+                g.rot = DQuat::from_array(bk.rot).normalize();
+                g.profile = None;
+                g.curve = None;
+                g.shape_bool = None;
+                g.form = None;
+                g.revolve = None;
+                g.sheet = None;
+                g.fill = false;
+                done.push((g.name.clone(), ops.len()));
+            }
+            gone.extend(ops);
+        }
+        if done.is_empty() && gone.is_empty() {
+            self.touched();
+            return;
+        }
+        self.selection.retain(|id| !gone.contains(id));
+        self.face_sel.clear();
+        self.edge_sel.clear();
+        self.vert_sel.clear();
+        self.touched();
+        let what = done.iter().map(|(n, k)| format!("{n} ({k} operation{})", if *k == 1 { "" } else { "s" })).collect::<Vec<_>>().join(", ");
+        self.record("edit", &format!("Delete History: {what}"));
+        if self.settings.history_off {
+            self.toast(&format!("History off: {what} folded into one solid"), false);
+        } else {
+            self.toast(&format!("History deleted: {what} now one solid · Ctrl + Z brings it back"), false);
+        }
     }
 
     pub fn duplicate_selected(&mut self) {
@@ -1926,6 +2410,29 @@ impl AppState {
                     new_groups.push(id);
                 }
             }
+            // a whole Object copied is a new Object; a shape of one copied
+            // alone stays in it
+            let srcs: Vec<FeatureId> = plan.iter().map(|p| p.0).collect();
+            let mut whole: Vec<(FeatureId, Vec<FeatureId>)> = vec![];
+            for el in &srcs {
+                let (Some(c), Some(o)) = (map.get(el).copied(), d.object_of(*el)) else { continue };
+                let all = d.object(o).is_some_and(|ob| ob.members.iter().all(|m| srcs.contains(m)));
+                if all {
+                    match whole.iter_mut().find(|w| w.0 == o) {
+                        Some(w) => w.1.push(c),
+                        None => whole.push((o, vec![c])),
+                    }
+                } else if let Some(ob) = d.object_mut(o) {
+                    ob.members.push(c);
+                }
+            }
+            for (o, members) in whole {
+                let id = d.next_id;
+                d.next_id += 1;
+                let base = d.object(o).map(|ob| ob.name.clone()).unwrap_or_else(|| "Object".into());
+                let name = d.fresh_object_name(&base);
+                d.objects.push(nurbs_kernel::Object::new(id, name, members));
+            }
         });
         self.selection = new;
         self.group_sel = match new_groups.as_slice() {
@@ -1974,9 +2481,12 @@ impl AppState {
     pub fn later_overlaps(&self, id: FeatureId) -> Vec<FeatureId> {
         let Some(i) = self.doc.index_of(id) else { return vec![] };
         let (lo, hi) = self.doc.features[i].bounds();
+        // a boolean acts only within its Object
+        let own = self.doc.object_of(id);
         self.doc.features[i + 1..]
             .iter()
             .filter(|g| g.is_solid() && !g.is_path() && !g.is_sheet() && !g.is_mesh() && g.op == Op::Add && g.visible && !g.suspended)
+            .filter(|g| own.is_none() || self.doc.object_of(g.id) == own)
             .filter(|g| {
                 let (a, b) = g.bounds();
                 (lo - b).max_element() < -1e-3 && (a - hi).max_element() < -1e-3
@@ -2019,7 +2529,7 @@ impl AppState {
 
     fn carve_toast(&mut self, cut: &[String]) {
         if !cut.is_empty() {
-            self.toast(&format!("Carve moved after {} in the history: it cuts it now", cut.join(", ")), false);
+            self.toast(&format!("Sub moved after {} in the history: it cuts it now", cut.join(", ")), false);
         }
     }
 
@@ -2077,6 +2587,8 @@ impl AppState {
                 // from 1 mm above the top, down through the base
                 (prim, b.origin + b.axis() * (h + 1.0), b.rot * DQuat::from_rotation_x(std::f64::consts::PI), "through")
             }
+            // Intersect: centred on the base, so what they share shows
+            (Some(b), Op::Intersect) => (kind.default_prim(), b.origin, b.rot, "over"),
             (None, _) => (kind.default_prim(), DVec3::ZERO, DQuat::IDENTITY, "at the origin"),
         };
         let mat = self.material;
@@ -2098,7 +2610,22 @@ impl AppState {
     /// The material a feature's faces show: its own, or for a fillet the
     /// one of the shape its first edge belongs to.
     pub fn material_of(&self, id: FeatureId) -> u32 {
-        // a step on the part takes the material of the face it starts from
+        // the element's (Romain 23 nov., 21 h 03: "le shader ne s'applique
+        // toujours pas à tout l'objet, et les nouvelles faces ne prennent pas
+        // sa couleur"): an operation's faces take its element's, a Carve's
+        // faces (a pocket's walls) the shape it cuts
+        let el = self.element_of(id);
+        if let Some(f) = self.doc.feature(el) {
+            if f.is_solid() && f.op == Op::Carve {
+                if let Some(h) = self.carve_host(el) {
+                    return self.doc.feature(h).map(|g| g.material).unwrap_or(0);
+                }
+            }
+            if f.is_solid() || f.is_path() {
+                return f.material;
+            }
+        }
+        // a step whose element is not told: the face it starts from
         let mut id = id;
         for _ in 0..16 {
             let Some(f) = self.doc.feature(id) else { return 0 };
@@ -2115,11 +2642,65 @@ impl AppState {
         0
     }
 
+    /// Whose material a shape's faces show: a Carve's, the shape it cuts.
+    pub fn paint_owner(&self, id: FeatureId) -> FeatureId {
+        match self.doc.feature(id) {
+            // a Sub or an Intersect: its Object's first added shape (the
+            // Object's material), else the shape it cuts
+            Some(f) if f.is_solid() && f.op != Op::Add => {
+                let first = self.doc.object_of(id).and_then(|o| self.doc.object(o)).and_then(|ob| self.doc.features.iter().find(|g| g.op == Op::Add && ob.members.contains(&g.id)).map(|g| g.id));
+                first.or_else(|| self.carve_host(id)).unwrap_or(id)
+            }
+            _ => id,
+        }
+    }
+
+    /// The added shape a Carve cuts (its pocket's walls take its material):
+    /// of the visible added shapes whose box meets its own, the last made
+    /// before it, else the first after it.
+    pub fn carve_host(&self, c: FeatureId) -> Option<FeatureId> {
+        let ci = self.doc.features.iter().position(|f| f.id == c)?;
+        let (a, b) = self.doc.features[ci].bounds();
+        let meets = |f: &Feature| {
+            f.op == Op::Add && f.is_solid() && !f.is_path() && f.visible && !f.suspended && {
+                let (lo, hi) = f.bounds();
+                a.cmple(hi + 0.01).all() && b.cmpge(lo - 0.01).all()
+            }
+        };
+        self.doc.features[..ci].iter().rev().find(|f| meets(f)).or_else(|| self.doc.features[ci + 1..].iter().find(|f| meets(f))).map(|f| f.id)
+    }
+
+    /// The shapes a material goes to: the selected ones (an operation's:
+    /// its shape); in a component mode with nothing selected (Romain 23
+    /// nov.: no face picked, the whole element), the element of the picked
+    /// edges, else the one last worked on.
+    fn material_targets(&self) -> Vec<FeatureId> {
+        let mut ids: Vec<FeatureId> = self.selection.iter().map(|id| self.element_of(*id)).filter(|id| self.doc.feature(*id).map(|f| f.is_solid()).unwrap_or(false)).collect();
+        if ids.is_empty() && self.sel_mode != SelMode::Object {
+            for e in &self.edge_sel {
+                for t in e.faces {
+                    if let Some(x) = FaceTag::unpack(t) {
+                        ids.push(self.element_of(x.feature));
+                    }
+                }
+            }
+            if ids.is_empty() {
+                ids.extend(self.last_element.or(self.outline_element()).map(|id| self.element_of(id)));
+            }
+            ids.retain(|id| self.doc.feature(*id).map(|f| f.is_solid()).unwrap_or(false));
+        }
+        // a pocket's material is its shape's
+        let ids: Vec<FeatureId> = ids.into_iter().map(|id| self.paint_owner(id)).collect();
+        let mut ids = ids;
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     /// Gives the selected shapes a material (with nothing selected: the
     /// material of new shapes).
     pub fn set_material(&mut self, m: u32) {
-        let mut ids: Vec<FeatureId> = self.selection.iter().map(|id| self.element_of(*id)).filter(|id| self.doc.feature(*id).map(|f| f.is_solid()).unwrap_or(false)).collect();
-        ids.dedup();
+        let ids = self.material_targets();
         if ids.is_empty() {
             self.material = m;
             return;
@@ -2162,10 +2743,13 @@ impl AppState {
         }
         let h = self.pick_at(p)?;
         let t = self.model.as_ref()?.faces.get(h.face)?.tag?;
-        if self.sel_mode == SelMode::Face {
+        // a face only while faces are picked (Romain 23 nov.: "si il n'y a
+        // pas une sélection de face active, le shader s'applique à tout
+        // l'élément")
+        if self.sel_mode == SelMode::Face && !self.face_sel.is_empty() {
             return Some(DropTarget::Face { tag: t.pack(), face: h.face });
         }
-        let id = self.element_of(t.feature);
+        let id = self.paint_owner(self.element_of(t.feature));
         self.doc.feature(id).filter(|f| f.is_solid()).map(|_| DropTarget::Shape(id))
     }
 
@@ -2173,8 +2757,8 @@ impl AppState {
     pub fn face_in_target(&self, face: usize, t: &DropTarget) -> bool {
         let Some(tag) = self.model.as_ref().and_then(|m| m.faces.get(face)).and_then(|f| f.tag) else { return false };
         match t {
-            DropTarget::Face { tag: x, .. } => tag.pack() == *x,
-            DropTarget::Shape(id) => self.element_of(tag.feature) == *id && self.paint_of(tag.pack()).is_none(),
+            DropTarget::Face { tag: x, .. } => tag.pack() == *x || (self.face_sel.iter().any(|r| r.tag == *x) && self.face_sel.iter().any(|r| r.tag == tag.pack())),
+            DropTarget::Shape(id) => self.paint_owner(self.element_of(tag.feature)) == *id && self.paint_of(tag.pack()).is_none(),
             DropTarget::Node(..) => false,
         }
     }
@@ -2197,8 +2781,7 @@ impl AppState {
             self.set_shape_material(id, n, m);
             return;
         }
-        let mut ids: Vec<FeatureId> = self.selection.iter().map(|id| self.element_of(*id)).filter(|id| self.doc.feature(*id).map(|f| f.is_solid()).unwrap_or(false)).collect();
-        ids.dedup();
+        let ids = self.material_targets();
         if ids.is_empty() {
             self.material = m;
             self.toast(&format!("New shapes: {name}"), false);
@@ -2214,8 +2797,13 @@ impl AppState {
         let name = crate::materials::get(m).name;
         match t {
             DropTarget::Face { tag, .. } => {
-                self.paint_faces(&[tag], m);
-                self.toast(&format!("{name} on a face"), false);
+                // on a picked face: all the picked faces
+                let mut tags: Vec<i64> = if self.face_sel.iter().any(|r| r.tag == tag) { self.face_sel.iter().map(|r| r.tag).collect() } else { vec![tag] };
+                tags.sort();
+                tags.dedup();
+                let n = tags.len();
+                self.paint_faces(&tags, m);
+                self.toast(&format!("{name} on {}", if n == 1 { "a face".to_string() } else { format!("{n} faces") }), false);
             }
             DropTarget::Shape(id) => {
                 self.shapes_material(&[id], m);
@@ -2240,7 +2828,7 @@ impl AppState {
     /// Gives whole shapes a material: their faces' own materials go (as
     /// in Maya, a material given to the object replaces its faces').
     fn shapes_material(&mut self, ids: &[FeatureId], m: u32) {
-        let owned: Vec<i64> = self.doc.paint.iter().map(|p| p.tag).filter(|t| FaceTag::unpack(*t).map(|x| ids.contains(&self.element_of(x.feature))).unwrap_or(false)).collect();
+        let owned: Vec<i64> = self.doc.paint.iter().map(|p| p.tag).filter(|t| FaceTag::unpack(*t).map(|x| ids.contains(&self.paint_owner(self.element_of(x.feature)))).unwrap_or(false)).collect();
         let ids = ids.to_vec();
         let sdf: Vec<FeatureId> = ids.iter().copied().filter(|id| self.doc.feature(*id).map(crate::sdf::is_sdf).unwrap_or(false) && crate::sdf::scene_of(self.doc.feature(*id).unwrap()).map(|s| s.nodes.values().any(|n| n.material != 0)).unwrap_or(false)).collect();
         self.edit("Material", |d| {
@@ -2345,6 +2933,11 @@ impl AppState {
         if (self.tool != Tool::Select && self.tool != Tool::Sculpt && self.tool != Tool::PolyLoop) || self.sketch.is_some() || self.creation.is_some() || self.drag.is_some() || self.push.is_some() || self.curve_pull.is_some() || self.poly_pull.is_some() || self.poly_drag.is_some() || self.poly_bevel.as_ref().map(|b| b.live).unwrap_or(false) {
             self.commit_gestures(self.principal());
         }
+        if matches!(g, GizmoMode::Select | GizmoMode::Move | GizmoMode::Transform | GizmoMode::Universal) {
+            // an operation just made on components validated: what it made
+            // stays picked (its tools offered again)
+            self.steps_to_components();
+        }
         // rotate works on whole shapes; scale on components too
         if g == GizmoMode::Rotate && self.sel_mode != SelMode::Object && !self.poly_comp() {
             self.set_sel_mode(SelMode::Object);
@@ -2404,8 +2997,14 @@ impl AppState {
     pub fn edge_ref(&self, i: usize) -> Option<EdgeRef> {
         let m = self.model.as_ref()?;
         let e = m.edges.get(i)?;
-        if e.seam || e.faces[0] < 0 || e.faces[1] < 0 {
+        if e.seam || (e.faces[0] < 0 && e.faces[1] < 0) {
             return None;
+        }
+        // an open border (one face, Delete faces left it): [its face, -1],
+        // what Fill hole names
+        if e.faces[0] < 0 || e.faces[1] < 0 {
+            let a = m.faces.get(e.faces[0].max(e.faces[1]) as usize)?.tag?.pack();
+            return Some(EdgeRef { faces: [a, -1], at: polyline_middle(&e.pts)? });
         }
         let a = m.faces.get(e.faces[0] as usize)?.tag?.pack();
         let b = m.faces.get(e.faces[1] as usize)?.tag?.pack();
@@ -2437,7 +3036,8 @@ impl AppState {
         let v = self.view();
         let mut cands: Vec<(f32, usize, Vec3)> = vec![];
         for (i, e) in m.edges.iter().enumerate() {
-            if e.seam || e.faces[1] < 0 {
+            // an open border too (Fill hole)
+            if e.seam || (e.faces[0] < 0 && e.faces[1] < 0) {
                 continue;
             }
             let mut best: Option<(f32, Vec3)> = None;
@@ -2539,14 +3139,22 @@ impl AppState {
                         f.name = name;
                     }
                     if let Some(r) = f.round.as_mut() {
-                        r.size = size.max(0.0);
+                        // a fillet made never goes down to nothing (Romain's
+                        // 25 nov. scene: a fillet of 35 edges left at 0 by
+                        // the slider, which then did nothing)
+                        r.size = size.max(0.01);
                         r.chamfer = chamfer;
                     }
                 }
             });
         } else if !self.edge_sel.is_empty() && size > 1e-6 {
+            // an open border has nothing to round
+            let edges: Vec<EdgeRef> = self.edge_sel.iter().filter(|e| e.faces[1] >= 0).cloned().collect();
+            if edges.is_empty() {
+                return;
+            }
+            self.edge_sel.clear();
             self.begin_live(label);
-            let edges = std::mem::take(&mut self.edge_sel);
             let mut id = 0;
             let only = self.round_only;
             self.live(|d| {
@@ -2634,6 +3242,8 @@ impl AppState {
         self.marquee = None;
         self.acquired.clear();
         self.snap_shown = None;
+        self.cable_draw = None;
+        self.place = None;
     }
 
     /// Q, W or Enter (Romain 20 nov., 11 h 54: "Pour tous les outils,
@@ -2642,6 +3252,9 @@ impl AppState {
     /// is closed (a Path left open), a shape still at no height takes its
     /// base's smaller side (20 mm at most).
     pub fn commit_gestures(&mut self, at: [f32; 2]) {
+        if self.cable_draw.as_ref().map(|c| c.len() >= 2).unwrap_or(false) {
+            self.cable_finish();
+        }
         if self.knife.is_some() {
             self.knife_end();
         }
@@ -2715,10 +3328,21 @@ impl AppState {
     /// plane there (when the part is not in front of it), else the ground.
     /// `hover`: the pointer only passes (`scan_plane_at`).
     pub fn base_plane_at(&self, p: [f32; 2], hover: bool) -> Option<(BasePlane, DVec3)> {
-        if let Some(r) = self.scan_plane_at(p, hover) {
-            return Some(r);
+        // a Cube with the scan shown (Romain 25 nov.: "supprime l'effet de
+        // détection auto… qui détecterait juste le plan de pose, par rapport
+        // à la cam et l'objet"): a face of the part in front, else the
+        // world plane facing the view through the scan's middle
+        let cube_on_scan = self.tool == Tool::Create(PrimKind::Box) && self.reference.is_some() && self.ref_shown;
+        if !cube_on_scan {
+            if let Some(r) = self.scan_plane_at(p, hover) {
+                return Some(r);
+            }
         }
         let (ro, rd) = self.ray(p);
+        if cube_on_scan && self.part_in_front_of_scan(p).is_none() {
+            let g = self.scan_middle_plane()?;
+            return g.hit(ro, rd).map(|q| (g, q));
+        }
         // a linked surface in front of the part: the plane through the point
         // under the pointer, square to the world axis nearest its normal
         let part_t = self.pick_at(p).map(|h| h.t as f64).unwrap_or(f64::MAX);
@@ -2742,9 +3366,88 @@ impl AppState {
                 // the plane through the face, origin at the face's middle point
                 return plane.hit(ro, rd).map(|q| (plane, q));
             }
+            // a curved face (a cylinder's side, a fillet, a surface): the
+            // plane tangent to it there, square to a world axis within 5°
+            let n = crate::scan::snap_axis(h.smooth.as_dvec3());
+            let mut plane = BasePlane::new(h.point.as_dvec3(), n, Some(h.face));
+            plane.tangent = true;
+            return plane.hit(ro, rd).map(|q| (plane, q));
         }
-        let g = BasePlane::ground();
+        let g = self.empty_plane();
         g.hit(ro, rd).map(|q| (g, q))
+    }
+
+    /// The world plane facing the view most (its normal the world axis
+    /// nearest the eye's way, towards the eye) through the scan's middle.
+    pub fn scan_middle_plane(&self) -> Option<BasePlane> {
+        let r = self.reference.as_ref()?;
+        let vr = self.view_rect;
+        let (_, f) = self.ray([(vr[0] + vr[2]) * 0.5, (vr[1] + vr[3]) * 0.5]);
+        let axis = [DVec3::X, DVec3::Y, DVec3::Z].into_iter().max_by(|a, b| a.dot(f).abs().total_cmp(&b.dot(f).abs()))?;
+        let n = if f.dot(axis) > 0.0 { -axis } else { axis };
+        let mid = (r.lo + r.hi) * 0.5;
+        let mut g = BasePlane::new(n * n.dot(mid), n, None);
+        g.centred = true;
+        Some(g)
+    }
+
+    /// The part's face under the pointer when it is in front of the scan
+    /// (or there is no scan under it).
+    fn part_in_front_of_scan(&self, p: [f32; 2]) -> Option<Hit> {
+        let h = self.pick_at(p)?;
+        let Some(r) = self.reference.as_ref() else { return Some(h) };
+        let (ro, rd) = self.ray(p);
+        match r.hit_tri(ro, rd) {
+            Some((_, x, s)) if (h.t as f64) > s + self.mm_per_point(x) * 4.0 => None,
+            _ => Some(h),
+        }
+    }
+
+    /// How far the scan reaches along the plane's normal under the
+    /// rectangle `a`-`b` on it (rays through a 9 × 9 grid from both sides):
+    /// its front and back, from the plane.
+    pub fn scan_reach(&self, plane: &BasePlane, a: [f64; 2], b: [f64; 2]) -> Option<(f64, f64)> {
+        let r = self.reference.as_ref()?;
+        let far = (r.hi - r.lo).length() + (plane.origin - (r.lo + r.hi) * 0.5).length() + 1.0;
+        let (mut front, mut back) = (f64::MIN, f64::MAX);
+        for i in 0..9 {
+            for j in 0..9 {
+                let (u, v) = (0.02 + 0.96 * i as f64 / 8.0, 0.02 + 0.96 * j as f64 / 8.0);
+                let q = plane.at([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * v]);
+                if let Some((x, _)) = r.hit(q + plane.n * far, -plane.n) {
+                    front = front.max((x - plane.origin).dot(plane.n));
+                }
+                if let Some((x, _)) = r.hit(q - plane.n * far, plane.n) {
+                    back = back.min((x - plane.origin).dot(plane.n));
+                }
+            }
+        }
+        (front > back).then_some((front, back))
+    }
+
+    /// The plane a shape is drawn on where there is no face: the ground,
+    /// unless the view looks along it (Front, Back, Left, Right; Romain
+    /// 24 nov., 12 h 24: "en vue front les cubes ne se dessinent pas par
+    /// rapport au plan de la caméra mais toujours au sol"), then the world
+    /// plane through the origin that faces the eye most.
+    pub fn empty_plane(&self) -> BasePlane {
+        let vr = self.view_rect;
+        let (_, f) = self.ray([(vr[0] + vr[2]) * 0.5, (vr[1] + vr[3]) * 0.5]);
+        if f.y.abs() >= 0.26 {
+            return BasePlane::ground();
+        }
+        let axis = if f.x.abs() > f.z.abs() { DVec3::X } else { DVec3::Z };
+        let n = if f.dot(axis) > 0.0 { -axis } else { axis };
+        BasePlane::new(DVec3::ZERO, n, None)
+    }
+
+    /// The face a point of interest is put on: a flat face round it (the
+    /// one under the pointer first), else the one under the pointer, else
+    /// its first (a hole's centre: the face round the hole, not its wall).
+    pub fn snap_face(&self, s: &crate::snap::SnapPoint, under: Option<usize>) -> Option<usize> {
+        let flat = |f: usize| self.model.as_ref().and_then(|m| m.faces.get(f)).map(|x| x.kind == nurbs_kernel::model::SurfKind::Plane).unwrap_or(false);
+        let mine = under.filter(|f| s.faces.contains(f));
+        mine.filter(|f| flat(*f)).or_else(|| s.faces.iter().copied().find(|f| flat(*f))).or(mine).or_else(|| s.faces.first().copied())
     }
 
     pub fn pick_at(&self, p: [f32; 2]) -> Option<Hit> {
@@ -2779,13 +3482,27 @@ impl AppState {
                     }
                 }
             } else if let Some(k) = &f.cut {
-                k.pts.first().map(|p| p.edge.faces[0]).or(k.remove_faces.first().map(|r| r.tag)).or(k.remove_edges.first().map(|e| e.faces[0]))
+                // (a Fill hole: its first border's face; without it the
+                // fills, and the Inset, Bridge and moves made on them, were
+                // no element's: left behind when the element moved, not in
+                // its Isolate nor its material; Romain 23 nov., 18 h 35)
+                k.pts.first().map(|p| p.edge.faces[0]).or(k.remove_faces.first().map(|r| r.tag)).or(k.remove_edges.first().map(|e| e.faces[0])).or(k.fill.first().map(|e| e.faces[0]))
             } else if let Some(sh) = &f.shell {
                 // a Shell: its first opening's (none: no element)
                 sh.faces.first().map(|r| r.tag)
+            } else if let Some(b) = &f.bridge {
+                // a Bridge: its first face's
+                Some(b.faces[0].tag)
             } else if let Some(a) = &f.array {
                 // an Array: its first shape's
                 return a.sources.first().copied().filter(|s| self.doc.feature(*s).is_some());
+            } else if let Some(st) = &f.stretch {
+                // a Scale step: its Object's first shape (still there)
+                let o = st.shapes.iter().find_map(|m| self.doc.object_of(*m))?;
+                return self.doc.object(o).and_then(|ob| ob.members.first().copied());
+            } else if let Some(p) = &f.project {
+                // a projected curve: likewise
+                return self.project_owner(p);
             } else {
                 return None;
             };
@@ -2836,8 +3553,10 @@ impl AppState {
         }
         let Some((plane, a, snapped)) = self.start_plane(p) else { return };
         self.snap_shown = snapped;
-        // a Cube drawn on the scan reads it when let go
-        self.scan_box_from = if kind == PrimKind::Box && plane.scan.is_some() { self.scan_under(p) } else { None };
+        // a Cube drawn on the scan no longer reads it when let go (Romain
+        // 25 nov.: "supprime l'effet de detection auto"): the Slot's ON SCAN
+        // still does
+        self.scan_box_from = None;
         self.begin_live(&format!("New {}", kind.label()));
         let op = self.mode;
         let origin = plane.at(a);
@@ -2855,7 +3574,7 @@ impl AppState {
             f.visible = false;
             f.material = mat;
         }
-        self.creation = Some(Creation { kind, id, plane, a, b: a, height: 0.0, phase: Phase::Base, height_from: p, profile: None, curve: None });
+        self.creation = Some(Creation { kind, id, plane, a, b: a, height: 0.0, phase: Phase::Base, height_from: p, profile: None, curve: None, fit: None });
         self.selection = vec![id];
     }
 
@@ -2874,6 +3593,23 @@ impl AppState {
                         c.b = [c.a[0] + d * (c.b[0] - c.a[0]).signum(), c.a[1] + d * (c.b[1] - c.a[1]).signum()];
                     }
                 }
+            }
+            Phase::Height if c.plane.centred && c.kind == PrimKind::Box => {
+                // on the scan's middle: the depth grows both ways from it,
+                // the pointer's travel moving the near side; it starts at
+                // the scan's depth under the outline and catches there
+                let centre = self.creation_base_centre(&c);
+                let mpp = self.mm_per_point(centre);
+                let d = if c.plane.n.dot(rd).abs() > HEAD_ON {
+                    (c.height_from[1] - p[1]) as f64 * mpp
+                } else {
+                    let (fo, fd) = self.ray(c.height_from);
+                    let t0 = closest_on_line(centre, c.plane.n, fo, fd).unwrap_or(0.0);
+                    closest_on_line(centre, c.plane.n, ro, rd).map(|t| t - t0).unwrap_or(0.0)
+                };
+                let fit = c.fit.unwrap_or(0.0);
+                c.height = if c.fit.is_some() && d.abs() < 8.0 * mpp { fit } else { (self.snap(2.0 * (fit + d)) * 0.5).max(0.05) };
+                self.snap_shown = None;
             }
             Phase::Height => {
                 // the height along the normal through the base centre, closest to the ray
@@ -2935,6 +3671,9 @@ impl AppState {
         // a thin slab while the base is drawn
         let shown_h = if h.abs() < 1e-6 { 0.2 } else { h.abs() };
         let down = h < 0.0;
+        // on the scan's middle: as deep both ways from it
+        let both = c.plane.centred && c.kind == PrimKind::Box && h.abs() > 1e-6;
+        let (centre, shown_h, down) = if both { (centre - c.plane.n * h.abs(), 2.0 * h.abs(), false) } else { (centre, shown_h, down) };
         let rot = basis_rotation(c.plane.u, c.plane.n);
         let rot = if down { rot * DQuat::from_rotation_x(std::f64::consts::PI) } else { rot };
         let id = c.id;
@@ -2977,6 +3716,10 @@ impl AppState {
             }
             c.phase = Phase::Height;
             c.height = if self.mode == Op::Carve && c.plane.on_face() { -20.0 } else { 20.0 };
+            if c.kind == PrimKind::Box && c.plane.centred {
+                self.centre_on_scan(&mut c);
+                c.height = c.fit.unwrap_or(10.0);
+            }
             self.creation = Some(c.clone());
             self.apply_creation(&c);
             self.finish_creation();
@@ -2992,8 +3735,23 @@ impl AppState {
         c.phase = Phase::Height;
         c.height_from = p;
         c.height = 0.0;
+        if c.kind == PrimKind::Box && c.plane.centred {
+            self.centre_on_scan(&mut c);
+            c.height = c.fit.unwrap_or(0.0);
+        }
         self.creation = Some(c.clone());
         self.apply_creation(&c);
+    }
+
+    /// A Cube drawn on the scan's middle plane, its outline let go: the
+    /// plane moved to the middle of the scan's depth under the outline,
+    /// which is where its depth starts (half of it each way).
+    fn centre_on_scan(&self, c: &mut Creation) {
+        if let Some((front, back)) = self.scan_reach(&c.plane, c.a, c.b) {
+            let mid = (front + back) * 0.5;
+            c.plane.origin += c.plane.n * mid;
+            c.fit = Some(crate::snap::tidy(((front - back) * 0.5).max(0.05)));
+        }
     }
 
     /// Click in the height phase: done.
@@ -3077,7 +3835,7 @@ impl AppState {
                 f.visible = false;
             }
         });
-        self.creation = Some(Creation { kind: PrimKind::Path, id, plane, a, b: a, height: 0.0, phase: Phase::Base, height_from: p, profile: None, curve: Some(kind) });
+        self.creation = Some(Creation { kind: PrimKind::Path, id, plane, a, b: a, height: 0.0, phase: Phase::Base, height_from: p, profile: None, curve: Some(kind), fit: None });
         self.selection = vec![id];
     }
 
@@ -3161,7 +3919,7 @@ impl AppState {
             id = d.add(Op::Add, first.prim, first.origin, first.rot);
             if let Some(f) = d.feature_mut(id) {
                 f.name = name;
-                f.shape_bool = Some(ShapeBool { op, operands: ids.clone() });
+                f.shape_bool = Some(ShapeBool { op, operands: ids.clone(), corners: vec![] });
             }
         });
         self.selection = vec![id];
@@ -3591,7 +4349,7 @@ impl AppState {
                 f.profile = Some(pr);
             }
         });
-        let cr = Creation { kind: PrimKind::Profile, id, plane: k.plane, a: lo, b: hi, height: 0.0, phase: Phase::Height, height_from: p, profile: Some(profile), curve: None };
+        let cr = Creation { kind: PrimKind::Profile, id, plane: k.plane, a: lo, b: hi, height: 0.0, phase: Phase::Height, height_from: p, profile: Some(profile), curve: None, fit: None };
         self.creation = Some(cr.clone());
         self.selection = vec![id];
         self.apply_creation(&cr);
@@ -3813,13 +4571,96 @@ impl AppState {
     /// A solid's cage (world); a 2D boolean pulled into a solid: its
     /// region's lines at its base and its top.
     pub fn shape_outline(&self, f: &Feature) -> Vec<Vec<DVec3>> {
-        if f.shape_bool.is_some() && f.is_extruded_curve() {
+        let lines = if f.shape_bool.is_some() && f.is_extruded_curve() {
             let base = self.curve_lines(f);
             let v = f.axis() * f.prim.height();
             let top: Vec<Vec<DVec3>> = base.iter().map(|l| l.iter().map(|p| *p + v).collect()).collect();
-            return base.into_iter().chain(top).collect();
+            base.into_iter().chain(top).collect()
+        } else {
+            f.outline()
+        };
+        // where the eye sees it: through its Object's stretch
+        match self.stretch_of(f.id) {
+            Some(s) => lines.into_iter().map(|l| l.into_iter().map(|p| s.transform_point3(p)).collect()).collect(),
+            None => lines,
         }
-        f.outline()
+    }
+
+    /// A solid's volume as triangles (world, through its Object's
+    /// stretch), to fill a Sub's or an Intersect's cage lightly: a box's
+    /// six sides, a cylinder's side and ends, a sketch's sides and its
+    /// outline's inside (ear clipping), an extruded 2D boolean's sides.
+    pub fn shape_fill(&self, f: &Feature) -> Vec<[DVec3; 3]> {
+        let mut out: Vec<[DVec3; 3]> = vec![];
+        let quad = |out: &mut Vec<[DVec3; 3]>, a: DVec3, b: DVec3, c: DVec3, d: DVec3| {
+            out.push([a, b, c]);
+            out.push([a, c, d]);
+        };
+        let sides = |out: &mut Vec<[DVec3; 3]>, base: &[DVec3], v: DVec3| {
+            for w in base.windows(2) {
+                quad(out, w[0], w[1], w[1] + v, w[0] + v);
+            }
+        };
+        let m = f.matrix();
+        let h = f.prim.height();
+        if f.shape_bool.is_some() && f.is_extruded_curve() {
+            let v = f.axis() * h;
+            for l in self.curve_lines(f) {
+                sides(&mut out, &l, v);
+            }
+        } else {
+            match f.prim {
+                Prim::Box { .. } => {
+                    let c = f.corners();
+                    for k in 0..3 {
+                        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+                        for v in 0..2 {
+                            let at = |a: usize, b: usize| c[(v << k) | (a << i) | (b << j)];
+                            quad(&mut out, at(0, 0), at(1, 0), at(1, 1), at(0, 1));
+                        }
+                    }
+                }
+                Prim::Cylinder { radius, .. } => {
+                    let n = 48;
+                    let ring: Vec<DVec3> = (0..=n)
+                        .map(|i| {
+                            let a = std::f64::consts::TAU * i as f64 / n as f64;
+                            m.transform_point3(DVec3::new(radius * a.cos(), 0.0, radius * a.sin()))
+                        })
+                        .collect();
+                    let v = f.axis() * h;
+                    sides(&mut out, &ring, v);
+                    let c = m.transform_point3(DVec3::ZERO);
+                    for w in ring.windows(2) {
+                        out.push([c, w[0], w[1]]);
+                        out.push([c + v, w[0] + v, w[1] + v]);
+                    }
+                }
+                Prim::Profile { x, z, .. } => {
+                    if let Some(pr) = &f.profile {
+                        let mut line = pr.polyline(x, z);
+                        if line.len() > 2 && line.first() == line.last() {
+                            line.pop();
+                        }
+                        let at = |q: [f64; 2], y: f64| m.transform_point3(DVec3::new(q[0], y, q[1]));
+                        let mut ring: Vec<DVec3> = line.iter().map(|q| at(*q, 0.0)).collect();
+                        if let Some(first) = ring.first().copied() {
+                            ring.push(first);
+                        }
+                        sides(&mut out, &ring, f.axis() * h);
+                        for [a, b, c] in ear_clip(&line) {
+                            out.push([at(line[a], 0.0), at(line[b], 0.0), at(line[c], 0.0)]);
+                            out.push([at(line[a], h), at(line[b], h), at(line[c], h)]);
+                        }
+                    }
+                }
+                Prim::Path { .. } => {}
+            }
+        }
+        match self.stretch_of(f.id) {
+            Some(s) => out.into_iter().map(|t| t.map(|p| s.transform_point3(p))).collect(),
+            None => out,
+        }
     }
 
     /// The 2D boolean (in use) that takes this curve in.
@@ -3962,11 +4803,28 @@ impl AppState {
         if let Some(g) = self.selected_group() {
             return Some(g.origin);
         }
+        // the middle of the selection's box (Romain 24 nov., 11 h 33: "Le
+        // point pivot doit toujours être au centre de la selection"): the
+        // box round the part as built (`cage`), while a drag lasts the
+        // shapes' own box (instant) moved by the gap seen at its start
+        let shapes = self.shapes_centre()?;
+        if self.drag.is_some() {
+            let f = self.scale_frame().unwrap_or(DQuat::IDENTITY);
+            return Some(shapes + f * self.pivot_gap.unwrap_or(DVec3::ZERO));
+        }
+        Some(self.cage().map(|c| c.point([0, 0, 0])).unwrap_or(shapes))
+    }
+
+    /// The middle of the selected shapes' own box (their corners as seen).
+    fn shapes_centre(&self) -> Option<DVec3> {
         let fs: Vec<&Feature> = self.doc.features.iter().filter(|f| self.selection.contains(&f.id) && f.is_solid()).collect();
         if fs.is_empty() {
             return None;
         }
-        Some(fs.iter().map(|f| f.centre()).sum::<DVec3>() / fs.len() as f64)
+        let frame = self.scale_frame().unwrap_or(DQuat::IDENTITY);
+        let back = frame.inverse();
+        let (lo, hi) = fs.iter().flat_map(|f| self.seen_corners(f)).map(|p| back * p).fold((DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)), |(lo, hi), q| (lo.min(q), hi.max(q)));
+        Some(frame * ((lo + hi) * 0.5))
     }
 
     /// Where the pointer ray meets what a handle moves along.
@@ -3974,16 +4832,16 @@ impl AppState {
         let (ro, rd) = self.ray(p);
         match h {
             Handle::Axis(a) => {
-                let axis = DVec3::AXES[a];
+                let axis = self.gizmo_rot() * DVec3::AXES[a];
                 closest_on_line(pivot, axis, ro, rd).map(|t| pivot + axis * t)
             }
-            Handle::Plane(a) => BasePlane::new(pivot, DVec3::AXES[a], None).hit(ro, rd),
+            Handle::Plane(a) => BasePlane::new(pivot, self.gizmo_rot() * DVec3::AXES[a], None).hit(ro, rd),
             Handle::Free => {
                 let n = (self.view().eye.as_dvec3() - pivot).try_normalize()?;
                 BasePlane::new(pivot, n, None).hit(ro, rd)
             }
-            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick => None,
-            Handle::Rot(a) => BasePlane::new(pivot, DVec3::AXES[a], None).hit(ro, rd),
+            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) => None,
+            Handle::Rot(a) => BasePlane::new(pivot, self.gizmo_rot() * DVec3::AXES[a], None).hit(ro, rd),
             Handle::Scale(a) => {
                 let axis = self.scale_frame()? * DVec3::AXES[a];
                 closest_on_line(pivot, axis, ro, rd).map(|t| pivot + axis * t)
@@ -4003,6 +4861,23 @@ impl AppState {
     }
 
     pub fn begin_drag(&mut self, h: Handle, p: [f32; 2]) {
+        // a vertex alone with Y: along the edge pressed, as a move on X
+        self.slide_dir = None;
+        let h = match h {
+            Handle::Slide(i) => {
+                let Some(d) = self.slide_dirs().get(i as usize).copied() else { return };
+                self.slide_dir = Some(d);
+                Handle::Axis(0)
+            }
+            h => h,
+        };
+        self.drag_rot = self.move_frame();
+        self.pivot_gap = None;
+        if self.sel_mode == SelMode::Object && self.selected_group().is_none() {
+            if let (Some(seen), Some(own)) = (self.cage().map(|c| c.point([0, 0, 0])), self.shapes_centre()) {
+                self.pivot_gap = Some(self.scale_frame().unwrap_or(DQuat::IDENTITY).inverse() * (seen - own));
+            }
+        }
         if matches!(h, Handle::PushInset | Handle::PushDepth) {
             self.begin_push_drag(h, p);
             return;
@@ -4056,15 +4931,24 @@ impl AppState {
             Handle::Scale(_) | Handle::ScaleAll | Handle::Cage(_) => "Scale",
             _ => "Move",
         });
+        // whole Objects: carried as one, each with every feature of its
+        // (the Object entered: its shapes one by one, as before)
+        let objects = if matches!(h, Handle::Size(_)) { vec![] } else { self.whole_objects_of(&start.iter().map(|s| s.id).collect::<Vec<_>>()) };
+        let in_objects: Vec<FeatureId> = objects.iter().flat_map(|o| o.1.iter().map(|f| f.id)).collect();
         let ops: Vec<(Feature, FeatureId)> = start
             .iter()
             .flat_map(|s| self.element_ops(s.id).into_iter().filter_map(|o| self.doc.feature(o).cloned()).map(move |o| (o, s.id)).collect::<Vec<_>>())
+            .filter(|(o, _)| !in_objects.contains(&o.id))
             .collect();
         let keep: Vec<(FeatureId, FeatureId)> = start.iter().filter(|s| s.op == Op::Carve).flat_map(|s| self.later_overlaps(s.id).into_iter().map(move |h| (s.id, h))).collect();
         let cage = if matches!(h, Handle::Cage(_)) { self.cage() } else { None };
         // a group moved, turned or scaled: its transform with its shapes
         let groups = if matches!(h, Handle::Size(_)) { vec![] } else { self.whole_groups(&start.iter().map(|s| s.id).collect::<Vec<_>>()) };
-        self.drag = Some(Drag { handle: h, grab, start, line: None, ops, carried, pivot, custom, keep, cage, pts: vec![], groups });
+        // the Scale's Legacy option: features scaled as shapes, extrusions
+        // grown along their faces
+        let legacy = self.settings.scale_legacy && matches!(h, Handle::Scale(_) | Handle::ScaleAll | Handle::Cage(_));
+        let grow: Vec<(FeatureId, DVec3)> = if legacy { objects.iter().flat_map(|o| o.1.iter()).filter(|f| f.push.is_some()).filter_map(|f| Some((f.id, self.push_kept_normal(f.id)?))).collect() } else { vec![] };
+        self.drag = Some(Drag { handle: h, grab, start, line: None, ops, carried, pivot, custom, keep, cage, pts: vec![], groups, objects, legacy, grow });
     }
 
     /// The point a handle sits on.
@@ -4142,7 +5026,10 @@ impl AppState {
         match d.handle {
             Handle::Axis(_) | Handle::Plane(_) | Handle::Free => {
                 let raw = delta;
-                delta = DVec3::new(self.snap(delta.x), self.snap(delta.y), self.snap(delta.z));
+                // snapped along the gizmo's own axes (the box's with Y)
+                let rot = self.gizmo_rot();
+                let l = rot.inverse() * delta;
+                delta = rot * DVec3::new(self.snap(l.x), self.snap(l.y), self.snap(l.z));
                 // a point of the shape passing near a point of interest
                 // lands on it; the pointer on one: the shape's centre, base
                 // or top lines up with it (whichever is the closest to where
@@ -4152,7 +5039,8 @@ impl AppState {
                     _ => vec![pivot0],
                 };
                 let Some(mask) = move_mask(d.handle) else { return };
-                if let Some((best, shown)) = self.align_move(p, raw, mask, &keys, &d.carried, &skip) {
+                let square = rot.abs_diff_eq(DQuat::IDENTITY, 1e-9);
+                if let Some((best, shown)) = self.align_move(p, raw, mask, &keys, &d.carried, &skip).filter(|_| square) {
                     delta = best;
                     self.snap_shown = Some(shown);
                 }
@@ -4171,19 +5059,24 @@ impl AppState {
                             g.origin = g0.origin + delta;
                         }
                     }
+                    crate::objects::put_objects(doc, &d.objects, Some(nurbs_kernel::Sim { t: delta, ..Default::default() }), None, None);
                 });
             }
-            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick => {}
+            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) => {}
             Handle::Rot(a) => {
-                let axis = DVec3::AXES[a];
+                // the world's axis (E), the box's own (Y: its frame)
+                let axis = self.gizmo_rot() * DVec3::AXES[a];
                 let flat = |v: DVec3| v - axis * v.dot(axis);
                 let (v0, v1) = (flat(d.grab - pivot0), flat(now - pivot0));
                 if v0.length() < 1e-9 || v1.length() < 1e-9 {
                     return;
                 }
                 let mut ang = v0.cross(v1).dot(axis).atan2(v0.dot(v1));
-                if self.settings.snap {
-                    let step = 15f64.to_radians();
+                // Shift held: 15° steps (Romain 24 nov., 7 h 16); else whole
+                // degrees while Snap is on, free with Ctrl
+                let step = if self.shift_held { Some(15.0) } else if self.settings.snap && !self.snap_off { Some(1.0) } else { None };
+                if let Some(step) = step {
+                    let step = f64::to_radians(step);
                     ang = (ang / step).round() * step;
                 }
                 self.gizmo_readout = Some(format!("{} {:.0}°", ["X", "Y", "Z"][a], ang.to_degrees()));
@@ -4204,6 +5097,7 @@ impl AppState {
                             g.origin = pivot0 + dq * (g0.origin - pivot0);
                         }
                     }
+                    crate::objects::put_objects(doc, &d.objects, Some(nurbs_kernel::Sim::about(pivot0, dq, 1.0)), None, None);
                 });
             }
             Handle::Cage(s) => {
@@ -4215,6 +5109,13 @@ impl AppState {
                         if let Some(f) = doc.feature_mut(s.id) {
                             *f = scaled(s, anchor, c.frame, k);
                         }
+                    }
+                    // a whole Object: as a mesh would be, the same along
+                    // every axis (Shift, or all three) or stretched
+                    if (k.x - k.y).abs() < 1e-9 && (k.y - k.z).abs() < 1e-9 {
+                        crate::objects::put_objects(doc, &d.objects, Some(nurbs_kernel::Sim::about(anchor, DQuat::IDENTITY, k.x)), None, d.legacy.then_some(d.grow.as_slice()));
+                    } else {
+                        crate::objects::put_objects(doc, &d.objects, None, Some(crate::objects::scale_about(anchor, c.frame, k)), d.legacy.then_some(d.grow.as_slice()));
                     }
                 });
             }
@@ -4254,6 +5155,11 @@ impl AppState {
                             g.origin = pivot0 + frame * ((frame.inverse() * (g0.origin - pivot0)) * k);
                             g.scale = g0.scale * k;
                         }
+                    }
+                    if (k.x - k.y).abs() < 1e-9 && (k.y - k.z).abs() < 1e-9 {
+                        crate::objects::put_objects(doc, &d.objects, Some(nurbs_kernel::Sim::about(pivot0, DQuat::IDENTITY, k.x)), None, d.legacy.then_some(d.grow.as_slice()));
+                    } else {
+                        crate::objects::put_objects(doc, &d.objects, None, Some(crate::objects::scale_about(pivot0, frame, k)), d.legacy.then_some(d.grow.as_slice()));
                     }
                 });
             }
@@ -4321,6 +5227,30 @@ impl AppState {
         Some(d.start.iter().map(|f| f.id).collect())
     }
 
+    /// Extrusions whose depth changes (a drag of their arrow, Shift + drag,
+    /// several faces at once): their end faces drawn moved at once and
+    /// their walls stretched (`draw::push_moves`) until the kernel's model
+    /// of the depth now arrives (Romain, 23 nov., 22 h 05: "je fait une
+    /// extrude sur 4 face ici et ça lag"). Each with its depth in the model
+    /// on screen and how far it changed since.
+    pub fn push_preview(&self) -> Option<std::collections::HashMap<FeatureId, (f64, f64)>> {
+        let m = self.model.as_ref()?;
+        if m.serial / 4 == self.version {
+            return None;
+        }
+        let (_, then) = self.sent_depths.iter().find(|(s, _)| *s == m.serial)?;
+        let mut out = std::collections::HashMap::new();
+        for (id, d) in then {
+            let Some(now) = self.doc.feature(*id).filter(|f| f.visible && !f.suspended).and_then(|f| f.push.as_ref()).map(|p| p.depth) else { continue };
+            // (an extrusion that turns into a cut, or one the model shows
+            // with no depth: left to the kernel)
+            if (now - d).abs() > 1e-9 && d.abs() > 1e-4 && now * d > 0.0 {
+                out.insert(*id, (*d, now - d));
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
     /// Object mode is a transform (Romain, 20 nov. 5 h 52: "déplace le
     /// transform qui contient l'élément, du coup ce doit être fluide et
     /// léger"): while whole shapes are dragged, each added one's faces (its
@@ -4351,13 +5281,24 @@ impl AppState {
         // the shapes' frames when the model on screen was asked for
         let (_, then) = self.sent_frames.iter().find(|(s, _)| *s == m.serial)?;
         let mut all = std::collections::HashMap::new();
+        // a whole Object carried: every shape of it as its own transform goes
+        let mut whole: Vec<(FeatureId, DMat4)> = vec![];
         for (id, t) in then {
+            if let Some(o) = self.doc.object(*id) {
+                let x = self.object_seen(o) * t.inverse();
+                if !x.abs_diff_eq(DMat4::IDENTITY, 1e-9) && x.is_finite() {
+                    // (its Array's copies and Shell's walls too: all of it moves as one)
+                    whole.extend(o.members.iter().map(|m| (*m, x)));
+                }
+                continue;
+            }
             let Some(now) = self.doc.feature(*id).filter(|f| Some(f.id) != self.form_shown && !off.contains(&f.id)) else { continue };
             let x = shape_frame(now) * t.inverse();
             if !x.abs_diff_eq(DMat4::IDENTITY, 1e-9) && x.is_finite() {
                 all.insert(*id, x);
             }
         }
+        all.extend(whole);
         // a shape carved out is the part's hole: the kernel's model shows
         // it, its cage where the pointer takes it. Unless all it cuts goes
         // with it as one (a group, a block picked with its holes: one
@@ -4379,6 +5320,11 @@ impl AppState {
         let mut out = std::collections::HashMap::new();
         for (id, x) in &all {
             let Some(f) = self.doc.feature(*id) else { continue };
+            // an Intersect's faces are what it shares with the part: moved,
+            // that changes; left to the kernel
+            if f.op == Op::Intersect {
+                continue;
+            }
             if f.op == Op::Carve {
                 let c = boxes(f, Some(x));
                 // (a shape it cuts must go with it: carved out of nothing
@@ -4415,12 +5361,16 @@ impl AppState {
     }
 
     pub fn end_drag(&mut self) {
+        self.slide_dir = None;
         self.snap_shown = None;
         self.gizmo_readout = None;
         if let Some(d) = self.drag.take() {
             // a Carve brought onto a shape made after it goes last, so it
             // cuts it (one undo step with the move)
-            let carves: Vec<FeatureId> = d.start.iter().filter(|s| s.op == Op::Carve).map(|s| s.id).collect();
+            // (not one carried with its whole Object: nothing in it moved
+            // against it)
+            let whole: Vec<FeatureId> = d.objects.iter().flat_map(|o| o.0.members.iter().copied()).collect();
+            let carves: Vec<FeatureId> = d.start.iter().filter(|s| s.op == Op::Carve && !whole.contains(&s.id)).map(|s| s.id).collect();
             let (last, cut) = self.carve_plan(&carves, &d.keep);
             if !last.is_empty() {
                 self.live(|doc| put_last(doc, &last));
@@ -4449,6 +5399,14 @@ impl AppState {
             if self.model.as_ref().map(|m| b.model.serial >= m.serial).unwrap_or(true) {
                 self.picker = Picker::new(&b.model);
                 self.round_ms = b.round_ms;
+                if b.model.fine {
+                    self.fine_errors = Some(b.model.errors.clone());
+                }
+                // frozen elements (Delete History) for this very document
+                if b.model.fine && !b.model.baked.is_empty() && b.model.serial / 4 == self.version && !self.is_live() {
+                    let baked = b.model.baked.clone();
+                    self.apply_baked(&baked);
+                }
                 let m = Arc::new(b.model);
                 self.picker.start(&m);
                 self.model = Some(m);
@@ -4487,10 +5445,18 @@ impl AppState {
             let kdoc = self.build_doc().unwrap_or_else(|| self.doc.for_kernel());
             self.kernel.submit(want, &kdoc, fine, quads);
             self.submitted = want;
-            let frames = self.doc.features.iter().filter(|f| f.is_solid() && !f.is_path() && !f.is_mesh()).map(|f| (f.id, shape_frame(f))).collect();
+            let mut frames: Vec<(FeatureId, DMat4)> = self.doc.features.iter().filter(|f| f.is_solid() && !f.is_path() && !f.is_mesh()).map(|f| (f.id, shape_frame(f))).collect();
+            // each Object's own transform as seen (its last scale step after
+            // its frame)
+            frames.extend(self.doc.objects.iter().map(|o| (o.id, self.object_seen(o))));
             self.sent_frames.push((want, frames));
             if self.sent_frames.len() > 64 {
                 self.sent_frames.remove(0);
+            }
+            let depths = self.doc.features.iter().filter_map(|f| Some((f.id, f.push.as_ref()?.depth))).collect();
+            self.sent_depths.push((want, depths));
+            if self.sent_depths.len() > 64 {
+                self.sent_depths.remove(0);
             }
         }
     }
@@ -4760,7 +5726,7 @@ impl AppState {
     }
 
     pub fn toast(&mut self, text: &str, warn: bool) {
-        self.toast = Some(Toast { text: text.to_string(), until: self.now + if warn { 4.0 } else { 2.5 }, warn });
+        self.toast = Some(Toast { text: text.to_string(), until: self.now + if warn { 4.0 } else { 2.5 }, warn, acts: vec![] });
         self.record("toast", text);
     }
 
@@ -4817,7 +5783,9 @@ impl AppState {
         self.selection.clear();
         self.doc_name = name.to_string();
         self.save_name = name.to_string();
+        self.mirror_told = self.doc.features.iter().map(|f| f.id).max().unwrap_or(0);
         self.touched();
+        self.show_saved_model();
         self.ref_frame = true;
         self.frame_all();
     }
@@ -4901,7 +5869,7 @@ pub fn put_last(d: &mut Doc, ids: &[FeatureId]) {
     d.features = rest;
 }
 
-fn retag(f: &mut Feature, map: &std::collections::HashMap<FeatureId, FeatureId>) {
+pub(crate) fn retag(f: &mut Feature, map: &std::collections::HashMap<FeatureId, FeatureId>) {
     let t = |tag: &mut i64| {
         if let Some(ft) = FaceTag::unpack(*tag) {
             if let Some(n) = map.get(&ft.feature) {
@@ -5041,3 +6009,61 @@ pub fn shape_frame(f: &Feature) -> DMat4 {
 
 /// How many lines the debug journal keeps.
 pub const JOURNAL: usize = 40;
+
+/// A simple polygon's inside as triangles (ear clipping, either
+/// winding; points repeated or in line are passed over). Indices into
+/// `pts`.
+pub fn ear_clip(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
+    let n = pts.len();
+    if n < 3 {
+        return vec![];
+    }
+    let area: f64 = (0..n).map(|i| {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        a[0] * b[1] - b[0] * a[1]
+    }).sum();
+    let s = if area < 0.0 { -1.0 } else { 1.0 };
+    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * s;
+    let mut idx: Vec<usize> = (0..n).collect();
+    let mut out = vec![];
+    let mut guard = 0;
+    while idx.len() > 3 && guard < n * n {
+        guard += 1;
+        let k = idx.len();
+        let mut cut = None;
+        for i in 0..k {
+            let (a, b, c) = (idx[(i + k - 1) % k], idx[i], idx[(i + 1) % k]);
+            let (pa, pb, pc) = (pts[a], pts[b], pts[c]);
+            let turn = cross(pa, pb, pc);
+            if turn <= 1e-12 {
+                // a point in line with its neighbours (or reflex): not an ear
+                if turn.abs() <= 1e-12 {
+                    cut = Some((i, None));
+                    break;
+                }
+                continue;
+            }
+            let inside = idx.iter().any(|&j| {
+                j != a && j != b && j != c && {
+                    let q = pts[j];
+                    cross(pa, pb, q) >= 0.0 && cross(pb, pc, q) >= 0.0 && cross(pc, pa, q) >= 0.0
+                }
+            });
+            if !inside {
+                cut = Some((i, Some([a, b, c])));
+                break;
+            }
+        }
+        match cut {
+            Some((i, t)) => {
+                out.extend(t);
+                idx.remove(i);
+            }
+            None => break,
+        }
+    }
+    if idx.len() == 3 {
+        out.push([idx[0], idx[1], idx[2]]);
+    }
+    out
+}

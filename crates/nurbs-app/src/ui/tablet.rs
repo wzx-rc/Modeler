@@ -323,6 +323,9 @@ fn view_island(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     ViewPreset::Front => "Front",
                     ViewPreset::Right => "Right",
                     ViewPreset::Top => "Top",
+                    ViewPreset::Back => "Back",
+                    ViewPreset::Left => "Left",
+                    ViewPreset::Bottom => "Bottom",
                 };
                 let (r, resp) = ui.allocate_exact_size(vec2(70.0, 44.0), Sense::click());
                 let open = flag(ctx, "view");

@@ -10,7 +10,7 @@ use egui::{pos2, vec2, Align2, Color32, Id, Order, Painter, PointerButton, Pos2,
 use glam::DVec3;
 use nurbs_kernel::client::Status;
 use nurbs_kernel::doc::{CurveKind, PrimKind};
-use nurbs_kernel::{Op, Prim};
+use nurbs_kernel::Prim;
 
 fn p2(v: Pos2) -> [f32; 2] {
     [v.x, v.y]
@@ -26,6 +26,7 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
         let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
         handle_input(ctx, st, &resp, rect);
         let p = ui.painter();
+        draw_cutters(p, st);
         draw_gizmo(p, st);
         draw_vertices(p, st);
         draw_poly(p, st);
@@ -38,6 +39,8 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
         draw_knife(p, st, ctx.input(|i| i.pointer.hover_pos()));
         draw_poly_cut(p, st, ctx.input(|i| i.pointer.hover_pos()));
         draw_form_brush(p, st, ctx.input(|i| i.pointer.latest_pos()));
+        draw_cable(p, st, ctx.input(|i| i.pointer.hover_pos()));
+        draw_place(p, st);
         if let (Some(g), Some(h)) = (&st.round_drag, ctx.input(|i| i.pointer.latest_pos())) {
             if g.size > 1e-9 {
                 let label = if g.chamfer { "Chamfer" } else { "Fillet" };
@@ -48,6 +51,7 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
         if let (Some(g), Some(h)) = (&st.face_drag, ctx.input(|i| i.pointer.latest_pos())) {
             let txt = match g.what {
                 FaceDragWhat::Inset => format!("Inset {} mm", fmt_mm(g.size as f32)),
+                FaceDragWhat::Edge { .. } if st.face_drag_first.is_some() => format!("Along their normals {} mm", fmt_mm(g.size as f32)),
                 FaceDragWhat::Edge { .. } => format!("Pull edge {} mm", fmt_mm(g.size as f32)),
             };
             chip(p, h + vec2(16.0, 16.0), Align2::LEFT_TOP, &txt, HOT, HOT);
@@ -74,7 +78,8 @@ fn gizmo_points(st: &AppState) -> Option<(Pos2, [Option<Pos2>; 3])> {
     let v = st.view();
     let dist = (pivot.as_vec3() - v.eye).length();
     let k = v.pixel_size_at(dist) as f64 * ARROW as f64;
-    let tips = [0, 1, 2].map(|a| world(st, pivot + DVec3::AXES[a] * k));
+    let rot = st.gizmo_rot();
+    let tips = [0, 1, 2].map(|a| world(st, pivot + rot * DVec3::AXES[a] * k));
     Some((c, tips))
 }
 
@@ -157,11 +162,17 @@ fn handle_at(st: &AppState, p: Pos2) -> Option<Handle> {
         // on shapes; the cage still sizes a Poly component or an SDF shape
         GizmoMode::Scale if st.poly_comp() || st.sdf_comp() => return cage_at(st, p),
         GizmoMode::Scale => return scale_at(st, p),
+        GizmoMode::Universal => return universal_at(st, p),
         _ => {}
     }
     // (the move gizmo has no size dots: Romain 20 nov., 11 h 44, "enlève
     // les 4 points de scale avec le translate"; R scales)
     let (c, tips) = gizmo_points(st)?;
+    // T in a component mode: its one arrow along the normals
+    if st.transform_on() {
+        let t = tips[1]?;
+        return (dist_seg(p, c, t + (t - c).normalized() * 12.0) < 10.0).then_some(Handle::Axis(1));
+    }
     // the centre (Maya): a move on all three axes
     if (p - c).length() < 9.0 {
         return Some(Handle::Free);
@@ -236,21 +247,194 @@ fn scale_points(st: &AppState) -> Option<(Pos2, [Option<Pos2>; 3])> {
     Some((c, [0, 1, 2].map(|a| world(st, pivot + frame * DVec3::AXES[a] * k))))
 }
 
+/// The scale gizmo's side grips (Romain 24 nov., 7 h 16: "que je puisse
+/// seulement scale dans une direction… plutôt qu'un point, un carré comme
+/// les équerres du Transform"): a square in the middle of each side of the
+/// box round what is selected, in the shape's own frame; a drag scales
+/// along that axis only, the side across staying (`cage.rs`).
+fn side_grips(st: &AppState) -> Vec<([i8; 3], Pos2)> {
+    let Some(c) = st.cage() else { return vec![] };
+    c.grips().into_iter().filter(|s| s.iter().filter(|v| **v != 0).count() == 1).filter_map(|s| world(st, c.point(s)).map(|q| (s, q))).collect()
+}
+
 fn scale_at(st: &AppState, p: Pos2) -> Option<Handle> {
-    let (c, tips) = scale_points(st)?;
-    if (p - c).length() < 10.0 {
-        return Some(Handle::ScaleAll);
+    let mut side: Option<(f32, [i8; 3])> = None;
+    for (s, q) in side_grips(st) {
+        let d = (q - p).length();
+        if d < 9.0 && side.map_or(true, |b| d < b.0) {
+            side = Some((d, s));
+        }
     }
-    let mut best: Option<(f32, usize)> = None;
-    for (a, t) in tips.iter().enumerate() {
-        if let Some(t) = t {
-            let d = dist_seg(p, c + (*t - c) * 0.2, *t).min((p - *t).length() - 3.0);
-            if d < 8.0 && best.map(|b| d < b.0).unwrap_or(true) {
-                best = Some((d, a));
+    if let Some((_, s)) = side {
+        return Some(Handle::Cage(s));
+    }
+    // the centre's white cube scales the same way in every direction; the
+    // axis cubes are gone (Romain 24 nov., 9 h 25: "enlève le gizmo
+    // classique au centre et laisse le cube blanc"): the side squares
+    // scale along one axis
+    if st.lone_vertex() {
+        return None;
+    }
+    let (c, _) = scale_points(st)?;
+    ((p - c).length() < 10.0).then_some(Handle::ScaleAll)
+}
+
+/// The universal box (Y): its arrows (one out of each side: the side's
+/// grip, its tip, its axis), its arcs (a quarter circle round each edge's
+/// middle: its points, its axis; Object mode only), the centre.
+struct UniBox {
+    arrows: Vec<(Pos2, Pos2, usize)>,
+    arcs: Vec<(Vec<Pos2>, usize)>,
+    /// A vertex alone: an arrow along each edge leaving it (`Handle::Slide`).
+    slides: Vec<(Pos2, Pos2, u8)>,
+    centre: Pos2,
+}
+
+fn universal(st: &AppState) -> Option<UniBox> {
+    let c = st.cage()?;
+    let centre = st.pivot().and_then(|q| world(st, q))?;
+    let v = st.view();
+    let px = |q: DVec3| v.pixel_size_at((q.as_vec3() - v.eye).length()) as f64;
+    let mut arrows = vec![];
+    for s in c.grips().into_iter().filter(|s| s.iter().filter(|x| **x != 0).count() == 1) {
+        let a = s.iter().position(|x| *x != 0).unwrap_or(0);
+        let q = c.point(s);
+        let out = c.axis(a) * s[a] as f64;
+        if let (Some(b), Some(t)) = (world(st, q + out * px(q) * 10.0), world(st, q + out * px(q) * 42.0)) {
+            arrows.push((b, t, a));
+        }
+    }
+    // in a component mode, an axis the box has no size along (a face's
+    // normal, across an edge) gets its arrow out of the centre: a face
+    // moves along its normal (Romain 24 nov., 11 h 04)
+    let size = c.hi - c.lo;
+    let alone = st.sel_mode == SelMode::Vertex && size.max_element() < 1e-6;
+    if st.sel_mode != SelMode::Object && !alone {
+        let q = st.pivot().unwrap_or(c.point([0, 0, 0]));
+        for a in 0..3 {
+            if size[a] < 1e-6 {
+                let out = c.axis(a);
+                if let (Some(b), Some(t)) = (world(st, q + out * px(q) * 24.0), world(st, q + out * px(q) * 60.0)) {
+                    arrows.push((b, t, a));
+                }
             }
         }
     }
-    best.map(|(_, a)| Handle::Scale(a))
+    let mut slides = vec![];
+    if alone {
+        let q = st.pivot().unwrap_or(c.point([0, 0, 0]));
+        for (i, d) in st.slide_dirs().into_iter().enumerate() {
+            if let (Some(b), Some(t)) = (world(st, q + d * px(q) * 24.0), world(st, q + d * px(q) * 60.0)) {
+                slides.push((b, t, i as u8));
+            }
+        }
+    }
+    let mut arcs = vec![];
+    if st.sel_mode == SelMode::Object {
+        for s in c.grips().into_iter().filter(|s| s.iter().filter(|x| **x != 0).count() == 2) {
+            let a = s.iter().position(|x| *x == 0).unwrap_or(0);
+            let (b, d) = ((a + 1) % 3, (a + 2) % 3);
+            let m = c.point(s);
+            let (u, w) = (c.axis(b) * s[b] as f64, c.axis(d) * s[d] as f64);
+            let r = px(m) * 18.0;
+            let pts: Vec<Pos2> = (0..=12)
+                .filter_map(|i| {
+                    let t = i as f64 / 12.0 * std::f64::consts::FRAC_PI_2;
+                    world(st, m + (u * t.cos() + w * t.sin()) * r)
+                })
+                .collect();
+            arcs.push((pts, a));
+        }
+    }
+    Some(UniBox { arrows, arcs, slides, centre })
+}
+
+fn universal_at(st: &AppState, p: Pos2) -> Option<Handle> {
+    // the side squares and the white cube first (as R's)
+    if let Some(h) = scale_at(st, p) {
+        return Some(h);
+    }
+    let u = universal(st)?;
+    let mut best: Option<(f32, Handle)> = None;
+    let mut take = |d: f32, h: Handle| {
+        if d < 8.0 && best.map_or(true, |b| d < b.0) {
+            best = Some((d, h));
+        }
+    };
+    for (b, t, a) in &u.arrows {
+        take(dist_seg(p, *b, *t + (*t - *b).normalized() * 6.0), Handle::Axis(*a));
+    }
+    for (pts, a) in &u.arcs {
+        for w in pts.windows(2) {
+            take(dist_seg(p, w[0], w[1]), Handle::Rot(*a));
+        }
+    }
+    for (b, t, i) in &u.slides {
+        take(dist_seg(p, *b, *t + (*t - *b).normalized() * 6.0), Handle::Slide(*i));
+    }
+    // the ring round the centre: on all three axes, facing the eye
+    take(((p - u.centre).length() - 20.0).abs() + 1.0, Handle::Free);
+    best.map(|b| b.1)
+}
+
+fn draw_universal(p: &Painter, st: &AppState, hot: Option<Handle>, dragging: Option<Handle>) {
+    let colors = [AXIS_X, AXIS_Y, AXIS_Z];
+    let Some(u) = universal(st) else { return };
+    let on = |h: Handle| hot == Some(h) || dragging == Some(h);
+    let shown = |h: Handle| dragging.is_none() || dragging == Some(h);
+    // the box, faint
+    if let Some(cb) = st.cage() {
+        for (a0, b0) in cb.edges() {
+            if let (Some(a1), Some(b1)) = (world(st, a0), world(st, b0)) {
+                p.line_segment([a1, b1], Stroke::new(1.0, tint(Color32::WHITE, if dragging.is_some() { 0.18 } else { 0.3 })));
+            }
+        }
+    }
+    for (b, t, a) in &u.arrows {
+        let h = Handle::Axis(*a);
+        if shown(h) {
+            arrow(p, *b, *t, if on(h) { HOT } else { colors[*a] }, if on(h) { 2.8 } else { 2.0 });
+        }
+    }
+    let sliding = st.slide_dir.filter(|_| dragging == Some(Handle::Axis(0)));
+    for (b, t, i) in &u.slides {
+        let h = Handle::Slide(*i);
+        // while one slides only its own stays (the vertex's edges may
+        // have moved with it: the nearest way)
+        let mine = sliding.map(|d| st.slide_dirs().get(*i as usize).map(|e| e.dot(d) > 0.99).unwrap_or(false));
+        if !(shown(h) || mine == Some(true)) {
+            continue;
+        }
+        let lit = on(h) || mine == Some(true);
+        arrow(p, *b, *t, if lit { HOT } else { Color32::from_rgb(0xF2, 0xC9, 0x4C) }, if lit { 2.8 } else { 2.0 });
+    }
+    for (pts, a) in &u.arcs {
+        let h = Handle::Rot(*a);
+        if shown(h) && pts.len() > 1 {
+            p.add(Shape::line(pts.clone(), Stroke::new(if on(h) { 3.0 } else { 2.0 }, if on(h) { HOT } else { colors[*a] })));
+        }
+    }
+    let ring = on(Handle::Free);
+    if shown(Handle::Free) {
+        p.circle_stroke(u.centre, 20.0, Stroke::new(if ring { 2.4 } else { 1.4 }, if ring { HOT } else { tint(Color32::WHITE, 0.6) }));
+    }
+    // the side squares and the white cube, as R's
+    for (sg, q) in side_grips(st) {
+        let h = Handle::Cage(sg);
+        if !shown(h) {
+            continue;
+        }
+        let a = sg.iter().position(|v| *v != 0).unwrap_or(0);
+        let col = if on(h) { HOT } else { colors[a] };
+        p.rect(Rect::from_center_size(q, vec2(11.0, 11.0)), 1.5, tint(col, if on(h) { 0.55 } else { 0.25 }), Stroke::new(1.4, col), egui::StrokeKind::Middle);
+    }
+    if shown(Handle::ScaleAll) && !st.lone_vertex() {
+        let all = on(Handle::ScaleAll);
+        p.rect(Rect::from_center_size(u.centre, vec2(14.0, 14.0)), 3.0, if all { tint(HOT, 0.5) } else { tint(Color32::WHITE, 0.25) }, Stroke::new(1.5, if all { HOT } else { Color32::WHITE }), egui::StrokeKind::Middle);
+    }
+    if let Some(t) = &st.gizmo_readout {
+        chip(p, u.centre + vec2(24.0, 14.0), Align2::LEFT_TOP, t, HOT, HOT);
+    }
 }
 
 /// The scale cage's grip under the pointer (corners first, then edges,
@@ -276,22 +460,32 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
     st.interacting = st.drag.is_some() || st.creation.is_some() || st.scan_round.is_some() || st.scan_slot.is_some() || st.slot_draw.is_some();
 
     // Maya navigation: Alt + left = orbit, Alt + middle = pan, Alt + right =
-    // zoom, whatever the tool (not on the frame a button goes down: a pen's
-    // tip may come down far from where it was last seen, the view would jump)
-    let (alt, d, l, m, r) = ctx.input(|i| {
+    // zoom, whatever the tool. With a pen (Romain 22 nov.: "full stylet"),
+    // the tip alone: Alt + Shift + left pans, Alt + Ctrl + left zooms, and
+    // the pen's barrel button held counts as Alt (`pen.rs`)
+    // (not on the frame a button goes down: a pen's tip may come down far
+    // from where it was last seen, the view would jump)
+    let (alt, d, l, m, r, nav_shift, nav_ctrl) = ctx.input(|i| {
         (
-            i.modifiers.alt,
+            i.modifiers.alt || crate::pen::barrel(),
             if i.pointer.any_pressed() { egui::Vec2::ZERO } else { i.pointer.delta() },
             i.pointer.button_down(PointerButton::Primary),
             i.pointer.button_down(PointerButton::Middle),
             i.pointer.button_down(PointerButton::Secondary),
+            i.modifiers.shift,
+            i.modifiers.ctrl || i.modifiers.mac_cmd,
         )
     });
     let in_base = st.creation.as_ref().map(|c| c.phase == Phase::Base).unwrap_or(false);
-    if alt && (resp.hovered() || resp.dragged() || l || m || r) && !in_base && st.drag.is_none() {
+    // (a press begun over an island is the island's)
+    if alt && (resp.hovered() || resp.dragged() || resp.is_pointer_button_down_on()) && !in_base && st.drag.is_none() {
         if (l || m || r) && d != egui::Vec2::ZERO {
             st.stop_flight();
-            if l {
+            if l && nav_shift {
+                st.camera.pan(d.x, d.y, rect.height());
+            } else if l && nav_ctrl {
+                st.camera.zoom(((d.x + d.y) * 0.004).exp());
+            } else if l {
                 st.camera.orbit(d.x, d.y);
             } else if m {
                 st.camera.pan(d.x, d.y, rect.height());
@@ -374,18 +568,25 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
         st.hover_vertex = if verts { hover.and_then(|h| st.pick_vertex(p2(h))) } else { None };
         st.hover_face = if faces { st.hover_hit.map(|h| h.face) } else { None };
         // Ctrl: a cut across the face from the edge under the pointer (no point catches)
+        // Shift alone: corners and middles catch, and the point lines up
+        // with the one before (25 nov.); else nothing catches
         let kp = match (knife, st.tool == Tool::Knife && ctrl) {
             (false, _) => None,
-            (true, false) => hover.and_then(|h| st.knife_pick(p2(h))),
-            (true, true) => hover.and_then(|h| st.knife_pick_edge(p2(h))).map(|(e, q, f)| (e, q, f, false)),
+            (true, false) => hover.and_then(|h| st.knife_pick(p2(h), shift)),
+            (true, true) => hover.and_then(|h| st.knife_loop_point(p2(h), shift)).map(|(e, q, f)| (e, q, f, false, None)),
         };
         st.knife_hover = kp.map(|k| k.1);
         st.knife_hover_point = kp.map(|k| k.3).unwrap_or(false);
+        st.knife_guide = kp.and_then(|k| k.4);
         st.knife_preview = if st.tool == Tool::Knife && ctrl {
             hover.and_then(|h| st.knife_loop_at(p2(h), shift)).map(|(v, closed)| (v.iter().map(|q| q.at).collect(), closed))
         } else {
             None
         };
+        // the notch shown by the pointer: how far along the edge
+        if st.tool == Tool::Knife && st.drag.is_none() {
+            st.gizmo_readout = if ctrl { hover.and_then(|h| st.knife_loop_point(p2(h), shift)).map(|(_, _, f)| format!("{:.0} %", f * 100.0)) } else { None };
+        }
         let by_feature = (select && matches!(st.sel_mode, SelMode::Object | SelMode::Edge)) || st.tool == Tool::Align;
         st.hover_feature = if st.hot_handle.is_none() && by_feature {
             if st.sel_mode == SelMode::Object {
@@ -700,7 +901,11 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
             // Shift + Drag"): Shift on a picked face or edge wins over the
             // move gizmo sitting on it (not over the scale cage, whose Shift
             // keeps the proportions)
-            let quick = shift && !ctrl && st.gizmo != GizmoMode::Scale && st.begin_face_drag(p2(origin), true, false);
+            let on_gizmo = matches!(handle_at(st, origin), Some(Handle::Axis(_) | Handle::Plane(_) | Handle::Free));
+            // (Shift + drag on the move gizmo with faces picked: they are
+            // extruded, Maya; Romain 23 nov., 7 h 05)
+            // (a picked edge under the gizmo: Shift pulls it out, as off it)
+            let quick = shift && !ctrl && st.gizmo != GizmoMode::Scale && if on_gizmo { st.shift_extrude_picked(p2(origin)) || (st.sel_mode == SelMode::Edge && st.begin_face_drag(p2(origin), true, false)) } else { st.begin_face_drag(p2(origin), true, false) };
             if quick {
                 if st.push.is_some() {
                     return;
@@ -797,6 +1002,40 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
             }
         }
         Tool::Align | Tool::ShellPick => {}
+        Tool::Cable => {
+            // points clicked on the faces; a double-click, a right click
+            // or Enter makes the cable (`cable.rs`)
+            if resp.double_clicked_by(PointerButton::Primary) {
+                if let Some(p) = resp.interact_pointer_pos().or(hover) {
+                    st.cable_click(p2(p));
+                }
+                st.cable_finish();
+            } else if resp.clicked_by(PointerButton::Primary) {
+                if let Some(p) = resp.interact_pointer_pos().or(hover) {
+                    st.cable_click(p2(p));
+                }
+            } else if resp.clicked_by(PointerButton::Secondary) {
+                if st.cable_draw.as_ref().map(|c| c.len() >= 2).unwrap_or(false) {
+                    st.cable_finish();
+                } else {
+                    st.select_tool();
+                }
+            }
+        }
+        Tool::Place => {
+            // a Library sample put on the face under the pointer (`library.rs`)
+            let (ctrl, shift) = ctx.input(|i| (i.modifiers.ctrl || i.modifiers.mac_cmd, i.modifiers.shift));
+            st.place_hover(hover.map(p2), ctrl, shift);
+            // a double-click's second click is no second copy (24 nov.:
+            // two bolts at once, one inside the other, its fillet lost)
+            if resp.clicked_by(PointerButton::Primary) && !resp.double_clicked() {
+                if let Some(p) = resp.interact_pointer_pos().or(hover) {
+                    st.place_click(p2(p));
+                }
+            } else if resp.clicked_by(PointerButton::Secondary) {
+                st.select_tool();
+            }
+        }
         Tool::Form => {
             // a brush stroke on a form (`forms.rs`)
             if st.form_brush.is_some() {
@@ -943,18 +1182,7 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
                 if st.drag.is_some() {
                     st.end_drag();
                 } else if let Some((a, b)) = st.marquee.take() {
-                    let r = Rect::from_two_pos(pos2(a[0], a[1]), pos2(b[0], b[1]));
-                    let inside: Vec<_> = st.doc.features.iter().filter(|f| f.visible && f.is_solid() && world(st, f.centre()).map(|p| r.contains(p)).unwrap_or(false)).map(|f| f.id).collect();
-                    if !(shift || ctrl) {
-                        st.selection.clear();
-                    }
-                    st.group_sel = None;
-                    // a shape of a closed group brings the whole group
-                    for id in inside.into_iter().flat_map(|id| st.pick_ids(id)).collect::<Vec<_>>() {
-                        if !st.selection.contains(&id) {
-                            st.selection.push(id);
-                        }
-                    }
+                    st.marquee_elements(a, b, shift, ctrl);
                 }
             }
             if resp.clicked_by(PointerButton::Primary) {
@@ -964,6 +1192,13 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
                 let id = id.map(|id| st.element_of(id));
                 // (a closed group's shape: the whole group)
                 st.click_shape(id, shift || ctrl);
+            }
+            // a double-click: into its Object, that shape alone
+            if resp.double_clicked_by(PointerButton::Primary) && !(shift || ctrl) {
+                let at = resp.interact_pointer_pos().or(hover);
+                if let Some(id) = at.and_then(|p| st.pick_at(p2(p))).and_then(|h| st.feature_of_face(h.face)) {
+                    st.enter_object(id);
+                }
             }
         }
         Tool::Sculpt | Tool::PolyLoop | Tool::PolyCut => {}
@@ -1130,8 +1365,10 @@ fn studio_centre(p: &Painter, c: Pos2, on: bool) {
 
 fn draw_gizmo(p: &Painter, st: &AppState) {
     // shapes selected (Object mode), or a component picked (Vertex, Edge,
-    // Face modes): `pivot` says where, if anywhere
-    if st.tool != Tool::Select || st.creation.is_some() {
+    // Face modes): `pivot` says where, if anywhere. Not while a fillet is
+    // dragged in the view (Romain 25 nov., 6 h 17: "Quand on direct fillet
+    // un point cacher le Gizmo": it sat on the corner being rounded)
+    if st.tool != Tool::Select || st.creation.is_some() || st.round_drag.is_some() {
         return;
     }
     // a bevel being sized: the pointer sets its width, no handles
@@ -1150,6 +1387,10 @@ fn draw_gizmo(p: &Painter, st: &AppState) {
         draw_rot_scale(p, st, hot, dragging);
         return;
     }
+    if st.gizmo == GizmoMode::Universal {
+        draw_universal(p, st, hot, dragging);
+        return;
+    }
     let Some((c, tips)) = gizmo_points(st) else { return };
     let (colors, hot_col) = gizmo_colors();
     let studio = crate::theme::studio();
@@ -1157,6 +1398,25 @@ fn draw_gizmo(p: &Painter, st: &AppState) {
     // near the gizmo (the mock-up shows its arrows alone)
     let reach = tips.iter().flatten().map(|t| t.distance(c)).fold(0.0f32, f32::max) + 24.0;
     let near = p.ctx().input(|i| i.pointer.hover_pos()).map(|h| h.distance(c) < reach).unwrap_or(false);
+    // T in a component mode (Maya's Mesh > Transform): one green arrow
+    // along the normals, as the Extrude's
+    if st.transform_on() {
+        let Some(t) = tips[1] else { return };
+        let on = hot == Some(Handle::Axis(1)) || dragging == Some(Handle::Axis(1));
+        arrow(p, c, t, if on { HOT } else { AXIS_Y }, if on { 3.2 } else { 2.6 });
+        p.circle(c, 3.0, Color32::WHITE, Stroke::new(1.0, Color32::from_rgb(0x20, 0x22, 0x26)));
+        if let Some(r) = st.gizmo_readout.as_ref().filter(|_| dragging.is_some()) {
+            chip(p, c + vec2(14.0, 14.0), Align2::LEFT_TOP, r, HOT, HOT);
+        } else if let Some(d) = &st.drag {
+            if let (Some(s), Some(f)) = (d.start.first(), d.start.first().and_then(|s| st.doc.feature(s.id))) {
+                if let (Some(t), Some(t0)) = (&f.tweak, &s.tweak) {
+                    let dv = (t.delta - t0.delta).dot(st.drag_rot * DVec3::Y);
+                    chip(p, c + vec2(14.0, 14.0), Align2::LEFT_TOP, &format!("N {} mm", fmt_mm(dv as f32)), HOT, HOT);
+                }
+            }
+        }
+        return;
+    }
     // plane squares
     for (n, (a, b)) in [(2usize, (0usize, 1usize)), (0, (1, 2)), (1, (0, 2))] {
         if dragging.is_some() && dragging != Some(Handle::Plane(n)) {
@@ -1238,25 +1498,38 @@ fn draw_rot_scale(p: &Painter, st: &AppState, hot: Option<Handle>, dragging: Opt
             }
         }
     } else {
-        let Some((_, tips)) = scale_points(st) else { return };
-        for (a, t) in tips.iter().enumerate() {
-            if dragging.is_some() && dragging != Some(Handle::Scale(a)) && dragging != Some(Handle::ScaleAll) {
-                continue;
+        // the side grips: squares like the move gizmo's planes; the box
+        // they sit on shown while one is hovered or dragged
+        let side_on = matches!(hot, Some(Handle::Cage(_))) || matches!(dragging, Some(Handle::Cage(_)));
+        if side_on {
+            if let Some(cb) = st.cage() {
+                for (a0, b0) in cb.edges() {
+                    if let (Some(a1), Some(b1)) = (world(st, a0), world(st, b0)) {
+                        p.line_segment([a1, b1], Stroke::new(1.0, tint(Color32::WHITE, 0.35)));
+                    }
+                }
             }
-            let Some(t) = t else { continue };
-            let on = hot == Some(Handle::Scale(a)) || hot == Some(Handle::ScaleAll);
-            let col = if on { hot_col } else { colors[a] };
-            p.line_segment([c + (*t - c) * 0.18, *t], Stroke::new(if on { 3.0 } else { 2.2 }, col));
-            p.rect_filled(Rect::from_center_size(*t, vec2(10.0, 10.0)), 2.0, col);
+        }
+        if dragging.is_none() || side_on {
+            for (sg, q) in side_grips(st) {
+                if dragging.is_some() && dragging != Some(Handle::Cage(sg)) {
+                    continue;
+                }
+                let a = sg.iter().position(|v| *v != 0).unwrap_or(0);
+                let on = hot == Some(Handle::Cage(sg)) || dragging == Some(Handle::Cage(sg));
+                let col = if on { HOT } else { colors[a] };
+                let r = Rect::from_center_size(q, vec2(11.0, 11.0));
+                p.rect(r, 1.5, tint(col, if on { 0.55 } else { 0.25 }), Stroke::new(1.4, col), egui::StrokeKind::Middle);
+            }
         }
         let on = hot == Some(Handle::ScaleAll);
-        let ring = if studio { accent_light() } else { Color32::WHITE };
-        p.rect(Rect::from_center_size(c, vec2(14.0, 14.0)), 3.0, if on { tint(hot_col, 0.5) } else { tint(ring, 0.25) }, Stroke::new(1.5, if on { hot_col } else { ring }), egui::StrokeKind::Middle);
+        if !st.lone_vertex() {
+            let ring = if studio { accent_light() } else { Color32::WHITE };
+            p.rect(Rect::from_center_size(c, vec2(14.0, 14.0)), 3.0, if on { tint(hot_col, 0.5) } else { tint(ring, 0.25) }, Stroke::new(1.5, if on { hot_col } else { ring }), egui::StrokeKind::Middle);
+        }
     }
     if studio {
         studio_centre(p, c, false);
-    } else {
-        p.circle(c, 2.25, Color32::WHITE, Stroke::new(1.0, Color32::from_rgb(0x20, 0x22, 0x26)));
     }
     if let Some(t) = &st.gizmo_readout {
         chip(p, c + vec2(14.0, 14.0), Align2::LEFT_TOP, t, HOT, HOT);
@@ -1277,7 +1550,7 @@ fn draw_sketch(p: &Painter, st: &AppState) {
         return;
     }
     let path = st.tool == Tool::Create(PrimKind::Path);
-    let col = if path { PATH } else if st.mode == Op::Carve { carve() } else { accent() };
+    let col = if path { PATH } else { crate::ui::op_color(st.mode) };
     let hover = p.ctx().input(|i| i.pointer.hover_pos());
     let closing = hover.map(|h| st.sketch_on_first(p2(h))).unwrap_or(false);
     let ctrl = p.ctx().input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
@@ -1310,16 +1583,19 @@ fn draw_sketch(p: &Painter, st: &AppState) {
         let stroke = if back && !closing { Stroke::new(1.2, tint(col, 0.35)) } else { Stroke::new(2.0, col) };
         p.add(Shape::line(line, stroke));
     }
-    // the points: corners square, curve points round
+    // the points: corners square, curve points round; a path's three
+    // times bigger (Romain 24 nov., 19 h 03: "pour qu'on les voit mieux")
+    let big = if path { PATH_POINT } else { 1.0 };
     for (i, q) in k.pts.iter().enumerate() {
         let Some(s) = screen(*q) else { continue };
         let first = i == 0 && k.pts.len() >= 3;
-        let r = if first && closing { 3.5 } else { 2.5 };
+        let r = if first && closing { 3.5 } else { 2.5 } * big;
         let fill = if first && closing { HOT } else { chip_bg() };
+        let w = if path { 2.0 } else { 1.5 };
         if k.smooth[i] {
-            p.circle(s, r, fill, Stroke::new(1.5, col));
+            p.circle(s, r, fill, Stroke::new(w, col));
         } else {
-            p.rect(Rect::from_center_size(s, vec2(r * 2.0, r * 2.0)), 1.0, fill, Stroke::new(1.5, col), egui::StrokeKind::Middle);
+            p.rect(Rect::from_center_size(s, vec2(r * 2.0, r * 2.0)), 1.5, fill, Stroke::new(w, col), egui::StrokeKind::Middle);
         }
     }
     if let Some(s) = next.and_then(|n| n.1) {
@@ -1328,7 +1604,7 @@ fn draw_sketch(p: &Painter, st: &AppState) {
     // Ctrl: the point that a drag would round, or the one being rounded
     let ring = k.grab.or_else(|| if ctrl { hover.and_then(|h| st.sketch_point_at(p2(h))) } else { None });
     if let Some(s) = ring.and_then(|i| screen(k.pts[i])) {
-        p.circle_stroke(s, 9.0, Stroke::new(1.5, HOT));
+        p.circle_stroke(s, 6.5 + 2.5 * big, Stroke::new(1.5, HOT));
     }
     if let (Some(i), Some(h)) = (k.grab, hover) {
         let r = k.corner.get(i).copied().unwrap_or(0.0);
@@ -1378,15 +1654,15 @@ fn draw_surface_outline(p: &Painter, st: &AppState, k: &crate::state::Sketch, pa
     for (i, s) in sp.iter().enumerate().take(placed) {
         let Some(s) = s else { continue };
         let first = i == 0 && placed >= 3;
-        let r = if first && closing { 3.5 } else { 2.5 };
+        let r = if first && closing { 3.5 } else { 2.5 } * PATH_POINT;
         let fill = if first && closing { HOT } else { chip_bg() };
         // Curve mode: a point the curve goes round is a disc, a sharp one
         // (a V) a square
         let sharp = k.sharp.get(i).copied().unwrap_or(false);
         if st.surface_curve && !sharp {
-            p.circle(*s, r + 0.5, fill, Stroke::new(1.5, col));
+            p.circle(*s, r + 0.5, fill, Stroke::new(2.0, col));
         } else {
-            p.rect(Rect::from_center_size(*s, vec2(r * 2.0, r * 2.0)), 1.0, fill, Stroke::new(1.5, col), egui::StrokeKind::Middle);
+            p.rect(Rect::from_center_size(*s, vec2(r * 2.0, r * 2.0)), 1.5, fill, Stroke::new(2.0, col), egui::StrokeKind::Middle);
         }
     }
     if let Some(h) = hover {
@@ -1405,7 +1681,7 @@ fn draw_surface_outline(p: &Painter, st: &AppState, k: &crate::state::Sketch, pa
 fn draw_creation(p: &Painter, st: &AppState) {
     // a curve pulled into a solid: its height
     if let Some(cp) = &st.curve_pull {
-        let col = if st.doc.feature(cp.id).map(|f| f.op == Op::Carve).unwrap_or(false) { carve() } else { accent() };
+        let col = st.doc.feature(cp.id).map(|f| crate::ui::op_color(f.op)).unwrap_or_else(accent);
         let at = p.ctx().input(|i| i.pointer.hover_pos()).unwrap_or(pos2(0.0, 0.0));
         chip(p, at + vec2(16.0, 16.0), Align2::LEFT_TOP, &format!("H {} mm", fmt_mm(cp.h as f32)), col, col);
         return;
@@ -1456,7 +1732,7 @@ fn draw_creation(p: &Painter, st: &AppState) {
                     draw_snap(p, st, s);
                 }
                 if let Some(s) = world(st, q) {
-                    let col = if st.mode == Op::Carve { carve() } else { accent() };
+                    let col = crate::ui::op_color(st.mode);
                     if plane.scan.is_some() {
                         // the scan's plane there: a square on it, about 60
                         // points wide, and its normal, so its tilt shows
@@ -1484,13 +1760,18 @@ fn draw_creation(p: &Painter, st: &AppState) {
         return;
     };
     let Some(f) = st.doc.feature(c.id) else { return };
-    let col = if f.op == Op::Carve { carve() } else { accent() };
+    let col = crate::ui::op_color(f.op);
     let at = p.ctx().input(|i| i.pointer.hover_pos()).unwrap_or(pos2(0.0, 0.0));
     let txt = match (c.phase, f.prim) {
         // a curve drawn from its centre: its radius
         (_, Prim::Path { x, z }) if f.curve.is_some_and(|k| k.kind.from_centre()) => format!("R {} mm", fmt_mm(f.curve.map(|k| k.radius(x, z)).unwrap_or(0.0) as f32)),
         (Phase::Base, Prim::Box { x, z, .. } | Prim::Profile { x, z, .. } | Prim::Path { x, z }) => format!("{} × {} mm", fmt_mm(x as f32), fmt_mm(z as f32)),
         (Phase::Base, Prim::Cylinder { radius, .. }) => format!("R {} mm", fmt_mm(radius as f32)),
+        // on the scan's middle: its whole depth, and whether it is the scan's
+        (Phase::Height, _) if c.plane.centred && c.kind == PrimKind::Box => {
+            let at_fit = c.fit.is_some_and(|f| (f - c.height).abs() < 1e-9);
+            format!("D {} mm{}", fmt_mm((2.0 * c.height.abs()) as f32), if at_fit { " · the scan's depth" } else { "" })
+        }
         (Phase::Height, _) => format!("H {} mm", fmt_mm(c.height as f32)),
     };
     chip(p, at + vec2(16.0, 16.0), Align2::LEFT_TOP, &txt, col, col);
@@ -1560,16 +1841,33 @@ pub fn draw_snap(p: &Painter, st: &AppState, s: &crate::snap::Snapped) {
     p.galley(r.min + vec2(5.0, 2.0), galley, dark);
 }
 
+/// How much bigger a curve's points are drawn than the part's vertices
+/// (Romain 24 nov., 19 h 03: three times).
+const PATH_POINT: f32 = 3.0;
+
 /// Vertex mode: the part's vertices the eye sees, the picked ones and the
-/// one under the pointer bigger.
+/// one under the pointer bigger; a curve's points three times bigger, in
+/// its yellow.
 fn draw_vertices(p: &Painter, st: &AppState) {
     if st.tool != Tool::Select || st.sel_mode != SelMode::Vertex {
         return;
     }
+    let curve_pts = st.curve_points();
     for (q, s) in st.visible_vertices() {
         let s = pos2(s[0], s[1]);
         let picked = st.vert_sel.iter().any(|v| v.as_vec3().distance(q) < 1e-3);
         let hot = st.hover_vertex.map(|v| v.as_vec3().distance(q) < 1e-3).unwrap_or(false);
+        if curve_pts.iter().any(|c| c.distance(q) < 1e-3) {
+            let r = 1.75 * PATH_POINT;
+            if picked {
+                p.circle(s, r + 1.5, accent(), Stroke::new(1.5, chip_bg()));
+            } else if hot {
+                p.circle(s, r + 1.5, chip_bg(), Stroke::new(2.0, HOT));
+            } else {
+                p.circle(s, r, chip_bg(), Stroke::new(2.0, PATH));
+            }
+            continue;
+        }
         if picked {
             p.circle(s, 2.75, accent(), Stroke::new(1.0, chip_bg()));
         } else if hot {
@@ -1663,6 +1961,105 @@ fn draw_poly(p: &Painter, st: &AppState) {
     }
 }
 
+/// The cable being drawn: its curve through its points and the pointer's,
+/// its points as dots.
+fn draw_cable(p: &Painter, st: &AppState, pointer: Option<Pos2>) {
+    if st.tool != Tool::Cable {
+        return;
+    }
+    let spine = st.cable_preview(pointer.map(p2));
+    let pts: Vec<Pos2> = spine.iter().filter_map(|q| world(st, *q)).collect();
+    if pts.len() >= 2 {
+        let px = spine.first().map(|q| st.mm_per_point(*q)).unwrap_or(0.1).max(1e-6);
+        let w = ((st.cable.radius * 2.0 / px) as f32).clamp(1.5, 24.0);
+        p.add(Shape::line(pts.clone(), Stroke::new(w + 2.0, Color32::from_rgba_unmultiplied(10, 12, 16, 120))));
+        p.add(Shape::line(pts, Stroke::new(w, tint(CABLE, 0.75))));
+    }
+    for q in st.cable_draw.iter().flatten() {
+        if let Some(c) = world(st, *q) {
+            p.circle(c, 3.0, CABLE, Stroke::new(1.0, Color32::from_rgb(20, 22, 26)));
+        }
+    }
+    if let Some(at) = pointer {
+        let n = st.cable_draw.as_ref().map(|c| c.len()).unwrap_or(0);
+        let txt = format!("Cable · Ø {} mm · {n} point{}", fmt_mm((st.cable.radius * 2.0) as f32), if n == 1 { "" } else { "s" });
+        chip(p, at + vec2(16.0, 16.0), Align2::LEFT_TOP, &txt, CABLE, CABLE);
+    }
+}
+
+/// A Sub's or an Intersect's volume, very lightly filled while it is
+/// hovered or selected (Romain 24 nov.: "un très léger highlight de face
+/// et pas que de edge"): its hole's walls may be thin or out of sight,
+/// its cage alone is a few lines. Seen through the part, back to front.
+fn draw_cutters(p: &Painter, st: &AppState) {
+    if !matches!(st.sel_mode, SelMode::Object) || st.dragged_shapes().is_some() {
+        return;
+    }
+    let v = st.view();
+    let (fwd, right, up) = v.basis();
+    let light = (-fwd + up * 0.6 + right * 0.3).normalize();
+    let mut ts: Vec<(f32, [Pos2; 3], Color32)> = vec![];
+    for f in st.doc.features.iter().filter(|f| f.visible && f.is_solid() && !f.is_path() && f.op != nurbs_kernel::Op::Add) {
+        let creating = st.creation.as_ref().is_some_and(|c| c.id == f.id);
+        // the Sub itself under the pointer or picked, not every Sub of an
+        // Object hovered or selected whole (they filled the part over)
+        let whole = st.doc.object_of(f.id).and_then(|o| st.doc.object(o)).is_some_and(|ob| ob.members.len() > 1 && ob.members.iter().all(|m| st.selection.contains(m)));
+        let selected = st.selection.contains(&f.id) && !whole;
+        let hovered = st.tool == Tool::Select && st.hover_feature == Some(f.id);
+        if !(creating || selected || hovered) {
+            continue;
+        }
+        let base = if f.op == nurbs_kernel::Op::Intersect { intersect() } else { carve() };
+        let alpha = if selected || creating { 46.0 } else { 30.0 };
+        for t in st.shape_fill(f) {
+            let (Some(a), Some(b), Some(c)) = (world(st, t[0]), world(st, t[1]), world(st, t[2])) else { continue };
+            let n = (t[1] - t[0]).cross(t[2] - t[0]).as_vec3().normalize_or_zero();
+            let n = if n.dot(-fwd) < 0.0 { -n } else { n };
+            let shade = 0.7 + 0.3 * n.dot(light).max(0.0);
+            let k = |x: u8| (x as f32 * shade) as u8;
+            let col = Color32::from_rgba_unmultiplied(k(base.r()), k(base.g()), k(base.b()), alpha as u8);
+            let d = ((t[0] + t[1] + t[2]) / 3.0).as_vec3().distance(v.eye);
+            ts.push((d, [a, b, c], col));
+        }
+    }
+    if ts.is_empty() {
+        return;
+    }
+    ts.sort_by(|x, y| y.0.total_cmp(&x.0));
+    let mut mesh = egui::Mesh::default();
+    for (_, q, col) in &ts {
+        let i = mesh.vertices.len() as u32;
+        for v in q {
+            mesh.colored_vertex(*v, *col);
+        }
+        mesh.add_triangle(i, i + 1, i + 2);
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+/// A Library sample where a click would put it: its faces shaded, its
+/// edges, the point it sits on and its normal.
+fn draw_place(p: &Painter, st: &AppState) {
+    if st.tool != Tool::Place {
+        return;
+    }
+    // the copies just placed, as they will show, until the kernel has them
+    for (tris, edges) in st.place_ghosts() {
+        draw_sample(p, st, &tris, &edges, 255);
+    }
+    let Some((tris, edges, spot)) = st.place_preview() else { return };
+    draw_sample(p, st, &tris, &edges, 200);
+    if let (Some(c), Some(t)) = (world(st, spot.p), world(st, spot.p + spot.n * (24.0 * st.mm_per_point(spot.p)))) {
+        p.line_segment([c, t], Stroke::new(1.2, accent()));
+        p.circle(c, 3.5, accent(), Stroke::new(1.0, Color32::from_rgb(20, 22, 26)));
+        if let Some(t) = st.place.as_ref().filter(|pl| pl.hold.is_some()).and(st.gizmo_readout.as_ref()) {
+            chip(p, c + vec2(12.0, -24.0), Align2::LEFT_TOP, t, HOT, HOT);
+        } else if let Some(k) = spot.snapped {
+            chip(p, c + vec2(12.0, -24.0), Align2::LEFT_TOP, k.label(), HOT, HOT);
+        }
+    }
+}
+
 /// The Cut tool: the point a click would put (a ring on a point, a diamond
 /// on an edge), the line from the cut's last point to it (full when it
 /// would cut across a face, dashed when it would start again there).
@@ -1698,6 +2095,40 @@ fn draw_poly_cut(p: &Painter, st: &AppState, pointer: Option<Pos2>) {
                     chip(p, c + vec2(10.0, -10.0), Align2::LEFT_BOTTOM, "middle", HOT, HOT);
                 }
             }
+        }
+    }
+}
+
+/// A Library sample's triangles shaded and its edges, on screen.
+fn draw_sample(p: &Painter, st: &AppState, tris: &[[glam::Vec3; 3]], edges: &[Vec<glam::Vec3>], alpha: u8) {
+    let v = st.view();
+    let (fwd, right, up) = v.basis();
+    let light = (-fwd + up * 0.6 + right * 0.3).normalize();
+    let mut ts: Vec<(f32, [Pos2; 3], f32)> = vec![];
+    for t in tris {
+        let (Some(a), Some(b), Some(c)) = (world(st, t[0].as_dvec3()), world(st, t[1].as_dvec3()), world(st, t[2].as_dvec3())) else { continue };
+        let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+        let n = if n.dot(-fwd) < 0.0 { -n } else { n };
+        let shade = 0.35 + 0.65 * n.dot(light).max(0.0);
+        let d = ((t[0] + t[1] + t[2]) / 3.0 - v.eye).length();
+        ts.push((d, [a, b, c], shade));
+    }
+    ts.sort_by(|x, y| y.0.total_cmp(&x.0));
+    let mut mesh = egui::Mesh::default();
+    for (_, q, shade) in &ts {
+        let k = (*shade * 235.0) as u8;
+        let col = Color32::from_rgba_unmultiplied(k, k.saturating_add(4), k.saturating_add(10), alpha);
+        let i = mesh.vertices.len() as u32;
+        for v in q {
+            mesh.colored_vertex(*v, col);
+        }
+        mesh.add_triangle(i, i + 1, i + 2);
+    }
+    p.add(Shape::mesh(mesh));
+    for e in edges {
+        let pts: Vec<Pos2> = e.iter().filter_map(|q| world(st, q.as_dvec3())).collect();
+        if pts.len() >= 2 {
+            p.add(Shape::line(pts, Stroke::new(1.2, tint(accent(), 0.9))));
         }
     }
 }
@@ -1850,6 +2281,26 @@ fn draw_knife(p: &Painter, st: &AppState, pointer: Option<Pos2>) {
     if let Some(a) = st.knife_last().and_then(|q| world(st, q)) {
         p.circle(a, 3.0, col, Stroke::new(1.0, chip_bg()));
     }
+    // lined up with the point before (Shift): the line run on past both
+    // dashed, in the axis's colour, and what it runs along
+    if let Some(g) = st.knife_guide {
+        if let (Some(a), Some(b)) = (world(st, g.from), world(st, g.to)) {
+            let gc = match g.what {
+                "X" => AXIS_X,
+                "Y" => AXIS_Y,
+                "Z" => AXIS_Z,
+                _ => accent(),
+            };
+            let d = (b - a).normalized();
+            p.extend(egui::Shape::dashed_line(&[a - d * 40.0, b + d * 40.0], Stroke::new(1.2, gc), 5.0, 4.0));
+            let label = match g.what {
+                "parallel" => "parallel to an edge".to_string(),
+                "square" => "square to the edge".to_string(),
+                w => format!("along {w}"),
+            };
+            chip(p, b + vec2(12.0, -12.0), Align2::LEFT_BOTTOM, &label, gc, TEXT());
+        }
+    }
     // a vertex or an edge's middle caught: a ring round the diamond
     if let (Some(c), true) = (hot, st.knife_hover_point) {
         p.circle_stroke(c, 7.0, Stroke::new(1.4, col));
@@ -1938,6 +2389,24 @@ fn draw_shell(p: &Painter, st: &AppState) {
 /// The selected Mirror's plane: a faint pane round the part, its border
 /// dashed, its axis and the side kept.
 fn draw_mirror(p: &Painter, st: &AppState) {
+    // a selected shape's own plane (it turns with it)
+    if let Some((s, q, n)) = st.local_sym_plane().filter(|_| st.settings.mirror_plane) {
+        let col = [AXIS_X, AXIS_Y, AXIS_Z][s.axis.min(2) as usize];
+        let pts: Vec<Pos2> = q.iter().filter_map(|w| world(st, *w)).collect();
+        if pts.len() == 4 {
+            p.add(egui::Shape::convex_polygon(pts.clone(), tint(col, 0.07), Stroke::NONE));
+            for i in 0..4 {
+                p.add(egui::Shape::dashed_line(&[pts[i], pts[(i + 1) % 4]], Stroke::new(1.2, tint(col, 0.75)), 6.0, 4.0));
+            }
+            let c = (q[0] + q[1] + q[2] + q[3]) * 0.25;
+            let reach = (q[0] - q[2]).length() * 0.12;
+            if let (Some(a), Some(b)) = (world(st, c), world(st, c + n * reach)) {
+                arrow(p, a, b, col, 2.0);
+                chip(p, b + vec2(10.0, -4.0), Align2::LEFT_BOTTOM, &format!("Own symmetry · its {}", s.axis_name()), col, col);
+            }
+        }
+        return;
+    }
     let Some((m, q)) = st.mirror_plane() else { return };
     let col = match m.axis {
         0 => AXIS_X,
@@ -2085,6 +2554,9 @@ fn status(p: &Painter, st: &AppState) {
     let n = st.doc.features.len();
     let n = n - st.doc.features.iter().filter(|f| !f.is_solid()).count();
     let mut parts = vec![format!("NURBS · OpenCascade · {n} shape{}", if n == 1 { "" } else { "s" })];
+    if st.settings.history_off {
+        parts.push("history off".into());
+    }
     let mut color = TEXT();
     match st.kernel.status() {
         Status::Missing => {
@@ -2164,7 +2636,11 @@ pub fn hint(st: &AppState) -> String {
     let h = hint_of(st);
     // a component mode with R: the gizmo's cubes scale what is picked
     if st.gizmo == GizmoMode::Scale && st.sel_mode != SelMode::Object {
-        return h.replace("Arrows: move it · Centre square: on all three axes", "Cubes: scale it along X, Y or Z · Centre: all at once");
+        return h.replace("Arrows: move it · Centre square: on all three axes", "Side squares: scale one side (Ctrl: both ways) · White cube: all at once");
+    }
+    // T: one green arrow along the normals
+    if st.transform_on() {
+        return h.replace("Arrows: move it · Centre square: on all three axes", "Green arrow: along the normal, each picked along its own · W: the move gizmo");
     }
     h
 }
@@ -2179,7 +2655,7 @@ fn hint_of(st: &AppState) -> String {
     }
     if let Some(m) = &st.marking.menu {
         return match m.ctx {
-            crate::marking::Ctx::Shape(_) => "Release on an item: run it · Up: the materials · In the middle: nothing · Esc: close".into(),
+            crate::marking::Ctx::Shape(_) => "Release on an item: run it · Right: the materials · In the middle: nothing · Esc: close".into(),
             _ => "Release on an item: run it · Quick flick: at once · In the middle: nothing · Esc: close".into(),
         };
     }
@@ -2224,6 +2700,12 @@ fn hint_of(st: &AppState) -> String {
             Some(_) => "First point or Enter: close it · Shift: 0°, 45°, 90° · Ctrl + drag a point: its fillet".into(),
         },
         (None, Tool::Align) => "Click: the shape to align the selection to · Esc or right click: cancel".into(),
+        (None, Tool::Cable) => match &st.cable_draw {
+            None => "Click: the cable's first point, on a face or the ground (a hole's or a boss's centre catches it) · Its radius and slack: in its window".into(),
+            Some(p) if p.len() < 2 => "Click: the next point · Backspace: the last point off · Esc: drop it".into(),
+            Some(_) => "Click: one more point · Enter, a double-click or a right click: make the cable · Backspace: the last point off · Esc: drop it".into(),
+        },
+        (None, Tool::Place) => "Click: place it on the face (its normal is its up; a hole's or a face's centre catches it) · [ ]: turn it by 15° · Esc or a right click: done".into(),
         (None, Tool::ShellPick) => "Click: a face of the part to open · Esc, Enter or right click: done · The window's ×: close one again".into(),
         (None, Tool::Select) if st.align_open() => "Min / Max: the box's sides · Center: its middle · Pivot: the base's centre (or the one put with D) · Apply: keep and go on · Enter: OK · Esc: cancel".into(),
         (None, Tool::Form) if st.form_brush.is_some() => "Drag: the brush pulls the surface · Release: done (one undo step) · Esc: cancel".into(),
@@ -2240,30 +2722,30 @@ fn hint_of(st: &AppState) -> String {
         (None, Tool::Slot) => "Drag along a slot of the scan (or a raised pill), from one end to the other · Release: read there, a Carve sketch (cut in) or an Add (raised) with round ends".into(),
         (None, Tool::Create(PrimKind::Cylinder)) if st.scan_round.is_some() => "Across the round part, to the other side of its rim · Release: the scan read there, a cylinder made as read · Esc: cancel".into(),
         (None, Tool::Create(PrimKind::Cylinder)) if st.reference.is_some() && st.ref_shown => {
-            format!("Drag on the scan, rim to rim: a hole or a boss read there · Drag off the scan: the base, on the ground or a face · Click: 20 mm, on the scan too · {}: one at once · Top bar: Add or Carve", crate::ui::prim_key(PrimKind::Cylinder))
+            format!("Drag on the scan, rim to rim: a hole or a boss read there · Drag off the scan: the base, on the ground or a face · Click: 20 mm, on the scan too · {}: one at once · Top bar: Add, Sub or Intersect", crate::ui::prim_key(PrimKind::Cylinder))
         }
-        (None, Tool::Create(PrimKind::Box)) if on_scan => "Drag: the base, on a face, the scan or the ground · On the scan, corner to corner across a block or a pocket: read when let go (else on to the height) · Click: 20 mm · B: one at once · Top bar: Add or Carve".into(),
-        (None, Tool::Create(k)) if on_scan => format!("Drag: the base, on a face, the scan's face under the pointer or the ground · Click: 20 mm · {}: one at once · Top bar: Add or Carve", crate::ui::prim_key(k)),
-        (None, Tool::Create(k)) => format!("Drag: the base, on the ground or a face · Click: 20 mm · {}: one at once · Top bar: Add or Carve", crate::ui::prim_key(k)),
+        (None, Tool::Create(PrimKind::Box)) if on_scan => "Drag: the base, on a face, the scan or the ground · On the scan, corner to corner across a block or a pocket: read when let go (else on to the height) · Click: 20 mm · B: one at once · Top bar: Add, Sub or Intersect".into(),
+        (None, Tool::Create(k)) if on_scan => format!("Drag: the base, on a face, the scan's face under the pointer or the ground · Click: 20 mm · {}: one at once · Top bar: Add, Sub or Intersect", crate::ui::prim_key(k)),
+        (None, Tool::Create(k)) => format!("Drag: the base, on the ground or a face · Click: 20 mm · {}: one at once · Top bar: Add, Sub or Intersect", crate::ui::prim_key(k)),
         (None, Tool::Curve(k)) => {
             let how = if k.from_centre() { "from its centre out" } else { "corner to corner" };
             format!("Drag: a {} {how}, on a face or the ground · Click: 20 mm · Then its settings in its window · G: another", k.label().to_lowercase())
         }
         (None, Tool::Push(k)) => match k {
-            PushKind::Inset => "Click a flat face: 2 mm, then drag its dot · Press and drag: sized at once".into(),
+            PushKind::Inset => "Click a face (flat or round): 2 mm, then drag its dot · Press and drag: sized at once".into(),
             PushKind::Extrude => "Press on a face and drag: out adds, in carves · A round face goes along its normals · On a closed curve: pulled into a solid".into(),
         },
-        (None, Tool::Select) if st.curve_pull.is_some() => "Move: its height along its normal (the other way goes into the face) · Click: keep it · Esc: drop it · Top bar: Add or Carve".into(),
+        (None, Tool::Select) if st.curve_pull.is_some() => "Move: its height along its normal (the other way goes into the face) · Click: keep it · Esc: drop it · Top bar: Add, Sub or Intersect".into(),
         (None, Tool::Select) if st.pivot_edit => "D held · Click: the pivot jumps onto the nearest corner, edge middle or circle centre (the moves then put it on the points) · Far from any: back to its own".into(),
         (None, Tool::Select) if st.sel_mode != SelMode::Object && st.selected_tweak().is_some() => "Arrows: move it · Centre square: on all three axes · D + click: pivot on a point · Window: X, Y, Z · Del: delete it".into(),
         (None, Tool::Knife) => {
             if st.knife.is_some() {
-                "Click the next edge: a line across their face (a round one: along it), the cut goes on · Corners and middles catch first · Esc, right click: end the cut · Enter, Q, W: done, back to Select".into()
+                "Click the next edge: a line across their face (a round one: along it), the cut goes on · Shift held: corners and middles catch, and the point lines up with the one before (an axis, parallel to an edge, square to it) · Esc, right click: end the cut · Enter, Q, W: done, back to Select".into()
             } else {
-                "Click an edge: a point, then the next edges · Corners and middles catch first · Ctrl + click: a cut across the face · Ctrl + Shift + click: a loop round the part".into()
+                "Click an edge: a point where the pointer is, then the next edges · Shift held: corners and middles catch · Ctrl + click: a cut across the face · Ctrl + Shift + click: a loop round the part".into()
             }
         }
-        (None, Tool::Point) => "Click an edge: a point cut into it (its middle catches) · Esc: Select".into(),
+        (None, Tool::Point) => "Click an edge: a point cut into it where the pointer is · Shift held: its corners and middle catch · Esc: Select".into(),
         (None, Tool::Select) if st.face_drag.is_some() => "Away from the press: bigger · Release: keep it".into(),
         (None, Tool::Select) if st.round_drag.is_some() => "Away from the press: bigger · Ctrl held: chamfer · Shift held: tension (up fuller, down flatter)".into(),
         (None, Tool::Select) if st.sel_mode == SelMode::Vertex => {
@@ -2285,7 +2767,7 @@ fn hint_of(st: &AppState) -> String {
             } else if st.face_sel.is_empty() {
                 "Click: a face · Double-click: its linked faces · Drag on empty: a rectangle · Shift + click: add · I: inset · Ctrl + E: extrude".into()
             } else {
-                "Double-click: its linked faces · Shift + drag the face: extrude · Ctrl + drag: inset · Arrows: move it · Centre square: on all three axes · D + click: pivot on a point · I: inset · Ctrl + E: extrude · Esc: deselect".into()
+                "Double-click: its linked faces · Shift + drag the face: extrude · Ctrl + drag: inset · Arrows: move it · Centre square: on all three axes · D + click: pivot on a point · I: inset · Ctrl + E: extrude · Ctrl + B: bridge two faces · Esc: deselect".into()
             }
         }
         (None, Tool::Select) if st.sel_mode == SelMode::Edge => {
@@ -2300,7 +2782,7 @@ fn hint_of(st: &AppState) -> String {
         (None, Tool::Select) => {
             if let Some(d) = &st.drag {
                 match d.handle {
-                    Handle::Rot(_) => "Round the ring: turn · 15° steps while Snap is on · Release: keep it".into(),
+                    Handle::Rot(_) => "Round the ring: turn · Shift: 15° steps · Ctrl: free · Release: keep it".into(),
                     Handle::ArrayStep(_) => "Along the line: the step, the copies follow · Release: keep it".into(),
                     Handle::ArrayCount(_) if st.selected_array().and_then(|f| f.array.as_ref()).map(|a| a.kind == nurbs_kernel::ArrayKind::Circle).unwrap_or(false) => "Round the axis: nearer the original, more copies · Release: keep it".into(),
                     Handle::ArrayCount(_) => "Out: more copies, the same step · In: fewer · Release: keep it".into(),
@@ -2308,15 +2790,19 @@ fn hint_of(st: &AppState) -> String {
                     Handle::ShellThick => "Along the line: the walls' thickness, 0.1 mm steps while Snap is on · Release: keep it".into(),
                     Handle::Scale(_) => "Away from the centre: bigger · Release: keep it".into(),
                     Handle::ScaleAll => "To the right: bigger · To the left: smaller · Release: keep it".into(),
-                    Handle::Cage(_) => "The side facing the grip stays · Shift: proportions kept · Alt: from the middle · Ctrl: no snapping · Release: keep it".into(),
+                    Handle::Cage(_) => "The side facing the grip stays · Shift: proportions kept · Ctrl (or Alt): both ways, about the middle · Release: keep it".into(),
                     _ => "Moving: the kernel rebuilds the booleans live".into(),
                 }
             } else if st.selected_array().is_some() {
                 "Square on the first copy: the step (round a circle: how many) · Arrow at the end: how many (round a circle: the angle) · A copy clicked is the original: an operation on it is made on all · Del: delete it".into()
             } else if st.selected_shell().is_some() {
                 "Dot: the walls' thickness · Window: Inward / Outward, the faces open, Pick faces · Del: delete it".into()
-            } else if st.selected_mirror().is_some() {
-                "Window: the plane's axis, where it passes, the side kept · The steps after it are made on both sides · Del: delete it".into()
+            } else if let Some(m) = st.selected_mirror().and_then(|f| f.mirror) {
+                if m.single {
+                    "Window: the plane's axis, where it passes, the side kept · The steps after it are made on their own side only · Del: delete it".into()
+                } else {
+                    "Window: the plane's axis, where it passes, the side kept · The steps after it are made on both sides (Steps after it: This side only) · Del: delete it".into()
+                }
             } else if st.sel_mode == SelMode::Object && st.selection.len() >= 2 && st.selection.iter().all(|id| st.doc.is_closed_curve(*id)) {
                 "Window: Union, Subtract (the first picked less the others), Intersect: one curve, kept live · Shift + click: add a curve".into()
             } else if st.single().is_some_and(|f| f.is_extruded_curve()) {
@@ -2331,17 +2817,18 @@ fn hint_of(st: &AppState) -> String {
                 if st.doc.features.is_empty() {
                     "B: a cube · C: a cylinder · L: a sketch · Then: drag in the view".into()
                 } else {
-                    "Click: a shape · Drag: a rectangle · Right button: menu · Alt + drag: orbit · F9 F10 F11: vertex, edge, face".into()
+                    "Click: a shape · Drag: a rectangle · Right button: menu · Alt + drag: orbit, with Shift pan, with Ctrl zoom · 1 2 3: vertex, edge, face".into()
                 }
             } else {
                 match st.gizmo {
                     GizmoMode::Select => "W: move · E: rotate · R: scale · Right button: menu · Del: delete · Esc: deselect".into(),
                     _ if st.selected_group().is_some_and(|g| g.open) => "An open group: click one of its shapes to work on it alone · Its bar: close it again · Arrows: move the whole group · D + click: its pivot on a point · Ctrl + Shift + G: ungroup".into(),
                     _ if st.selected_group().is_some() => "A group: its shapes move, turn and scale together, about its pivot · Its bar: open it to pick its shapes one by one · D + click: its pivot on a point · Ctrl + Shift + G: ungroup · Ctrl + D: a copy".into(),
-                    GizmoMode::Move if st.selection.len() > 1 => "Arrows and squares: move · Centre square: on all three axes · Ctrl + G: group them · D + click: pivot on a point · Alt + A: align · Ctrl + Shift + D: array · E: rotate · R: scale · Del: delete".into(),
-                    GizmoMode::Move => "Arrows and squares: move · Centre square: on all three axes · D + click: pivot on a point · Alt + A: align · Alt + M: mirror · Ctrl + Shift + D: array · E: rotate · R: scale · Del: delete".into(),
+                    GizmoMode::Move | GizmoMode::Transform if st.selection.len() > 1 => "Arrows and squares: move · Centre square: on all three axes · Ctrl + G: group them · D + click: pivot on a point · Alt + A: align · Ctrl + Shift + D: array · E: rotate · R: scale · Del: delete".into(),
+                    GizmoMode::Move | GizmoMode::Transform => "Arrows and squares: move · Centre square: on all three axes · D + click: pivot on a point · Alt + A: align · Alt + M: own symmetry · Ctrl + Shift + D: array · E: rotate · R: scale · Del: delete".into(),
                     GizmoMode::Rotate => "Drag a ring: turn round X, Y or Z · W: move · R: scale · Del: delete".into(),
-                    GizmoMode::Scale => "Cubes: along the shape's axes · Centre: all at once · W: move · E: rotate".into(),
+                    GizmoMode::Scale => "Side squares: one side (Ctrl: both ways) · White cube: all at once · W: move · E: rotate".into(),
+                    GizmoMode::Universal => "Arrows: move along a side · Arcs: turn round an edge's axis (Shift: 15°) · Side squares: scale one side · White cube: all · Ring: move facing the eye".into(),
                 }
             }
         }

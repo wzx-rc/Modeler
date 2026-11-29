@@ -8,6 +8,9 @@ pub mod align;
 pub mod mirror;
 pub mod array;
 pub mod shell;
+pub mod bools;
+pub mod cable;
+pub mod library;
 pub mod cage;
 pub mod camera;
 pub mod draw;
@@ -15,12 +18,16 @@ pub mod faces;
 pub mod files;
 pub mod forms;
 pub mod groups;
+pub mod objects;
 pub mod icons;
 pub mod knife;
 pub mod history;
 pub mod marking;
 pub mod materials;
+pub mod nav;
+pub mod pen;
 pub mod pick;
+pub mod project;
 pub mod reference;
 pub mod remote;
 pub mod render;
@@ -75,6 +82,10 @@ pub fn run(ctx: &egui::Context, st: &mut AppState) {
     let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
     if let Some(p) = dropped.iter().find(|p| p.extension().map(|e| e.eq_ignore_ascii_case("obj")).unwrap_or(false)) {
         st.import_reference(&p.to_string_lossy());
+    }
+    // an .obj chosen with the scene's Import scan button
+    if let Some(p) = files::picked_scan() {
+        st.import_reference(&p);
     }
     viewport::show(ctx, st);
     ui::show(ctx, st);

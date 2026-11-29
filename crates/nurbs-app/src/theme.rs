@@ -128,8 +128,13 @@ pub const AXIS_Z: Color32 = Color32::from_rgb(0x4D, 0x8D, 0xFF);
 pub const EDGE_SEL: Color32 = Color32::from_rgb(0xFF, 0xCF, 0x5A);
 /// Faces picked in Face mode, the Inset and Extrude steps.
 pub const FACE_SEL: Color32 = Color32::from_rgb(0x6F, 0xD3, 0x9A);
-/// Paths (curves with no thickness): drawn over the part.
-pub const PATH: Color32 = Color32::from_rgb(0x62, 0xD0, 0xE6);
+/// Paths (curves with no thickness): drawn over the part, in the fillet's
+/// yellow (Romain 24 nov., 19 h 03: "que le trait soit jaune, comme le jaune
+/// de fillet"; light blue until then).
+pub const PATH: Color32 = EDGE_SEL;
+/// A path under the pointer (pre-selection): lighter.
+pub const PATH_PRE: Color32 = Color32::from_rgb(0xFF, 0xF1, 0xB8);
+pub const CABLE: Color32 = Color32::from_rgb(0xE8, 0xA8, 0x5A);
 pub const EDGE_SEL_DIM: Color32 = Color32::from_rgb(0x6B, 0x55, 0x22);
 pub const OK: Color32 = Color32::from_rgb(0x8F, 0xC2, 0x7A);
 /// A hard error (the kernel is missing or broken).
@@ -309,6 +314,10 @@ pub fn carve() -> Color32 {
         return pick(Color32::from_rgb(0xE0, 0x92, 0x5F), Color32::from_rgb(0xC4, 0x6A, 0x3A));
     }
     pick(Color32::from_rgb(0xF0, 0x8A, 0x3C), Color32::from_rgb(0xD9, 0x66, 0x1A))
+}
+/// Boolean Intersection (what the part and the shape share).
+pub fn intersect() -> Color32 {
+    pick(Color32::from_rgb(0xB0, 0x8C, 0xFF), Color32::from_rgb(0x84, 0x5C, 0xE6))
 }
 pub fn carve_light() -> Color32 {
     if studio() {

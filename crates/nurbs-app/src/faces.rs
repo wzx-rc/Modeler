@@ -4,10 +4,10 @@
 //! (`doc::Push`), made live while the pointer moves.
 
 use crate::state::*;
-use glam::{DVec3, Vec3};
+use glam::{DQuat, DVec3, Vec3};
 use nurbs_kernel::doc::Push;
 use nurbs_kernel::model::{EdgeKind, SurfKind};
-use nurbs_kernel::{Comp, EdgeRef, FaceRef, Feature, FeatureId, Prim, Tweak};
+use nurbs_kernel::{Comp, EdgeRef, FaceRef, Feature, FeatureId, Knife, Prim, Tweak};
 
 /// A new inset (mm).
 const DEFAULT_INSET: f64 = 2.0;
@@ -69,6 +69,106 @@ impl AppState {
         } else {
             self.face_sel = vec![r];
         }
+    }
+
+    // ------------------------------------------- convert (Maya, Ctrl + mode)
+
+    /// What is picked converted to another mode's components and that
+    /// mode set (Maya's Convert Selection; Romain 23 nov., 16 h 11: "Si je
+    /// click CTRL + un component icon ça fait une conversion"): faces give
+    /// their edges, their vertices or their elements; edges the faces on
+    /// either side, their ends, their elements; vertices the edges and the
+    /// faces round them; shapes (Object mode) all their faces, edges or
+    /// vertices. One undo step (a selection step).
+    pub fn convert_selection(&mut self, to: SelMode) {
+        let from = self.sel_mode;
+        let Some(m) = self.model.clone() else {
+            self.set_sel_mode(to);
+            return;
+        };
+        let near = |a: Vec3, b: Vec3| a.distance(b) < 1e-3;
+        let ends = |i: usize| -> Vec<Vec3> {
+            let e = &m.edges[i];
+            [e.pts.first(), e.pts.last()].into_iter().flatten().map(|p| Vec3::from(*p)).collect()
+        };
+        let live = |i: usize| !m.edges[i].seam && m.edges[i].pts.len() >= 2;
+        // what is picked, as model faces, edges and vertices
+        let (mut faces, mut edges, mut verts): (Vec<usize>, Vec<usize>, Vec<Vec3>) = (vec![], vec![], vec![]);
+        match from {
+            SelMode::Face => faces = self.picked_faces(),
+            SelMode::Edge => edges = self.edge_sel.iter().filter_map(|e| self.model_edge_of(e)).collect(),
+            SelMode::Vertex => verts = self.vert_sel.iter().map(|v| v.as_vec3()).collect(),
+            SelMode::Object => {
+                let els: Vec<FeatureId> = self.selection.iter().map(|id| self.element_of(*id)).collect();
+                faces = (0..m.faces.len()).filter(|&f| m.faces[f].tag.map(|t| els.contains(&self.element_of(t.feature))).unwrap_or(false)).collect();
+            }
+        }
+        if from == to && from != SelMode::Object {
+            return;
+        }
+        // filled in from what was picked: faces → edges → vertices, or back
+        if !faces.is_empty() {
+            edges = (0..m.edges.len()).filter(|&i| live(i) && m.edges[i].faces.iter().any(|f| *f >= 0 && faces.contains(&(*f as usize)))).collect();
+        } else if !verts.is_empty() {
+            edges = (0..m.edges.len()).filter(|&i| live(i) && ends(i).iter().any(|q| verts.iter().any(|v| near(*v, *q)))).collect();
+        }
+        if faces.is_empty() {
+            for &i in &edges {
+                for f in m.edges[i].faces {
+                    if f >= 0 && !faces.contains(&(f as usize)) {
+                        faces.push(f as usize);
+                    }
+                }
+            }
+        }
+        if verts.is_empty() {
+            for &i in &edges {
+                for q in ends(i) {
+                    if !verts.iter().any(|v| near(*v, q)) {
+                        verts.push(q);
+                    }
+                }
+            }
+        }
+        let (nf, ne, nv) = (faces.len(), edges.len(), verts.len());
+        // a point inside each face: its first triangle's middle
+        let face_point = |f: usize| -> Option<DVec3> {
+            let t = self.picker.range(f).find(|&t| m.tri_face[t] as usize == f)?;
+            Some((m.triangles[t].iter().map(|k| Vec3::from(m.positions[*k as usize])).sum::<Vec3>() / 3.0).as_dvec3())
+        };
+        let face_refs: Vec<FaceRef> = faces.iter().filter_map(|&f| self.face_ref(f, face_point(f)?)).collect();
+        let edge_refs: Vec<EdgeRef> = edges.iter().filter_map(|&i| self.edge_ref(i)).collect();
+        let mut elements: Vec<FeatureId> = vec![];
+        for &f in &faces {
+            if let Some(t) = m.faces[f].tag {
+                let el = self.element_of(t.feature);
+                if self.doc.feature(el).is_some() && !elements.contains(&el) {
+                    elements.push(el);
+                }
+            }
+        }
+        self.set_sel_mode(to);
+        self.selection.clear();
+        let n = match to {
+            SelMode::Face => {
+                self.face_sel = face_refs;
+                format!("{nf} face{}", if nf == 1 { "" } else { "s" })
+            }
+            SelMode::Edge => {
+                self.edge_sel = edge_refs;
+                format!("{ne} edge{}", if ne == 1 { "" } else { "s" })
+            }
+            SelMode::Vertex => {
+                self.vert_sel = verts.iter().map(|v| v.as_dvec3()).collect();
+                format!("{nv} verti{}", if nv == 1 { "x" } else { "ces" })
+            }
+            SelMode::Object => {
+                let k = elements.len();
+                self.selection = elements;
+                format!("{k} shape{}", if k == 1 { "" } else { "s" })
+            }
+        };
+        self.toast(&format!("Converted to {n}"), false);
     }
 
     // ----------------------------------------------------- linked (Maya)
@@ -194,7 +294,19 @@ impl AppState {
                     .map(|&(j, l, w)| (j, l, w.dot(d)))
                     .filter(|&(_, _, c)| c > cos || others == 1)
                     .max_by(|a, b| a.2.total_cmp(&b.2));
-                let Some((j, l, _)) = next else { break };
+                // a corner of four edges with none going straight on (a loop
+                // cut turning round a block's corner): the edge across, the
+                // one sharing no face with this one, as a polygon edge loop
+                // goes through a vertex of four
+                let across = || {
+                    let f = m.edges[cur].faces;
+                    let mut far = here.iter().filter(|&&(j, _, _)| m.edges[j].faces.iter().all(|x| !f.contains(x)));
+                    match (far.next(), far.next()) {
+                        (Some(&(j, l, _)), None) if others == 3 => Some((j, l, 0.0)),
+                        _ => None,
+                    }
+                };
+                let Some((j, l, _)) = next.or_else(across) else { break };
                 out.push(j);
                 cur = j;
                 (p, d) = end(j, !l);
@@ -262,6 +374,22 @@ impl AppState {
         let mut out = self.part_vertices();
         // a curve's points, all of them (20 nov.: moved with the gizmo; a
         // corner cut at its cut's middle)
+        for f in self.doc.features.iter().filter(|f| f.visible && f.is_path() && f.shape_bool.is_none()) {
+            let Some(pr) = &f.profile else { continue };
+            for i in 0..pr.points.len() {
+                if let Some(q) = crate::surfaces::path_point_pos(f, i) {
+                    out.push(q.as_vec3());
+                }
+            }
+        }
+        // a 2D boolean's own corners (where its curves cross)
+        out.extend(self.bool_corners().into_iter().map(|c| c.1.as_vec3()));
+        out
+    }
+
+    /// The curves' own points (Vertex mode draws them bigger).
+    pub fn curve_points(&self) -> Vec<Vec3> {
+        let mut out = vec![];
         for f in self.doc.features.iter().filter(|f| f.visible && f.is_path() && f.shape_bool.is_none()) {
             let Some(pr) = &f.profile else { continue };
             for i in 0..pr.points.len() {
@@ -344,10 +472,94 @@ impl AppState {
     /// de sélection sélectionne les faces arrières"): nothing behind the
     /// part is taken, in X-ray too (a click there takes the front one as
     /// well), and a thin wall's far side is hidden (`hidden_on`).
+    /// The rectangle in Object mode: every element it touches, whole
+    /// (Romain 23 nov., 7 h 08: "Le rectangle de sélection doit prendre
+    /// complètement un élément dès lors qu'il est touché", Maya's and 3ds
+    /// Max's crossing): the part's faces seen anywhere in it (rays through
+    /// a grid of it, every 4 points at most) give their elements, a curve
+    /// whose line crosses it its own; a closed group comes whole. Shift
+    /// adds, Ctrl takes away, else they replace the selection.
+    pub fn marquee_elements(&mut self, a: [f32; 2], b: [f32; 2], shift: bool, ctrl: bool) {
+        let (lo, hi) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
+        let mut ids: Vec<FeatureId> = vec![];
+        if self.model.is_some() {
+            let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
+            let (nx, ny) = (((w / 4.0).ceil() as usize).clamp(1, 160), ((h / 4.0).ceil() as usize).clamp(1, 160));
+            let mut faces: Vec<usize> = vec![];
+            for j in 0..=ny {
+                for i in 0..=nx {
+                    let s = [lo[0] + w * i as f32 / nx as f32, lo[1] + h * j as f32 / ny as f32];
+                    if let Some(hit) = self.pick_at(s) {
+                        if !faces.contains(&hit.face) {
+                            faces.push(hit.face);
+                        }
+                    }
+                }
+            }
+            for f in faces {
+                if let Some(id) = self.feature_of_face(f) {
+                    ids.push(self.element_of(id));
+                }
+            }
+        }
+        // the curves whose line runs through the rectangle
+        let v = self.view();
+        let inside = |s: [f32; 2]| s[0] >= lo[0] && s[0] <= hi[0] && s[1] >= lo[1] && s[1] <= hi[1];
+        let crosses = |p: [f32; 2], q: [f32; 2]| {
+            if inside(p) || inside(q) {
+                return true;
+            }
+            // the segment against the rectangle's four sides
+            let seg = |a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]| {
+                let cr = |o: [f32; 2], u: [f32; 2], w: [f32; 2]| (u[0] - o[0]) * (w[1] - o[1]) - (u[1] - o[1]) * (w[0] - o[0]);
+                (cr(a, b, c) * cr(a, b, d) < 0.0) && (cr(c, d, a) * cr(c, d, b) < 0.0)
+            };
+            let k = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+            (0..4).any(|i| seg(p, q, k[i], k[(i + 1) % 4]))
+        };
+        for f in self.doc.features.iter().filter(|f| f.visible && f.is_path()) {
+            if self.curve_inside(f.id).is_some_and(|b| !b.visible || !self.boolean_open(b)) {
+                continue;
+            }
+            let hit = self.curve_lines(f).iter().any(|line| {
+                let s: Vec<Option<[f32; 2]>> = line.iter().map(|q| v.project(q.as_vec3())).collect();
+                s.windows(2).any(|w| matches!((w[0], w[1]), (Some(p), Some(q)) if crosses(p, q)))
+            });
+            if hit {
+                ids.push(f.id);
+            }
+        }
+        // a shape of a closed group brings the whole group
+        let mut all: Vec<FeatureId> = vec![];
+        for id in ids {
+            for x in self.pick_ids(id) {
+                if !all.contains(&x) {
+                    all.push(x);
+                }
+            }
+        }
+        if !(shift || ctrl) {
+            self.selection.clear();
+        }
+        self.group_sel = None;
+        for id in all {
+            let at = self.selection.iter().position(|x| *x == id);
+            match (ctrl, at) {
+                (true, Some(i)) => {
+                    self.selection.remove(i);
+                }
+                (false, None) => self.selection.push(id),
+                _ => {}
+            }
+        }
+    }
+
     pub fn marquee_components(&mut self, a: [f32; 2], b: [f32; 2], shift: bool, ctrl: bool) {
         let (lo, hi) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
         let inside = |s: [f32; 2]| s[0] >= lo[0] && s[0] <= hi[0] && s[1] >= lo[1] && s[1] <= hi[1];
         let v = self.view();
+        // backface culling off: what is behind is taken too
+        let through = self.settings.select_through;
         self.selection.clear();
         match self.sel_mode {
             SelMode::Vertex => {
@@ -368,14 +580,14 @@ impl AppState {
                             }
                         }
                     }
-                    found.extend(seen.iter().filter(|(p, own)| !self.hidden_on(*p, own)).map(|(p, _)| p.as_dvec3()));
+                    found.extend(seen.iter().filter(|(p, own)| through || !self.hidden_on(*p, own)).map(|(p, _)| p.as_dvec3()));
                 }
                 let part = self.part_vertices();
                 for q in self.vertices() {
                     if part.iter().any(|p| p.distance(q) < 1e-3) {
                         continue;
                     }
-                    if v.project(q).map(inside).unwrap_or(false) && !self.hidden(q) {
+                    if v.project(q).map(inside).unwrap_or(false) && (through || !self.hidden(q)) {
                         found.push(q.as_dvec3());
                     }
                 }
@@ -399,7 +611,7 @@ impl AppState {
                 for i in 0..m.edges.len() {
                     let Some(r) = self.edge_ref(i) else { continue };
                     let mid = r.at.as_vec3();
-                    if v.project(mid).map(inside).unwrap_or(false) && !self.hidden_on(mid, &m.edges[i].faces) {
+                    if v.project(mid).map(inside).unwrap_or(false) && (through || !self.hidden_on(mid, &m.edges[i].faces)) {
                         found.push(r);
                     }
                 }
@@ -435,9 +647,15 @@ impl AppState {
                             inside_tris.push((c, s));
                         }
                     }
-                    // up to 16 of them, spread over the face: only where
-                    // the eye sees it (the faces behind are not taken, in
-                    // X-ray either)
+                    // through: any face with a triangle inside, seen or not
+                    if through {
+                        if let Some((c, _)) = inside_tris.first() {
+                            found.push((f, c.as_dvec3()));
+                        }
+                        continue;
+                    }
+                    // else up to 16 of them, spread over the face: only
+                    // where the eye sees it
                     let n = inside_tris.len();
                     for k in 0..n.min(16) {
                         let (c, s) = inside_tris[k * n / n.min(16)];
@@ -497,7 +715,72 @@ impl AppState {
 
     /// The selected inset or extrusion, if one is.
     pub fn selected_push(&self) -> Option<&nurbs_kernel::Feature> {
-        self.single().filter(|f| f.push.is_some())
+        self.selected_pushes().first().and_then(|id| self.doc.feature(*id))
+    }
+
+    /// Q, W or Enter on operations just made on components (Romain 23 nov.,
+    /// 17 h 59: "je fais un Inset, ça enlève les options mais comme j'ai
+    /// toujours mes 2 faces en sélection active le pop-menu revient à me
+    /// proposer des tools pour enchaîner"): they are validated, their
+    /// settings go, and what they made stays picked, so the window offers
+    /// the tools to go on with: an inset's or extrusion's new face (its
+    /// tag `(step, 1)`), a moved face, edge or vertex where it went.
+    /// False when the selection is not such operations.
+    pub fn steps_to_components(&mut self) -> bool {
+        if self.selection.is_empty() {
+            return false;
+        }
+        let feats: Vec<Feature> = self.selection.iter().filter_map(|id| self.doc.feature(*id).cloned()).collect();
+        if feats.len() != self.selection.len() {
+            return false;
+        }
+        let (mut faces, mut edges, mut verts) = (vec![], vec![], vec![]);
+        for f in &feats {
+            if let Some(p) = &f.push {
+                let tag = nurbs_kernel::model::FaceTag { feature: f.id, sub: 1 }.pack();
+                faces.push(FaceRef { tag, at: p.face.at });
+            } else if let Some(t) = f.tweak.as_ref().filter(|t| !t.copy) {
+                for c in std::iter::once(&t.comp).chain(t.more.iter()) {
+                    match c {
+                        Comp::Face(r) => faces.push(FaceRef { tag: r.tag, at: r.at + t.delta }),
+                        Comp::Edge(e) => edges.push(EdgeRef { faces: e.faces, at: e.at + t.delta }),
+                        Comp::Vertex(v) => verts.push(*v + t.delta),
+                    }
+                }
+            } else {
+                return false;
+            }
+        }
+        let mode = if !faces.is_empty() {
+            SelMode::Face
+        } else if !edges.is_empty() {
+            SelMode::Edge
+        } else if !verts.is_empty() {
+            SelMode::Vertex
+        } else {
+            return false;
+        };
+        self.abort_gestures();
+        self.tool = Tool::Select;
+        self.sel_mode = mode;
+        self.selection.clear();
+        self.face_sel.clear();
+        self.edge_sel.clear();
+        self.vert_sel.clear();
+        match mode {
+            SelMode::Face => self.face_sel = faces,
+            SelMode::Edge => self.edge_sel = edges,
+            _ => self.vert_sel = verts,
+        }
+        true
+    }
+
+    /// The selected insets and extrusions, when the selection is only
+    /// those (several made at once on the picked faces: their window, dot
+    /// and arrow set them all; the first one carries the handles).
+    pub fn selected_pushes(&self) -> Vec<FeatureId> {
+        let all = !self.selection.is_empty() && self.selection.iter().all(|id| self.doc.feature(*id).map(|f| f.push.is_some()).unwrap_or(false));
+        if all { self.selection.clone() } else { vec![] }
     }
 
     /// The Inset or Extrude tool (I / E). With a face picked in Face mode,
@@ -522,7 +805,10 @@ impl AppState {
         let Some(face) = self.model_face_of(&r) else { return };
         match kind {
             PushKind::Inset => {
-                self.make_inset(face, r.at);
+                // every picked face (Romain 23 nov., 15 h 19: "Les tools
+                // doivent fonctionner sur multi selection")
+                let faces = self.picked_face_points();
+                self.make_insets(&faces);
             }
             PushKind::Extrude => {
                 let at = p.unwrap_or_else(|| self.view().project(r.at.as_vec3()).unwrap_or(self.principal()));
@@ -536,10 +822,9 @@ impl AppState {
     fn face_plane(&mut self, face: usize, at: DVec3, what: &str) -> Option<(FaceRef, DVec3, DVec3)> {
         let f = self.model.as_ref().and_then(|m| m.faces.get(face)).cloned()?;
         if f.kind != SurfKind::Plane {
-            if what == "Inset" {
-                self.toast("Inset: only flat faces (a curved face can be extruded: Ctrl + E)", true);
-                return None;
-            }
+            // (an inset on it too since 23 nov.: its outline moved in on
+            // its surface by the kernel)
+            let _ = what;
             let r = self.face_ref(face, at)?;
             let n = self.normal_near(face, at)?;
             return Some((r, at, n));
@@ -577,22 +862,57 @@ impl AppState {
     /// An inset of a face, 2 mm, the line only (no depth): selected, its
     /// handle and arrow on screen to size it.
     pub fn make_inset(&mut self, face: usize, at: DVec3) -> Option<FeatureId> {
-        let (r, origin, _) = self.face_plane(face, at, "Inset")?;
-        let mut id = 0;
+        self.make_insets(&[(face, at)]).into_iter().next()
+    }
+
+    /// The picked faces as model faces with their points (Face mode).
+    pub fn picked_face_points(&self) -> Vec<(usize, DVec3)> {
+        let mut out: Vec<(usize, DVec3)> = vec![];
+        for q in &self.face_sel {
+            if let Some(fi) = self.model_face_of(q) {
+                if !out.iter().any(|x| x.0 == fi) {
+                    out.push((fi, q.at));
+                }
+            }
+        }
+        out
+    }
+
+    /// An inset of 2 mm on each face (the line only), one step per face,
+    /// all in one undo step and selected together: their window, dot and
+    /// arrow size them all at once (Maya's Inset on several faces). A
+    /// curved face too (since 23 nov.): its outline moved in on its
+    /// surface.
+    pub fn make_insets(&mut self, faces: &[(usize, DVec3)]) -> Vec<FeatureId> {
+        let mut refs: Vec<FaceRef> = vec![];
+        for &(face, at) in faces {
+            if let Some((r, origin, _)) = self.face_plane(face, at, "Inset") {
+                refs.push(FaceRef { tag: r.tag, at: origin });
+            }
+        }
+        if refs.is_empty() {
+            return vec![];
+        }
+        let mut ids = vec![];
         self.edit("Inset", |d| {
-            let name = d.fresh_name("Inset");
-            id = d.add_push(Push { face: FaceRef { tag: r.tag, at: origin }, inset: DEFAULT_INSET, depth: 0.0 });
-            if let Some(f) = d.feature_mut(id) {
-                f.name = name;
+            for r in &refs {
+                let name = d.fresh_name("Inset");
+                let id = d.add_push(Push { face: r.clone(), inset: DEFAULT_INSET, depth: 0.0, keep: false });
+                if let Some(f) = d.feature_mut(id) {
+                    f.name = name;
+                }
+                ids.push(id);
             }
         });
         self.tool = Tool::Select;
         self.sel_mode = SelMode::Face;
         self.face_sel.clear();
         self.edge_sel.clear();
-        self.selection = vec![id];
-        self.toast("Inset 2 mm · drag the dot to move the outline, the arrow to raise or sink it", false);
-        Some(id)
+        self.selection = ids.clone();
+        let n = ids.len();
+        let what = if n > 1 { format!("Inset 2 mm on {n} faces") } else { "Inset 2 mm".to_string() };
+        self.toast(&format!("{what} · drag the dot to move the outline, the arrow to raise or sink it"), false);
+        ids
     }
 
     /// A click with the Inset tool, or a press with the Extrude tool.
@@ -605,12 +925,18 @@ impl AppState {
             }
         }
         let Some(h) = self.pick_at(p) else {
-            self.toast(&format!("{}: click a {}face of the part", kind.label(), if kind == PushKind::Inset { "flat " } else { "" }), true);
+            self.toast(&format!("{}: click a face of the part", kind.label()), true);
             return;
         };
         match kind {
             PushKind::Inset => {
-                self.make_inset(h.face, h.point.as_dvec3());
+                // on a picked face: all the picked faces
+                let picked = self.picked_face_points();
+                if picked.len() > 1 && picked.iter().any(|x| x.0 == h.face) {
+                    self.make_insets(&picked);
+                } else {
+                    self.make_inset(h.face, h.point.as_dvec3());
+                }
             }
             PushKind::Extrude => self.push_start(h.face, h.point.as_dvec3(), p, held),
         }
@@ -633,9 +959,9 @@ impl AppState {
         let mut id = 0;
         let mut others = vec![];
         self.live(|d| {
-            id = d.add_push(Push { face: FaceRef { tag: r.tag, at: origin }, inset: 0.0, depth: 0.0 });
+            id = d.add_push(Push { face: FaceRef { tag: r.tag, at: origin }, inset: 0.0, depth: 0.0, keep: true });
             for m in &more {
-                others.push(d.add_push(Push { face: m.clone(), inset: 0.0, depth: 0.0 }));
+                others.push(d.add_push(Push { face: m.clone(), inset: 0.0, depth: 0.0, keep: true }));
             }
         });
         let (ro, rd) = self.ray(p);
@@ -660,7 +986,8 @@ impl AppState {
             g.depth = self.snap(t - g.t0);
         }
         self.push = Some(g.clone());
-        let (id, depth) = (g.id, g.depth);
+        // (a stretched Object keeps it as before its stretch)
+        let (id, depth) = (g.id, self.local_len(g.id, g.n, g.depth));
         let others = g.others.clone();
         self.live(|d| {
             for i in std::iter::once(id).chain(others.iter().copied()) {
@@ -726,7 +1053,8 @@ impl AppState {
         let own_i = m.faces.iter().position(|x| x.tag.map(|t| t.feature == f.id && t.sub == 1).unwrap_or(false));
         let from_i = m.faces.iter().position(|x| x.tag.map(|t| t.pack() == p.face.tag).unwrap_or(false));
         let own = own_i.map(|i| &m.faces[i]);
-        let at = p.face.at;
+        // (a stretched Object: where the eye sees it)
+        let at = self.seen_pt(f.id, p.face.at);
         // a curved face's: the normal at the step's point (its own face is
         // the face moved along its normals: nearest the point there too)
         let n = self.normal_near(own_i.or(from_i)?, at)?;
@@ -753,8 +1081,10 @@ impl AppState {
                 }
             }
             if let Some((_, q, t)) = best {
-                // inwards: across the border, on the face's plane, towards the point
-                let side = n.cross(t).normalize_or_zero();
+                // inwards: across the border, on the face's plane (a
+                // curved face: square to its normal there), towards the point
+                let nq = from_i.filter(|i| m.faces[*i].kind != SurfKind::Plane).and_then(|i| self.normal_near(i, q)).unwrap_or(n);
+                let side = nq.cross(t).normalize_or_zero();
                 let w = if side.dot(at - q) >= 0.0 { side } else { -side };
                 if w.length_squared() > 0.5 {
                     inset = Some((q, w, q + w * p.inset));
@@ -762,7 +1092,7 @@ impl AppState {
             }
         }
         // the arrow: from the middle of the step's own face, else from its point moved
-        let base = own.filter(|x| x.kind == SurfKind::Plane).map(|x| DVec3::from_array(x.point)).unwrap_or(at + n * p.depth);
+        let base = own.filter(|x| x.kind == SurfKind::Plane).map(|x| DVec3::from_array(x.point)).unwrap_or(self.seen_pt(f.id, p.face.at + n * p.depth));
         let v = self.view();
         let mut len = v.pixel_size_at((base.as_vec3() - v.eye).length()) as f64 * 84.0;
         // seen end on, the arrow shrinks: long enough to show 64 points at least
@@ -778,6 +1108,8 @@ impl AppState {
     pub(crate) fn begin_push_drag(&mut self, h: Handle, p: [f32; 2]) {
         let Some(hs) = self.push_handles() else { return };
         let Some(f) = self.selected_push().cloned() else { return };
+        // the others selected with it follow (start: the first one, then them)
+        let start: Vec<nurbs_kernel::Feature> = std::iter::once(f.clone()).chain(self.selected_pushes().iter().skip(1).filter_map(|id| self.doc.feature(*id).cloned())).collect();
         let line = match h {
             Handle::PushInset => match hs.inset {
                 Some((q, w, _)) => (q, w),
@@ -788,7 +1120,7 @@ impl AppState {
         let (ro, rd) = self.ray(p);
         let Some(t) = closest_on_line(line.0, line.1, ro, rd) else { return };
         self.begin_live(f.kind_label());
-        self.drag = Some(Drag { handle: h, grab: line.0 + line.1 * t, start: vec![f], line: Some(line), ops: vec![], carried: Default::default(), pivot: line.0, custom: false, keep: vec![], cage: None, pts: vec![], groups: vec![] });
+        self.drag = Some(Drag { handle: h, grab: line.0 + line.1 * t, start, line: Some(line), ops: vec![], carried: Default::default(), pivot: line.0, custom: false, keep: vec![], cage: None, pts: vec![], groups: vec![], objects: vec![], grow: vec![], legacy: false });
     }
 
     pub(crate) fn update_push_drag(&mut self, d: &Drag, p: [f32; 2]) {
@@ -796,23 +1128,33 @@ impl AppState {
         let Some(p0) = f.push.clone() else { return };
         let (ro, rd) = self.ray(p);
         let Some(t) = closest_on_line(o, dir, ro, rd) else { return };
-        let amount = t - (d.grab - o).dot(dir);
+        let amount = self.local_len(f.id, dir, t - (d.grab - o).dot(dir));
         let (inset, depth) = match d.handle {
             Handle::PushInset => (self.snap(p0.inset + amount).max(0.1), p0.depth),
             _ => (p0.inset, self.snap(p0.depth + amount)),
         };
-        let id = f.id;
+        // the dragged size given to every step selected with it
+        let ids: Vec<FeatureId> = d.start.iter().map(|g| g.id).collect();
+        let inset_drag = d.handle == Handle::PushInset;
         self.live(|doc| {
-            if let Some(pu) = doc.feature_mut(id).and_then(|g| g.push.as_mut()) {
-                pu.inset = inset;
-                pu.depth = depth;
+            for id in &ids {
+                if let Some(pu) = doc.feature_mut(*id).and_then(|g| g.push.as_mut()) {
+                    if inset_drag {
+                        pu.inset = inset;
+                    } else {
+                        pu.depth = depth;
+                    }
+                }
             }
         });
     }
 
     /// Sets the selected inset or extrusion's sizes from the panel.
     pub fn set_push(&mut self, inset: f64, depth: f64, start: bool) {
-        let Some(id) = self.selected_push().map(|f| f.id) else { return };
+        let ids = self.selected_pushes();
+        let Some(first) = ids.first().and_then(|id| self.doc.feature(*id)).and_then(|f| f.push.clone()) else { return };
+        // a slider moves one size: that one given to all of them
+        let (set_inset, set_depth) = ((inset - first.inset).abs() > 1e-12, (depth - first.depth).abs() > 1e-12);
         if start {
             if self.is_live() {
                 self.end_live();
@@ -822,20 +1164,25 @@ impl AppState {
             self.begin_live("Inset");
         }
         self.live(|d| {
-            // "Inset 2" becomes "Extrude 2" when its inset goes to 0 (a name
-            // the user gave stays)
-            let rename = d.feature(id).and_then(|f| {
-                let old = f.push.as_ref()?.label();
-                let new = if inset > 0.0 { "Inset" } else { "Extrude" };
-                (old != new && f.name.starts_with(old)).then(|| d.fresh_name(new))
-            });
-            if let Some(f) = d.feature_mut(id) {
-                if let Some(name) = rename {
-                    f.name = name;
-                }
-                if let Some(pu) = f.push.as_mut() {
-                    pu.inset = inset.max(0.0);
-                    pu.depth = depth;
+            for &id in &ids {
+                let Some(cur) = d.feature(id).and_then(|f| f.push.clone()) else { continue };
+                let inset = if set_inset { inset.max(0.0) } else { cur.inset };
+                let depth = if set_depth { depth } else { cur.depth };
+                // "Inset 2" becomes "Extrude 2" when its inset goes to 0 (a
+                // name the user gave stays)
+                let rename = d.feature(id).and_then(|f| {
+                    let old = f.push.as_ref()?.label();
+                    let new = if inset > 0.0 { "Inset" } else { "Extrude" };
+                    (old != new && f.name.starts_with(old)).then(|| d.fresh_name(new))
+                });
+                if let Some(f) = d.feature_mut(id) {
+                    if let Some(name) = rename {
+                        f.name = name;
+                    }
+                    if let Some(pu) = f.push.as_mut() {
+                        pu.inset = inset;
+                        pu.depth = depth;
+                    }
                 }
             }
         });
@@ -1040,13 +1387,126 @@ impl AppState {
         }
     }
 
+    /// The move gizmo's axes now: the world's, or with T (Maya's Mesh >
+    /// Transform) in a component mode the picked components' own frame:
+    /// Y (its one green arrow) along their mean normal, X along an edge of
+    /// the first, Z across.
+    pub fn move_frame(&self) -> DQuat {
+        // Y: the box's own frame
+        if self.gizmo == crate::state::GizmoMode::Universal {
+            // a vertex alone: along the edge its arrow was pressed on
+            if let Some(d) = self.slide_dir {
+                return frame_along(d);
+            }
+            return self.cage().map(|c| c.frame).unwrap_or(DQuat::IDENTITY);
+        }
+        if !self.transform_on() {
+            return DQuat::IDENTITY;
+        }
+        self.comp_frame()
+    }
+
+    /// The picked components' own frame: Y along their mean normal, X along
+    /// an edge of the first (T, and Y in a component mode).
+    pub(crate) fn comp_frame(&self) -> DQuat {
+        let ns = self.comp_normals();
+        let Some(first) = ns.first() else { return DQuat::IDENTITY };
+        let n = ns.iter().map(|c| c.1).sum::<DVec3>().try_normalize().unwrap_or(first.1);
+        let t = first.2.unwrap_or(DVec3::X);
+        let x = (t - n * t.dot(n)).try_normalize().or_else(|| (DVec3::X - n * n.x).try_normalize()).or_else(|| (DVec3::Z - n * n.z).try_normalize()).unwrap_or(DVec3::X);
+        let z = x.cross(n);
+        DQuat::from_mat3(&glam::DMat3::from_cols(x, n, z)).normalize()
+    }
+
+    /// T in a component mode: the gizmo is one arrow along the normals.
+    pub fn transform_on(&self) -> bool {
+        self.gizmo == crate::state::GizmoMode::Transform && self.sel_mode != SelMode::Object
+    }
+
+    /// The move gizmo's axes: frozen while a drag lasts.
+    pub fn gizmo_rot(&self) -> DQuat {
+        if self.drag.is_some() {
+            self.drag_rot
+        } else {
+            self.move_frame()
+        }
+    }
+
+    /// Each picked component (or the selected move step's, where it put
+    /// them): its point, its outward normal (a face's there; an edge's two
+    /// faces' mean; a vertex's faces' mean) and a direction along it (an
+    /// edge of the face, the edge, an edge leaving the vertex).
+    pub(crate) fn comp_normals(&self) -> Vec<(DVec3, DVec3, Option<DVec3>)> {
+        let Some(m) = self.model.as_ref() else { return vec![] };
+        let (comps, shift) = match self.selected_tweak().and_then(|f| f.tweak.clone()) {
+            Some(t) if !t.copy => (t.comps().cloned().collect::<Vec<_>>(), t.delta),
+            _ => (self.picked_comps(), DVec3::ZERO),
+        };
+        let d3 = |q: &[f32; 3]| Vec3::from(*q).as_dvec3();
+        let along = |e: &nurbs_kernel::model::Edge| -> Option<DVec3> { Some(d3(e.pts.last()?) - d3(e.pts.first()?)).filter(|v| v.length() > 1e-9) };
+        let mut out = vec![];
+        for c in comps {
+            match c {
+                Comp::Face(r) => {
+                    let at = r.at + shift;
+                    let Some(i) = self.model_face_of(&FaceRef { at, ..r }) else { continue };
+                    let Some(n) = self.normal_near(i, at) else { continue };
+                    let t = m.edges.iter().filter(|e| !e.seam && e.faces.contains(&(i as i32)) && e.kind == EdgeKind::Line).find_map(|e| along(e)).or_else(|| m.edges.iter().filter(|e| !e.seam && e.faces.contains(&(i as i32))).find_map(|e| along(e)));
+                    out.push((at, n, t));
+                }
+                Comp::Edge(r) => {
+                    let at = r.at + shift;
+                    let Some(i) = self.model_edge_of(&EdgeRef { at, ..r }) else { continue };
+                    let e = &m.edges[i];
+                    let n: DVec3 = e.faces.iter().filter(|f| **f >= 0).filter_map(|f| self.normal_near(*f as usize, at)).sum();
+                    let Some(n) = n.try_normalize() else { continue };
+                    out.push((at, n, along(e)));
+                }
+                Comp::Vertex(v) => {
+                    let at = v + shift;
+                    let mut n = DVec3::ZERO;
+                    let mut t = None;
+                    let mut seen: Vec<i32> = vec![];
+                    for e in m.edges.iter().filter(|e| !e.seam) {
+                        let (Some(a), Some(b)) = (e.pts.first().map(d3), e.pts.last().map(d3)) else { continue };
+                        let away = if a.distance(at) < 1e-3 {
+                            e.pts.get(1).map(d3).map(|q| q - a)
+                        } else if b.distance(at) < 1e-3 {
+                            e.pts.get(e.pts.len().saturating_sub(2)).map(d3).map(|q| q - b)
+                        } else {
+                            continue;
+                        };
+                        if t.is_none() {
+                            t = away;
+                        }
+                        for f in e.faces.iter().filter(|f| **f >= 0) {
+                            if !seen.contains(f) {
+                                seen.push(*f);
+                                n += self.normal_near(*f as usize, at).unwrap_or(DVec3::ZERO);
+                            }
+                        }
+                    }
+                    let Some(n) = n.try_normalize() else { continue };
+                    out.push((at, n, t));
+                }
+            }
+        }
+        out
+    }
+
     /// Where the gizmo sits in Vertex, Edge and Face modes.
     pub fn comp_pivot(&self) -> Option<DVec3> {
         if self.tool != Tool::Select || self.push.is_some() {
             return None;
         }
-        if let Some(t) = self.selected_tweak().and_then(|f| f.tweak.as_ref()) {
-            return Some(t.at() + t.delta);
+        if let Some(t) = self.selected_tweak().and_then(|f| f.tweak.clone()) {
+            // where its components are now: a face's middle, not the point
+            // it was clicked at (Romain 24 nov., 11 h 04)
+            if t.copy {
+                return Some(t.at() + t.delta);
+            }
+            let cs: Vec<Comp> = t.comps().cloned().collect();
+            return Some(cs.iter().map(|c| self.comp_centre(c, t.delta)).sum::<DVec3>() / cs.len().max(1) as f64);
         }
         // curve points: their middle
         if self.picked_path_points().is_some() {
@@ -1059,7 +1519,37 @@ impl AppState {
                 return None;
             }
         }
-        Tweak::new(comps).map(|t| t.at())
+        if comps.is_empty() {
+            return None;
+        }
+        // the components' middles: a face's centre wherever it was clicked
+        Some(comps.iter().map(|c| self.comp_centre(c, DVec3::ZERO)).sum::<DVec3>() / comps.len() as f64)
+    }
+
+    /// A component's middle (moved by `shift`): a face's area centre on the
+    /// model (else where it was clicked), an edge's middle, a vertex.
+    pub(crate) fn comp_centre(&self, c: &Comp, shift: DVec3) -> DVec3 {
+        match c {
+            Comp::Face(r) => {
+                let r2 = FaceRef { at: r.at + shift, ..r.clone() };
+                let at = r2.at;
+                let Some(m) = self.model.as_ref() else { return at };
+                let Some(f) = self.model_face_of(&r2) else { return at };
+                let (mut sum, mut area) = (DVec3::ZERO, 0.0);
+                for (t, tri) in m.triangles.iter().enumerate() {
+                    if m.tri_face[t] as usize != f {
+                        continue;
+                    }
+                    let [a, b, c] = tri.map(|v| glam::Vec3::from(m.positions[v as usize]).as_dvec3());
+                    let w = (b - a).cross(c - a).length() * 0.5;
+                    sum += (a + b + c) / 3.0 * w;
+                    area += w;
+                }
+                if area > 1e-12 { sum / area } else { at }
+            }
+            Comp::Edge(e) => e.at + shift,
+            Comp::Vertex(v) => *v + shift,
+        }
     }
 
     /// The points a component move carries, before it goes live: the
@@ -1111,6 +1601,11 @@ impl AppState {
         }
         let cage = if matches!(h, Handle::Cage(_)) { self.cage() } else { None };
         let Some(pivot) = self.pivot() else { return };
+        // T: the arrow on several components, each moves along its own
+        // normal by the same amount (Maya's Mesh > Transform), a step each
+        if h == Handle::Axis(1) && self.transform_on() && self.selected_tweak().is_none() && self.begin_normals_drag(pivot, p) {
+            return;
+        }
         let Some(grab) = self.handle_param(h, pivot, p) else { return };
         let custom = self.custom_pivot_on();
         let mut carried = if crate::state::move_mask(h).is_some() { self.tweak_carried() } else { Default::default() };
@@ -1153,11 +1648,49 @@ impl AppState {
             }
         };
         let Some(f) = self.doc.feature(id).cloned() else { return };
-        self.drag = Some(Drag { handle: h, grab, start: vec![f], line: None, ops: vec![], carried, pivot, custom, keep: vec![], cage, pts: vec![], groups: vec![] });
+        self.drag = Some(Drag { handle: h, grab, start: vec![f], line: None, ops: vec![], carried, pivot, custom, keep: vec![], cage, pts: vec![], groups: vec![], objects: vec![], grow: vec![], legacy: false });
         // the move step now selected: the pivot put by hand goes on with it
         if custom {
             self.custom_pivot = Some((self.pivot_key(), pivot));
         }
+    }
+
+    /// Several picked components moved along their own normals at once
+    /// (the gizmo's N arrow with Normal on): a move step each, one undo
+    /// step, sized as an edge pull is. False with one component (the
+    /// gizmo's own move does it).
+    fn begin_normals_drag(&mut self, pivot: DVec3, p: [f32; 2]) -> bool {
+        let comps = self.picked_comps();
+        let ns = self.comp_normals();
+        if comps.len() < 2 || ns.len() != comps.len() {
+            return false;
+        }
+        let n = self.drag_rot * DVec3::Y;
+        let (ro, rd) = self.ray(p);
+        let t0 = closest_on_line(pivot, n, ro, rd).unwrap_or(0.0);
+        let Some(t) = Tweak::new(vec![comps[0].clone()]) else { return false };
+        self.begin_live(t.label());
+        let mut id = 0;
+        let mut others = vec![];
+        self.live(|d| {
+            id = d.add_tweak(t);
+            for c in &comps[1..] {
+                if let Some(t2) = Tweak::new(vec![c.clone()]) {
+                    others.push(d.add_tweak(t2));
+                }
+            }
+        });
+        self.face_sel.clear();
+        self.edge_sel.clear();
+        self.vert_sel.clear();
+        self.selection = std::iter::once(id).chain(others.iter().copied()).collect();
+        let px = self.mm_per_point(pivot);
+        let dirs = ns[1..].iter().map(|c| c.1).collect();
+        // the first along its own normal too
+        self.face_drag = Some(FaceDrag { id, what: FaceDragWhat::Edge { at: pivot, n, t0 }, press: p, px, size: 0.0, others, dirs });
+        self.face_drag_first = Some(ns[0].1);
+        self.normals_picked = comps.iter().cloned().zip(ns.iter().map(|c| c.1)).collect();
+        true
     }
 
     pub(crate) fn update_tweak_drag(&mut self, d: &Drag, p: [f32; 2]) {
@@ -1168,20 +1701,45 @@ impl AppState {
         // middle), as the step's own scale and centre
         if let (Handle::Cage(s), Some(c)) = (d.handle, d.cage) {
             let Some((k, anchor)) = self.cage_scale(&c, s, p, &[]) else { return };
-            let (s0, d0) = (t0.scale, t0.delta);
-            let a0 = t0.about.unwrap_or_else(|| if (s0 - DVec3::ONE).abs().max_element() < 1e-9 { anchor - d0 } else { c.point([0, 0, 0]) - d0 });
+            // the ratios along the box's axes given to the world's (the
+            // step scales along those): Y's box in its components' frame
+            let k = if c.frame == DQuat::IDENTITY {
+                k
+            } else {
+                let mut kw = DVec3::ONE;
+                for a in 0..3 {
+                    let w = (c.frame * DVec3::AXES[a]).abs();
+                    let i = if w.x >= w.y && w.x >= w.z { 0 } else if w.y >= w.z { 1 } else { 2 };
+                    kw[i] = k[a];
+                }
+                kw
+            };
+            // worked out where the eye sees it, kept as before a stretch
+            let (s0, d0) = (t0.scale, self.seen_pt(id, t0.delta) - self.seen_pt(id, DVec3::ZERO));
+            let a0 = t0.about.map(|a| self.seen_pt(id, a)).unwrap_or_else(|| if (s0 - DVec3::ONE).abs().max_element() < 1e-9 { anchor - d0 } else { c.point([0, 0, 0]) - d0 });
+            let delta = self.local_vec(id, anchor + k * (a0 - anchor + d0) - a0);
+            let about = self.local_pt(id, a0);
             self.live(|doc| {
                 if let Some(tw) = doc.feature_mut(id).and_then(|f| f.tweak.as_mut()) {
-                    tw.about = Some(a0);
+                    tw.about = Some(about);
                     tw.scale = s0 * k;
-                    tw.delta = anchor + k * (a0 - anchor + d0) - a0;
+                    tw.delta = delta;
                 }
             });
             return;
         }
         let Some(now) = self.handle_param(d.handle, pivot0, p) else { return };
         let raw = now - d.grab;
-        let mut delta = DVec3::new(self.snap(raw.x), self.snap(raw.y), self.snap(raw.z));
+        // (snapped on the gizmo's own axes: the world's, or the normal's)
+        let rot = self.drag_rot;
+        let l = rot.inverse() * raw;
+        let mut delta = rot * DVec3::new(self.snap(l.x), self.snap(l.y), self.snap(l.z));
+        if matches!(d.handle, Handle::Axis(_) | Handle::Plane(_)) && rot != DQuat::IDENTITY {
+            self.gizmo_readout = Some(match d.handle {
+                Handle::Axis(1) => format!("N {} mm", crate::widgets::fmt_mm((rot.inverse() * delta).y as f32)),
+                _ => format!("{} mm", crate::widgets::fmt_mm(delta.length() as f32)),
+            });
+        }
         self.snap_shown = None;
         // R in a component mode: scaled round their centre, along X, Y, Z
         if matches!(d.handle, Handle::Scale(_) | Handle::ScaleAll) {
@@ -1214,13 +1772,14 @@ impl AppState {
         // it; the pointer on one: the pivot lines up with it, along the
         // axis, in the plane, or on it (the centre: all three axes)
         let Some(mask) = crate::state::move_mask(d.handle) else { return };
-        if let Some((best, shown)) = self.align_move(p, raw, mask, &[pivot0], &d.carried, &[]) {
+        if let Some((best, shown)) = self.align_move_in(p, raw, mask, rot, &[pivot0], &d.carried, &[]) {
             delta = best;
             self.snap_shown = Some(shown);
         }
         if d.custom {
             self.custom_pivot = Some((self.pivot_key(), pivot0 + delta));
         }
+        let delta = self.local_vec(id, delta);
         self.live(|doc| {
             if let Some(tw) = doc.feature_mut(id).and_then(|f| f.tweak.as_mut()) {
                 tw.delta = t0.delta + delta;
@@ -1232,6 +1791,64 @@ impl AppState {
 // ------------------------------------------ direct drags on picked parts
 
 impl AppState {
+    /// The two picked faces joined by a solid (Bridge, Romain 23 nov.,
+    /// 7 h 04: "Il faut un Bridge tool"); the step selected.
+    pub fn add_bridge(&mut self) -> Option<FeatureId> {
+        if self.sel_mode != SelMode::Face || self.face_sel.len() != 2 {
+            self.toast("Bridge: pick two faces (Face mode, Shift + click)", true);
+            return None;
+        }
+        self.abort_gestures();
+        let faces = [self.face_sel[0], self.face_sel[1]];
+        let mut id = None;
+        self.edit("Bridge", |d| id = Some(d.add_bridge(faces)));
+        let id = id?;
+        self.face_sel.clear();
+        self.selection = vec![id];
+        self.toast("Bridge: the two faces joined", false);
+        Some(id)
+    }
+
+    /// The picked edges that are open borders (one face: Delete faces left
+    /// them).
+    pub fn border_edges_picked(&self) -> Vec<EdgeRef> {
+        if self.sel_mode != SelMode::Edge {
+            return vec![];
+        }
+        self.edge_sel.iter().filter(|e| e.faces[1] < 0).cloned().collect()
+    }
+
+    /// Fill Hole (Maya's; Romain 23 nov., 14 h 52): the open border by each
+    /// of these closed by a face, one step; a part that closes is a solid
+    /// again.
+    pub fn fill_holes(&mut self, at: Vec<EdgeRef>) -> Option<FeatureId> {
+        if at.is_empty() {
+            self.toast("Fill hole: pick an open border's edge (Edge mode)", true);
+            return None;
+        }
+        self.abort_gestures();
+        let mut id = None;
+        self.edit("Fill hole", |d| id = Some(d.add_knife(Knife { pts: vec![], segs: vec![], remove_faces: vec![], remove_edges: vec![], fill: at }, "Fill hole")));
+        let id = id?;
+        self.edge_sel.clear();
+        self.selection = vec![id];
+        self.toast("Hole filled", false);
+        Some(id)
+    }
+
+    /// Shift + drag on the move gizmo with faces picked (Maya): the picked
+    /// faces extruded, each along its own normal, instead of moved. False
+    /// when no face is picked.
+    pub fn shift_extrude_picked(&mut self, p: [f32; 2]) -> bool {
+        if self.sel_mode != SelMode::Face {
+            return false;
+        }
+        let Some(r) = self.face_sel.first().copied() else { return false };
+        let Some(face) = self.model_face_of(&r) else { return false };
+        self.push_start(face, r.at, p, true);
+        self.push.is_some()
+    }
+
     /// Shift or Ctrl held at the press on a picked face or edge (Maya /
     /// Plasticity): a face, Shift extrudes it, Ctrl insets it; an edge,
     /// Shift pulls it out. False when the press is on nothing picked (then
@@ -1240,23 +1857,50 @@ impl AppState {
         match self.sel_mode {
             SelMode::Face => {
                 let Some(h) = self.pick_at(p) else { return false };
-                if !self.picked_faces().contains(&h.face) {
-                    return false;
-                }
                 let at = h.point.as_dvec3();
                 if shift {
+                    // (Romain 23 nov., 7 h 05: "Et que Shift + Drag face une
+                    // extrude?") on a face not picked too: it alone
+                    if !self.picked_faces().contains(&h.face) {
+                        let Some(r) = self.face_ref(h.face, at) else { return false };
+                        self.face_sel = vec![r];
+                    }
                     self.push_start(h.face, at, p, true);
                     return self.push.is_some();
                 }
+                if !self.picked_faces().contains(&h.face) {
+                    return false;
+                }
                 if ctrl {
                     let Some((r, origin, _)) = self.face_plane(h.face, at, "Inset") else { return true };
+                    // the other picked flat faces are inset with it
+                    let mut more: Vec<FaceRef> = vec![];
+                    for (fi, q) in self.picked_face_points() {
+                        if fi == h.face {
+                            continue;
+                        }
+                        if let Some((r2, o2, _)) = self.face_plane(fi, q, "Inset") {
+                            more.push(FaceRef { tag: r2.tag, at: o2 });
+                        }
+                    }
                     self.begin_live("Inset");
                     let mut id = 0;
-                    self.live(|d| id = d.add_push(Push { face: FaceRef { tag: r.tag, at: origin }, inset: 0.1, depth: 0.0 }));
+                    let mut others = vec![];
+                    self.live(|d| {
+                        id = d.add_push(Push { face: FaceRef { tag: r.tag, at: origin }, inset: 0.1, depth: 0.0, keep: false });
+                        for m in &more {
+                            let name = d.fresh_name("Inset");
+                            let o = d.add_push(Push { face: m.clone(), inset: 0.1, depth: 0.0, keep: false });
+                            if let Some(f) = d.feature_mut(o) {
+                                f.name = name;
+                            }
+                            others.push(o);
+                        }
+                    });
                     self.face_sel.clear();
-                    self.selection = vec![id];
+                    self.selection = std::iter::once(id).chain(others.iter().copied()).collect();
                     let px = self.mm_per_point(at);
-                    self.face_drag = Some(FaceDrag { id, what: FaceDragWhat::Inset, press: p, px, size: 0.1 });
+                    self.face_drag = Some(FaceDrag { id, what: FaceDragWhat::Inset, press: p, px, size: 0.1, others, dirs: vec![] });
                     return true;
                 }
                 false
@@ -1273,14 +1917,34 @@ impl AppState {
                 };
                 let (ro, rd) = self.ray(p);
                 let t0 = closest_on_line(r.at, n, ro, rd).unwrap_or(0.0);
+                // the other picked edges are pulled with it, each along its
+                // own faces' normal, by the same amount (a step each)
+                let mut more: Vec<(EdgeRef, DVec3)> = vec![];
+                for x in self.edge_sel.clone() {
+                    if (x.key() == r.key() && x.at.distance(r.at) < 1e-3) || x.faces[1] < 0 {
+                        continue;
+                    }
+                    if let Some(n2) = self.model_edge_of(&x).and_then(|k| self.edge_normal(k)) {
+                        more.push((x, n2));
+                    }
+                }
                 let Some(t) = Tweak::new(vec![Comp::Edge(r.clone())]) else { return true };
                 self.begin_live(t.label());
                 let mut id = 0;
-                self.live(|d| id = d.add_tweak(t));
+                let mut others = vec![];
+                self.live(|d| {
+                    id = d.add_tweak(t);
+                    for (x, _) in &more {
+                        if let Some(t2) = Tweak::new(vec![Comp::Edge(x.clone())]) {
+                            others.push(d.add_tweak(t2));
+                        }
+                    }
+                });
                 self.edge_sel.clear();
-                self.selection = vec![id];
+                self.selection = std::iter::once(id).chain(others.iter().copied()).collect();
                 let px = self.mm_per_point(r.at);
-                self.face_drag = Some(FaceDrag { id, what: FaceDragWhat::Edge { at: r.at, n, t0 }, press: p, px, size: 0.0 });
+                let dirs = more.iter().map(|m| m.1).collect();
+                self.face_drag = Some(FaceDrag { id, what: FaceDragWhat::Edge { at: r.at, n, t0 }, press: p, px, size: 0.0, others, dirs });
                 true
             }
             _ => false,
@@ -1304,9 +1968,12 @@ impl AppState {
                 let dist = (p[0] - g.press[0]).hypot(p[1] - g.press[1]) as f64;
                 let size = nice_round(dist * g.px, g.px).max(0.1);
                 g.size = size;
+                let others = g.others.clone();
                 self.live(|d| {
-                    if let Some(pu) = d.feature_mut(id).and_then(|f| f.push.as_mut()) {
-                        pu.inset = size;
+                    for i in std::iter::once(id).chain(others.iter().copied()) {
+                        if let Some(pu) = d.feature_mut(i).and_then(|f| f.push.as_mut()) {
+                            pu.inset = size;
+                        }
                     }
                 });
             }
@@ -1315,9 +1982,13 @@ impl AppState {
                 let Some(t) = closest_on_line(at, n, ro, rd) else { return };
                 let d = self.snap(t - t0);
                 g.size = d;
+                let more: Vec<(FeatureId, DVec3)> = g.others.iter().copied().zip(g.dirs.iter().copied()).map(|(i, v)| (i, self.local_vec(i, v))).collect();
+                let n1 = self.local_vec(id, self.face_drag_first.unwrap_or(n));
                 self.live(|doc| {
-                    if let Some(tw) = doc.feature_mut(id).and_then(|f| f.tweak.as_mut()) {
-                        tw.delta = n * d;
+                    for (i, dir) in std::iter::once((id, n1)).chain(more.iter().copied()) {
+                        if let Some(tw) = doc.feature_mut(i).and_then(|f| f.tweak.as_mut()) {
+                            tw.delta = dir * d;
+                        }
                     }
                 });
             }
@@ -1326,10 +1997,29 @@ impl AppState {
     }
 
     pub fn end_face_drag(&mut self) {
+        self.face_drag_first = None;
+        let picked = std::mem::take(&mut self.normals_picked);
         let Some(g) = self.face_drag.take() else { return };
+        if !picked.is_empty() && g.size.abs() > 1e-9 {
+            // T on several components (Romain 24 nov., 10 h 21: each along
+            // its own normal, again and again): they stay picked where the
+            // drag took them, so the next drag moves each along its own
+            // normal again (a move step each, as Maya's history has)
+            self.end_live();
+            self.selection.clear();
+            let d = g.size;
+            for (c, n) in picked {
+                match c {
+                    Comp::Face(r) => self.face_sel.push(FaceRef { at: r.at + n * d, ..r }),
+                    Comp::Edge(r) => self.edge_sel.push(EdgeRef { at: r.at + n * d, ..r }),
+                    Comp::Vertex(v) => self.vert_sel.push(v + n * d),
+                }
+            }
+            return;
+        }
         if g.what == FaceDragWhat::Inset || g.size.abs() > 1e-9 {
             self.end_live();
-            self.selection = vec![g.id];
+            self.selection = std::iter::once(g.id).chain(g.others.iter().copied()).filter(|i| self.doc.feature(*i).is_some()).collect();
         } else {
             // not moved: nothing made
             self.cancel_live();
@@ -1365,14 +2055,14 @@ impl AppState {
         let chamfer = self.round_chamfer;
         match self.sel_mode {
             SelMode::Edge => {
-                if let Some(r) = self.pick_edge(p).and_then(|i| self.edge_ref(i)) {
+                if let Some(r) = self.pick_edge(p).and_then(|i| self.edge_ref(i)).filter(|r| r.faces[1] >= 0) {
                     let same = |x: &EdgeRef| x.key() == r.key() && x.at.distance(r.at) < 1e-3;
                     if !self.edge_sel.iter().any(same) {
                         self.edge_sel = vec![r.clone()];
                     }
                     self.selection.clear();
                     let px = self.mm_per_point(r.at);
-                    self.round_drag = Some(RoundDrag { what: RoundWhat::Edges, press: p, r0: 0.0, px, chamfer, size: 0.0, chamfer0: chamfer, tension_from: None, tension: 0.0 });
+                    self.round_drag = Some(RoundDrag { what: RoundWhat::Edges, press: p, r0: 0.0, px, chamfer, size: 0.0, chamfer0: chamfer, tension_from: None, tension: 0.0, dir: None });
                     return true;
                 }
                 let Some(h) = self.pick_at(p) else { return false };
@@ -1383,7 +2073,7 @@ impl AppState {
                 let (ro, dir) = self.ray(p);
                 let px = self.mm_per_point(ro + dir * h.t as f64);
                 self.begin_live(rd.label());
-                self.round_drag = Some(RoundDrag { what: RoundWhat::Step(id), press: p, r0: rd.size, px, chamfer: rd.chamfer, size: rd.size, chamfer0: rd.chamfer, tension_from: None, tension: rd.tension });
+                self.round_drag = Some(RoundDrag { what: RoundWhat::Step(id), press: p, r0: rd.size, px, chamfer: rd.chamfer, size: rd.size, chamfer0: rd.chamfer, tension_from: None, tension: rd.tension, dir: None });
                 true
             }
             SelMode::Vertex => {
@@ -1399,7 +2089,7 @@ impl AppState {
                     let px = self.mm_per_point(v);
                     let corners = self.picked_profile_corners();
                     self.begin_live(if chamfer { "Chamfer corner" } else { "Fillet corner" });
-                    self.round_drag = Some(RoundDrag { what: RoundWhat::Corners { corners, id, bis, per, y }, press: p, r0: size, px, chamfer, size, chamfer0: chamfer, tension_from: None, tension: self.corner_tension(id, i) });
+                    self.round_drag = Some(RoundDrag { what: RoundWhat::Corners { corners, id, bis, per, y }, press: p, r0: size, px, chamfer, size, chamfer0: chamfer, tension_from: None, tension: self.corner_tension(id, i), dir: None });
                     return true;
                 }
                 let es = self.vertex_edges(v);
@@ -1409,7 +2099,7 @@ impl AppState {
                     self.hover_vertex = None;
                     self.selection.clear();
                     let px = self.mm_per_point(v);
-                    self.round_drag = Some(RoundDrag { what: RoundWhat::Edges, press: p, r0: 0.0, px, chamfer, size: 0.0, chamfer0: chamfer, tension_from: None, tension: 0.0 });
+                    self.round_drag = Some(RoundDrag { what: RoundWhat::Edges, press: p, r0: 0.0, px, chamfer, size: 0.0, chamfer0: chamfer, tension_from: None, tension: 0.0, dir: None });
                     return true;
                 }
                 false
@@ -1436,6 +2126,7 @@ impl AppState {
                 g.tension_from = None;
                 g.press = at;
                 g.r0 = g.size;
+                g.dir = None;
             }
             _ => {}
         }
@@ -1453,9 +2144,19 @@ impl AppState {
             self.set_drag_tension(&g, t);
             return;
         }
+        // the way the drag first goes (past a few points) is the way that
+        // grows it; back past the press it keeps shrinking, never grows again
+        let (dx, dy) = (at[0] - g.press[0], at[1] - g.press[1]);
+        if g.dir.is_none() && dx.hypot(dy) > 4.0 {
+            let l = dx.hypot(dy);
+            g.dir = Some([dx / l, dy / l]);
+        }
+        let dist = match g.dir {
+            Some(d) => (dx * d[0] + dy * d[1]) as f64,
+            None => 0.0,
+        };
         self.round_drag = Some(g.clone());
-        let dist = (at[0] - g.press[0]).hypot(at[1] - g.press[1]) as f64;
-        let mut size = g.r0 + dist * g.px;
+        let mut size = (g.r0 + dist * g.px).max(0.0);
         // a corner's dot follows the pointer along its bisector (from where
         // the press was, so the size does not jump)
         if let RoundWhat::Corners { id, bis, per, y, .. } = &g.what {
@@ -1477,7 +2178,8 @@ impl AppState {
                     }
                 }
             }
-            RoundWhat::Step(_) => self.set_round(size, g.chamfer, false),
+            // a fillet made already never goes down to nothing
+            RoundWhat::Step(_) => self.set_round(size.max(0.01), g.chamfer, false),
             RoundWhat::Corners { ref corners, id, y, .. } => {
                 let v = if g.chamfer { -size } else { size };
                 self.live(|d| {
@@ -1681,6 +2383,37 @@ impl AppState {
         Some((p, [d[0] / len, d[1] / len], len / s, y))
     }
 
+    /// The rail's FILLET card and Ctrl + F (Romain 25 nov.: "Je dois pouvoir
+    /// facilement perform un fillet sur une multi selection de edge"): the
+    /// edges picked rounded together in one step, at the last fillet's size
+    /// (2 mm the first time), selected with its window; vertices picked:
+    /// the edges leaving them; a chamfer selected becomes a fillet; nothing
+    /// picked: Edge mode, and what to do next.
+    pub fn make_fillet(&mut self) {
+        self.round_chamfer = false;
+        let last = self.doc.features.iter().rev().find_map(|f| f.round.as_ref().filter(|r| !r.chamfer && r.size > 0.01).map(|r| r.size)).unwrap_or(2.0);
+        if let Some(r) = self.selected_round().and_then(|f| f.round.clone()) {
+            self.set_round(if r.size > 0.01 { r.size } else { last }, false, true);
+            self.end_live();
+        } else if !self.edge_sel.is_empty() {
+            let n = self.edge_sel.len();
+            self.set_round(last, false, true);
+            self.end_live();
+            self.edge_sel.clear();
+            let what = if n > 1 { format!("{n} edges") } else { "the edge".to_string() };
+            self.toast(&format!("Fillet {} mm on {what}: drag on one of them, or set its radius in its window", crate::widgets::fmt_mm(last as f32)), false);
+        } else if let Some((s, _, _)) = self.profile_corner_state() {
+            self.set_profile_corners(if s > 1e-9 { s } else { last }, false, true);
+            self.end_live();
+        } else if self.sel_mode == SelMode::Vertex && !self.vert_sel.is_empty() {
+            self.round_corners(last);
+            self.end_live();
+        } else {
+            self.set_sel_mode(SelMode::Edge);
+            self.toast("Fillet: pick the edges (click, Shift + click, a rectangle, a double-click for a loop), then FILLET or Ctrl + F again, or drag on one of them", false);
+        }
+    }
+
     /// Ctrl + B (Rectify's bevel): a chamfer on what is picked: the picked
     /// edges (1 mm), the selected fillet becomes a chamfer, the picked
     /// sketch corners (their size, else 2 mm).
@@ -1708,4 +2441,50 @@ impl AppState {
 fn editable(f: &mut nurbs_kernel::Feature) -> Option<&mut nurbs_kernel::Profile> {
     f.curve = None;
     f.profile.as_mut()
+}
+
+/// A frame whose X runs along `d` (its Y as near the world's Y as it goes).
+pub(crate) fn frame_along(d: DVec3) -> DQuat {
+    let x = d.try_normalize().unwrap_or(DVec3::X);
+    let up = if x.y.abs() > 0.95 { DVec3::Z } else { DVec3::Y };
+    let z = x.cross(up).normalize();
+    let y = z.cross(x);
+    DQuat::from_mat3(&glam::DMat3::from_cols(x, y, z)).normalize()
+}
+
+impl AppState {
+    /// One vertex picked and nothing else (no move step selected): scaling
+    /// it does nothing, so it has no scale handle.
+    pub fn lone_vertex(&self) -> bool {
+        self.sel_mode == SelMode::Vertex && self.vert_sel.len() == 1 && self.face_sel.is_empty() && self.edge_sel.is_empty() && self.selected_tweak().is_none() && self.picked_path_points().is_none()
+    }
+
+    /// Y on a vertex picked alone (Romain 24 nov., 11 h 04: "en mode vertex
+    /// seul, fait un slide sur les edge"): the edges leaving it, each its
+    /// way out from the vertex (at its first sample).
+    pub fn slide_dirs(&self) -> Vec<DVec3> {
+        if self.gizmo != crate::state::GizmoMode::Universal || !self.lone_vertex() {
+            return vec![];
+        }
+        let Some(m) = self.model.as_ref() else { return vec![] };
+        let v = self.vert_sel[0];
+        let d3 = |q: &[f32; 3]| Vec3::from(*q).as_dvec3();
+        let mut out: Vec<DVec3> = vec![];
+        for e in m.edges.iter().filter(|e| !e.seam && e.pts.len() > 1) {
+            let (a, b) = (d3(&e.pts[0]), d3(e.pts.last().unwrap()));
+            let tol = 1e-3 * (1.0 + v.length() * 1e-3);
+            let d = if a.distance(v) < tol {
+                d3(&e.pts[1]) - a
+            } else if b.distance(v) < tol {
+                d3(&e.pts[e.pts.len() - 2]) - b
+            } else {
+                continue;
+            };
+            let Some(d) = d.try_normalize() else { continue };
+            if !out.iter().any(|o| o.dot(d) > 0.999) {
+                out.push(d);
+            }
+        }
+        out
+    }
 }

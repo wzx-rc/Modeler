@@ -45,10 +45,12 @@ impl AppState {
     /// What a click on a shape takes in Object mode: its closed group's
     /// shapes, else the shape alone.
     pub fn pick_ids(&self, id: FeatureId) -> Vec<FeatureId> {
-        match self.doc.group_of(id) {
+        let ids = match self.doc.group_of(id) {
             Some(g) if !g.open => g.members.clone(),
             _ => vec![id],
-        }
+        };
+        // each shape's Object whole, unless it is the one entered
+        self.object_ids(&ids)
     }
 
     /// A click on a shape in Object mode (the view, the outliner): a closed
@@ -121,7 +123,8 @@ impl AppState {
                 ids.push(el);
             }
         }
-        ids
+        // a group holds whole Objects
+        self.doc.whole_objects(&ids)
     }
 
     /// Whether Group has something to do: shapes selected that are not
@@ -335,5 +338,41 @@ impl AppState {
             }
         });
         self.custom_pivot = None;
+    }
+    /// The shapes selected (a whole Object, several shapes) moved so that
+    /// their pivot lands on `to`, their operations' points with them (the
+    /// Transform values of W / E / R for more than one shape).
+    pub fn move_selection_to(&mut self, to: DVec3, started: bool) {
+        let Some(from) = self.pivot() else { return };
+        let d = to - from;
+        if !d.is_finite() || d.length() < 1e-9 {
+            return;
+        }
+        if started {
+            self.end_live();
+            self.begin_live("Move");
+        } else if !self.is_live() {
+            self.begin_live("Move");
+        }
+        let sel: Vec<FeatureId> = self.selection.iter().copied().filter(|id| self.doc.feature(*id).is_some_and(|f| f.is_solid())).collect();
+        let ids = self.doc.with_operands(&sel);
+        let mut out: Vec<Feature> = vec![];
+        for old in self.doc.features.iter().filter(|f| ids.contains(&f.id) && f.is_solid()) {
+            let mut f = old.clone();
+            f.origin += d;
+            for o in self.element_ops(old.id) {
+                if let Some(op) = self.doc.feature(o) {
+                    out.push(carried(op, &|p: DVec3| p + d));
+                }
+            }
+            out.push(f);
+        }
+        self.live(|doc| {
+            for f in &out {
+                if let Some(x) = doc.feature_mut(f.id) {
+                    *x = f.clone();
+                }
+            }
+        });
     }
 }

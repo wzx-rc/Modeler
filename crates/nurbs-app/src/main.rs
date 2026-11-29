@@ -1,3 +1,8 @@
+// No console window behind the app on Windows (Romain 24 nov., 10 h:
+// "possible de pas avoir cette fenêtre"); a debug build keeps it for its
+// prints. The kernel process is started with CREATE_NO_WINDOW already.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 // Forme NURBS: the app, on the PC (the kernel in its own process) and on
 // the iPad (the kernel linked in the app: iOS has no child processes;
 // fingers and Pencil through `touch.rs`).
@@ -74,6 +79,8 @@ impl App {
             Err(_) => AppState::new(Default::default(), "Untitled", kernel),
         };
         st.settings = nurbs_app::settings::Settings::load();
+        // its model from the last time, shown while the kernel builds it
+        st.show_saved_model();
         // the debug journal written as it goes (the last run's kept beside)
         let jf = files::documents_dir().join("journal.jsonl");
         let _ = std::fs::rename(&jf, files::documents_dir().join("journal-prev.jsonl"));
@@ -125,6 +132,7 @@ impl App {
             let _ = files::save(&self.st.doc, files::SESSION);
             self.saved = (stamp, now);
         }
+        self.st.keep_model();
     }
 
     /// Minimized (20 nov., 11 h 28: the app minimized answered neither the
@@ -158,6 +166,13 @@ impl App {
             let (i, o) = (window.inner_size(), window.outer_size());
             let info = format!("window inner {}x{} outer {}x{} scale {:.2} surface {}x{}", i.width, i.height, o.width, o.height, window.scale_factor(), gfx.config.width, gfx.config.height);
             sim.tick(&self.ctx, &mut self.st, self.t0.elapsed().as_secs_f64(), &info);
+        }
+        // the interface's size: the base (a bit tighter than egui's on the
+        // PC, Romain works on a 4K screen; 1 on the iPad) times the Settings'
+        // Interface size
+        let want = ui_zoom() * self.st.settings.ui_scale.clamp(0.35, 1.75);
+        if (self.ctx.zoom_factor() - want).abs() > 1e-4 {
+            self.ctx.set_zoom_factor(want);
         }
         let mut raw = es.take_egui_input(&window);
         if self.st.touch.on {
@@ -296,6 +311,24 @@ impl ApplicationHandler<()> for App {
         if let (true, WindowEvent::Touch(t)) = (self.st.touch.on, &event) {
             self.touch(&window, t);
             return;
+        }
+        // a pen's touches (Windows Ink) given to egui as the mouse's events,
+        // its barrel button noted (`pen.rs`); a mouse event gives the
+        // pointer back to the mouse
+        if let WindowEvent::Touch(t) = &event {
+            if let Some(evs) = nurbs_app::pen::as_mouse(t) {
+                if let Some(es) = self.egui_state.as_mut() {
+                    for e in &evs {
+                        let _ = es.on_window_event(&window, e);
+                    }
+                }
+                self.redraw_until = self.now() + 0.25;
+                window.request_redraw();
+                return;
+            }
+        }
+        if matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }) {
+            nurbs_app::pen::mouse_seen();
         }
         if let Some(es) = self.egui_state.as_mut() {
             let _ = es.on_window_event(&window, &event);

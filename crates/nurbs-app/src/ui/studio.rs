@@ -493,6 +493,9 @@ fn view_island(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     ViewPreset::Front => "Front",
                     ViewPreset::Right => "Right",
                     ViewPreset::Top => "Top",
+                    ViewPreset::Back => "Back",
+                    ViewPreset::Left => "Left",
+                    ViewPreset::Bottom => "Bottom",
                 };
                 let g = ui.painter().layout_no_wrap(name.to_string(), medium(14.0), TEXT());
                 let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 44.0, 44.0), Sense::click());
