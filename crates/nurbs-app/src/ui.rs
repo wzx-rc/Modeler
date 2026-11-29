@@ -5164,6 +5164,10 @@ fn settings_window(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 st.save_settings();
             }
             section(ui, "History");
+            if toggle_row(ui, "Rebuild live while dragging", st.settings.live_drag) {
+                st.settings.live_drag = !st.settings.live_drag;
+                st.save_settings();
+            }
             if toggle_row(ui, "Keep the history", !st.settings.history_off) {
                 st.settings.history_off = !st.settings.history_off;
                 st.save_settings();

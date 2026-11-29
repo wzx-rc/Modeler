@@ -94,6 +94,18 @@ pub struct Settings {
     /// a scale step as a mesh's.
     #[serde(default)]
     pub scale_legacy: bool,
+    /// The part built again live while whole shapes are dragged (Romain 20
+    /// nov. on the PC: "remets l'aperçu au déplacement… sans couper").
+    /// Off, the shapes are drawn moved at once and the part is built again
+    /// when they are let go: off by default on the iPad (29 nov.: "La
+    /// version iPad rame beaucoup dès qu'on déplace un objet"; the pistol of
+    /// 28 nov. took 1.7 s a build in Apple's simulator, more on his A10X).
+    #[serde(default = "live_drag_default")]
+    pub live_drag: bool,
+}
+
+fn live_drag_default() -> bool {
+    !cfg!(target_os = "ios")
 }
 
 /// The settings' current version (see `Settings::version`).
@@ -101,7 +113,7 @@ pub const VERSION: u32 = 1;
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { light: false, grid: true, origin: true, snap: true, step: 1.0, points: true, show_tree: true, help: true, sub_fixed: false, tab_anim: true, left_handed: false, pencil_only: false, hold_time: 0.45, studio: cfg!(target_os = "ios"), sdf_res: 1, show_perf: false, version: VERSION, nav: cfg!(target_os = "ios"), mirror_bar: false, mirror_plane: true, select_through: true, ui_scale: 1.0, move_normal: false, history_off: cfg!(target_os = "ios"), scale_legacy: false }
+        Settings { light: false, grid: true, origin: true, snap: true, step: 1.0, points: true, show_tree: true, help: true, sub_fixed: false, tab_anim: true, left_handed: false, pencil_only: false, hold_time: 0.45, studio: cfg!(target_os = "ios"), sdf_res: 1, show_perf: false, version: VERSION, nav: cfg!(target_os = "ios"), mirror_bar: false, mirror_plane: true, select_through: true, ui_scale: 1.0, move_normal: false, history_off: cfg!(target_os = "ios"), scale_legacy: false, live_drag: live_drag_default() }
     }
 }
 

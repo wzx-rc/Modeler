@@ -8544,6 +8544,7 @@ fn main() {
                 h.st.manual_only = true;
                 h.st.settings.studio = true;
                 h.st.settings.history_off = true;
+                h.st.settings.live_drag = std::env::var_os("FORME_LIVE").is_some();
                 h.steps(3);
             }
             let m = h.st.model.clone();

@@ -808,7 +808,9 @@ pub struct AppState {
     journal_seen: (String, String),
     /// A change waiting for its build: (document version, the steps it
     /// made or changed, the errors before it).
-    pending_check: Option<(u64, Vec<FeatureId>, Vec<String>)>,
+    /// The version, the steps made or changed, the errors before, the
+    /// steps made (new ids).
+    pending_check: Option<(u64, Vec<FeatureId>, Vec<String>, Vec<FeatureId>)>,
     /// The errors of the last fine model (a live gesture's builds are
     /// coarse, so these are from before it): what a change is checked
     /// against.
@@ -1678,7 +1680,8 @@ impl AppState {
         // element moved) is not new, else every move of its element was
         // taken back (23 nov., 18 h 35)
         let prev = self.fine_errors.clone().or_else(|| self.model.as_ref().map(|m| m.errors.clone())).unwrap_or_default();
-        self.pending_check = Some((self.version, steps, prev));
+        let made: Vec<FeatureId> = steps.iter().copied().filter(|id| before.feature(*id).is_none()).collect();
+        self.pending_check = Some((self.version, steps, prev, made));
     }
 
     /// Writes a line in the debug journal.
@@ -1725,7 +1728,7 @@ impl AppState {
     /// could not make is undone and the reason said (Romain, 20 nov.
     /// 6 h 15: "c'est que le pivot qui se déplace").
     fn check_build(&mut self) {
-        let Some((v, steps, prev)) = self.pending_check.clone() else { return };
+        let Some((v, steps, prev, made)) = self.pending_check.clone() else { return };
         let Some(m) = self.model.clone() else { return };
         if m.serial / 4 != v || !m.fine {
             if self.version != v {
@@ -1769,8 +1772,19 @@ impl AppState {
         }
         // history off: the operations just made folded into their shapes
         // (those that failed keep their history, to be seen and mended)
+        // Only operations made by this change: a shape moved carries its
+        // operations' points, which made them "changed", so moving a shape
+        // folded its whole history, broken steps and all (29 nov., the
+        // pistol's block dragged with History off, the iPad's default:
+        // "Cube (21 operations) folded" with 4 new errors in it). And an
+        // element with an error anywhere in its history keeps it.
         if self.settings.history_off {
-            let ok: Vec<FeatureId> = steps.iter().copied().filter(|id| self.doc.feature(*id).is_some_and(|f| !new.iter().any(|e| e.starts_with(&format!("{}:", f.name))))).collect();
+            let errs = m.errors.clone();
+            let failed = |f: &Feature| errs.iter().any(|e| e.starts_with(&format!("{}:", f.name)));
+            let ok: Vec<FeatureId> = made.iter().copied().filter(|id| self.doc.feature(*id).is_some_and(|f| !failed(f))).filter(|id| {
+                let el = self.element_of(*id);
+                !self.history_ops(el).iter().any(|o| self.doc.feature(*o).is_some_and(|g| failed(g)))
+            }).collect();
             self.fold_history(&ok);
         }
     }
@@ -5440,7 +5454,11 @@ impl AppState {
         // (Romain, 20 nov. 6 h 45: "remets l'aperçu au déplacement… sans
         // couper"), and until each of its models arrives the shapes added
         // are drawn moved from the model on screen (`drag_preview`)
-        if want != self.submitted && self.kernel.status() != Status::Missing {
+        // Settings' "Rebuild live while dragging" off (the iPad's default):
+        // whole shapes dragged in Object mode are drawn moved at once
+        // (`drag_preview`), the part built again when they are let go
+        let held = !self.settings.live_drag && self.sel_mode == SelMode::Object && self.drag.as_ref().is_some_and(|d| !d.start.is_empty() && d.pts.is_empty() && d.line.is_none());
+        if want != self.submitted && !held && self.kernel.status() != Status::Missing {
             // the meshes (Sculpt, Poly) are the app's alone
             let kdoc = self.build_doc().unwrap_or_else(|| self.doc.for_kernel());
             self.kernel.submit(want, &kdoc, fine, quads);

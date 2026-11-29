@@ -438,6 +438,7 @@ pub(super) fn settings_pop(ctx: &egui::Context, st: &mut AppState) {
                 ("Left-handed", &mut st.settings.left_handed as *mut bool),
                 ("Pencil only (a finger never picks)", &mut st.settings.pencil_only as *mut bool),
                 ("Show frame times", &mut st.settings.show_perf as *mut bool),
+                ("Rebuild live while dragging", &mut st.settings.live_drag as *mut bool),
             ] {
                 // SAFETY: each pointer is a distinct field of st.settings,
                 // alive for this loop, and nothing else borrows it meanwhile
