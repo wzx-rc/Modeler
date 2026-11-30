@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.4.1"
+VERSION = "0.5"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -1287,6 +1287,7 @@ SCAN_LAYER = "Forme_Scan_layer"
 SCAN_MAT = "Forme_Scan_MAT"
 SCAN_GREY = (0.30, 0.315, 0.345)   # Forme's REF_GREY
 GHOST = 0.75                        # the Ghost's transparency
+LAST_SCAN_VAR = "formePlaceLastScan"
 ORANGE_MAT = "Forme_Orange_MAT"
 ORANGE = (1.0, 0.42, 0.05)
 ORANGE_SEE = 0.55                   # the orange's transparency
@@ -1302,6 +1303,64 @@ def _material(name, colour, transparency):
     cmds.setAttr(name + ".transparency", transparency, transparency, transparency, type="double3")
     sg = (cmds.listConnections(name + ".outColor", type="shadingEngine") or [None])[0]
     return sg
+
+
+def forme_docs_dir():
+    """Forme NURBS's documents (files.rs::documents_dir)."""
+    d = os.environ.get("FORME_DOCS")
+    if d:
+        return d
+    home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    return os.path.join(home, "Documents", "Forme NURBS")
+
+
+def _forme_app_reference(timeout=0.6):
+    """The reference the running Forme NURBS has (its link on
+    127.0.0.1:47830, remote.rs: one JSON line per request), or None."""
+    import json
+    import socket
+    port = int(os.environ.get("FORME_NURBS_PORT", "47830"))
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout) as c:
+            c.settimeout(timeout * 4)
+            c.sendall(b'{"method": "status", "params": {}}\n')
+            buf = b""
+            while not buf.endswith(b"\n"):
+                part = c.recv(65536)
+                if not part:
+                    break
+                buf += part
+        ok = (json.loads(buf.decode("utf-8")) or {}).get("ok") or {}
+        ref = ok.get("reference") or {}
+        return ref.get("path") or ok.get("reference_loading")
+    except Exception:
+        return None
+
+
+def forme_scan_path():
+    """The scan Forme has as its reference: the one open in the running app,
+    else the one of its session file (its scene), else of its most recent
+    document, else the last scan imported here. None when there is none or
+    its file is gone."""
+    import glob
+    import json
+    p = _forme_app_reference()
+    if p and os.path.exists(p):
+        return p
+    d = forme_docs_dir()
+    session = os.path.join(d, "Session.fnurbs")
+    docs = sorted(glob.glob(os.path.join(d, "*.fnurbs")), key=os.path.getmtime, reverse=True)
+    for p in ([session] if os.path.exists(session) else []) + [q for q in docs if q != session]:
+        try:
+            with open(p, "r") as f:
+                ref = (json.load(f) or {}).get("reference") or {}
+        except Exception:
+            continue
+        path = ref.get("path") if isinstance(ref, dict) else None
+        if path and os.path.exists(path):
+            return path
+    last = cmds.optionVar(q=LAST_SCAN_VAR) if cmds.optionVar(exists=LAST_SCAN_VAR) else None
+    return last if last and os.path.exists(last) else None
 
 
 def scan_exists():
@@ -1345,6 +1404,7 @@ def import_scan(path=None):
                 cmds.delete(top)
             raise RuntimeError("No mesh in " + os.path.basename(path))
         grp = cmds.group(meshes, name=SCAN_GROUP, world=True)
+        cmds.optionVar(stringValue=(LAST_SCAN_VAR, path))
         cmds.addAttr(grp, longName="formeScan", dataType="string")
         cmds.setAttr(grp + ".formeScan", path, type="string")
         shapes = cmds.listRelatives(grp, allDescendents=True, type="mesh", fullPath=True) or []
@@ -1521,9 +1581,16 @@ class Window(QtWidgets.QWidget):
         srow.setSpacing(6)
         imp = QtWidgets.QPushButton("IMPORT SCAN")
         imp.setObjectName("tool")
-        imp.setToolTip("Import a mesh as the scan: grey, locked, replaces the one there was")
-        imp.clicked.connect(self._import_scan)
+        imp.setToolTip("Import the scan Forme has open, directly (grey, locked, replaces the one there "
+                       "was). Shift+click: pick another file")
+        imp.clicked.connect(lambda *_: self._import_scan(
+            forme=not (QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.ShiftModifier)))
         srow.addWidget(imp)
+        other = QtWidgets.QPushButton("\u2026")
+        other.setObjectName("chip")
+        other.setToolTip("Import another mesh as the scan")
+        other.clicked.connect(lambda *_: self._import_scan(forme=False))
+        srow.addWidget(other)
         self.scan_chips = {}
         for key, label, tip in (("shown", "Shown", "Show / hide the scan"),
                                 ("ghost", "Ghost", "Ghost: seen through, the part inside it shows"),
@@ -1599,10 +1666,15 @@ class Window(QtWidgets.QWidget):
             for k in ("shown", "ghost", "locked"):
                 self.scan_chips[k].setChecked(False)
 
-    def _import_scan(self):
+    def _import_scan(self, forme=True):
+        path = None
+        if forme:
+            path = forme_scan_path()
+            if path is None:
+                self._status("Forme has no scan open: pick a file")
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         try:
-            got = import_scan()
+            got = import_scan(path)
         except Exception as e:
             got = None
             self._status("Import failed: %s" % e)
@@ -1610,7 +1682,9 @@ class Window(QtWidgets.QWidget):
             QtWidgets.QApplication.restoreOverrideCursor()
         if got:
             n = cmds.polyEvaluate(got, face=True)
-            self._status("Scan imported \u00b7 %s faces (Ctrl+Z keeps it: \u2715 removes it)" % (n if isinstance(n, int) else "?"))
+            src = cmds.getAttr(got + ".formeScan") if cmds.attributeQuery("formeScan", node=got, exists=True) else ""
+            self._status("%s \u00b7 %s faces (\u2715 removes it)" % (os.path.basename(src) or "Scan",
+                                                                 n if isinstance(n, int) else "?"))
         self.tool.refresh_meshes()
         self._scan_ui()
 
@@ -1907,7 +1981,26 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         with open(obj, "w") as fo:
             fo.write("".join("v %f %f %f\n" % (x / MM + 30, y / MM, z / MM) for x, y, z in verts))
             fo.write("".join("f " + " ".join(str(i + 1) for i in f_) + "\n" for f_ in faces))
-        import_scan(obj)
+        # the scan Forme has open: read from its session file here (the app's
+        # port pointed elsewhere for this check)
+        keep = {k: os.environ.get(k) for k in ("FORME_DOCS", "FORME_NURBS_PORT")}
+        fdocs = os.path.join(out_dir, "forme-docs")
+        if not os.path.isdir(fdocs):
+            os.makedirs(fdocs)
+        with open(os.path.join(fdocs, "Session.fnurbs"), "w") as fo:
+            json.dump({"version": 1, "features": [], "reference": {"path": obj}}, fo)
+        os.environ["FORME_DOCS"], os.environ["FORME_NURBS_PORT"] = fdocs, "1"
+        try:
+            found = forme_scan_path()
+        finally:
+            for k_, v_ in keep.items():
+                if v_ is None:
+                    os.environ.pop(k_, None)
+                else:
+                    os.environ[k_] = v_
+        step("Forme's scan found", found is not None and os.path.normcase(found) == os.path.normcase(obj),
+             found=found, app=_forme_app_reference())
+        import_scan(found or obj)
         w._scan_ui()
         st = scan_state()
         shapes = cmds.listRelatives(SCAN_GROUP, allDescendents=True, type="mesh", fullPath=True) or []
