@@ -3353,7 +3353,15 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
         // the boolean
         let next = match (&stage.shape, f.op) {
             (None, Op::Add) => Some(Ok(t)),
-            (None, Op::Carve | Op::Intersect) => None,
+            (None, Op::Carve | Op::Intersect) => {
+                // nothing before it in this island: it cuts nothing here,
+                // but where it reaches must be known, so the island it
+                // meets (a part pulled out to it by extrusions) is joined
+                // with it after the build (Romain 30 nov.: three of his
+                // five Sub cubes cut nothing)
+                boxes_add(&mut stage.ext, &t.lump_boxes());
+                None
+            }
             (Some(_), _) if skipped("boolean") => Some(Err("skipped, it crashed the kernel".to_string())),
             (Some(acc), op) => {
                 mark(&step("boolean", f));
@@ -6975,6 +6983,25 @@ mod tests {
         let m3 = build(&d, true, false, &[], &mut cache);
         assert_eq!(m3.booleans, 0);
         assert!((mesh_volume(&m3) - mesh_volume(&m0)).abs() < 1.0);
+    }
+
+
+    #[test]
+    fn carve_reaching_only_an_extrusion() {
+        // Romain, 30 nov.: a block pulled out along X by an extrusion, then
+        // Sub cubes laid across the pulled part only: each was an island of
+        // its own (its box meets no shape's), built alone it cut nothing
+        let mut d = Doc::default();
+        let a = d.add(Op::Add, Prim::Box { x: 20.0, y: 10.0, z: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        d.add_push(Push { face: FaceRef { tag: tag(a, 0), at: DVec3::new(10.0, 5.0, 0.0) }, inset: 0.0, depth: 40.0, keep: false });
+        let cuts: Vec<FeatureId> = [0.0, 18.0, 30.0, 42.0].iter().map(|x| d.add(Op::Carve, Prim::Box { x: 3.0, y: 4.0, z: 30.0 }, DVec3::new(*x, 7.0, 0.0), DQuat::IDENTITY)).collect();
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        for c in &cuts {
+            let n = m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(*c)).count();
+            assert_eq!(n, 3, "cut {c}: {n} faces");
+        }
+        assert_eq!(islands_against_one(&d), Vec::<String>::new());
     }
 
     #[test]
