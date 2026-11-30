@@ -659,7 +659,7 @@ class Placer(QtCore.QObject):
     def _apply(self):
         pl = self.plane
         a, b = self._dims()
-        eps = max(a, b, 1e-4) * 0.002
+        eps = max(max(a, b, 1e-4) * 0.002, _internal(0.01))  # Maya: sizes >= 0.01
         h = self.h
         if abs(h) < eps:
             lo, hi = 0.0, eps
