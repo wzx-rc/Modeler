@@ -1,0 +1,463 @@
+<title>Forme pour Maya</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* Layout: one column, the mock-ups first, then the tool table and the steps.
+   Single dark look on purpose: it is the look of Forme itself. */
+:root{
+  color-scheme:dark;
+  --bg:#0F1114; --panel:#17191D; --line:#2A2E35; --hover:#25292F;
+  --fg:#E4E7EB; --strong:#F2F3F5; --dim:#9AA1AB;
+  --hot:#FFCF5A; --face:#6FD39A; --sub:#F08A3C; --inter:#B08CFF; --no:#F2807D;
+  --maya:#444444; --maya-d:#373737; --maya-dd:#2B2B2B; --maya-fg:#C8C8C8;
+  --sans:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
+}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--sans);
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 64px}
+.page{max-width:1080px;margin:0 auto;display:flex;flex-direction:column;gap:44px}
+h1{font-size:30px;line-height:1.15;font-weight:600;color:var(--strong);margin:0;text-wrap:balance}
+h2{font-size:20px;font-weight:600;color:var(--strong);margin:0 0 6px;text-wrap:balance}
+h3{font:500 11px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:0 0 10px}
+p{margin:0;max-width:66ch}
+.lead{color:var(--dim)}
+section{display:flex;flex-direction:column;gap:14px}
+.kicker{font:500 11px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--hot)}
+.note{font-size:13px;color:var(--dim)}
+b{color:var(--strong);font-weight:600}
+code{font:500 12.5px var(--mono);color:var(--strong);background:var(--hover);padding:1px 5px;border-radius:4px}
+
+/* ---------- the Maya window mock-up ---------- */
+.fit{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:#000}
+.fitin{position:relative}
+.stage{width:1440px;height:810px;transform-origin:0 0;position:absolute;left:0;top:0;background:var(--maya);font:12px var(--sans);color:var(--maya-fg);overflow:hidden}
+.m-title{height:26px;background:#2B2B2B;display:flex;align-items:center;gap:8px;padding:0 10px;font-size:11.5px;color:#aaa}
+.m-menu{height:24px;background:var(--maya);display:flex;gap:14px;align-items:center;padding:0 10px;font-size:12px;border-bottom:1px solid #333}
+.m-status{height:28px;background:var(--maya);display:flex;gap:6px;align-items:center;padding:0 10px;border-bottom:1px solid #333}
+.m-status i{width:18px;height:18px;border-radius:3px;background:#5a5a5a;display:block}
+.m-status .dd{width:110px;height:19px;background:var(--maya-dd);border-radius:2px;font-size:11px;padding:1px 6px;color:#bbb}
+.m-status .ws{margin-left:auto;font-size:11px;color:#aaa;display:flex;gap:6px;align-items:center}
+.m-status .ws span{background:var(--maya-dd);padding:2px 10px;border-radius:2px;color:#ddd}
+.m-panel{height:22px;background:var(--maya-d);display:flex;gap:14px;align-items:center;padding:0 10px;font-size:11.5px}
+.m-view{position:absolute;left:0;right:0;top:100px;bottom:26px;background:linear-gradient(#59626c,#2a2e34 78%)}
+.m-cmd{position:absolute;left:0;right:0;bottom:0;height:26px;background:var(--maya);display:flex;align-items:center;gap:8px;padding:0 10px;font-size:11px;border-top:1px solid #333}
+.m-cmd span{background:var(--maya-dd);height:17px;flex:1;border-radius:2px;padding:0 6px;color:#8fc27a;font:500 10.5px var(--mono);line-height:17px}
+.m-view svg.scene{position:absolute;inset:0;width:100%;height:100%}
+
+/* ---------- Forme islands (shared by the stage and the close-ups) ---------- */
+.isl{background:var(--panel);border:1px solid var(--line);border-radius:10px;color:var(--fg);font:12px var(--sans);box-shadow:0 6px 22px #0008}
+.stage .isl{position:absolute}
+.grip{display:flex;justify-content:center;gap:3px;padding:5px 0 2px}
+.grip i{width:3px;height:3px;border-radius:50%;background:#5b616b}
+.mono{font:500 10.5px var(--mono);letter-spacing:.06em;text-transform:uppercase}
+.tabs{display:flex;padding:3px;gap:2px;border-radius:12px}
+.tabs div{padding:5px 16px;border-radius:9px;color:var(--dim);font-weight:500;font-size:12.5px;display:flex;gap:8px;align-items:center}
+.tabs .on{background:var(--strong);color:#0F1114}
+.tabs u{width:6px;height:6px;border-radius:50%;display:block}
+.bar{display:flex;align-items:center;gap:4px;padding:5px 8px;height:40px}
+.bar .sep{width:1px;height:20px;background:var(--line);margin:0 5px}
+.ib{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--fg);position:relative}
+.ib svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.ib.on{background:var(--strong);color:#0F1114}
+.ib.sel{background:var(--hover);outline:1px solid #454b55}
+.ib small{position:absolute;right:1px;bottom:0;font:500 7.5px var(--mono);color:var(--dim)}
+.seg{display:flex;gap:2px}
+.seg span{padding:4px 10px;border-radius:999px;color:var(--dim)}
+.seg .on{background:var(--strong);color:#0F1114}
+.rail{width:178px;padding:0 6px 6px;display:flex;flex-direction:column;gap:4px}
+.tool{display:flex;gap:8px;align-items:center;padding:5px 6px;border:1px solid var(--line);border-radius:8px}
+.tool.on{border-color:var(--strong);background:var(--hover)}
+.tool .ib{width:24px;height:24px;background:var(--hover);flex:none}
+.tool b{display:block;font:500 10.5px var(--mono);letter-spacing:.06em;color:var(--strong)}
+.tool em{display:block;font:500 9px var(--mono);font-style:normal;letter-spacing:.06em;color:var(--dim)}
+.tool em.y{color:var(--hot)} .tool em.g{color:var(--face)}
+.gap{height:4px}
+.lister{width:250px;padding:0 12px 10px}
+.lrow{display:flex;align-items:center;gap:8px;padding:4px 0}
+.lrow .t{margin-left:auto;color:var(--dim);font-size:11px}
+.op{width:14px;height:14px;border-radius:4px;display:grid;place-items:center;font:600 11px var(--sans);background:var(--hover)}
+.band{display:flex;align-items:center;gap:14px;padding:7px 14px}
+.field{display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:4px 8px;min-width:120px}
+.field span{color:var(--dim)} .field b{margin-left:auto;font:500 11px var(--mono)}
+.help{width:250px;padding:9px 12px;display:flex;flex-direction:column;gap:5px}
+.help div{display:flex;gap:7px;color:var(--dim)}
+kbd{font:500 10.5px var(--sans);background:var(--hover);color:var(--fg);padding:1px 6px;border-radius:4px;white-space:nowrap}
+.hist{display:flex;align-items:center;gap:6px;padding:4px 10px 7px}
+.hist .h{width:26px;height:26px;border-radius:6px;background:var(--hover);display:grid;place-items:center;color:var(--fg)}
+.hist .h svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5}
+.hist .h.off{opacity:.35} .hist .h.cur{outline:1.5px solid var(--hot)}
+.mats{display:flex;gap:6px;padding:2px 10px 9px}
+.mats i{width:18px;height:18px;border-radius:50%;display:block;box-shadow:inset -3px -3px 5px #0008}
+.tag{position:absolute;font:500 10px var(--mono);letter-spacing:.06em;color:#0F1114;background:var(--hot);padding:2px 6px;border-radius:4px}
+
+/* ---------- close-ups ---------- */
+.up .band{flex-wrap:wrap;gap:8px 14px}
+.ups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:16px}
+.up{background:#1B1E23;border:1px solid var(--line);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.up .view{background:linear-gradient(#4b535c,#2a2e34);border-radius:8px;padding:18px;display:flex;justify-content:center;align-items:center;min-height:230px;overflow-x:auto}
+.mm{position:relative;width:290px;height:230px;flex:none}
+.mm .pill{position:absolute;transform:translate(-50%,-50%);background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:5px 12px;font:500 11.5px var(--sans);color:var(--fg);white-space:nowrap}
+.mm .pill.hot{background:var(--hot);color:#0F1114;border-color:var(--hot)}
+.mm svg{position:absolute;inset:0}
+
+/* ---------- table ---------- */
+.tbl{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
+table{border-collapse:collapse;width:100%;min-width:640px;font-size:13.5px}
+th{font:500 10.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--dim);text-align:left;padding:10px 14px;border-bottom:1px solid var(--line)}
+td{padding:9px 14px;border-bottom:1px solid #1f2227;vertical-align:top}
+tr:last-child td{border-bottom:0}
+td:first-child{color:var(--strong);font-weight:500;white-space:nowrap}
+tr.grp td{background:#14161A;font:500 11px var(--mono);letter-spacing:.08em;text-transform:uppercase;white-space:normal}
+.pill-s{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px}
+.ok{background:var(--face)} .mid{background:var(--hot)} .ko{background:var(--no)}
+.steps{display:grid;gap:10px;counter-reset:s}
+.step{display:grid;grid-template-columns:34px 1fr;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.step::before{counter-increment:s;content:counter(s);font:500 13px var(--mono);color:#0F1114;background:var(--strong);width:26px;height:26px;border-radius:50%;display:grid;place-items:center}
+.step.first{border-color:var(--hot)} .step.first::before{background:var(--hot)}
+.step div{min-width:0} .step p{color:var(--dim);font-size:13.5px;margin-top:3px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;min-width:0}
+.card p{font-size:13.5px;color:var(--dim);margin-top:6px}
+.card.rec{border-color:var(--hot)}
+ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;max-width:70ch}
+li{color:var(--dim)} li b{color:var(--strong)}
+</style>
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="i-cur" viewBox="0 0 16 16"><path d="M4 2l8 6-4 1-1.5 4z"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 16 16"><path d="M8 1.8l5.4 3v6.4L8 14.2l-5.4-3V4.8zM2.6 4.8L8 7.9l5.4-3.1M8 7.9v6.3"/></symbol>
+    <symbol id="i-cyl" viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="4.6" ry="1.9"/><path d="M3.4 4v8c0 1 2 1.9 4.6 1.9s4.6-.9 4.6-1.9V4"/></symbol>
+    <symbol id="i-move" viewBox="0 0 16 16"><path d="M8 1.5v13M1.5 8h13M8 1.5L6.3 3.2M8 1.5l1.7 1.7M8 14.500l-1.7-1.7M8 14.500l1.7-1.7M1.5 8l1.7-1.7M1.5 8l1.7 1.7M14.5 8l-1.7-1.7M14.5 8l-1.7 1.7"/></symbol>
+    <symbol id="i-rot" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.700M13 2.500v3h-3"/></symbol>
+    <symbol id="i-scl" viewBox="0 0 16 16"><rect x="2" y="8" width="6" height="6"/><path d="M8 8l6-6M14 2h-4M14 2v4"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 16 16"><path d="M2.5 13.500V4l7-1.5 4 4.5-3 6.500z"/></symbol>
+    <symbol id="i-crv" viewBox="0 0 16 16"><path d="M2 13c0-7 3-10 6-10s4 3 2 5-5 1-5 3 4 2 9 0"/></symbol>
+    <symbol id="i-ins" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12"/><rect x="5.5" y="5.5" width="5" height="5"/></symbol>
+    <symbol id="i-ext" viewBox="0 0 16 16"><path d="M2 12l6-2.5 6 2.5-6 2.500zM8 9.500v-8M8 1.500L5.8 3.700M8 1.500l2.2 2.2"/></symbol>
+    <symbol id="i-fil" viewBox="0 0 16 16"><path d="M2.5 14V8a5.5 5.5 0 0 1 5.5-5.500h6"/></symbol>
+    <symbol id="i-knf" viewBox="0 0 16 16"><path d="M2.5 13.500l8-9.5 3 2.5-8 7.500z"/></symbol>
+    <symbol id="i-brg" viewBox="0 0 16 16"><path d="M1.5 12V6M14.5 12V6M1.5 7c3.5 0 4-2.5 6.5-2.500S11 7 14.5 7M5 6v6M11 6v6"/></symbol>
+    <symbol id="i-mir" viewBox="0 0 16 16"><path d="M8 1.500v13M6 4L2 12h4zM10 4l4 8h-4z"/></symbol>
+    <symbol id="i-arr" viewBox="0 0 16 16"><rect x="1.5" y="5.5" width="3.5" height="5"/><rect x="6.3" y="5.5" width="3.5" height="5"/><rect x="11" y="5.5" width="3.5" height="5"/></symbol>
+    <symbol id="i-lib" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></symbol>
+    <symbol id="i-cab" viewBox="0 0 16 16"><path d="M3 2v5a5 5 0 0 0 10 0V2"/></symbol>
+    <symbol id="i-quad" viewBox="0 0 16 16"><path d="M2 2h12v12H2zM2 6h12M2 10h12M6 2v12M10 2v12"/></symbol>
+    <symbol id="i-vtx" viewBox="0 0 16 16"><path d="M8 1.800l5.4 3v6.400L8 14.200l-5.4-3V4.800z"/><circle cx="8" cy="1.8" r="1.6" fill="currentColor"/></symbol>
+    <symbol id="i-edg" viewBox="0 0 16 16"><path d="M8 1.800l5.4 3v6.400L8 14.200l-5.4-3V4.800z"/><path d="M13.4 4.800v6.4" stroke-width="3"/></symbol>
+    <symbol id="i-fac" viewBox="0 0 16 16"><path d="M8 1.800l5.4 3v6.400L8 14.200l-5.4-3V4.800z"/><path d="M8 1.800l5.4 3L8 7.9 2.6 4.800z" fill="currentColor"/></symbol>
+    <symbol id="i-bool" viewBox="0 0 16 16"><circle cx="6" cy="8" r="4.2"/><circle cx="10" cy="8" r="4.2"/></symbol>
+  </defs>
+</svg>
+
+<div class="page">
+
+<header style="display:flex;flex-direction:column;gap:12px">
+  <span class="kicker">Proposition · 30 novembre 2026</span>
+  <h1>Forme pour Maya</h1>
+  <p>L'interface de Forme posée en îlots flottants sur le viewport de Maya, et les outils de Forme rejoués avec les commandes de Maya. Oui, c'est faisable, et une bonne partie se fait vite : Maya possède déjà presque tous les outils poly que Forme a dû réécrire.</p>
+  <p class="lead">Ce qui ne se transpose pas tel quel : les vrais fillets NURBS d'OpenCascade. Deux voies existent, elles sont détaillées plus bas. Rien n'est codé pour l'instant, les images ci-dessous sont des maquettes dessinées, pas des captures de Maya.</p>
+</header>
+
+<section>
+  <span class="kicker">Maquette 1</span>
+  <h2>Vue d'ensemble dans Maya</h2>
+  <p class="lead">Un bouton de shelf ouvre le workspace « Forme » : les panneaux de Maya se replient, les îlots de Forme se posent sur le viewport. Les menus de Maya restent en haut, rien n'est remplacé. Sur téléphone, fais glisser l'image vers la gauche.</p>
+
+  <div class="fit" id="fit"><div class="fitin" id="fitin">
+  <div class="stage" id="stage">
+    <div class="m-title">Autodesk Maya 2027 · gun_v04.ma</div>
+    <div class="m-menu"><span>File</span><span>Edit</span><span>Create</span><span>Select</span><span>Modify</span><span>Display</span><span>Windows</span><span>Mesh</span><span>Edit Mesh</span><span>Mesh Tools</span><span>Mesh Display</span><span>Curves</span><span>Surfaces</span><span>UV</span><span style="color:#fff;font-weight:600">Forme</span><span>Help</span></div>
+    <div class="m-status"><div class="dd">Modeling</div><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><div class="ws">Workspace <span>Forme</span></div></div>
+    <div class="m-panel"><span>View</span><span>Shading</span><span>Lighting</span><span>Show</span><span>Renderer</span><span>Panels</span></div>
+
+    <div class="m-view">
+      <svg class="scene" viewBox="0 0 1440 684" preserveAspectRatio="none">
+        <g stroke="#ffffff14" stroke-width="1">
+          <path d="M0 520L1440 250M0 640L1440 370M0 400L1440 130M200 684L1440 452M0 290L900 684M0 170L1160 684M260 0L1440 520M560 0L1440 390"/>
+        </g>
+        <!-- block -->
+        <g stroke="#1b1d21" stroke-width="1.2" stroke-linejoin="round">
+          <path d="M480 300L740 215L1010 300L750 395z" fill="#c9c9c5"/>
+          <path d="M480 300L750 395L750 575L480 470z" fill="#a9a9a5"/>
+          <path d="M750 395L1010 300L1010 470L750 575z" fill="#8e8e8a"/>
+          <!-- poly edges, as Maya would show them -->
+          <path d="M615 347.500L615 522.500M880 347.500L880 522.500M480 385L750 485L1010 385" fill="none" stroke="#1b1d2166"/>
+          <!-- hole -->
+          <ellipse cx="620" cy="300" rx="58" ry="21" fill="#6f6f6c"/>
+          <path d="M562 300a58 21 0 0 1 116 0c-10-9-34-13-58-13s-48 4-58 13z" fill="#4d4d4b"/>
+          <!-- boss -->
+          <path d="M790 305v-95a70 25 0 0 1 140 0v95a70 25 0 0 1-140 0z" fill="#9c9c98"/>
+          <ellipse cx="860" cy="210" rx="70" ry="25" fill="#d2d2ce"/>
+        </g>
+        <!-- Sub operand, live -->
+        <g fill="none" stroke="#F08A3C" stroke-width="1.5" stroke-dasharray="5 4">
+          <path d="M452 322L560 286L600 300L492 338zM452 322v70l40 16v-70M492 408l108-38v-70"/>
+        </g>
+        <!-- picked edge + drag handle -->
+        <path d="M750 395L750 575" stroke="#FFCF5A" stroke-width="3.5"/>
+        <path d="M750 395L1010 300" stroke="#FFCF5A" stroke-width="3.5"/>
+        <circle cx="750" cy="395" r="6" fill="#FFCF5A"/>
+        <path d="M750 395l-46 30" stroke="#fff" stroke-width="1.5"/><circle cx="704" cy="425" r="5" fill="#fff"/>
+      </svg>
+      <div class="tag" style="left:650px;top:432px">R 2.0 mm</div>
+      <div class="tag" style="left:430px;top:262px;background:var(--sub)">SLOT · SUB</div>
+
+      <!-- tabs -->
+      <div class="isl tabs" style="left:560px;top:10px">
+        <div class="on"><svg width="13" height="13" style="fill:none;stroke:currentColor;stroke-width:1.5"><use href="#i-cube"/></svg>Forme</div>
+        <div>Poly <u style="background:#6fb6ff"></u></div>
+        <div>Sculpt <u style="background:#ffb27a"></u></div>
+      </div>
+
+      <!-- top bar -->
+      <div class="isl bar" style="left:16px;top:56px">
+        <div class="ib on" style="font-weight:700">F</div>
+        <b style="margin:0 4px">Gun</b><span style="color:var(--dim)">· 1 object</span>
+      </div>
+      <div class="isl bar" style="left:330px;top:56px">
+        <div class="ib"><svg><use href="#i-vtx"/></svg><small>1</small></div>
+        <div class="ib on"><svg><use href="#i-edg"/></svg></div>
+        <div class="ib"><svg><use href="#i-fac"/></svg><small>3</small></div>
+        <div class="ib"><svg><use href="#i-cube"/></svg><small>4</small></div>
+        <div class="sep"></div>
+        <div class="ib sel"><svg><use href="#i-cur"/></svg><small>Q</small></div>
+        <div class="ib"><svg><use href="#i-move"/></svg><small>W</small></div>
+        <div class="ib"><svg><use href="#i-rot"/></svg><small>E</small></div>
+        <div class="ib"><svg><use href="#i-scl"/></svg><small>R</small></div>
+        <div class="sep"></div>
+        <span class="mono" style="margin-right:6px">Selection · Edge</span>
+        <div class="seg mono"><span class="on">Add</span><span>Sub</span><span>Intersect</span></div>
+        <div class="sep"></div>
+        <div class="ib"><svg><use href="#i-mir"/></svg></div>
+        <div class="ib"><svg><use href="#i-quad"/></svg></div>
+      </div>
+
+      <!-- operation band, fixed under the bar -->
+      <div class="isl band" style="left:330px;top:104px">
+        <span class="mono" style="color:var(--hot)">Fillet · Edge</span>
+        <div class="field"><span>Size</span><b>2.0 mm</b></div>
+        <div class="field"><span>Segments</span><b>3</b></div>
+        <div class="seg mono"><span class="on">Round</span><span>Chamfer</span></div>
+        <kbd>Ctrl</kbd><span style="color:var(--dim)">chamfer</span>
+      </div>
+
+      <!-- lister -->
+      <div class="isl lister" style="left:16px;top:108px">
+        <div class="grip"><i></i><i></i><i></i></div>
+        <div class="lrow"><span class="mono" style="color:var(--dim)">Scene</span><span class="t">1 object</span></div>
+        <div class="lrow"><svg width="14" height="14" style="fill:none;stroke:currentColor;stroke-width:1.4"><use href="#i-cube"/></svg><b>Block</b><span class="t">4 shapes</span></div>
+        <div class="lrow" style="padding-left:20px"><span class="op" style="color:var(--sub)">−</span>Hole<span class="t">Cylinder</span></div>
+        <div class="lrow" style="padding-left:20px"><span class="op">+</span>Boss<span class="t">Cylinder</span></div>
+        <div class="lrow" style="padding-left:20px;background:var(--hover);border-radius:6px;margin:0 -6px;padding-right:6px;padding-left:26px"><span class="op" style="color:var(--sub)">−</span>Slot<span class="t">Cube</span></div>
+        <div class="lrow" style="padding-left:20px"><span class="op" style="color:var(--hot)">⌒</span>Fillet<span class="t">2 edges</span></div>
+      </div>
+
+      <!-- rail -->
+      <div class="isl rail" style="right:16px;top:56px">
+        <div class="grip"><i></i><i></i><i></i></div>
+        <div class="tool"><div class="ib"><svg><use href="#i-cur"/></svg></div><div><b>SELECTION</b><em>EDGE · 2</em></div></div>
+        <div class="tool"><div class="ib"><svg><use href="#i-cube"/></svg></div><div><b>CUBE</b><em>ADD · B</em></div></div>
+        <div class="tool"><div class="ib"><svg><use href="#i-cyl"/></svg></div><div><b>CYLINDER</b><em>ADD · C</em></div></div>
+        <div class="tool"><div class="ib"><svg><use href="#i-pen"/></svg></div><div><b>SKETCH</b><em>ADD · L</em></div></div>
+        <div class="gap"></div>
+        <div class="tool"><div class="ib"><svg><use href="#i-ins"/></svg></div><div><b>INSET</b><em class="g">FACE · I</em></div></div>
+        <div class="tool"><div class="ib"><svg><use href="#i-ext"/></svg></div><div><b>EXTRUDE</b><em class="g">FACE · Ctrl+E</em></div></div>
+        <div class="tool on"><div class="ib"><svg><use href="#i-fil"/></svg></div><div><b>FILLET</b><em class="y">EDGE · Ctrl+F</em></div></div>
+        <div class="tool"><div class="ib"><svg><use href="#i-knf"/></svg></div><div><b>KNIFE</b><em class="y">EDGE · S</em></div></div>
+        <div class="tool"><div class="ib"><svg><use href="#i-brg"/></svg></div><div><b>BRIDGE</b><em class="g">FACE · Ctrl+B</em></div></div>
+        <div class="gap"></div>
+        <div class="tool"><div class="ib"><svg><use href="#i-lib"/></svg></div><div><b>LIBRARY</b><em>4 PARTS</em></div></div>
+        <div class="tool"><div class="ib"><svg><use href="#i-cab"/></svg></div><div><b>CABLE</b><em>Ø 3,0 · H</em></div></div>
+        <div class="tool"><div class="ib"><svg><use href="#i-quad"/></svg></div><div><b>QUAD REMESH</b><em>WZX · 0.3</em></div></div>
+      </div>
+
+      <!-- materials -->
+      <div class="isl" style="right:210px;bottom:16px">
+        <div class="grip"><i></i><i></i><i></i></div>
+        <div class="mats"><i style="background:#80807d;outline:2px solid #fff"></i><i style="background:#4b5a3a"></i><i style="background:#b0561f"></i><i style="background:#22252a"></i><i style="background:#a9adb3"></i><i style="background:#101114"></i></div>
+      </div>
+
+      <!-- help -->
+      <div class="isl help" style="right:210px;bottom:76px">
+        <b>Fillet · Edge</b>
+        <div><kbd>Drag</kbd>the handle: size</div>
+        <div><kbd>Ctrl</kbd>chamfer</div>
+        <div><kbd>Right button</kbd>menu</div>
+        <div><kbd>Alt + drag</kbd>Maya's camera</div>
+      </div>
+
+      <!-- history -->
+      <div class="isl" style="left:560px;bottom:16px">
+        <div class="grip"><i></i><i></i><i></i></div>
+        <div class="hist">
+          <span class="mono" style="color:var(--dim);margin-right:4px">History</span>
+          <div class="h"><svg viewBox="0 0 16 16"><use href="#i-cube"/></svg></div>
+          <div class="h"><svg viewBox="0 0 16 16"><use href="#i-cyl"/></svg></div>
+          <div class="h"><svg viewBox="0 0 16 16"><use href="#i-bool"/></svg></div>
+          <div class="h"><svg viewBox="0 0 16 16"><use href="#i-cyl"/></svg></div>
+          <div class="h"><svg viewBox="0 0 16 16"><use href="#i-bool"/></svg></div>
+          <div class="h off"><svg viewBox="0 0 16 16"><use href="#i-ext"/></svg></div>
+          <div class="h cur"><svg viewBox="0 0 16 16"><use href="#i-fil"/></svg></div>
+        </div>
+      </div>
+    </div>
+    <div class="m-cmd">Python <span>polyBevel3 -fraction 0.5 -segments 3 ; // Forme: Fillet</span></div>
+  </div>
+  </div></div>
+  <p class="note">Chaque îlot se déplace par ses trois points, comme dans Forme, et sa position est gardée d'une session à l'autre. L'historique du bas lit les nœuds d'historique de Maya : un clic rouvre ses réglages dans la bande du haut, un autre le coupe.</p>
+</section>
+
+<section>
+  <span class="kicker">Maquette 2</span>
+  <h2>Les pièces, à taille réelle</h2>
+  <div class="ups">
+    <div class="up">
+      <h3>Le rail d'outils</h3>
+      <div class="view">
+        <div class="isl rail">
+          <div class="grip"><i></i><i></i><i></i></div>
+          <div class="tool"><div class="ib"><svg><use href="#i-cube"/></svg></div><div><b>CUBE</b><em>ADD · B</em></div></div>
+          <div class="tool"><div class="ib"><svg><use href="#i-ext"/></svg></div><div><b>EXTRUDE</b><em class="g">FACE · Ctrl+E</em></div></div>
+          <div class="tool on"><div class="ib"><svg><use href="#i-fil"/></svg></div><div><b>FILLET</b><em class="y">EDGE · Ctrl+F</em></div></div>
+          <div class="tool"><div class="ib"><svg><use href="#i-knf"/></svg></div><div><b>KNIFE</b><em class="y">EDGE · S</em></div></div>
+        </div>
+      </div>
+      <p class="note">Mêmes cartes que Forme : nom, mode, raccourci. Derrière, la commande de Maya, avec le geste de Forme (glisser dans le viewport plutôt qu'un champ à remplir).</p>
+    </div>
+    <div class="up">
+      <h3>Le marking menu</h3>
+      <div class="view">
+        <div class="mm">
+          <svg viewBox="0 0 290 230"><g stroke="#ffffff30" stroke-width="1"><path d="M145 115L145 30M145 115L145 200M145 115L40 115M145 115L250 115M145 115L225 55M145 115L65 55M145 115L225 175M145 115L65 175"/></g><path d="M145 115L145 40" stroke="#FFCF5A" stroke-width="2"/><circle cx="145" cy="115" r="4" fill="#fff"/></svg>
+          <div class="pill hot" style="left:145px;top:26px">Edge</div>
+          <div class="pill" style="left:145px;top:204px">Face</div>
+          <div class="pill" style="left:36px;top:115px">Vertex</div>
+          <div class="pill" style="left:254px;top:115px">Materials</div>
+          <div class="pill" style="left:232px;top:52px">Extrude</div>
+          <div class="pill" style="left:58px;top:52px">Fillet</div>
+          <div class="pill" style="left:232px;top:178px">Inset</div>
+          <div class="pill" style="left:58px;top:178px">Knife</div>
+        </div>
+      </div>
+      <p class="note">Celui de Forme a été copié sur Maya. Ici on utilise le vrai marking menu de Maya, donc le geste rapide est exactement le sien. Edge en haut, Face en bas, Vertex à gauche, matériaux à droite.</p>
+    </div>
+    <div class="up">
+      <h3>La bande d'opération</h3>
+      <div class="view" style="justify-content:flex-start">
+        <div class="isl band">
+          <span class="mono" style="color:var(--face)">Extrude · Face</span>
+          <div class="field"><span>Height</span><b>4.0 mm</b></div>
+          <div class="field"><span>Offset</span><b>0.0</b></div>
+        </div>
+      </div>
+      <p class="note">Fixe sous la barre du haut, comme tu l'avais demandé le 24 novembre. Elle remplace le petit panneau « in-view » de Maya et l'Attribute Editor pour les réglages courants.</p>
+    </div>
+    <div class="up">
+      <h3>Objets et historique</h3>
+      <div class="view">
+        <div class="isl lister" style="width:230px">
+          <div class="grip"><i></i><i></i><i></i></div>
+          <div class="lrow"><svg width="14" height="14" style="fill:none;stroke:currentColor;stroke-width:1.4"><use href="#i-cube"/></svg><b>Block</b><span class="t">4 shapes</span></div>
+          <div class="lrow" style="padding-left:20px"><span class="op" style="color:var(--sub)">−</span>Hole<span class="t">Cylinder</span></div>
+          <div class="lrow" style="padding-left:20px"><span class="op">+</span>Boss<span class="t">Cylinder</span></div>
+          <div class="lrow" style="padding-left:20px"><span class="op" style="color:var(--inter)">∩</span>Trim<span class="t">Cube</span></div>
+        </div>
+      </div>
+      <p class="note">Un Objet de Forme devient un booléen « live » de Maya : ses formes restent déplaçables, le résultat se recalcule. C'est ce qui manque le plus à Maya aujourd'hui en lisibilité.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <span class="kicker">Choix d'interface</span>
+  <h2>Deux façons de faire flotter l'interface</h2>
+  <div class="two">
+    <div class="card rec"><h3 style="color:var(--hot)">A · Îlots dans le viewport · conseillé</h3><b>Le look de Forme, tel quel</b><p>Des widgets Qt sans cadre, posés sur le viewport et qui le suivent. Angles ronds, graphite, accent blanc, grip à trois points. Le viewport reste plein écran. À vérifier dans Maya : que les îlots ne volent pas les raccourcis clavier, et l'échelle sur ton écran 4K.</p></div>
+    <div class="card"><h3>B · Fenêtres Maya classiques</h3><b>Plus sûr, moins joli</b><p>Des fenêtres flottantes ou dockables de Maya (workspaceControl), avec le style de Forme à l'intérieur mais la barre de titre de Maya autour. Aucun risque de clavier, mais elles prennent de la place et ne ressemblent plus à Forme. Je la garde en solution de repli.</p></div>
+  </div>
+</section>
+
+<section>
+  <span class="kicker">Les outils</span>
+  <h2>Ce qui passe dans Maya, et comment</h2>
+  <div class="tbl"><table>
+    <tr><th>Outil de Forme</th><th>Dans Maya</th><th>Remarque</th></tr>
+    <tr class="grp"><td colspan="3"><span class="pill-s ok"></span>Direct : Maya l'a déjà, Forme apporte le geste et l'interface</td></tr>
+    <tr><td>Q W E R, modes 1 2 3 4</td><td>Les outils natifs</td><td>Les boutons pilotent Maya, rien à recoder.</td></tr>
+    <tr><td>Cube, Cylindre</td><td>Primitives poly + un outil de glissé à nous</td><td>Création sur une face, création rapide posée sur la sélection.</td></tr>
+    <tr><td>Extrude, Inset, Bridge</td><td>Extrude, Bridge de Maya</td><td>Shift + glisser pour extruder, réglages dans la bande.</td></tr>
+    <tr><td>Fillet, Chamfer d'arêtes</td><td>Bevel de Maya</td><td>Au glissé, Ctrl pour le chamfer. C'est un bevel poly, pas un fillet NURBS.</td></tr>
+    <tr><td>Knife, Loop</td><td>Multi-Cut, Insert Edge Loop</td><td>Mêmes touches que Forme.</td></tr>
+    <tr><td>Mirror, Array, Align</td><td>Mirror live, copies liées</td><td>Maya sait garder le Mirror vivant.</td></tr>
+    <tr><td>Matériaux en pastilles</td><td>Shaders assignés aux faces</td><td>Six pastilles, clic sur des faces ou sur l'objet.</td></tr>
+    <tr><td>Marking menu</td><td>Marking menu natif</td><td>Voir maquette 2.</td></tr>
+    <tr><td>Outil T, Smooth angle</td><td>Natifs</td><td>Forme les avait repris de Maya.</td></tr>
+    <tr><td>Quad Remesh</td><td>Ton outil WZX Quad Remesh</td><td>Rangé dans le rail, même fenêtre de réglages.</td></tr>
+
+    <tr class="grp"><td colspan="3"><span class="pill-s mid"></span>À adapter : faisable, avec du travail à nous</td></tr>
+    <tr><td>Objets Add / Sub / Intersect</td><td>Booléens live de Maya (2023 et plus)</td><td>Le cœur de Forme. Le résultat est un mesh avec des n-gones : c'est là que ton Bevel « sur lignes de booléen » prend tout son sens.</td></tr>
+    <tr><td>Historique en icônes, Sub Outliner</td><td>Nœuds d'historique de Maya</td><td>Rouvrir une étape, la couper, sans ouvrir l'Attribute Editor.</td></tr>
+    <tr><td>Library</td><td>Petits fichiers Maya avec vignette</td><td>Posés sur une face, tournés par [ ] de 15°.</td></tr>
+    <tr><td>Câble</td><td>Courbe + Sweep Mesh</td><td>Diamètre et Slack dans la bande.</td></tr>
+    <tr><td>Sketch, Curves</td><td>Courbes de Maya + extrusion</td><td>Les booléens 2D entre courbes seront moins solides que dans Forme.</td></tr>
+    <tr><td>Accroches façon Plasticity</td><td>Guides dessinés par nous dans le viewport</td><td>Le plus long de ce groupe.</td></tr>
+    <tr><td>Raccourcis de Forme</td><td>Un jeu de raccourcis « Forme »</td><td>B, C, S sont pris dans Maya. Le jeu s'active avec le workspace Forme et rend ceux de Maya en le quittant.</td></tr>
+
+    <tr class="grp"><td colspan="3"><span class="pill-s ko"></span>Pas transposable tel quel</td></tr>
+    <tr><td>Fillets NURBS exacts</td><td>Maya n'a pas de noyau solide</td><td>Soit on reste en bevel poly, soit on branche le noyau de Forme (étape 5).</td></tr>
+    <tr><td>Onglet SDF</td><td>Pas de rendu SDF dans le viewport</td><td>Il faudrait un plugin C++ de rendu. À laisser dans Forme.</td></tr>
+    <tr><td>Surface et objet liés</td><td>Rien d'équivalent</td><td>NURBS ↔ Poly ↔ Sculpt sur un même objet reste propre à Forme.</td></tr>
+    <tr><td>Brosses Sculpt de Forme</td><td>Maya a les siennes</td><td>On peut les ranger dans le rail, pas rejouer notre Clay Buildup.</td></tr>
+    <tr><td>Rendu de Forme</td><td>Le viewport reste celui de Maya</td><td>Traits d'arêtes et matières de Forme non repris. Un préréglage d'affichage peut s'en approcher.</td></tr>
+  </table></div>
+</section>
+
+<section>
+  <span class="kicker">Le point dur</span>
+  <h2>Les fillets : deux voies</h2>
+  <div class="two">
+    <div class="card rec"><h3 style="color:var(--hot)">D'abord · tout en poly</h3><b>Booléens live + bevel + Quad Remesh</b><p>On reste dans la géométrie de Maya. Rapide à faire, tout se finit à la main en poly, et ça réutilise ce que tu as déjà dans WZX Quad Remesh. Limite : un gros fillet sur une arête de booléen reste fragile, comme toujours en poly.</p></div>
+    <div class="card"><h3>Ensuite, si tu le veux · le noyau de Forme dans Maya</h3><b>Un objet « Forme » calculé par OpenCascade</b><p>Le noyau de Forme est déjà un programme à part : l'app lui envoie la liste des formes, il renvoie le maillage. Un plugin Maya peut lui parler de la même façon. On aurait dans Maya un objet paramétrique avec les vrais fillets, puis « Convertir en poly » pour le finir. C'est le chantier le plus long (sélection des arêtes, vitesse sur les scènes lourdes), à décider après avoir vu la voie poly.</p></div>
+  </div>
+</section>
+
+<section>
+  <span class="kicker">Le plan</span>
+  <h2>Cinq étapes, la première est celle que tu as demandée</h2>
+  <div class="steps">
+    <div class="step first"><div><b>L'interface flottante</b><p>Les îlots de la maquette 1 dans Maya 2027, le workspace « Forme », un bouton de shelf, une installation par glisser-déposer. Chaque bouton lance l'outil natif de Maya. Je te montre de vraies captures prises dans ton Maya.</p></div></div>
+    <div class="step"><div><b>Les gestes de Forme sur le poly</b><p>Bande d'opération, Extrude, Inset et Fillet au glissé, Knife, marking menu, matériaux, boîte d'aide, jeu de raccourcis.</p></div></div>
+    <div class="step"><div><b>Les Objets booléens</b><p>Add, Sub, Intersect vivants, le Lister, le Sub Outliner et l'historique en icônes.</p></div></div>
+    <div class="step"><div><b>Library, Câble, Mirror, Array, accroches</b><p>Les outils de production, plus le Quad Remesh dans le rail.</p></div></div>
+    <div class="step"><div><b>Le noyau NURBS de Forme dans Maya</b><p>Seulement si la voie poly ne te suffit pas pour les fillets.</p></div></div>
+  </div>
+</section>
+
+<section>
+  <span class="kicker">Sous le capot et limites</span>
+  <h2>Ce que j'ai vérifié, ce qui reste à voir</h2>
+  <ul>
+    <li><b>Maya 2025 et 2027</b> sont installés sur ton PC. Les deux utilisent Python 3 et PySide6 : l'outil s'écrit en Python, sans compilation, comme WZX Quad Remesh.</li>
+    <li><b>Un dossier à part</b> dans le dépôt (<code>maya/</code>) sur la branche de ce fil. Le code Rust de Forme n'est pas touché.</li>
+    <li><b>Annulation</b> : chaque geste de Forme devient un seul Ctrl + Z de Maya.</li>
+    <li><b>Pas encore essayé dans Maya</b> : les îlots posés sur le viewport (clavier, écran 4K, deux écrans). C'est le premier test de l'étape 1.</li>
+    <li><b>Vitesse</b> : Python suffit pour l'interface et les outils natifs. Seules les accroches dessinées dans le viewport pourraient demander du C++ plus tard.</li>
+    <li><b>Les maquettes</b> de cette page sont dessinées à la main : dans Maya, le maillage affichera ses arêtes poly et l'éclairage sera le sien.</li>
+  </ul>
+</section>
+
+</div>
+
+<script>
+(function(){
+  var fit=document.getElementById('fit'),inn=document.getElementById('fitin'),st=document.getElementById('stage');
+  function lay(){
+    var s=Math.max(fit.clientWidth/1440,0.56);
+    st.style.transform='scale('+s+')';
+    inn.style.width=(1440*s)+'px';inn.style.height=(810*s)+'px';
+  }
+  lay();
+  if(window.ResizeObserver)new ResizeObserver(lay).observe(fit);else window.addEventListener('resize',lay);
+})();
+</script>
