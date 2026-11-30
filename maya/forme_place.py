@@ -1,31 +1,37 @@
 # -*- coding: utf-8 -*-
 """Forme Place for Maya: Forme's way of placing Cubes and Cylinders.
 
-One small window, three tools (Cube, Cylinder, Sketch). The pointer detects
-what it is over:
+One small window, two tools (Cube, Cylinder). The pointer detects what it is
+over:
 - the flat face under it (the whole flat area, even when it is cut in many
   polygons), which becomes the plane the shape starts on, lined up with the
   face's longest side; nothing under it: the ground grid;
 - the points of interest of that face: corners, middles of sides, centres of
   circles (holes, cylinder caps), the face's centre; then the grid step.
 
-Gesture: press and drag the base, release, move for the height, click.
-Sketch: click the corners on the face under the first click (a press dragged
-a little makes a curve point), close on the first point, with Enter or the
-right button, then move for the height and click. Backspace: the last point.
-Pulled up it is a new object; pushed into the face it is subtracted from the
-object (a boolean of Maya). A click without a drag places a shape of the
-default size. Alt: Maya's camera. Ctrl: no points, grid only. Right button or
-Esc: cancel.
+Gesture: press and drag the base, release, move for the height, click. A
+click without a drag places a shape of the default size. Alt: Maya's camera.
+Ctrl: no points, grid only. Right button or Esc: cancel.
+
+Cylinder on a scan (a dense mesh, "Read round parts on scans" on): drag across
+a round part, from one side of its rim to the other, as on a reference in
+Forme. The scan is read (a hole, a boss, a stepped button) and the exact
+cylinders are placed: one per step, axis on a world axis within 5 degrees,
+named Hole or Boss. Needs numpy (Maya 2022 and after have it).
 
 Install: drag this file onto Maya's viewport: it copies itself to the user
 scripts folder, writes its icons and a "Forme" shelf (Forme Place, Cube,
-Cylinder, Sketch), kept between sessions. Without Maya running:
+Cylinder), kept between sessions. Without Maya running:
 `forme_place.write_install(r"C:/Users/me/Documents/maya/2027")` from mayapy.
 """
 import math
 import os
 import traceback
+
+try:
+    import numpy as np
+except ImportError:  # the scan read is then off
+    np = None
 
 import maya.cmds as cmds
 import maya.mel as mel
@@ -40,18 +46,19 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.2"
+VERSION = "0.3"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
-RANK = {"End": 0.0, "Center": 0.0, "Origin": 0.0, "Close": 0.0, "Point": 1.0, "Midpoint": 2.0,
-        "Face center": 4.0}
-# Samples per segment next to a curve point of a Sketch.
-CURVE_STEPS = 10
+RANK = {"End": 0.0, "Center": 0.0, "Origin": 0.0, "Midpoint": 2.0, "Face center": 4.0}
 # Faces whose normals differ by less than this belong to the same flat area.
 FLAT_COS = math.cos(math.radians(1.0))
 MAX_TOPO_FACES = 300000
 MAX_REGION = 20000
+# A mesh of this many faces or more is a scan: the Cylinder reads its round parts.
+SCAN_FACES = 20000
+# Scene internal unit (cm) to the millimetres the scan read works in.
+MM = 10.0
 
 
 def _ui(v):
@@ -252,62 +259,285 @@ def ground_plane():
     return pl
 
 
-def sketch_outline(pts, smooth):
-    """The closed outline through a Sketch's points: corners stay sharp,
-    curve points get a smooth curve through them (Catmull-Rom tangents)."""
-    k = len(pts)
-    out = []
-    for i in range(k):
-        a, b = pts[i], pts[(i + 1) % k]
-        if not (smooth[i] or smooth[(i + 1) % k]):
-            out.append(om.MPoint(a))
-            continue
-        ta = om.MVector(pts[(i + 1) % k] - pts[i - 1]) * 0.5 if smooth[i] else om.MVector(b - a) * 0.0
-        tb = om.MVector(pts[(i + 2) % k] - pts[i]) * 0.5 if smooth[(i + 1) % k] else om.MVector(b - a) * 0.0
-        va, vb = om.MVector(a), om.MVector(b)
-        for j in range(CURVE_STEPS):
-            t = j / float(CURVE_STEPS)
-            t2, t3 = t * t, t * t * t
-            v = (va * (2 * t3 - 3 * t2 + 1) + ta * (t3 - 2 * t2 + t)
-                 + vb * (-2 * t3 + 3 * t2) + tb * (t3 - t2))
-            out.append(om.MPoint(v))
-    return out
+# --------------------------------------------------------------------------
+# Reading a round part of a scan, as Forme's Cylinder on a reference
+# (rectify_core::slot::Slot::detect_round), in millimetres. The hard-surface
+# rule: the read gives ideal shapes, the scan's waves are noise.
+# --------------------------------------------------------------------------
+SNAP_DEG = 5.0
 
 
-def ccw(outline, n):
-    """The outline turned counter-clockwise seen from n (its face then looks along n)."""
-    k = len(outline)
-    area = 0.0
-    for i in range(k):
-        a = om.MVector(outline[i] - outline[0])
-        b = om.MVector(outline[(i + 1) % k] - outline[0])
-        area += (a ^ b) * n
-    return list(outline) if area >= 0 else list(reversed(outline))
+def _unit(v):
+    n = np.linalg.norm(v)
+    return v / n if n > 1e-12 else v * 0.0
 
 
-def prism(outline, n, lo, hi):
-    """A closed prism: the outline (counter-clockwise around n) from lo to hi
-    along n. Vertices, face counts, face vertices; faces look outward."""
-    k = len(outline)
-    verts = [om.MPoint(p + n * lo) for p in outline] + [om.MPoint(p + n * hi) for p in outline]
-    counts, conn = [k, k], list(range(k, 2 * k)) + list(range(k - 1, -1, -1))
-    for i in range(k):
-        j = (i + 1) % k
-        counts.append(4)
-        conn += [i, j, k + j, k + i]
-    return verts, counts, conn
+def snap_axis(a):
+    """A world axis when within SNAP_DEG of it."""
+    for k in range(3):
+        if abs(a[k]) >= math.cos(math.radians(SNAP_DEG)):
+            out = np.zeros(3)
+            out[k] = 1.0 if a[k] > 0 else -1.0
+            return out
+    return a
 
 
-def _no_undo(fn, *a, **kw):
-    """Runs fn out of Maya's undo queue (the live previews)."""
-    state = cmds.undoInfo(q=True, state=True)
-    if state:
-        cmds.undoInfo(stateWithoutFlush=False)
-    try:
-        return fn(*a, **kw)
-    finally:
-        if state:
-            cmds.undoInfo(stateWithoutFlush=True)
+def _peaks(x, w, lo, hi, h):
+    """The strong peaks of weighted values between lo and hi, and the bin."""
+    bin_ = max(h * 0.5, (hi - lo) / 240.0)
+    nb = max(int(math.ceil((hi - lo) / bin_)), 3)
+    idx = ((x - lo) / bin_).astype(int)
+    ok = (idx >= 0) & (idx < nb)
+    hist = np.bincount(idx[ok], weights=w[ok], minlength=nb)[:nb]
+    sm = np.convolve(np.concatenate([hist[:1], hist, hist[-1:]]), [1, 2, 1], mode="valid")
+    top = sm.max() if len(sm) else 0.0
+    cand = [i for i in range(1, nb - 1) if sm[i] > sm[i - 1] and sm[i] >= sm[i + 1] and sm[i] >= max(top * 0.25, 4.0)]
+    cand.sort(key=lambda i: -sm[i])
+    kept = []
+    for i in cand:
+        if all(abs(k - i) > 3 for k in kept):
+            kept.append(i)
+    kept.sort()
+    return [lo + (i + 0.5) * bin_ for i in kept], bin_
+
+
+class Scene(object):
+    """The scan round the drag, on the plane square to the axis."""
+
+    def __init__(self, P, N, p0, p1, h, n):
+        self.h = h
+        self.n = n
+        self.o = (p0 + p1) * 0.5
+        d = (p1 - p0) - n * np.dot(p1 - p0, n)
+        self.hl = np.linalg.norm(d) * 0.5
+        self.e = _unit(d)
+        self.f = np.cross(n, self.e)
+        X = P - self.o
+        self.q = np.stack([X @ self.e, X @ self.f], axis=1)
+        self.hh = X @ n
+        self.nz = N @ n
+        self.n2 = np.stack([N @ self.e, N @ self.f], axis=1)
+        n2l = np.linalg.norm(self.n2, axis=1)
+        self.n2l = n2l
+        # how much of a wall: nothing on the flat parts, fully where the
+        # normal is 65 degrees or more from the axis
+        self.wall = np.where(n2l < 0.3, 0.0, np.clip((0.92 - np.abs(self.nz)) / 0.5, 0.0, 1.0))
+
+    def facing(self, c, cut):
+        """Wall points whose normal points at c (cut in) or away (raised):
+        their indices and distances from c."""
+        d = self.q - c
+        l = np.linalg.norm(d, axis=1)
+        safe = np.maximum(l, 1e-12)
+        k = np.einsum("ij,ij->i", self.n2, d) / safe
+        m = (self.wall > 0) & (l > 1e-9) & (np.abs(k) > 0.8 * self.n2l) & ((k < 0) == cut)
+        return m, l
+
+    def centre_of_walls(self, c0, reach, cut):
+        """The point nearest the lines along the wall normals near c0."""
+        d = self.q - c0
+        dl = np.linalg.norm(d, axis=1)
+        m = (self.wall > 0) & (dl <= reach) & (self.n2l > 1e-9)
+        u = self.n2[m] / self.n2l[m][:, None]
+        m2 = (np.einsum("ij,ij->i", u, d[m]) < 0) == cut
+        q, u, w0 = self.q[m][m2], u[m2], self.wall[m][m2]
+        if len(q) < 12:
+            return None
+        c = np.array(c0, float)
+        for k in range(12):
+            sigma = max(reach * 0.3 * 0.7 ** k, self.h * 2.0)
+            off = (c - q)[:, 0] * u[:, 1] - (c - q)[:, 1] * u[:, 0]
+            w = w0 / (1.0 + (off / sigma) ** 2)
+            M = np.stack([np.stack([1 - u[:, 0] ** 2, -u[:, 0] * u[:, 1]], 1),
+                          np.stack([-u[:, 0] * u[:, 1], 1 - u[:, 1] ** 2], 1)], 1)
+            A = np.einsum("i,ijk->jk", w, M)
+            b = np.einsum("i,ijk,ik->j", w, M, q)
+            if abs(np.linalg.det(A)) < 1e-12:
+                return None
+            nxt = np.linalg.solve(A, b)
+            if np.linalg.norm(nxt - c0) > reach * 0.5:
+                return None
+            c = nxt
+        return c
+
+    def fit(self, c, r, cut):
+        """The circle fitted on its wall (Gauss-Newton on the distances,
+        weighted by wallness, less and less when far)."""
+        c = np.array(c, float)
+        for _ in range(10):
+            m, l = self.facing(c, cut)
+            band = r * 0.12 + self.h * 2.0
+            sel = m & (np.abs(l - r) < band)
+            if sel.sum() < 8:
+                break
+            q, w = self.q[sel], self.wall[sel]
+            d = q - c
+            l = np.linalg.norm(d, axis=1)
+            res = l - r
+            w = w / (1.0 + (res / (band * 0.5)) ** 2)
+            J = np.stack([-d[:, 0] / l, -d[:, 1] / l, -np.ones(len(l))], 1)
+            A = J.T @ (J * w[:, None])
+            g = J.T @ (w * res)
+            try:
+                step = np.linalg.solve(A + np.eye(3) * 1e-9, -g)
+            except np.linalg.LinAlgError:
+                break
+            c = c + step[:2]
+            r = r + step[2]
+            if np.linalg.norm(step) < 1e-6:
+                break
+        return c, r
+
+    def goes_round(self, c, r, cut):
+        m, l = self.facing(c, cut)
+        sel = m & (np.abs(l - r) < r * 0.15 + self.h * 2.0)
+        d = self.q[sel] - c
+        s = ((np.arctan2(d[:, 1], d[:, 0]) / (2 * math.pi) + 1.0) * 8).astype(int) % 8
+        sectors = np.bincount(s, weights=self.wall[sel], minlength=8)
+        return int((sectors >= 2.0).sum())
+
+    def ring_level(self, c, lo, hi, flat=0.9):
+        d = np.linalg.norm(self.q - c, axis=1)
+        sel = (self.nz > flat) & (d >= lo) & (d <= hi)
+        if sel.sum() < 8:
+            return None
+        return float(np.median(self.hh[sel]))
+
+    def ring(self, cut):
+        hl, h = self.hl, self.h
+        reach = hl * 1.6 + h * 8.0
+        est = self.centre_of_walls(np.zeros(2), hl * 1.2 + h * 2.0, cut)
+        for c0 in ([est] if est is not None else []) + [np.zeros(2)]:
+            m, l = self.facing(c0, cut)
+            peaks, _ = _peaks(l[m], self.wall[m], 0.0, reach, h)
+            if not peaks:
+                continue
+            r0 = min(peaks, key=lambda p: abs(p - hl))
+            c, r = self.fit(c0, r0, cut)
+            rnd = self.goes_round(c, r, cut)
+            if rnd >= 6 and hl * 0.4 < r < hl * 2.0 and np.linalg.norm(c) <= hl * 0.7:
+                return c, r, abs(r - hl)
+        return None
+
+    def steps(self, c, r, base, cut):
+        """The steps inside: (centre, radius, the level outside it), then the
+        innermost top or floor."""
+        h = self.h
+        way = -1.0 if cut else 1.0
+        gap = max(r * 0.12, h * 3.0)
+        m, l = self.facing(c, cut)
+        m = m & (l <= r - gap)
+        peaks, _ = _peaks(l[m], self.wall[m], 0.0, r, h)
+        peaks.sort(reverse=True)
+        band = lambda inner, outer: max((outer - inner) * 0.2, h * 2.0)
+        cur_c, cur_r, level = c, r, base
+        out = []
+        for p in peaks:
+            if p > cur_r - gap or p < max(h * 3.0, r * 0.12):
+                continue
+            ck, rk = self.fit(cur_c, p, cut)
+            if (np.linalg.norm(ck - c) > r * 0.2 or rk > cur_r - gap or rk < max(h * 3.0, r * 0.12)
+                    or self.goes_round(ck, rk, cut) < 6):
+                continue
+            b = band(rk, cur_r)
+            between = self.ring_level(ck, rk + b, cur_r - b)
+            inside = self.ring_level(ck, 0.0, rk - b)
+            if between is None or inside is None:
+                continue
+            if (between - level) * way < h * 2.0 or (inside - between) * way < h * 2.0:
+                continue
+            out.append((ck, rk, between))
+            cur_c, cur_r, level = ck, rk, between
+        top = self.ring_level(cur_c, 0.0, cur_r - band(0.0, cur_r) * 0.5)
+        return out, (top if top is not None else level)
+
+
+def dominant_normal(N, w=None):
+    """The most common normal (the face, the floor): wide, then narrower."""
+    w = np.ones(len(N)) if w is None else w
+    n = _unit((N * w[:, None]).sum(0))
+    if not n.any():
+        return None
+    for deg in (30.0, 20.0, 12.0, 8.0, 5.0, 5.0):
+        c = N @ n
+        ok = c > 0
+        ang = np.arccos(np.clip(c[ok], -1, 1))
+        s = (N[ok] * (w[ok] * np.exp(-(ang / math.radians(deg)) ** 2))[:, None]).sum(0)
+        if np.linalg.norm(s) > 1e-12:
+            n = _unit(s)
+    return n
+
+
+def read_round(P, N, h, p0, p1, debug=None):
+    """A round part read from a drag p0 -> p1 across it, rim to rim.
+
+    P, N: the scan's vertices and unit vertex normals (world, numpy n x 3),
+    already narrowed to the drag's surroundings or not; h: the scan's grain
+    (about its edge length). Returns a dict (kind "hole" or "boss", axis
+    pointing out of the part, tiers: [(centre, radius, from, to)] with from /
+    to along the axis from the centre point) or raises ValueError with a
+    message for the user."""
+    across = "Drag across the round part, from one side of its rim to the other"
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    L = np.linalg.norm(p1 - p0)
+    if L < h * 6.0:
+        raise ValueError(across)
+    reach = L * 0.75 + h * 4.0
+    ab = p1 - p0
+    t = np.clip(((P - p0) @ ab) / (ab @ ab), 0.0, 1.0)
+    dist = np.linalg.norm(P - (p0 + t[:, None] * ab), axis=1)
+    sel = dist <= reach
+    if sel.sum() < 50:
+        raise ValueError(across)
+    P, N = P[sel], N[sel]
+    n = dominant_normal(N)
+    if n is None:
+        raise ValueError(across)
+    sc = Scene(P, N, p0, p1, h, n)
+    if sc.hl < h * 3:
+        raise ValueError(across)
+    picks = []
+    for cut in (True, False):
+        r = sc.ring(cut)
+        if r is not None:
+            picks.append((r[2], cut, r[0], r[1]))
+    if debug:
+        debug("axis %s, %d points, drag +-%.3f, picks %s" % (np.round(n, 3), len(P), sc.hl,
+                                                                [(round(p[0], 3), p[1], np.round(p[2], 3), round(p[3], 3)) for p in picks]))
+    if not picks:
+        raise ValueError("No round part there: drag across a hole or a boss, rim to rim")
+    _, cut, c, r = min(picks, key=lambda p: p[0])
+    # the face round it and the floor (or top) inside it
+    # the nearest flat level just outside the rim (a cap stands on its ring)
+    base = sc.ring_level(c, r * 1.1, r * 1.1 + max(0.25 * r, 3.0 * h), flat=0.95)
+    if base is None:
+        band = min(0.45 * r, max(8.0 * h, 1.5))
+        base = sc.ring_level(c, r * 1.15, r * 1.15 + band + 4.0 * h, flat=0.95)
+    if base is None:
+        base = sc.ring_level(c, r * 1.1, r * 1.6, flat=0.8)
+    if base is None:
+        raise ValueError("The face round it cannot be read")
+    steps, top = sc.steps(c, r, base, cut)
+    if top is None or abs(top - base) < h * 2.0:
+        # no floor (a hole through): the wall's far end
+        mw, l = sc.facing(c, cut)
+        on = mw & (np.abs(l - r) < r * 0.15 + h * 2.0)
+        if on.sum() < 8:
+            raise ValueError("Its depth cannot be read")
+        top = float(np.percentile(sc.hh[on], 2 if cut else 98))
+    to3 = lambda q2, lv: sc.o + sc.e * q2[0] + sc.f * q2[1] + sc.n * lv
+    centre = to3(c, base)
+    axis = snap_axis(n)
+    tiers = []
+    edges = [base] + [s[2] for s in steps] + [top]
+    rings = [(c, r)] + [(s[0], s[1]) for s in steps]
+    for k, (ck, rk) in enumerate(rings):
+        a, b = edges[k], edges[k + 1]
+        tiers.append((to3(ck, base), float(rk), float(a - base), float(b - base)))
+    if debug:
+        debug("%s r %.3f, base %.3f, top %.3f, %d tiers" % ("hole" if cut else "boss", r, base, top, len(tiers)))
+    return dict(kind="hole" if cut else "boss", axis=axis, centre=centre, radius=float(r), tiers=tiers,
+                depth=float(abs(top - base)))
 
 
 # --------------------------------------------------------------------------
@@ -340,6 +570,17 @@ class View(object):
         """World point to the widget's logical pixels (y down)."""
         x, y = self.project(p)
         return x / self.scale, (self.ph - 1 - y) / self.scale
+
+
+def _np3(arr):
+    """Points / vectors (MPointArray, MFloatVectorArray, a list) as numpy n x 3."""
+    try:
+        a = np.array(arr, dtype=float)
+        if a.ndim == 2 and a.shape[1] >= 3:
+            return np.ascontiguousarray(a[:, :3])
+    except Exception:
+        pass
+    return np.array([(p.x, p.y, p.z) for p in arr], dtype=float)
 
 
 def view_under_pointer():
@@ -378,8 +619,9 @@ class Overlay(QtWidgets.QWidget):
         self.marker = None   # (x, y, label)
         self.text = None     # (x, y, text)
         self.axis = None     # ((x, y), (x, y))
-        self.paths = []      # [[(x, y)]] open lines (a Sketch being drawn)
-        self.dots = []       # [(x, y)] a Sketch's points
+        self.paths = []      # [[(x, y)]] open lines (a drag across a scan)
+        self.dots = []       # [(x, y)] its ends
+        self.rings = []      # [(x, y, r)] circles on screen
 
     def cover(self, widget):
         g = QtCore.QRect(widget.mapToGlobal(QtCore.QPoint(0, 0)), widget.size())
@@ -390,7 +632,7 @@ class Overlay(QtWidgets.QWidget):
 
     def clear(self):
         self.loops, self.marker, self.text, self.axis = [], None, None, None
-        self.paths, self.dots = [], []
+        self.paths, self.dots, self.rings = [], [], []
         self.update()
 
     def paintEvent(self, _):
@@ -407,6 +649,9 @@ class Overlay(QtWidgets.QWidget):
             if len(path) > 1:
                 p.setPen(QtGui.QPen(QtGui.QColor(0xFF, 0xF1, 0xB8), 2.0))
                 p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in path]))
+        for x, y, r in self.rings:
+            p.setPen(QtGui.QPen(hot, 1.5, QtCore.Qt.DashLine))
+            p.drawEllipse(QtCore.QPointF(x, y), r, r)
         if self.dots:
             p.setPen(QtGui.QPen(QtGui.QColor(0x0F, 0x11, 0x14), 1.2))
             p.setBrush(QtGui.QColor(0xF2, 0xF3, 0xF5))
@@ -459,14 +704,14 @@ class Placer(QtCore.QObject):
         self.grid = 0.5           # in the scene's unit, 0: off
         self.click_size = 2.0
         self.sides = 24
-        self.sub_into = True
-        self.live = True
+        self.read_scans = True
         self.overlay = None
         self._filtering = False
         self._nav = False
         self._swallow = False
         self._meshes = []         # (path, MFnMesh)
         self._topos = {}
+        self._scans = {}          # path: (key, points mm, normals, grain mm)
         self._last = None         # the last plane found on a mesh
         self._chunk = False
         self.plane = None
@@ -474,10 +719,7 @@ class Placer(QtCore.QObject):
         self.p0 = self.p1 = None
         self.h = 0.0
         self._press = None
-        self.sk = []              # a Sketch's points (MPoint) and which are curve points
-        self.sk_smooth = []
-        self.outline = []         # its closed outline, counter-clockwise around the plane's normal
-        self._preview_fn = None
+        self.scan = None          # the scan dragged across: (path, MFnMesh)
 
     # ---- on / off
     def start(self, kind):
@@ -501,6 +743,7 @@ class Placer(QtCore.QObject):
             self.overlay.hide()
             self.overlay.deleteLater()
             self.overlay = None
+        self._scans = {}
         self.stopped.emit()
 
     def refresh_meshes(self):
@@ -519,7 +762,14 @@ class Placer(QtCore.QObject):
         best = None
         for path, fn in self._meshes:
             try:
-                r = fn.closestIntersection(src, vec, om.MSpace.kWorld, 1.0e7, False)
+                if fn.numPolygons > 5000:
+                    try:
+                        r = fn.closestIntersection(src, vec, om.MSpace.kWorld, 1.0e7, False,
+                                                   accelParams=fn.autoUniformGridParams())
+                    except TypeError:
+                        r = fn.closestIntersection(src, vec, om.MSpace.kWorld, 1.0e7, False)
+                else:
+                    r = fn.closestIntersection(src, vec, om.MSpace.kWorld, 1.0e7, False)
             except Exception:
                 continue
             if r and r[2] >= 0 and (best is None or r[1] < best[1]):
@@ -576,6 +826,11 @@ class Placer(QtCore.QObject):
 
     # ---- the gesture (x, y in port pixels, y up)
     def hover(self, view, x, y, ctrl=False):
+        hit = self._scan_hit(view, x, y)
+        if hit is not None:
+            self._draw_scan(view, hit[3], None, None)
+            self.status.emit("Scan · drag across a round part, rim to rim")
+            return None, hit[3], "Scan"
         pl = self.detect(view, x, y)
         p, kind = self.snap(view, x, y, pl, ctrl)
         self._draw(view, pl, p, kind, None)
@@ -585,6 +840,14 @@ class Placer(QtCore.QObject):
 
     def press(self, view, x, y, ctrl=False):
         self.refresh_meshes()
+        hit = self._scan_hit(view, x, y)
+        if hit is not None:
+            self.scan = (hit[0], hit[4])
+            self.p0, self.p1 = hit[3], om.MPoint(hit[3])
+            self._press = (x, y)
+            self.stage = "scan"
+            self._draw_scan(view, self.p0, self.p1, None)
+            return True
         pl = self.detect(view, x, y)
         p, kind = self.snap(view, x, y, pl, ctrl)
         if p is None:
@@ -667,166 +930,147 @@ class Placer(QtCore.QObject):
         self._draw(view, None, c + n * t, kind, self._sizes(), axis=(c, c + n * t))
         cmds.refresh(currentView=True)
 
-    # ---- the Sketch (x, y in port pixels, y up)
-    def sketch_snap(self, view, x, y, ctrl):
-        """A Sketch's point: its first point closes, its own points and the
-        face's catch, else the grid."""
-        if len(self.sk) >= 3:
-            sx, sy = view.project(self.sk[0])
-            if math.hypot(sx - x, sy - y) / view.scale < CATCH:
-                return om.MPoint(self.sk[0]), "Close"
-        saved = self.plane.pts
-        self.plane.pts = saved + [(q, "Point") for q in self.sk]
+    # ---- a round part of a scan (the Cylinder on a dense mesh)
+    def _scan_hit(self, view, x, y):
+        """The scan under the pointer, when the Cylinder reads them."""
+        if self.kind != "cylinder" or not self.read_scans or np is None:
+            return None
+        ro, rd = view.ray(x, y)
+        hit = self._raycast(ro, rd)
+        if hit is None or hit[4].numPolygons < SCAN_FACES:
+            return None
+        return hit
+
+    def scan_drag(self, view, x, y):
+        ro, rd = view.ray(x, y)
+        hit = self._raycast(ro, rd)
+        if hit is not None and hit[0] == self.scan[0]:
+            self.p1 = hit[3]
+        d = self.p0.distanceTo(self.p1)
+        f = lambda v: ("%.3f" % _ui(v)).rstrip("0").rstrip(".")
+        self._draw_scan(view, self.p0, self.p1, "\u00d8 " + f(d) if d > 1e-9 else None)
+        self.status.emit("Release on the other side of the rim")
+
+    def scan_release(self, view, x, y):
+        moved = math.hypot(x - self._press[0], y - self._press[1]) / view.scale
+        path, fn = self.scan
+        self.stage = self.scan = None
+        if self.overlay:
+            self.overlay.clear()
+        if moved < 4.0:
+            self.status.emit("Drag across the round part, from one side of its rim to the other")
+            return None
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         try:
-            return self.snap(view, x, y, self.plane, ctrl)
+            P, N, h = self.scan_data(path, fn)
+            res = read_round(P, N, h, _np3([self.p0])[0] * MM, _np3([self.p1])[0] * MM)
+        except ValueError as e:
+            self.status.emit(str(e))
+            return None
         finally:
-            self.plane.pts = saved
+            QtWidgets.QApplication.restoreOverrideCursor()
+        return self.place_round(res)
 
-    def sketch_press(self, view, x, y, ctrl=False):
-        """A press: the first one finds the plane; on the first point, closes."""
-        if not self.sk:
-            self.refresh_meshes()
-            self.plane = self.detect(view, x, y)
-            self.stage = "sketch"
-        p, kind = self.sketch_snap(view, x, y, ctrl)
-        if p is None:
-            return
-        if kind == "Close":
-            self.sketch_close()
-            return
-        if self.sk and p.distanceTo(self.sk[-1]) < 1e-6:
-            return
-        self.sk.append(p)
-        self.sk_smooth.append(False)
-        self._press = (x, y)
-        self.sketch_move(view, x, y, ctrl)
+    def scan_data(self, path, fn):
+        """The scan's points and unit vertex normals (world, mm) and its grain
+        (Forme's h: 1.5 x the square root of the mean triangle area, on a
+        sample of faces), kept while the mesh does not move or change."""
+        tr = cmds.listRelatives(path, parent=True, fullPath=True)[0]
+        key = (fn.numVertices, fn.numPolygons,
+               tuple(round(v, 6) for v in cmds.xform(tr, q=True, ws=True, matrix=True)))
+        got = self._scans.get(path)
+        if got is not None and got[0] == key:
+            return got[1:]
+        P = _np3(fn.getPoints(om.MSpace.kWorld)) * MM
+        N = _np3(fn.getVertexNormals(False, om.MSpace.kWorld))
+        N /= np.maximum(np.linalg.norm(N, axis=1), 1e-12)[:, None]
+        nf = fn.numPolygons
+        area = tris = 0.0
+        for f in range(0, nf, max(1, nf // 4000)):
+            ids = list(fn.getPolygonVertices(f))
+            q = P[ids]
+            for i in range(1, len(ids) - 1):
+                area += 0.5 * np.linalg.norm(np.cross(q[i] - q[0], q[i + 1] - q[0]))
+                tris += 1
+        h = 1.5 * math.sqrt(area / max(tris, 1.0))
+        self._scans[path] = (key, P, N, h)
+        return P, N, h
 
-    def sketch_drag(self, view, x, y, ctrl=False):
-        """The pointer moved with the button held: a curve point past 4 pixels."""
-        if self._press and self.sk and math.hypot(x - self._press[0], y - self._press[1]) / view.scale > 4.0:
-            self.sk_smooth[-1] = True
-        self.sketch_move(view, x, y, ctrl)
+    def place_round(self, res):
+        """The read part's cylinders, one per step, in one undo step."""
+        ax = om.MVector(*[float(v) for v in res["axis"]])
+        e = om.MVector(1, 0, 0) if abs(ax.x) < 0.9 else om.MVector(0, 0, 1)
+        e = (e - ax * (e * ax)).normal()
+        f = e ^ ax
+        cut = res["kind"] == "hole"
+        made = []
+        cmds.undoInfo(openChunk=True, chunkName="Forme Place scan")
+        try:
+            for i, (c, r, a, b) in enumerate(res["tiers"]):
+                lo, hi = min(a, b), max(a, b)
+                if cut and i == 0:
+                    # a hole starts a little outside its rim (Forme)
+                    hi += min(max(0.1 * r, 0.1), 0.5)
+                c = om.MPoint(*[float(v) / MM for v in c]) + ax * (((lo + hi) * 0.5) / MM)
+                node, hist = cmds.polyCylinder(ch=True, subdivisionsAxis=int(self.sides),
+                                               subdivisionsHeight=1, subdivisionsCaps=1)
+                cmds.setAttr(hist + ".radius", _ui(r / MM))
+                cmds.setAttr(hist + ".height", _ui(max(hi - lo, 0.01) / MM))
+                cmds.xform(node, worldSpace=True, matrix=[
+                    e.x, e.y, e.z, 0, ax.x, ax.y, ax.z, 0, f.x, f.y, f.z, 0, c.x, c.y, c.z, 1])
+                made.append(cmds.rename(node, "Hole#" if cut else "Boss#"))
+            cmds.select(made, replace=True)
+        finally:
+            cmds.undoInfo(closeChunk=True)
+        g = lambda v: ("%.2f" % _ui(v / MM)).rstrip("0").rstrip(".")
+        self.status.emit("%s \u00b7 \u00d8 %s \u00b7 depth %s" % (
+            "Hole" if cut else "Boss", " \u2192 ".join(g(2 * t[1]) for t in res["tiers"]), g(res["depth"])))
+        self.refresh_meshes()
+        return made
 
-    def sketch_move(self, view, x, y, ctrl=False):
-        p, kind = self.sketch_snap(view, x, y, ctrl)
+    def _draw_scan(self, view, p0, p1, text):
         ov = self.overlay
         if ov is None:
             return
         ov.cover(view.widget)
-        pts = list(self.sk) + ([p] if p is not None and kind != "Close" else [])
-        flags = list(self.sk_smooth) + [False] * (len(pts) - len(self.sk))
-        line = []
-        if len(pts) >= 2:
-            line = sketch_outline(pts, flags)
-            if kind != "Close":
-                line = line[:len(line) - (CURVE_STEPS if flags[-1] or flags[0] else 1) + 1]
-            else:
-                line = line + [line[0]]
-        ov.paths = [[view.logical(q) for q in line]] if line else []
-        ov.dots = [view.logical(q) for q in self.sk]
-        ov.loops = [[view.logical(q) for q in loop] for loop in self.plane.loops if len(loop) <= 400] \
-            if self.plane.mesh else []
-        ov.marker = ov.text = ov.axis = None
-        if p is not None:
-            lx, ly = view.logical(p)
-            if kind:
-                ov.marker = (lx, ly, kind)
-            if len(self.sk) >= 3:
-                ov.text = (lx, ly, "%d points · Enter closes" % len(self.sk))
+        ov.loops, ov.axis, ov.marker, ov.text = [], None, None, None
+        ov.paths, ov.dots, ov.rings = [], [], []
+        a = view.logical(p0)
+        if p1 is None or p0.distanceTo(p1) < 1e-9:
+            ov.marker = (a[0], a[1], "Scan")
+        else:
+            b = view.logical(p1)
+            ov.paths = [[a, b]]
+            ov.dots = [a, b]
+            ov.rings = [((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, math.hypot(b[0] - a[0], b[1] - a[1]) * 0.5)]
+            if text:
+                ov.text = (b[0], b[1], text)
         ov.update()
-        self.status.emit(("Face" if self.plane.mesh else "Grid") + (" · " + kind if kind else "")
-                         + " · %d points" % len(self.sk))
-
-    def sketch_back(self, view=None):
-        """Backspace: the last point goes."""
-        if self.sk:
-            self.sk.pop()
-            self.sk_smooth.pop()
-        if not self.sk:
-            self.cancel()
-        elif view is not None and self.overlay:
-            x, y = view.port(view.widget.mapFromGlobal(QtGui.QCursor.pos()))
-            self.sketch_move(view, x, y)
-
-    def sketch_close(self):
-        """The outline is closed: a flat preview, then the height."""
-        if len(self.sk) < 3:
-            self.cancel()
-            return False
-        pl = self.plane
-        self.outline = ccw([pl.on_plane(q) for q in sketch_outline(self.sk, self.sk_smooth)], pl.n)
-        self.h = 0.0
-        verts, counts, conn = prism(self.outline, pl.n, 0.0, self._eps())
-
-        def make():
-            fn = om.MFnMesh()
-            tr = fn.create(verts, counts, conn)
-            path = om.MFnDagNode(tr).fullPathName()
-            name = cmds.rename(path, "Sketch#")
-            shape = cmds.listRelatives(name, shapes=True, fullPath=True)[0]
-            cmds.sets(shape, edit=True, forceElement="initialShadingGroup")
-            cmds.polySoftEdge(name, angle=30, ch=False)
-            sel = om.MSelectionList()
-            sel.add(shape)
-            return name, om.MFnMesh(sel.getDagPath(0))
-        self.node, self._preview_fn = _no_undo(make)
-        self.stage = "height"
-        self.status.emit("Move for the height, click to finish")
-        return True
 
     def _eps(self):
-        if self.kind == "sketch":
-            ext = max([p.distanceTo(self.outline[0]) for p in self.outline] or [1e-4])
-            return max(ext * 0.002, _internal(0.01))
         a, b = self._dims()
         return max(max(a, b, 1e-4) * 0.002, _internal(0.01))  # Maya: sizes >= 0.01
 
     def _span(self):
-        """The shape's bottom and top along the plane's normal."""
+        """The shape's bottom and top along the plane's normal: pushed into a
+        face it goes down from it."""
         eps = self._eps()
         h = self.h
         if abs(h) < eps:
             return 0.0, eps
-        if h > 0:
-            return 0.0, h
-        # a cutter goes a little above the face: no coplanar faces
-        return h, (max(-h * 0.02, eps) if self._is_sub() else 0.0)
-
-    def _commit_sketch(self):
-        """The preview (out of the undo queue) replaced by the same prism made
-        with commands, in one undo step."""
-        lo, hi = self._span()
-        n = self.plane.n
-        bottom = [p + n * lo for p in self.outline]
-        _no_undo(cmds.delete, self.node)
-        self._preview_fn = None
-        cmds.undoInfo(openChunk=True, chunkName="Forme Sketch")
-        self._chunk = True
-        f = cmds.polyCreateFacet(point=[(_ui(p.x), _ui(p.y), _ui(p.z)) for p in bottom], ch=False)[0]
-        cmds.polyExtrudeFacet(f + ".f[0]", keepFacesTogether=True, localTranslateZ=_ui(hi - lo), ch=False)
-        cmds.polyCloseBorder(f, ch=False)
-        cmds.polySoftEdge(f, angle=30, ch=False)
-        cmds.xform(f, centerPivots=True)
-        cmds.sets(f, edit=True, forceElement="initialShadingGroup")
-        self.node = cmds.rename(f, "Sketch#")
+        return (0.0, h) if h > 0 else (h, 0.0)
 
     def commit(self):
         try:
             if abs(self.h) < 1e-7:
                 self.cancel()
                 return None
-            if self.kind == "sketch":
-                self._commit_sketch()
-            else:
-                self._apply()
+            self._apply()
             out = self.node
-            if self._is_sub():
-                out = self._subtract()
             cmds.select(out, replace=True)
         finally:
             self._end_chunk()
         self.stage = self.node = self.hist = None
-        self.sk, self.sk_smooth, self.outline = [], [], []
         if self.overlay:
             self.overlay.clear()
         self.refresh_meshes()
@@ -838,15 +1082,10 @@ class Placer(QtCore.QObject):
             return
         try:
             if self.node and cmds.objExists(self.node):
-                if self._preview_fn is not None:
-                    _no_undo(cmds.delete, self.node)
-                else:
-                    cmds.delete(self.node)
+                cmds.delete(self.node)
         finally:
             self._end_chunk()
-        self._preview_fn = None
-        self.sk, self.sk_smooth, self.outline = [], [], []
-        self.stage = self.node = self.hist = None
+        self.stage = self.node = self.hist = self.scan = None
         if self.overlay:
             self.overlay.clear()
         self.status.emit("Cancelled")
@@ -861,16 +1100,8 @@ class Placer(QtCore.QObject):
         s = cmds.listRelatives(self.node, shapes=True, fullPath=True) if self.node else None
         return s[0] if s else None
 
-    def _is_sub(self):
-        return self.h < 0 and self.sub_into and self.plane is not None and self.plane.mesh is not None
-
     def _centre(self):
         pl = self.plane
-        if self.kind == "sketch":
-            c = om.MVector()
-            for p in self.outline:
-                c += om.MVector(p)
-            return om.MPoint(c / max(len(self.outline), 1))
         if self.kind == "cylinder":
             return om.MPoint(self.p0)
         v = self.p1 - self.p0
@@ -888,24 +1119,17 @@ class Placer(QtCore.QObject):
         a, b = self._dims()
         h = abs(self.h)
         f = lambda v: ("%.3f" % _ui(v)).rstrip("0").rstrip(".")
-        if self.kind == "sketch":
-            return "Sketch · H " + f(abs(self.h)) + ("  SUB" if self._is_sub() else "")
         if self.kind == "cylinder":
             s = "R " + f(a)
         else:
             s = f(a) + " × " + f(b)
         if self.stage == "height" or h > 0:
-            s += " · H " + f(h) + ("  SUB" if self._is_sub() else "")
+            s += " · H " + ("-" if self.h < 0 else "") + f(h)
         return s
 
     def _apply(self):
         pl = self.plane
         lo, hi = self._span()
-        if self.kind == "sketch":
-            verts = prism(self.outline, pl.n, lo, hi)[0]
-            self._preview_fn.setPoints(om.MPointArray(verts), om.MSpace.kObject)
-            self._preview_fn.updateSurface()
-            return
         a, b = self._dims()
         eps = self._eps()
         c = self._centre() + pl.n * ((lo + hi) * 0.5)
@@ -919,22 +1143,6 @@ class Placer(QtCore.QObject):
         else:
             cmds.setAttr(self.hist + ".radius", _ui(max(a, eps)))
         cmds.setAttr(self.hist + ".height", _ui(hi - lo))
-
-    def _subtract(self):
-        """The shape cut out of the object it was pushed into."""
-        target = cmds.listRelatives(self.plane.mesh, parent=True, fullPath=True)[0]
-        short = target.split("|")[-1]
-        res = cmds.polyCBoolOp(target, self.node, operation=2, constructionHistory=bool(self.live))[0]
-        if cmds.objExists(target):
-            try:
-                cmds.rename(target, short + "_base")
-            except Exception:
-                pass
-        try:
-            res = cmds.rename(res, short)
-        except Exception:
-            pass
-        return res
 
     # ---- drawing
     def _draw(self, view, plane, p, kind, text, axis=None):
@@ -976,12 +1184,6 @@ class Placer(QtCore.QObject):
         if self.kind is None:
             return False
         if t == E.KeyPress:
-            if self.stage == "sketch" and ev.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
-                self.sketch_close()
-                return True
-            if self.stage == "sketch" and ev.key() == QtCore.Qt.Key_Backspace:
-                self.sketch_back(view_under_pointer())
-                return True
             if ev.key() == QtCore.Qt.Key_Escape:
                 if self.stage:
                     self.cancel()
@@ -1019,29 +1221,17 @@ class Placer(QtCore.QObject):
                 self.hover(view, x, y, ctrl)
                 return False
             if t in (E.MouseButtonPress, E.MouseButtonDblClick) and left:
-                if self.kind == "sketch":
-                    self.sketch_press(view, x, y, ctrl)
-                    return True
                 return self.press(view, x, y, ctrl)
             return False
-        if self.stage == "sketch":
+        if self.stage == "scan":
             if t == E.MouseMove:
-                if ev.buttons() & QtCore.Qt.LeftButton:
-                    self.sketch_drag(view, x, y, ctrl)
-                    return True
-                self.sketch_move(view, x, y, ctrl)
-                return False
-            if t in (E.MouseButtonPress, E.MouseButtonDblClick):
-                if left:
-                    self.sketch_press(view, x, y, ctrl)
-                else:
-                    self.sketch_close()
-                    self._swallow = True
-                return True
-            if t == E.MouseButtonRelease:
-                self._press = None
-                return True
-            return False
+                self.scan_drag(view, x, y)
+            elif t == E.MouseButtonRelease and left:
+                self.scan_release(view, x, y)
+            elif t == E.MouseButtonPress and not left:
+                self.cancel()
+                self._swallow = True
+            return True
         if self.stage == "base":
             if t == E.MouseMove:
                 self.drag(view, x, y, ctrl)
@@ -1117,7 +1307,7 @@ class Window(QtWidgets.QWidget):
         self.buttons = {}
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(6)
-        for kind, label in (("cube", "CUBE"), ("cylinder", "CYLINDER"), ("sketch", "SKETCH")):
+        for kind, label in (("cube", "CUBE"), ("cylinder", "CYLINDER")):
             b = QtWidgets.QPushButton(label)
             b.setObjectName("tool")
             b.setCheckable(True)
@@ -1145,19 +1335,20 @@ class Window(QtWidgets.QWidget):
         lay.addLayout(form)
         self.snap = QtWidgets.QCheckBox("Snap to points")
         self.snap.setChecked(True)
-        self.sub = QtWidgets.QCheckBox("Pushed into a face: subtract")
-        self.sub.setChecked(True)
-        self.live = QtWidgets.QCheckBox("Keep the boolean live")
-        self.live.setChecked(True)
-        for w in (self.snap, self.sub, self.live):
+        self.scans = QtWidgets.QCheckBox("Cylinder: read round parts on scans")
+        self.scans.setChecked(np is not None)
+        self.scans.setEnabled(np is not None)
+        if np is None:
+            self.scans.setToolTip("Needs numpy")
+        for w in (self.snap, self.scans):
             lay.addWidget(w)
             w.toggled.connect(self._settings)
         for w in (self.grid, self.csize, self.sides):
             w.valueChanged.connect(self._settings)
         lay.addWidget(self._line())
         tips = QtWidgets.QLabel("Drag the base, release, move for the height, click.\n"
-                                "Sketch: click the corners (drag: a curve point),\n"
-                                "close on the first point or Enter, then the height.\n"
+                                "On a scan, Cylinder: drag across a hole or a boss,\n"
+                                "rim to rim: its exact cylinders are placed.\n"
                                 "Click: a shape of the click size.\n"
                                 "Alt: camera.  Ctrl: grid only.  Esc: cancel.")
         tips.setObjectName("help")
@@ -1180,7 +1371,7 @@ class Window(QtWidgets.QWidget):
     def _settings(self, *_):
         t = self.tool
         t.grid, t.click_size, t.sides = self.grid.value(), self.csize.value(), self.sides.value()
-        t.snap_points, t.sub_into, t.live = self.snap.isChecked(), self.sub.isChecked(), self.live.isChecked()
+        t.snap_points, t.read_scans = self.snap.isChecked(), self.scans.isChecked()
 
     def _pick(self, kind, on):
         for k, b in self.buttons.items():
@@ -1208,8 +1399,8 @@ _window = None
 
 
 def show(tool=None):
-    """Open the window (one at a time), with a tool picked: "cube",
-    "cylinder" or "sketch"."""
+    """Open the window (one at a time), with a tool picked: "cube" or
+    "cylinder"."""
     global _window
     try:
         if _window is not None:
@@ -1218,7 +1409,7 @@ def show(tool=None):
         pass
     _window = Window()
     _window.show()
-    if tool in ("cube", "cylinder", "sketch"):
+    if tool in ("cube", "cylinder"):
         _window._pick(tool, True)
     return _window
 
@@ -1231,8 +1422,9 @@ SHELF = "Forme"
 BUTTONS = [
     ("Forme Place", "forme_place", "Forme Place: the window", None),
     ("Cube", "forme_cube", "Forme Place: Cube on a face (drag the base, then the height)", "cube"),
-    ("Cylinder", "forme_cylinder", "Forme Place: Cylinder on a face (drag the radius, then the height)", "cylinder"),
-    ("Sketch", "forme_sketch", "Forme Place: Sketch on a face (click the corners, then the height)", "sketch"),
+    ("Cylinder", "forme_cylinder",
+     "Forme Place: Cylinder on a face (drag the radius, then the height); on a scan, drag across a round part",
+     "cylinder"),
 ]
 
 
@@ -1306,9 +1498,30 @@ def onMayaDroppedPythonFile(*_):
 # --------------------------------------------------------------------------
 # A played session, to check the tool in a real Maya
 # --------------------------------------------------------------------------
-def selftest(out_dir, quit_after=False):
+def lathe(profile, segs=360, step=0.25):
+    """A dense mesh turned round Y (a synthetic scan): the profile [(r, y)]
+    from the axis out, resampled every `step`. Vertices (n x 3), faces."""
+    pr = []
+    for (r0, y0), (r1, y1) in zip(profile[:-1], profile[1:]):
+        k = max(1, int(round(math.hypot(r1 - r0, y1 - y0) / step)))
+        pr += [(r0 + (r1 - r0) * i / float(k), y0 + (y1 - y0) * i / float(k)) for i in range(k)]
+    pr.append(profile[-1])
+    verts = [(0.0, pr[0][1], 0.0)]
+    for r, y in pr[1:]:
+        verts += [(r * math.cos(2 * math.pi * a / segs), y, r * math.sin(2 * math.pi * a / segs))
+                  for a in range(segs)]
+    faces = [[0, 1 + a, 1 + (a + 1) % segs] for a in range(segs)]
+    for j in range(len(pr) - 2):
+        b0, b1 = 1 + j * segs, 1 + (j + 1) * segs
+        faces += [[b0 + a, b0 + (a + 1) % segs, b1 + (a + 1) % segs, b1 + a] for a in range(segs)]
+    return verts, faces
+
+
+def selftest(out_dir, quit_after=False, scan_obj=None):
     """Plays the gestures by their viewport positions on a 10 x 4 x 6 block and
-    writes selftest.json and pictures in `out_dir`."""
+    on two synthetic scans (a stepped boss, a hole), and, given `scan_obj` (an
+    OBJ in cm), reads the gun scan's round parts as Forme does. Writes
+    selftest.json and pictures in `out_dir`."""
     import json
     log = {"version": VERSION, "maya": cmds.about(version=True), "steps": [], "ok": True}
 
@@ -1327,6 +1540,7 @@ def selftest(out_dir, quit_after=False):
         except Exception as e:
             log.setdefault("shot_errors", []).append(str(e))
 
+    near = lambda bb, want, tol=1e-3: bb is not None and all(abs(a - b) < tol for a, b in zip(bb, want))
     try:
         if not os.path.isdir(out_dir):
             os.makedirs(out_dir)
@@ -1365,10 +1579,10 @@ def selftest(out_dir, quit_after=False):
         cube = tool.commit()
         bb = cmds.exactWorldBoundingBox(cube) if cube else None
         want = [-2, 2, -1, 1, 4, 2]
-        step("cube on the top face", bb is not None and all(abs(a - b) < 1e-3 for a, b in zip(bb, want)),
-             bbox=bb, expected=want)
+        step("cube on the top face", near(bb, want), bbox=bb, expected=want)
 
-        # 3. a cylinder on the +X side face, pushed in by 3: subtracted
+        # 3. a cylinder on the +X side face, pushed in by 3: it goes into the
+        # block, which is left as it is (no boolean)
         w._pick("cylinder", True)
         before = cmds.polyEvaluate("Block", face=True)
         pl, p, kind = tool.hover(view, *at(P(5, 0, 0)))
@@ -1379,14 +1593,11 @@ def selftest(out_dir, quit_after=False):
         tool.release(view, *at(P(5, 1, 0)))
         tool.height(view, *at(P(2, 0, 0)), ctrl=True)
         shot("4-push-in")
-        res = tool.commit()
-        ok = bool(res) and cmds.objExists("Block")
-        info = {}
-        if ok:
-            bb = cmds.exactWorldBoundingBox("Block")
-            info = dict(result=res, faces_before=before, faces_after=cmds.polyEvaluate("Block", face=True), bbox=bb)
-            ok = info["faces_after"] != before and all(abs(a - b) < 1e-3 for a, b in zip(bb, [-5, -2, -3, 5, 2, 3]))
-        step("cylinder subtracted", ok, **info)
+        cyl = tool.commit()
+        bb = cmds.exactWorldBoundingBox(cyl) if cyl else None
+        want = [2, -1, -1, 5, 1, 1]
+        step("cylinder pushed in, no boolean", near(bb, want) and cmds.objExists("Block")
+             and cmds.polyEvaluate("Block", face=True) == before, bbox=bb, expected=want)
 
         # 4. a click on the ground: a shape of the click size, and one undo takes it back
         w._pick("cube", True)
@@ -1402,66 +1613,101 @@ def selftest(out_dir, quit_after=False):
         tool.hover(view, *at(P(0, 2, -3)))
         shot("5-final")
 
-        def volume(node):
-            sel = om.MSelectionList()
-            sel.add(node)
-            fn = om.MFnMesh(sel.getDagPath(0))
-            pts = fn.getPoints(om.MSpace.kWorld)
-            v = 0.0
-            for f in range(fn.numPolygons):
-                ids = fn.getPolygonVertices(f)
-                p0 = om.MVector(pts[ids[0]])
-                for i in range(1, len(ids) - 1):
-                    v += p0 * (om.MVector(pts[ids[i]]) ^ om.MVector(pts[ids[i + 1]])) / 6.0
-            return _ui(_ui(_ui(v)))
-
-        # 5. a Sketch: an L of 6 corners on the top face, closed on its first point, pulled up by 1
-        w._pick("sketch", True)
-        L = [(2, -2.5), (4.5, -2.5), (4.5, 0), (3.5, 0), (3.5, 2), (2, 2)]
-        for x_, z_ in L:
-            tool.sketch_press(view, *at(P(x_, 2, z_)), ctrl=True)
-            tool.sketch_move(view, *at(P(x_, 2, z_)), ctrl=True)
-        tool.sketch_move(view, *at(P(2.6, 2, 1.2)), ctrl=True)
-        shot("6-sketch-drawing")
-        tool.sketch_press(view, *at(P(2, 2, -2.5)), ctrl=True)
-        c_ = tool._centre()  # the height is read on the axis through the outline's centre
-        tool.height(view, *at(P(c_.x / k, 3, c_.z / k)), ctrl=True)
-        shot("7-sketch-height")
-        sk = tool.commit()
-        bb = cmds.exactWorldBoundingBox(sk) if sk else None
-        want = [2, 2, -2.5, 4.5, 3, 2]
-        vol = volume(sk) if sk else 0
-        ok = (bb is not None and all(abs(a - b) < 1e-3 for a, b in zip(bb, want))
-              and cmds.polyEvaluate(sk, face=True) == 8 and abs(vol - 9.25) < 1e-3)
-        step("sketch L on the top face", ok, bbox=bb, expected=want,
-             faces=cmds.polyEvaluate(sk, face=True) if sk else None, volume=vol, expected_volume=9.25)
-        cmds.undo()
-        gone = not cmds.objExists(sk)
-        cmds.redo()
-        step("sketch undo and redo", gone and cmds.objExists(sk))
-
-        # 6. a Sketch with a curve point on the +Z face, pushed in by 1.5: subtracted
-        before = cmds.polyEvaluate("Block", face=True)
-        tool.sketch_press(view, *at(P(-4, -1, 3)), ctrl=True)
-        tool.sketch_press(view, *at(P(-1, -1, 3)), ctrl=True)
-        tool.sketch_press(view, *at(P(-2.5, 1, 3)), ctrl=True)
-        tool.sketch_drag(view, *at(P(-2.2, 1.4, 3)), ctrl=True)
-        curve = list(tool.sk_smooth)
-        tool.sketch_move(view, *at(P(-3.5, 0.5, 3)), ctrl=True)
-        tool.sketch_close()
-        tool.height(view, *at(P(-2.5, 0, 1.5)), ctrl=True)
-        shot("8-sketch-push-in")
-        res = tool.commit()
-        info = dict(result=res, curve_points=curve, faces_before=before,
-                    faces_after=cmds.polyEvaluate("Block", face=True) if cmds.objExists("Block") else None)
-        bb = cmds.exactWorldBoundingBox("Block") if cmds.objExists("Block") else None
-        ok = (curve == [False, False, True] and bool(res) and bb is not None and info["faces_after"] != before
-              and all(abs(a - b) < 1e-3 for a, b in zip(bb, [-5, -2, -3, 5, 2, 3])))
-        step("sketch with a curve point subtracted", ok, bbox=bb, **info)
+        # 5. synthetic scans (dense meshes), mm: a button of two steps (Ø 20
+        # x 1.2, then Ø 14 up to 3.5) and a hole (Ø 10 x 4), on the ground
+        def scan(name, profile, cx, cz):
+            verts, faces = lathe(profile)
+            pts = om.MPointArray([om.MPoint(cx + x / MM, -2.0 + y / MM, cz + z / MM) for x, y, z in verts])
+            tr = om.MFnMesh().create(pts, [len(f) for f in faces], [i for f in faces for i in f])
+            node = cmds.rename(om.MFnDagNode(tr).fullPathName(), name)
+            cmds.sets(node, edit=True, forceElement="initialShadingGroup")
+            return node
+        scan("ScanButton", [(0, 3.5), (7, 3.5), (7, 1.2), (10, 1.2), (10, 0), (30, 0)], -10.0, 0.0)
+        scan("ScanHole", [(0, -4), (5, -4), (5, 0), (30, 0)], 10.0, 0.0)
         cmds.select(clear=True)
-        w._pick("sketch", True)
-        tool.hover(view, *at(P(0, 2, -3)))
-        shot("9-final")
+        w._pick("cylinder", True)
+        for name, cx, r, want_tiers in (("ScanButton", -10.0, 10.0, [[-1, -2, -1, 1, -1.88, 1], [-0.7, -1.88, -0.7, 0.7, -1.65, 0.7]]),
+                                        ("ScanHole", 10.0, 5.0, [[-0.5, -2.4, -0.5, 0.5, -1.95, 0.5]])):
+            cmds.xform("persp", worldSpace=True, translation=(cx, 6.0, 4.0))
+            cmds.viewLookAt("persp", pos=(cx, -2.0, 0.0))
+            cmds.refresh(force=True)
+            view = active_view()
+            a, b = P(cx - (r + 0.4) / MM, -2, 0.03), P(cx + (r + 0.4) / MM, -2, -0.02)
+            pl, p, kind = tool.hover(view, *at(a))
+            tool.press(view, *at(a))
+            tool.scan_drag(view, *at(om.MPoint((a.x + b.x) * 0.5, a.y, a.z)))
+            tool.scan_drag(view, *at(b))
+            shot("5-scan-drag-" + name)
+            t0 = cmds.timerX()
+            made = tool.scan_release(view, *at(b)) or []
+            took = cmds.timerX(startTime=t0)
+            got = [cmds.exactWorldBoundingBox(m) for m in made]
+            ok = kind == "Scan" and len(got) == len(want_tiers)
+            for g, wt in zip(got, want_tiers):
+                ok = ok and near(g, [v + (cx if i % 3 == 0 else 0.0) for i, v in enumerate(wt)], 0.012)
+            step("scan read: " + name, ok, hover=kind, made=made, bbox=got, seconds=took,
+                 status=w.status.text())
+            shot("6-scan-read-" + name)
+        n0 = len(cmds.ls("Boss*", type="transform"))
+        cmds.undo()
+        step("scan read undone in one step", len(cmds.ls("Hole*", type="transform")) == 0
+             and len(cmds.ls("Boss*", type="transform")) == n0)
+        cmds.redo()
+
+        # 6. the gun scan (OBJ in cm, so mm = x 10 as in Forme): the muzzle's
+        # holes and the stepped button, read from drags placed as on the PC
+        if scan_obj and os.path.exists(scan_obj):
+            cmds.loadPlugin("objExport", quiet=True)
+            before = set(cmds.ls(type="mesh", long=True))
+            t0 = cmds.timerX()
+            cmds.file(scan_obj, i=True, type="OBJ", ignoreVersion=True, options="mo=0", namespace="gun")
+            new = [m for m in cmds.ls(type="mesh", long=True) if m not in before]
+            tool.refresh_meshes()
+            fn = [f for pth, f in tool._meshes if pth in new][0]
+            V, N, h = tool.scan_data(new[0], fn)
+            log["gun"] = dict(points=len(V), grain=h, load_seconds=cmds.timerX(startTime=t0))
+
+            def hit(o, d):
+                o, d = np.array(o, float), np.array(d, float)
+                X = V - o
+                t = X @ d
+                m = (np.linalg.norm(X - t[:, None] * d, axis=1) < 0.25) & (t > 0)
+                return None if not m.any() else V[np.argmin(np.where(m, t, 1e9))]
+
+            def out(y, z, way):
+                q = z + way * 4
+                while abs(q - z) < 12:
+                    p = hit((100, y, q), (-1, 0, 0))
+                    if p is not None and p[0] >= 58.5:
+                        break
+                    q += way * 0.25
+                return q + way * 0.75
+            drags = []
+            for y, z, d in ((88.5, 0.2, 9.91), (68.0, -0.3, 9.29)):
+                drags.append(("muzzle %.2f" % d, hit((100, y, out(y, z, -1)), (-1, 0, 0)),
+                              hit((100, y, out(y, z, 1)), (-1, 0, 0)), [d], "hole"))
+            side = lambda x, y: hit((x, y, 100), (0, 0, -1))
+            drags.append(("button", side(-30.7, 79.5), side(-19.9, 79.5), [9.99, 7.06], "boss"))
+            made_all = []
+            for name, a, b, want, want_kind in drags:
+                try:
+                    res = read_round(V, N, h, a, b)
+                except ValueError as e:
+                    step("gun: " + name, False, error=str(e))
+                    continue
+                dia = [2 * t[1] for t in res["tiers"]]
+                ok = res["kind"] == want_kind and len(dia) == len(want) and abs(dia[0] - want[0]) < 0.15
+                if name == "button":
+                    ok = ok and abs(dia[1] - want[1]) < 0.15 and abs(dia[0] - want[0]) < 0.15
+                made_all += tool.place_round(res)
+                step("gun: " + name, ok, kind=res["kind"], diameters=dia, depth=res["depth"],
+                     axis=[float(v) for v in res["axis"]])
+            if made_all:
+                cmds.select(made_all, replace=True)
+                cmds.viewFit("persp", fitFactor=0.25)
+                cmds.select(clear=True)
+                shot("7-gun")
+        cmds.select(clear=True)
     except Exception:
         log["ok"] = False
         log["error"] = traceback.format_exc()
@@ -1822,101 +2068,5 @@ ICONS = {
         'Z/36dyJBurttV1eX2r5t6/HmWa1vRiLRzynHEcVCXltr5IfhstSpxd4ghNANiWYVi8VFEAZrXn3lxc1dXV2q75FHDFPFvK+v'
         'z6ZSKWfvnp37mltmH/N9/7pINB4JgyDUOrTWWlGKJD8c1+YA43kR09Qyy/E8fywMwnUHX9n7H6lUytm0aZN+x/S+a/xRX5ws'
         'jz/qq7PvSpac95enzwj0fL8+//8Bv0/579eDpgAAAABJRU5ErkJggg=='
-    ),
-    'forme_sketch.png': (
-        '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'
-        'Oqw5B94EAAAAAElFTkSuQmCC'
-    ),
-    'forme_sketch_150.png': (
-        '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'
-    ),
-    'forme_sketch_200.png': (
-        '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'
     ),
 }
