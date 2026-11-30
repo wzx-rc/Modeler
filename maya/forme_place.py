@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.4"
+VERSION = "0.4.1"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -572,6 +572,20 @@ class View(object):
         return x / self.scale, (self.ph - 1 - y) / self.scale
 
 
+def _layer_hidden(path):
+    """Hidden by a display layer on it or on one of its parents (ls -visible
+    does not see layers)."""
+    parts = path.split("|")
+    for i in range(len(parts), 1, -1):
+        node = "|".join(parts[:i])
+        try:
+            if cmds.getAttr(node + ".overrideEnabled") and not cmds.getAttr(node + ".overrideVisibility"):
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def _np3(arr):
     """Points / vectors (MPointArray, MFloatVectorArray, a list) as numpy n x 3."""
     try:
@@ -749,6 +763,8 @@ class Placer(QtCore.QObject):
     def refresh_meshes(self):
         self._meshes, self._topos, self._last = [], {}, None
         for path in cmds.ls(type="mesh", noIntermediate=True, visible=True, long=True) or []:
+            if _layer_hidden(path):
+                continue
             try:
                 sel = om.MSelectionList()
                 sel.add(path)
@@ -946,6 +962,12 @@ class Placer(QtCore.QObject):
         hit = self._raycast(ro, rd)
         if hit is not None and hit[0] == self.scan[0]:
             self.p1 = hit[3]
+        else:
+            # off the scan (or over something else): on the plane through the
+            # press, facing the camera
+            den = rd * rd
+            t = (om.MVector(self.p0 - ro) * rd) / den if den > 1e-12 else 0.0
+            self.p1 = ro + rd * t
         d = self.p0.distanceTo(self.p1)
         f = lambda v: ("%.3f" % _ui(v)).rstrip("0").rstrip(".")
         self._draw_scan(view, self.p0, self.p1, "\u00d8 " + f(d) if d > 1e-9 else None)
@@ -1287,8 +1309,11 @@ def scan_exists():
 
 
 def import_scan(path=None):
-    """Imports a mesh (.obj, .fbx, .ma / .mb) as the scan, in one undo step:
-    the one there was goes, the new one is grey, locked and framed."""
+    """Imports a mesh (.obj, .fbx, .ma / .mb) as the scan: the one there was
+    goes, the new one is grey, locked and framed. Maya's file import cannot be
+    undone, so the whole import is left out of the undo queue, which is
+    flushed (Ctrl+Z never leaves a half-imported scan); the scan's ✕ removes
+    it."""
     if path is None:
         got = cmds.fileDialog2(caption="Import scan", fileMode=1, okCaption="Import",
                                fileFilter="Meshes (*.obj *.fbx *.ma *.mb);;OBJ (*.obj);;All files (*.*)")
@@ -1301,7 +1326,8 @@ def import_scan(path=None):
         cmds.loadPlugin("objExport", quiet=True)
     elif kind == "FBX":
         cmds.loadPlugin("fbxmaya", quiet=True)
-    cmds.undoInfo(openChunk=True, chunkName="Forme Import scan")
+    undo_on = cmds.undoInfo(q=True, state=True)
+    cmds.undoInfo(stateWithoutFlush=False)
     try:
         if scan_exists():
             cmds.delete(SCAN_GROUP)
@@ -1330,7 +1356,9 @@ def import_scan(path=None):
         cmds.setAttr(SCAN_LAYER + ".displayType", 2)
         cmds.select(clear=True)
     finally:
-        cmds.undoInfo(closeChunk=True)
+        if undo_on:
+            cmds.undoInfo(stateWithoutFlush=True)
+            cmds.flushUndo()
     try:
         cmds.viewFit(SCAN_GROUP, allObjects=False)
     except Exception:
@@ -1582,7 +1610,7 @@ class Window(QtWidgets.QWidget):
             QtWidgets.QApplication.restoreOverrideCursor()
         if got:
             n = cmds.polyEvaluate(got, face=True)
-            self._status("Scan imported \u00b7 %s faces" % (n if isinstance(n, int) else "?"))
+            self._status("Scan imported \u00b7 %s faces (Ctrl+Z keeps it: \u2715 removes it)" % (n if isinstance(n, int) else "?"))
         self.tool.refresh_meshes()
         self._scan_ui()
 
@@ -1844,7 +1872,7 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         w._pick("cylinder", True)
         for name, cx, r, want_tiers in (("ScanButton", -10.0, 10.0, [[-1, -2, -1, 1, -1.88, 1], [-0.7, -1.88, -0.7, 0.7, -1.65, 0.7]]),
                                         ("ScanHole", 10.0, 5.0, [[-0.5, -2.4, -0.5, 0.5, -1.95, 0.5]])):
-            cmds.xform("persp", worldSpace=True, translation=(cx, 6.0, 4.0))
+            cmds.xform("persp", worldSpace=True, translation=(cx, 6.0, 1.5))
             cmds.viewLookAt("persp", pos=(cx, -2.0, 0.0))
             cmds.refresh(force=True)
             view = active_view()
@@ -1855,13 +1883,14 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
             tool.scan_drag(view, *at(b))
             shot("5-scan-drag-" + name)
             t0 = cmds.timerX()
+            dragged = [tool.p0.x, tool.p0.y, tool.p0.z, tool.p1.x, tool.p1.y, tool.p1.z]
             made = tool.scan_release(view, *at(b)) or []
             took = cmds.timerX(startTime=t0)
             got = [cmds.exactWorldBoundingBox(m) for m in made]
             ok = kind == "Scan" and len(got) == len(want_tiers)
             for g, wt in zip(got, want_tiers):
                 ok = ok and near(g, [v + (cx if i % 3 == 0 else 0.0) for i, v in enumerate(wt)], 0.012)
-            step("scan read: " + name, ok, hover=kind, made=made, bbox=got, seconds=took,
+            step("scan read: " + name, ok, hover=kind, made=made, bbox=got, seconds=took, drag=dragged,
                  status=w.status.text())
             shot("6-scan-read-" + name)
         n0 = len(cmds.ls("Boss*", type="transform"))
@@ -1898,10 +1927,14 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         step("scan ghost, hide, show", st_g == (True, True, True) and not hidden_read and shown_read,
              ghost=st_g, read_when_hidden=hidden_read, read_when_shown=shown_read)
         import_scan(obj)
-        step("a new scan replaces it", len(cmds.ls(SCAN_GROUP)) == 1 and scan_state() is not None)
-        cmds.undo()
-        step("import undone in one step", cmds.objExists(SCAN_GROUP))
-        cmds.redo()
+        step("a new scan replaces it", len(cmds.ls(SCAN_GROUP)) == 1 and scan_state() is not None
+             and len(cmds.ls("scan*:*", type="mesh")) == 1, meshes=cmds.ls("scan*:*", type="mesh"))
+        try:
+            cmds.undo()
+        except Exception:
+            pass
+        step("Ctrl+Z after an import keeps the scan whole", cmds.objExists(SCAN_GROUP)
+             and len(cmds.listRelatives(SCAN_GROUP, allDescendents=True, type="mesh") or []) == 1)
         remove_scan()
         w._scan_ui()
         step("remove scan", not scan_exists() and not w.scan_chips["ghost"].isEnabled())
@@ -1960,10 +1993,17 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
                 step("gun: " + name, ok, kind=res["kind"], diameters=dia, depth=res["depth"],
                      axis=[float(v) for v in res["axis"]])
             if made_all:
-                cmds.select(made_all, replace=True)
-                cmds.viewFit("persp", fitFactor=0.25)
-                cmds.select(clear=True)
                 scan_set(ghost=True)
+                bb = cmds.exactWorldBoundingBox(made_all)
+                c3 = [(bb[i] + bb[i + 3]) * 0.5 for i in range(3)]
+                size = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2], 1.0)
+                cmds.xform("persp", worldSpace=True,
+                           translation=(c3[0] + size * 1.1, c3[1] + size * 0.8, c3[2] + size * 1.6))
+                cmds.viewLookAt("persp", pos=c3)
+                cmds.select(clear=True)
+                for _ in range(3):
+                    cmds.refresh(force=True)
+                    QtWidgets.QApplication.processEvents()
                 shot("9-gun")
         cmds.select(clear=True)
     except Exception:
