@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.3"
+VERSION = "0.4"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -1255,6 +1255,139 @@ class Placer(QtCore.QObject):
 
 
 # --------------------------------------------------------------------------
+# The scan, as Forme's reference: one at a time (a new one replaces it),
+# grey, locked (it cannot be picked or moved, the tools still read it),
+# shown / hidden, solid / Ghost (seen through). Maya: a group, a display
+# layer (Reference = locked) and its own material.
+# --------------------------------------------------------------------------
+SCAN_GROUP = "Forme_Scan"
+SCAN_LAYER = "Forme_Scan_layer"
+SCAN_MAT = "Forme_Scan_MAT"
+SCAN_GREY = (0.30, 0.315, 0.345)   # Forme's REF_GREY
+GHOST = 0.75                        # the Ghost's transparency
+ORANGE_MAT = "Forme_Orange_MAT"
+ORANGE = (1.0, 0.42, 0.05)
+ORANGE_SEE = 0.55                   # the orange's transparency
+
+
+def _material(name, colour, transparency):
+    """A lambert and its shading group, made once (found by name after)."""
+    if not cmds.objExists(name):
+        cmds.shadingNode("lambert", asShader=True, name=name)
+        sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=name + "SG")
+        cmds.connectAttr(name + ".outColor", sg + ".surfaceShader", force=True)
+    cmds.setAttr(name + ".color", *colour, type="double3")
+    cmds.setAttr(name + ".transparency", transparency, transparency, transparency, type="double3")
+    sg = (cmds.listConnections(name + ".outColor", type="shadingEngine") or [None])[0]
+    return sg
+
+
+def scan_exists():
+    return cmds.objExists(SCAN_GROUP)
+
+
+def import_scan(path=None):
+    """Imports a mesh (.obj, .fbx, .ma / .mb) as the scan, in one undo step:
+    the one there was goes, the new one is grey, locked and framed."""
+    if path is None:
+        got = cmds.fileDialog2(caption="Import scan", fileMode=1, okCaption="Import",
+                               fileFilter="Meshes (*.obj *.fbx *.ma *.mb);;OBJ (*.obj);;All files (*.*)")
+        if not got:
+            return None
+        path = got[0]
+    ext = os.path.splitext(path)[1].lower()
+    kind = {".obj": "OBJ", ".fbx": "FBX", ".ma": "mayaAscii", ".mb": "mayaBinary"}.get(ext)
+    if kind == "OBJ":
+        cmds.loadPlugin("objExport", quiet=True)
+    elif kind == "FBX":
+        cmds.loadPlugin("fbxmaya", quiet=True)
+    cmds.undoInfo(openChunk=True, chunkName="Forme Import scan")
+    try:
+        if scan_exists():
+            cmds.delete(SCAN_GROUP)
+        before = set(cmds.ls(assemblies=True, long=True))
+        kw = dict(i=True, ignoreVersion=True, mergeNamespacesOnClash=True, namespace="scan")
+        if kind:
+            kw["type"] = kind
+        if kind == "OBJ":
+            kw["options"] = "mo=0"
+        cmds.file(path, **kw)
+        top = [n for n in cmds.ls(assemblies=True, long=True) if n not in before]
+        meshes = [n for n in top if cmds.listRelatives(n, allDescendents=True, type="mesh")]
+        if not meshes:
+            if top:
+                cmds.delete(top)
+            raise RuntimeError("No mesh in " + os.path.basename(path))
+        grp = cmds.group(meshes, name=SCAN_GROUP, world=True)
+        cmds.addAttr(grp, longName="formeScan", dataType="string")
+        cmds.setAttr(grp + ".formeScan", path, type="string")
+        shapes = cmds.listRelatives(grp, allDescendents=True, type="mesh", fullPath=True) or []
+        cmds.sets(shapes, edit=True, forceElement=_material(SCAN_MAT, SCAN_GREY, 0.0))
+        if not cmds.objExists(SCAN_LAYER):
+            cmds.createDisplayLayer(name=SCAN_LAYER, empty=True, noRecurse=True)
+        cmds.editDisplayLayerMembers(SCAN_LAYER, grp, noRecurse=True)
+        cmds.setAttr(SCAN_LAYER + ".visibility", 1)
+        cmds.setAttr(SCAN_LAYER + ".displayType", 2)
+        cmds.select(clear=True)
+    finally:
+        cmds.undoInfo(closeChunk=True)
+    try:
+        cmds.viewFit(SCAN_GROUP, allObjects=False)
+    except Exception:
+        pass
+    return SCAN_GROUP
+
+
+def scan_state():
+    """(shown, ghost, locked), or None without a scan."""
+    if not scan_exists():
+        return None
+    shown = bool(cmds.getAttr(SCAN_LAYER + ".visibility")) if cmds.objExists(SCAN_LAYER) else True
+    ghost = cmds.objExists(SCAN_MAT) and cmds.getAttr(SCAN_MAT + ".transparencyR") > 0.01
+    locked = cmds.objExists(SCAN_LAYER) and cmds.getAttr(SCAN_LAYER + ".displayType") == 2
+    return shown, bool(ghost), bool(locked)
+
+
+def scan_set(shown=None, ghost=None, locked=None):
+    if not scan_exists():
+        return None
+    if not cmds.objExists(SCAN_LAYER):
+        cmds.createDisplayLayer(name=SCAN_LAYER, empty=True, noRecurse=True)
+        cmds.editDisplayLayerMembers(SCAN_LAYER, SCAN_GROUP, noRecurse=True)
+    if shown is not None:
+        cmds.setAttr(SCAN_LAYER + ".visibility", int(bool(shown)))
+    if ghost is not None:
+        _material(SCAN_MAT, SCAN_GREY, GHOST if ghost else 0.0)
+    if locked is not None:
+        cmds.setAttr(SCAN_LAYER + ".displayType", 2 if locked else 0)
+    return scan_state()
+
+
+def remove_scan():
+    if scan_exists():
+        cmds.delete(SCAN_GROUP)
+
+
+def orange_shader(nodes=None):
+    """The orange see-through material (made once), on the selected meshes
+    (or `nodes`); faces picked get it alone. Returns what got it."""
+    nodes = nodes if nodes is not None else cmds.ls(selection=True, long=True)
+    sg = _material(ORANGE_MAT, ORANGE, ORANGE_SEE)
+    targets = []
+    for n in nodes or []:
+        if "." in n:                      # components: faces
+            targets.append(n)
+        elif cmds.nodeType(n) == "mesh":
+            targets.append(n)
+        else:
+            targets += cmds.listRelatives(n, allDescendents=True, type="mesh", fullPath=True) or []
+    targets = [t for t in targets if "." in t or not cmds.getAttr(t + ".intermediateObject")]
+    if targets:
+        cmds.sets(targets, edit=True, forceElement=sg)
+    return targets
+
+
+# --------------------------------------------------------------------------
 # The window
 # --------------------------------------------------------------------------
 STYLE = """
@@ -1269,6 +1402,14 @@ QWidget#formePlace QPushButton#tool { background: #17191D; color: #F2F3F5; borde
     border-radius: 8px; padding: 9px 10px; text-align: left; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
 QWidget#formePlace QPushButton#tool:hover { background: #25292F; }
 QWidget#formePlace QPushButton#tool:checked { background: #25292F; border: 1px solid #F2F3F5; }
+QWidget#formePlace QPushButton#chip { background: #0F1114; color: #9AA1AB; border: 1px solid #2A2E35;
+    border-radius: 6px; padding: 5px 8px; font-size: 10.5px; }
+QWidget#formePlace QPushButton#chip:hover { color: #F2F3F5; }
+QWidget#formePlace QPushButton#chip:checked { color: #0F1114; background: #F2F3F5; border: 1px solid #F2F3F5; }
+QWidget#formePlace QPushButton#chip:disabled { color: #4A4F57; }
+QWidget#formePlace QPushButton#orange { background: #FF6B0D; color: #0F1114; border: none;
+    border-radius: 8px; padding: 8px 10px; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+QWidget#formePlace QPushButton#orange:hover { background: #FF8A3D; }
 QWidget#formePlace QDoubleSpinBox, QWidget#formePlace QSpinBox { background: #0F1114; color: #F2F3F5;
     border: 1px solid #2A2E35; border-radius: 6px; padding: 3px 6px; min-width: 64px; }
 QWidget#formePlace QCheckBox { color: #E4E7EB; font-size: 11px; spacing: 7px; }
@@ -1346,6 +1487,40 @@ class Window(QtWidgets.QWidget):
         for w in (self.grid, self.csize, self.sides):
             w.valueChanged.connect(self._settings)
         lay.addWidget(self._line())
+
+        # the scan (Forme's reference)
+        srow = QtWidgets.QHBoxLayout()
+        srow.setSpacing(6)
+        imp = QtWidgets.QPushButton("IMPORT SCAN")
+        imp.setObjectName("tool")
+        imp.setToolTip("Import a mesh as the scan: grey, locked, replaces the one there was")
+        imp.clicked.connect(self._import_scan)
+        srow.addWidget(imp)
+        self.scan_chips = {}
+        for key, label, tip in (("shown", "Shown", "Show / hide the scan"),
+                                ("ghost", "Ghost", "Ghost: seen through, the part inside it shows"),
+                                ("locked", "Locked", "Locked: it cannot be picked or moved (the tools still read it)")):
+            b = QtWidgets.QPushButton(label)
+            b.setObjectName("chip")
+            b.setCheckable(True)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda on, k=key: self._scan_chip(k, on))
+            self.scan_chips[key] = b
+            srow.addWidget(b)
+        rm = QtWidgets.QPushButton("\u2715")
+        rm.setObjectName("chip")
+        rm.setToolTip("Remove the scan")
+        rm.clicked.connect(self._remove_scan)
+        self.scan_chips["remove"] = rm
+        srow.addWidget(rm)
+        lay.addLayout(srow)
+        orange = QtWidgets.QPushButton("ORANGE SEE-THROUGH ON SELECTION")
+        orange.setObjectName("orange")
+        orange.setToolTip("An orange transparent material on the selected meshes (or faces)")
+        orange.clicked.connect(self._orange)
+        lay.addWidget(orange)
+        self._scan_ui()
+        lay.addWidget(self._line())
         tips = QtWidgets.QLabel("Drag the base, release, move for the height, click.\n"
                                 "On a scan, Cylinder: drag across a hole or a boss,\n"
                                 "rim to rim: its exact cylinders are placed.\n"
@@ -1384,6 +1559,47 @@ class Window(QtWidgets.QWidget):
 
     def _status(self, text):
         self.status.setText(text)
+
+    def _scan_ui(self):
+        st = scan_state()
+        for k, b in self.scan_chips.items():
+            b.setEnabled(st is not None)
+        if st is not None:
+            for k, on in zip(("shown", "ghost", "locked"), st):
+                self.scan_chips[k].setChecked(on)
+        else:
+            for k in ("shown", "ghost", "locked"):
+                self.scan_chips[k].setChecked(False)
+
+    def _import_scan(self):
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            got = import_scan()
+        except Exception as e:
+            got = None
+            self._status("Import failed: %s" % e)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        if got:
+            n = cmds.polyEvaluate(got, face=True)
+            self._status("Scan imported \u00b7 %s faces" % (n if isinstance(n, int) else "?"))
+        self.tool.refresh_meshes()
+        self._scan_ui()
+
+    def _scan_chip(self, key, on):
+        scan_set(**{key: on})
+        self.tool.refresh_meshes()
+        self._scan_ui()
+
+    def _remove_scan(self):
+        remove_scan()
+        self.tool.refresh_meshes()
+        self._scan_ui()
+        self._status("Scan removed")
+
+    def _orange(self):
+        got = orange_shader()
+        self._status("Orange on %d mesh(es)" % len(got) if got else "Select meshes (or faces) first")
 
     def _stopped(self):
         for b in self.buttons.values():
@@ -1654,17 +1870,58 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
              and len(cmds.ls("Boss*", type="transform")) == n0)
         cmds.redo()
 
-        # 6. the gun scan (OBJ in cm, so mm = x 10 as in Forme): the muzzle's
+        # 6. the scan buttons: a small OBJ imported as the scan, grey and
+        # locked, Ghost, hidden (then not read), replaced, removed; the orange
+        # see-through material on a selection
+        obj = os.path.join(out_dir, "selftest-scan.obj")
+        verts, faces = lathe([(0, -4), (5, -4), (5, 0), (12, 0)], segs=48, step=1.0)
+        with open(obj, "w") as fo:
+            fo.write("".join("v %f %f %f\n" % (x / MM + 30, y / MM, z / MM) for x, y, z in verts))
+            fo.write("".join("f " + " ".join(str(i + 1) for i in f_) + "\n" for f_ in faces))
+        import_scan(obj)
+        w._scan_ui()
+        st = scan_state()
+        shapes = cmds.listRelatives(SCAN_GROUP, allDescendents=True, type="mesh", fullPath=True) or []
+        sg = cmds.listConnections(shapes[0], type="shadingEngine") if shapes else None
+        step("import scan: grey and locked", st == (True, False, True) and bool(sg) and sg[0] == SCAN_MAT + "SG"
+             and w.scan_chips["locked"].isChecked(), state=st, shading=sg)
+        w._scan_chip("ghost", True)
+        cmds.select(clear=True)
+        shot("7-scan-ghost")
+        st_g = scan_state()
+        w._scan_chip("shown", False)
+        tool.refresh_meshes()
+        hidden_read = any(p_.startswith("|" + SCAN_GROUP) for p_, _ in tool._meshes)
+        w._scan_chip("shown", True)
+        tool.refresh_meshes()
+        shown_read = any(p_.startswith("|" + SCAN_GROUP) for p_, _ in tool._meshes)
+        step("scan ghost, hide, show", st_g == (True, True, True) and not hidden_read and shown_read,
+             ghost=st_g, read_when_hidden=hidden_read, read_when_shown=shown_read)
+        import_scan(obj)
+        step("a new scan replaces it", len(cmds.ls(SCAN_GROUP)) == 1 and scan_state() is not None)
+        cmds.undo()
+        step("import undone in one step", cmds.objExists(SCAN_GROUP))
+        cmds.redo()
+        remove_scan()
+        w._scan_ui()
+        step("remove scan", not scan_exists() and not w.scan_chips["ghost"].isEnabled())
+        cmds.select("Block")
+        got = orange_shader()
+        osg = cmds.listConnections(cmds.listRelatives("Block", shapes=True, fullPath=True)[0], type="shadingEngine")
+        step("orange see-through on the selection", bool(got) and osg == [ORANGE_MAT + "SG"]
+             and abs(cmds.getAttr(ORANGE_MAT + ".transparencyR") - ORANGE_SEE) < 1e-6, shading=osg)
+        cmds.select(clear=True)
+        cmds.viewFit(all=True)
+        shot("8-orange")
+
+        # 7. the gun scan (OBJ in cm, so mm = x 10 as in Forme): the muzzle's
         # holes and the stepped button, read from drags placed as on the PC
         if scan_obj and os.path.exists(scan_obj):
-            cmds.loadPlugin("objExport", quiet=True)
-            before = set(cmds.ls(type="mesh", long=True))
             t0 = cmds.timerX()
-            cmds.file(scan_obj, i=True, type="OBJ", ignoreVersion=True, options="mo=0", namespace="gun")
-            new = [m for m in cmds.ls(type="mesh", long=True) if m not in before]
+            import_scan(scan_obj)
             tool.refresh_meshes()
-            fn = [f for pth, f in tool._meshes if pth in new][0]
-            V, N, h = tool.scan_data(new[0], fn)
+            new = [(pth, f) for pth, f in tool._meshes if pth.startswith("|" + SCAN_GROUP)]
+            V, N, h = tool.scan_data(*new[0])
             log["gun"] = dict(points=len(V), grain=h, load_seconds=cmds.timerX(startTime=t0))
 
             def hit(o, d):
@@ -1706,7 +1963,8 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
                 cmds.select(made_all, replace=True)
                 cmds.viewFit("persp", fitFactor=0.25)
                 cmds.select(clear=True)
-                shot("7-gun")
+                scan_set(ghost=True)
+                shot("9-gun")
         cmds.select(clear=True)
     except Exception:
         log["ok"] = False
