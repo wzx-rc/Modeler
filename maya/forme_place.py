@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.5"
+VERSION = "0.6"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -161,6 +161,7 @@ class Plane(object):
         self.ax = ax
         self.az = (ax ^ self.n).normal()
         self.mesh = mesh          # full path of the shape under the pointer
+        self.centred = False      # the scan's middle plane (a Cube grows both ways)
         self.faces = faces or set()
         self.pts = []             # (MPoint, kind)
         self.loops = []           # [[MPoint]] outlines, for the drawing
@@ -540,6 +541,54 @@ def read_round(P, N, h, p0, p1, debug=None):
                 depth=float(abs(top - base)))
 
 
+def slot_outline(c, e, s, length, width, per_end):
+    """A slot's outline round its centre c (its length along e, its width
+    along s): two half circles joined by straight sides, counter-clockwise
+    seen from e ^ s."""
+    r = min(width, length) * 0.5
+    ca, cb = c - e * (length * 0.5 - r), c + e * (length * 0.5 - r)
+    out = []
+    for i in range(per_end + 1):
+        t = math.pi * i / per_end
+        out.append(om.MPoint(cb + (s * -math.cos(t) + e * math.sin(t)) * r))
+    for i in range(per_end + 1):
+        t = math.pi * i / per_end
+        out.append(om.MPoint(ca + (s * math.cos(t) - e * math.sin(t)) * r))
+    # no point twice (a slot as wide as long is a circle)
+    keep = [out[0]]
+    for p in out[1:]:
+        if p.distanceTo(keep[-1]) > 1e-9:
+            keep.append(p)
+    if keep[-1].distanceTo(keep[0]) < 1e-9:
+        keep.pop()
+    return keep
+
+
+def prism(outline, n, lo, hi):
+    """A closed prism: the outline (counter-clockwise around n) from lo to hi
+    along n. Vertices, face counts, face vertices; faces look outward."""
+    k = len(outline)
+    verts = [om.MPoint(p + n * lo) for p in outline] + [om.MPoint(p + n * hi) for p in outline]
+    counts, conn = [k, k], list(range(k, 2 * k)) + list(range(k - 1, -1, -1))
+    for i in range(k):
+        j = (i + 1) % k
+        counts.append(4)
+        conn += [i, j, k + j, k + i]
+    return verts, counts, conn
+
+
+def _no_undo(fn, *a, **kw):
+    """Runs fn out of Maya's undo queue (the live previews)."""
+    state = cmds.undoInfo(q=True, state=True)
+    if state:
+        cmds.undoInfo(stateWithoutFlush=False)
+    try:
+        return fn(*a, **kw)
+    finally:
+        if state:
+            cmds.undoInfo(stateWithoutFlush=True)
+
+
 # --------------------------------------------------------------------------
 # The viewport
 # --------------------------------------------------------------------------
@@ -712,18 +761,21 @@ class Placer(QtCore.QObject):
 
     def __init__(self, parent=None):
         super(Placer, self).__init__(parent)
-        self.kind = None          # "cube" / "cylinder"
-        self.stage = None         # None / "base" / "height"
+        self.kind = None          # "cube" / "cylinder" / "slot" / "plane"
+        self.stage = None         # None / "base" / "height" / "scan" / "slot" / "slot_width"
         self.snap_points = True
         self.grid = 0.5           # in the scene's unit, 0: off
         self.click_size = 2.0
-        self.sides = 24
+        self.sides = 38
         self.read_scans = True
         self.overlay = None
         self._filtering = False
         self._nav = False
         self._swallow = False
-        self._meshes = []         # (path, MFnMesh)
+        self._meshes = []         # (path, MFnMesh, MObjectHandle)
+        self._dirty = False       # undo / redo / a new scene: the meshes read again
+        self._callbacks = []
+        self._gen = 0             # each start: a stop asked before it is dropped
         self._topos = {}
         self._scans = {}          # path: (key, points mm, normals, grain mm)
         self._last = None         # the last plane found on a mesh
@@ -734,12 +786,24 @@ class Placer(QtCore.QObject):
         self.h = 0.0
         self._press = None
         self.scan = None          # the scan dragged across: (path, MFnMesh)
+        self.centred = False      # a Cube on the scan's middle plane (both ways)
+        self.fit = None           # its half depth read on the scan
+        self.slot_w = 0.0         # a Slot's width
+        self.outline = []         # its outline while its height is set
+        self._preview_fn = None
 
     # ---- on / off
     def start(self, kind):
         self.cancel()
+        self._gen += 1
         self.kind = kind
         self.refresh_meshes()
+        if not self._callbacks:
+            for ev in ("Undo", "Redo", "SceneOpened", "NewSceneOpened", "PostSceneRead"):
+                try:
+                    self._callbacks.append(om.MEventMessage.addEventCallback(ev, self._scene_changed))
+                except Exception:
+                    pass
         if not self._filtering:
             QtWidgets.QApplication.instance().installEventFilter(self)
             self._filtering = True
@@ -758,25 +822,54 @@ class Placer(QtCore.QObject):
             self.overlay.deleteLater()
             self.overlay = None
         self._scans = {}
+        for cb in self._callbacks:
+            try:
+                om.MMessage.removeCallback(cb)
+            except Exception:
+                pass
+        self._callbacks = []
+        self._meshes = []
         self.stopped.emit()
 
+    def _scene_changed(self, *_):
+        # MFnMesh kept over an undo can point at a mesh that is gone (Maya
+        # crashed in PolyEngine on the next ray): read them again first
+        self._dirty = True
+        self._meshes = []
+
+    def done(self):
+        """A shape is made: it stays selected and the tool stops (after the
+        event that made it)."""
+        g = self._gen
+        QtCore.QTimer.singleShot(0, lambda: self._gen == g and self.kind is not None and self.stop())
+
     def refresh_meshes(self):
-        self._meshes, self._topos, self._last = [], {}, None
+        self._meshes, self._topos, self._last, self._dirty = [], {}, None, False
         for path in cmds.ls(type="mesh", noIntermediate=True, visible=True, long=True) or []:
             if _layer_hidden(path):
                 continue
             try:
                 sel = om.MSelectionList()
                 sel.add(path)
-                self._meshes.append((path, om.MFnMesh(sel.getDagPath(0))))
+                dag = sel.getDagPath(0)
+                self._meshes.append((path, om.MFnMesh(dag), om.MObjectHandle(dag.node())))
             except Exception:
                 pass
 
+    def _scan_meshes(self):
+        return [(p, f) for p, f, _ in self._meshes if p.startswith("|" + SCAN_GROUP + "|")]
+
     # ---- detection
-    def _raycast(self, ro, rd):
+    def _raycast(self, ro, rd, only=None, skip=None):
+        if self._dirty:
+            self.refresh_meshes()
         src, vec = om.MFloatPoint(ro.x, ro.y, ro.z), om.MFloatVector(rd.x, rd.y, rd.z)
         best = None
-        for path, fn in self._meshes:
+        for path, fn, handle in self._meshes:
+            if not (handle.isValid() and handle.isAlive()):
+                continue
+            if (only is not None and path not in only) or (skip is not None and path in skip):
+                continue
             try:
                 if fn.numPolygons > 5000:
                     try:
@@ -792,10 +885,63 @@ class Placer(QtCore.QObject):
                 best = (path, r[1], r[2], om.MPoint(r[0].x, r[0].y, r[0].z), fn)
         return best
 
+    def scan_middle_plane(self, view):
+        """Forme's Cube on a scan: the world plane facing the view most
+        (towards the eye) through the middle of the scan's box."""
+        scans = [p for p, _ in self._scan_meshes()]
+        if not scans:
+            return None
+        bb = cmds.exactWorldBoundingBox(SCAN_GROUP)
+        mid = om.MPoint((bb[0] + bb[3]) * 0.5, (bb[1] + bb[4]) * 0.5, (bb[2] + bb[5]) * 0.5)
+        mid = om.MPoint(_internal(mid.x), _internal(mid.y), _internal(mid.z))
+        w = view.widget
+        _, f = view.ray(*view.port(QtCore.QPoint(w.width() // 2, w.height() // 2)))
+        axes = (om.MVector(1, 0, 0), om.MVector(0, 1, 0), om.MVector(0, 0, 1))
+        a = max(axes, key=lambda v: abs(v * f))
+        n = -a if f * a > 0 else a
+        ax = om.MVector(0, 0, 1) if abs(n.x) > 0.5 else om.MVector(1, 0, 0)
+        pl = Plane(mid, n, ax)
+        pl.centred = True
+        pl.add(mid, "Center")
+        return pl
+
+    def scan_reach(self, plane, p0, p1):
+        """How far the scan reaches along the plane's normal under the
+        rectangle p0-p1 on it (rays through a 9 x 9 grid from both sides):
+        its front and back from the plane, or None."""
+        scans = [p for p, _ in self._scan_meshes()]
+        if not scans:
+            return None
+        bb = cmds.exactWorldBoundingBox(SCAN_GROUP)
+        far = _internal(math.sqrt(sum((bb[i + 3] - bb[i]) ** 2 for i in range(3)))) * 2.0 + p0.distanceTo(plane.o)
+        n, v = plane.n, p1 - p0
+        du, dv = plane.ax * (v * plane.ax), plane.az * (v * plane.az)
+        front, back = -1e30, 1e30
+        for i in range(9):
+            for j in range(9):
+                q = p0 + du * (0.02 + 0.96 * i / 8.0) + dv * (0.02 + 0.96 * j / 8.0)
+                h = self._raycast(q + n * far, -n, only=scans)
+                if h is not None:
+                    front = max(front, om.MVector(h[3] - plane.o) * n)
+                h = self._raycast(q - n * far, n, only=scans)
+                if h is not None:
+                    back = min(back, om.MVector(h[3] - plane.o) * n)
+        return (front, back) if front > back else None
+
     def detect(self, view, x, y):
-        """The plane under the pointer: a flat face's, else the ground's."""
+        """The plane under the pointer: a flat face's, else the ground's
+        (a Cube with a scan shown: the scan's middle plane facing the view,
+        unless a face of another mesh is in front of the scan)."""
         ro, rd = view.ray(x, y)
         hit = self._raycast(ro, rd)
+        if self.kind == "cube" and self._scan_meshes():
+            scans = [p for p, _ in self._scan_meshes()]
+            front = self._raycast(ro, rd, skip=scans)
+            if front is None or (hit is not None and hit[0] in scans and hit[1] < front[1]):
+                pl = self.scan_middle_plane(view)
+                if pl is not None:
+                    return pl
+            hit = front
         if hit is None:
             return ground_plane()
         path, _, face, point, fn = hit
@@ -850,7 +996,7 @@ class Placer(QtCore.QObject):
         pl = self.detect(view, x, y)
         p, kind = self.snap(view, x, y, pl, ctrl)
         self._draw(view, pl, p, kind, None)
-        where = "Face" if pl.mesh else "Grid"
+        where = "Scan middle" if pl.centred else ("Face" if pl.mesh else "Grid")
         self.status.emit(where + (" · " + kind if kind else ""))
         return pl, p, kind
 
@@ -869,15 +1015,23 @@ class Placer(QtCore.QObject):
         if p is None:
             return False
         self.plane, self.p0, self.p1, self.h = pl, p, om.MPoint(p), 0.0
+        self.centred, self.fit = bool(pl.centred and self.kind == "cube"), None
         self._press = (x, y)
+        if self.kind == "slot":
+            # the slot's two ends first, then its width: no shape yet
+            self.stage = "slot"
+            return True
         cmds.undoInfo(openChunk=True, chunkName="Forme Place")
         self._chunk = True
         if self.kind == "cube":
             self.node, self.hist = cmds.polyCube(ch=True)
             self.node = cmds.rename(self.node, "Cube#")
+        elif self.kind == "plane":
+            self.node, self.hist = cmds.polyPlane(ch=True, subdivisionsX=1, subdivisionsY=1)
+            self.node = cmds.rename(self.node, "Plane#")
         else:
             self.node, self.hist = cmds.polyCylinder(ch=True, subdivisionsAxis=int(self.sides),
-                                                     subdivisionsHeight=1, subdivisionsCaps=1)
+                                                     subdivisionsHeight=1, subdivisionsCaps=0)
             self.node = cmds.rename(self.node, "Cylinder#")
         cmds.setAttr(self.node + ".visibility", 0)
         self.stage = "base"
@@ -899,17 +1053,48 @@ class Placer(QtCore.QObject):
             # a click: a shape of the default size on the point
             s = _internal(self.click_size)
             pl = self.plane
-            if self.kind == "cube":
+            if self.kind in ("cube", "plane"):
                 self.p1 = self.p0 + (pl.ax + pl.az) * (s * 0.5)
                 self.p0 = self.p0 - (pl.ax + pl.az) * (s * 0.5)
             else:
                 self.p1 = self.p0 + pl.ax * (s * 0.5)
             self.h = s
+            if self.centred:
+                self._centre_on_scan()
+                self.h = self.fit or s * 0.5
             cmds.setAttr(self.node + ".visibility", 1)
             self.commit()
             return
+        if self.kind == "plane":
+            # a Plane has no height
+            self.h = 1.0
+            self.commit()
+            return
         self.stage = "height"
+        if self.centred:
+            self._centre_on_scan()
+            self.h = self.fit or 0.0
+            self._apply()
+            cmds.refresh(currentView=True)
+            self.status.emit("Depth: both ways from the scan's middle, click to finish")
+            return
         self.status.emit("Move for the height, click to finish")
+
+    def _centre_on_scan(self):
+        """A Cube drawn on the scan's middle plane, its outline let go: the
+        plane moved to the middle of the scan's depth under the outline,
+        where its depth starts (half each way) and catches (Forme)."""
+        got = self.scan_reach(self.plane, self.p0, self.p1)
+        if got is None:
+            return
+        front, back = got
+        mid = (front + back) * 0.5
+        n = self.plane.n
+        pl = Plane(self.plane.o + n * mid, n, self.plane.ax)
+        pl.centred = True
+        self.plane = pl
+        self.p0, self.p1 = self.p0 + n * mid, self.p1 + n * mid
+        self.fit = max((front - back) * 0.5, _internal(0.005))
 
     def height(self, view, x, y, ctrl=False):
         """The height: the point of the shape's axis nearest to the pointer."""
@@ -937,10 +1122,20 @@ class Placer(QtCore.QObject):
                         best = (d + RANK[k], q, k)
                 if best:
                     t, kind = om.MVector(best[1] - c) * n, best[2]
+        if self.centred:
+            # both ways from the scan's middle: the depth's half, catching the scan's
+            t = abs(t)
+            kind = None
+            if self.fit:
+                a, b = view.project(c + n * t), view.project(c + n * self.fit)
+                if math.hypot(a[0] - b[0], a[1] - b[1]) / view.scale < CATCH:
+                    t, kind = self.fit, "Scan depth"
         if kind is None:
             step = _internal(self.grid)
             if step > 1e-9:
                 t = round(t / step) * step
+                if self.centred:
+                    t = max(t, step * 0.5)
         self.h = t
         self._apply()
         self._draw(view, None, c + n * t, kind, self._sizes(), axis=(c, c + n * t))
@@ -1035,7 +1230,7 @@ class Placer(QtCore.QObject):
                     hi += min(max(0.1 * r, 0.1), 0.5)
                 c = om.MPoint(*[float(v) / MM for v in c]) + ax * (((lo + hi) * 0.5) / MM)
                 node, hist = cmds.polyCylinder(ch=True, subdivisionsAxis=int(self.sides),
-                                               subdivisionsHeight=1, subdivisionsCaps=1)
+                                               subdivisionsHeight=1, subdivisionsCaps=0)
                 cmds.setAttr(hist + ".radius", _ui(r / MM))
                 cmds.setAttr(hist + ".height", _ui(max(hi - lo, 0.01) / MM))
                 cmds.xform(node, worldSpace=True, matrix=[
@@ -1048,6 +1243,7 @@ class Placer(QtCore.QObject):
         self.status.emit("%s \u00b7 \u00d8 %s \u00b7 depth %s" % (
             "Hole" if cut else "Boss", " \u2192 ".join(g(2 * t[1]) for t in res["tiers"]), g(res["depth"])))
         self.refresh_meshes()
+        self.done()
         return made
 
     def _draw_scan(self, view, p0, p1, text):
@@ -1079,7 +1275,9 @@ class Placer(QtCore.QObject):
         eps = self._eps()
         h = self.h
         if abs(h) < eps:
-            return 0.0, eps
+            return (-eps, eps) if self.centred else (0.0, eps)
+        if self.centred:
+            return -abs(h), abs(h)
         return (0.0, h) if h > 0 else (h, 0.0)
 
     def commit(self):
@@ -1087,26 +1285,156 @@ class Placer(QtCore.QObject):
             if abs(self.h) < 1e-7:
                 self.cancel()
                 return None
-            self._apply()
+            if self.kind == "slot":
+                self._commit_slot()
+            else:
+                self._apply()
             out = self.node
             cmds.select(out, replace=True)
         finally:
             self._end_chunk()
         self.stage = self.node = self.hist = None
+        self.centred, self.fit, self.outline = False, None, []
         if self.overlay:
             self.overlay.clear()
         self.refresh_meshes()
         self.status.emit("Done · " + out.split("|")[-1])
+        self.done()
         return out
+
+    # ---- the Slot (Forme's slot.rs): its two ends dragged, then its width,
+    # then its height as any shape
+    def slot_drag(self, view, x, y, ctrl=False, shift=False):
+        p, kind = self.snap(view, x, y, self.plane, ctrl)
+        if p is None:
+            return
+        pl = self.plane
+        v = p - self.p0
+        if shift and v.length() > 1e-9:
+            # its line level, upright or at 45 degrees on its plane
+            ang = round(math.atan2(v * pl.az, v * pl.ax) / (math.pi / 4)) * (math.pi / 4)
+            u = pl.ax * math.cos(ang) + pl.az * math.sin(ang)
+            ln = max(v * u, 0.0)
+            step = _internal(self.grid)
+            if step > 1e-9:
+                ln = round(ln / step) * step
+            p = self.p0 + u * ln
+        self.p1 = p
+        self._draw_slot(view, kind)
+
+    def slot_release(self, view, x, y):
+        ln = self.p0.distanceTo(self.p1)
+        a, b = view.project(self.p0), view.project(self.p1)
+        if math.hypot(a[0] - b[0], a[1] - b[1]) / view.scale < 6.0:
+            self.stage = None
+            if self.overlay:
+                self.overlay.clear()
+            self.status.emit("Slot: drag from one end of the slot to the other, then set its width")
+            return
+        self.slot_w = ln / 3.0
+        self.stage = "slot_width"
+        self._draw_slot(view, None)
+        self.status.emit("Move for the width, click")
+
+    def slot_width(self, view, x, y):
+        ro, rd = view.ray(x, y)
+        q = self.plane.hit(ro, rd)
+        if q is None:
+            return
+        e = om.MVector(self.p1 - self.p0).normal()
+        s = (self.plane.n ^ e).normal()
+        w = 2.0 * abs(om.MVector(q - self.p0) * s)
+        step = _internal(self.grid)
+        if step > 1e-9:
+            w = round(w / step) * step
+        self.slot_w = min(max(w, _internal(0.01)), self.p0.distanceTo(self.p1))
+        self._draw_slot(view, None)
+
+    def _slot_outline(self):
+        pl = self.plane
+        e = om.MVector(self.p1 - self.p0).normal()
+        s = (pl.n ^ e).normal()
+        c = self.p0 + om.MVector(self.p1 - self.p0) * 0.5
+        return slot_outline(c, e, s, self.p0.distanceTo(self.p1), self.slot_w, max(int(self.sides) // 2, 2))
+
+    def slot_set_width(self):
+        """The width set: a flat preview (out of the undo queue), then the height."""
+        pl = self.plane
+        self.outline = self._slot_outline()
+        self.h = 0.0
+        verts, counts, conn = prism(self.outline, pl.n, 0.0, self._eps())
+
+        def make():
+            fn = om.MFnMesh()
+            tr = fn.create(verts, counts, conn)
+            name = cmds.rename(om.MFnDagNode(tr).fullPathName(), "Slot#")
+            shape = cmds.listRelatives(name, shapes=True, fullPath=True)[0]
+            cmds.sets(shape, edit=True, forceElement="initialShadingGroup")
+            cmds.polySoftEdge(name, angle=30, ch=False)
+            sel = om.MSelectionList()
+            sel.add(shape)
+            return name, om.MFnMesh(sel.getDagPath(0))
+        self.node, self._preview_fn = _no_undo(make)
+        self.stage = "height"
+        if self.overlay:
+            self.overlay.clear()
+        self.status.emit("Move for the height, click to finish")
+
+    def _commit_slot(self):
+        """The preview replaced by the same prism made with commands, in one undo step."""
+        lo, hi = self._span()
+        n = self.plane.n
+        bottom = [p + n * lo for p in self.outline]
+        _no_undo(cmds.delete, self.node)
+        self._preview_fn = None
+        cmds.undoInfo(openChunk=True, chunkName="Forme Slot")
+        self._chunk = True
+        f = cmds.polyCreateFacet(point=[(_ui(p.x), _ui(p.y), _ui(p.z)) for p in bottom], ch=False)[0]
+        cmds.polyExtrudeFacet(f + ".f[0]", keepFacesTogether=True, localTranslateZ=_ui(hi - lo), ch=False)
+        cmds.polyCloseBorder(f, ch=False)
+        cmds.polySoftEdge(f, angle=30, ch=False)
+        cmds.xform(f, centerPivots=True)
+        cmds.sets(f, edit=True, forceElement="initialShadingGroup")
+        self.node = cmds.rename(f, "Slot#")
+
+    def _draw_slot(self, view, kind):
+        ov = self.overlay
+        if ov is None:
+            return
+        ov.cover(view.widget)
+        ov.loops, ov.axis, ov.marker, ov.text, ov.rings = [], None, None, None, []
+        if self.plane.mesh:
+            ov.loops = [[view.logical(q) for q in loop] for loop in self.plane.loops if len(loop) <= 400]
+        ln = self.p0.distanceTo(self.p1)
+        f = lambda v: ("%.3f" % _ui(v)).rstrip("0").rstrip(".")
+        b = view.logical(self.p1)
+        if self.stage == "slot_width" or (self.slot_w > 0 and self.stage != "slot"):
+            line = self._slot_outline()
+            ov.paths = [[view.logical(q) for q in line + line[:1]]]
+            ov.dots = []
+            ov.text = (b[0], b[1], "L " + f(ln) + " · W " + f(self.slot_w))
+        else:
+            a = view.logical(self.p0)
+            ov.paths = [[a, b]]
+            ov.dots = [a, b]
+            ov.text = (b[0], b[1], "L " + f(ln)) if ln > 1e-9 else None
+        if kind:
+            ov.marker = (b[0], b[1], kind)
+        ov.update()
 
     def cancel(self):
         if self.stage is None:
             return
         try:
             if self.node and cmds.objExists(self.node):
-                cmds.delete(self.node)
+                if self._preview_fn is not None:
+                    _no_undo(cmds.delete, self.node)
+                else:
+                    cmds.delete(self.node)
         finally:
             self._end_chunk()
+        self._preview_fn = None
+        self.centred, self.fit, self.outline, self.slot_w = False, None, [], 0.0
         self.stage = self.node = self.hist = self.scan = None
         if self.overlay:
             self.overlay.clear()
@@ -1124,6 +1452,11 @@ class Placer(QtCore.QObject):
 
     def _centre(self):
         pl = self.plane
+        if self.kind == "slot":
+            c = om.MVector()
+            for p in self.outline:
+                c += om.MVector(p)
+            return om.MPoint(c / max(len(self.outline), 1))
         if self.kind == "cylinder":
             return om.MPoint(self.p0)
         v = self.p1 - self.p0
@@ -1145,13 +1478,24 @@ class Placer(QtCore.QObject):
             s = "R " + f(a)
         else:
             s = f(a) + " × " + f(b)
-        if self.stage == "height" or h > 0:
+        if self.kind == "plane":
+            return s
+        if self.centred and (self.stage == "height" or h > 0):
+            s += " · D " + f(2 * h)
+        elif self.stage == "height" or h > 0:
             s += " · H " + ("-" if self.h < 0 else "") + f(h)
         return s
 
     def _apply(self):
         pl = self.plane
         lo, hi = self._span()
+        if self.kind == "slot":
+            verts = prism(self.outline, pl.n, lo, hi)[0]
+            self._preview_fn.setPoints(om.MPointArray(verts), om.MSpace.kWorld)
+            self._preview_fn.updateSurface()
+            return
+        if self.kind == "plane":
+            lo = hi = 0.0
         a, b = self._dims()
         eps = self._eps()
         c = self._centre() + pl.n * ((lo + hi) * 0.5)
@@ -1159,6 +1503,10 @@ class Placer(QtCore.QObject):
         cmds.xform(self.node, worldSpace=True, matrix=[
             ax.x, ax.y, ax.z, 0, n.x, n.y, n.z, 0, az.x, az.y, az.z, 0,
             c.x, c.y, c.z, 1])
+        if self.kind == "plane":
+            cmds.setAttr(self.hist + ".width", _ui(max(a, eps)))
+            cmds.setAttr(self.hist + ".height", _ui(max(b, eps)))
+            return
         if self.kind == "cube":
             cmds.setAttr(self.hist + ".width", _ui(max(a, eps)))
             cmds.setAttr(self.hist + ".depth", _ui(max(b, eps)))
@@ -1253,6 +1601,25 @@ class Placer(QtCore.QObject):
             elif t == E.MouseButtonPress and not left:
                 self.cancel()
                 self._swallow = True
+            return True
+        if self.stage == "slot":
+            if t == E.MouseMove:
+                self.slot_drag(view, x, y, ctrl, bool(mods & QtCore.Qt.ShiftModifier))
+            elif t == E.MouseButtonRelease and left:
+                self.slot_release(view, x, y)
+            elif t == E.MouseButtonPress and not left:
+                self.cancel()
+                self._swallow = True
+            return True
+        if self.stage == "slot_width":
+            if t == E.MouseMove:
+                self.slot_width(view, x, y)
+            elif t in (E.MouseButtonPress, E.MouseButtonDblClick):
+                self._swallow = True
+                if left:
+                    self.slot_set_width()
+                else:
+                    self.cancel()
             return True
         if self.stage == "base":
             if t == E.MouseMove:
@@ -1536,7 +1903,7 @@ class Window(QtWidgets.QWidget):
         self.buttons = {}
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(6)
-        for kind, label in (("cube", "CUBE"), ("cylinder", "CYLINDER")):
+        for kind, label in (("cube", "CUBE"), ("cylinder", "CYLINDER"), ("slot", "SLOT"), ("plane", "PLANE")):
             b = QtWidgets.QPushButton(label)
             b.setObjectName("tool")
             b.setCheckable(True)
@@ -1617,6 +1984,10 @@ class Window(QtWidgets.QWidget):
         self._scan_ui()
         lay.addWidget(self._line())
         tips = QtWidgets.QLabel("Drag the base, release, move for the height, click.\n"
+                                "Cube with a scan: drawn facing the view, its depth\n"
+                                "read on the scan, both ways from its middle.\n"
+                                "Slot: drag end to end, move for the width, click,\n"
+                                "then the height.  Plane: drag it.\n"
                                 "On a scan, Cylinder: drag across a hole or a boss,\n"
                                 "rim to rim: its exact cylinders are placed.\n"
                                 "Click: a shape of the click size.\n"
@@ -1727,7 +2098,7 @@ def show(tool=None):
         pass
     _window = Window()
     _window.show()
-    if tool in ("cube", "cylinder"):
+    if tool in ("cube", "cylinder", "slot", "plane"):
         _window._pick(tool, True)
     return _window
 
@@ -1898,6 +2269,11 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         bb = cmds.exactWorldBoundingBox(cube) if cube else None
         want = [-2, 2, -1, 1, 4, 2]
         step("cube on the top face", near(bb, want), bbox=bb, expected=want)
+        QtWidgets.QApplication.processEvents()
+        step("the tool stops after a shape, the shape selected", tool.kind is None
+             and not any(b_.isChecked() for b_ in w.buttons.values())
+             and (cmds.ls(selection=True) or [None])[0] == cube.split("|")[-1],
+             selected=cmds.ls(selection=True))
 
         # 3. a cylinder on the +X side face, pushed in by 3: it goes into the
         # block, which is left as it is (no boolean)
@@ -1914,8 +2290,11 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         cyl = tool.commit()
         bb = cmds.exactWorldBoundingBox(cyl) if cyl else None
         want = [2, -1, -1, 5, 1, 1]
-        step("cylinder pushed in, no boolean", near(bb, want) and cmds.objExists("Block")
-             and cmds.polyEvaluate("Block", face=True) == before, bbox=bb, expected=want)
+        hist = [h_ for h_ in (cmds.listHistory(cyl) or []) if cmds.nodeType(h_) == "polyCylinder"]
+        caps = (cmds.getAttr(hist[0] + ".subdivisionsCaps"), cmds.getAttr(hist[0] + ".subdivisionsAxis")) if hist else None
+        step("cylinder pushed in, no boolean, 38 sides, caps 0", near(bb, want, 0.01) and cmds.objExists("Block")
+             and cmds.polyEvaluate("Block", face=True) == before and caps == (0, 38),
+             bbox=bb, expected=want, caps_sides=caps)
 
         # 4. a click on the ground: a shape of the click size, and one undo takes it back
         w._pick("cube", True)
@@ -1931,6 +2310,40 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         tool.hover(view, *at(P(0, 2, -3)))
         shot("5-final")
 
+        # 4b. a Slot on the top face: end to end, the width, the height
+        w._pick("slot", True)
+        tool.press(view, *at(P(-4.5, 2, -2.5)), True)
+        tool.slot_drag(view, *at(P(-3, 2, -2.5)), ctrl=True)
+        tool.slot_drag(view, *at(P(-1.5, 2, -2.5)), ctrl=True)
+        tool.slot_release(view, *at(P(-1.5, 2, -2.5)))
+        tool.slot_width(view, *at(P(-3, 2, -2.0)))
+        shot("5b-slot-width")
+        tool.slot_set_width()
+        tool.height(view, *at(P(-3, 3, -2.5)), ctrl=True)
+        shot("5c-slot-height")
+        slot = tool.commit()
+        bb = cmds.exactWorldBoundingBox(slot) if slot else None
+        want = [-4.5, 2, -3, -1.5, 3, -2]
+        step("slot on the top face", near(bb, want, 0.01), bbox=bb, expected=want,
+             faces=cmds.polyEvaluate(slot, face=True) if slot else None)
+        cmds.undo()
+        gone = not cmds.objExists(slot)
+        cmds.redo()
+        step("slot undo and redo", gone and cmds.objExists(slot))
+
+        # 4c. a Plane dragged on the ground
+        w._pick("plane", True)
+        tool.press(view, *at(P(7, 0, -3)), True)
+        tool.drag(view, *at(P(8, 0, -2)), ctrl=True)
+        tool.drag(view, *at(P(9, 0, -1)), ctrl=True)
+        tool.release(view, *at(P(9, 0, -1)), ctrl=True)
+        plane = cmds.ls(selection=True)
+        bb = cmds.exactWorldBoundingBox(plane[0]) if plane else None
+        want = [7, 0, -3, 9, 0, -1]
+        step("plane on the ground", near(bb, want) and plane[0].startswith("Plane"), bbox=bb, made=plane)
+        cmds.select(clear=True)
+        shot("5d-slot-plane")
+
         # 5. synthetic scans (dense meshes), mm: a button of two steps (Ø 20
         # x 1.2, then Ø 14 up to 3.5) and a hole (Ø 10 x 4), on the ground
         def scan(name, profile, cx, cz):
@@ -1943,13 +2356,13 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         scan("ScanButton", [(0, 3.5), (7, 3.5), (7, 1.2), (10, 1.2), (10, 0), (30, 0)], -10.0, 0.0)
         scan("ScanHole", [(0, -4), (5, -4), (5, 0), (30, 0)], 10.0, 0.0)
         cmds.select(clear=True)
-        w._pick("cylinder", True)
         for name, cx, r, want_tiers in (("ScanButton", -10.0, 10.0, [[-1, -2, -1, 1, -1.88, 1], [-0.7, -1.88, -0.7, 0.7, -1.65, 0.7]]),
                                         ("ScanHole", 10.0, 5.0, [[-0.5, -2.4, -0.5, 0.5, -1.95, 0.5]])):
             cmds.xform("persp", worldSpace=True, translation=(cx, 6.0, 1.5))
             cmds.viewLookAt("persp", pos=(cx, -2.0, 0.0))
             cmds.refresh(force=True)
             view = active_view()
+            w._pick("cylinder", True)
             a, b = P(cx - (r + 0.4) / MM, -2, 0.03), P(cx + (r + 0.4) / MM, -2, -0.02)
             pl, p, kind = tool.hover(view, *at(a))
             tool.press(view, *at(a))
@@ -2013,10 +2426,10 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         st_g = scan_state()
         w._scan_chip("shown", False)
         tool.refresh_meshes()
-        hidden_read = any(p_.startswith("|" + SCAN_GROUP) for p_, _ in tool._meshes)
+        hidden_read = any(p_.startswith("|" + SCAN_GROUP) for p_, _f, _h in tool._meshes)
         w._scan_chip("shown", True)
         tool.refresh_meshes()
-        shown_read = any(p_.startswith("|" + SCAN_GROUP) for p_, _ in tool._meshes)
+        shown_read = any(p_.startswith("|" + SCAN_GROUP) for p_, _f, _h in tool._meshes)
         step("scan ghost, hide, show", st_g == (True, True, True) and not hidden_read and shown_read,
              ghost=st_g, read_when_hidden=hidden_read, read_when_shown=shown_read)
         import_scan(obj)
@@ -2031,6 +2444,36 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         remove_scan()
         w._scan_ui()
         step("remove scan", not scan_exists() and not w.scan_chips["ghost"].isEnabled())
+
+        # a Cube on a scan: drawn on the middle plane facing the view, its
+        # depth read under the outline, both ways from the scan's middle
+        box = os.path.join(out_dir, "selftest-box.obj")
+        lo_, hi_ = (28, -1, -0.5), (32, 1, 1.1)
+        with open(box, "w") as fo:
+            for i in range(8):
+                fo.write("v %f %f %f\n" % tuple(hi_[k] if (i >> k) & 1 else lo_[k] for k in range(3)))
+            fo.write("f 1 3 4 2\nf 5 6 8 7\nf 1 2 6 5\nf 3 7 8 4\nf 1 5 7 3\nf 2 4 8 6\n")
+        import_scan(box)
+        w._scan_ui()
+        cmds.xform("persp", worldSpace=True, translation=(30.0, 0.0, 20.0))
+        cmds.viewLookAt("persp", pos=(30.0, 0.0, 0.3))
+        cmds.refresh(force=True)
+        view = active_view()
+        w._pick("cube", True)
+        pl, p, kind = tool.hover(view, *at(P(29, -0.5, 0.3)), True)
+        mid_ok = pl is not None and pl.centred and abs(pl.n.z - 1) < 1e-6
+        tool.press(view, *at(P(29, -0.5, 0.3)), True)
+        tool.drag(view, *at(P(31, 0.5, 0.3)), ctrl=True)
+        tool.release(view, *at(P(31, 0.5, 0.3)), ctrl=True)
+        fit = tool.fit
+        shot("7b-cube-on-scan")
+        cube2 = tool.commit()
+        bb = cmds.exactWorldBoundingBox(cube2) if cube2 else None
+        want = [29, -0.5, -0.5, 31, 0.5, 1.1]
+        step("cube on the scan, both ways from its middle", mid_ok and near(bb, want, 0.005),
+             bbox=bb, expected=want, fit=_ui(fit) if fit else None)
+        remove_scan()
+        w._scan_ui()
         cmds.select("Block")
         got = orange_shader()
         osg = cmds.listConnections(cmds.listRelatives("Block", shapes=True, fullPath=True)[0], type="shadingEngine")
@@ -2046,7 +2489,7 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
             t0 = cmds.timerX()
             import_scan(scan_obj)
             tool.refresh_meshes()
-            new = [(pth, f) for pth, f in tool._meshes if pth.startswith("|" + SCAN_GROUP)]
+            new = [(pth, f) for pth, f, _h in tool._meshes if pth.startswith("|" + SCAN_GROUP)]
             V, N, h = tool.scan_data(*new[0])
             log["gun"] = dict(points=len(V), grain=h, load_seconds=cmds.timerX(startTime=t0))
 
