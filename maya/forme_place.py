@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """Forme Place for Maya: Forme's way of placing Cubes and Cylinders.
 
-One small window, two tools. The pointer detects what it is over:
+One small window, three tools (Cube, Cylinder, Sketch). The pointer detects
+what it is over:
 - the flat face under it (the whole flat area, even when it is cut in many
   polygons), which becomes the plane the shape starts on, lined up with the
   face's longest side; nothing under it: the ground grid;
@@ -9,6 +10,9 @@ One small window, two tools. The pointer detects what it is over:
   circles (holes, cylinder caps), the face's centre; then the grid step.
 
 Gesture: press and drag the base, release, move for the height, click.
+Sketch: click the corners on the face under the first click (a press dragged
+a little makes a curve point), close on the first point, with Enter or the
+right button, then move for the height and click. Backspace: the last point.
 Pulled up it is a new object; pushed into the face it is subtracted from the
 object (a boolean of Maya). A click without a drag places a shape of the
 default size. Alt: Maya's camera. Ctrl: no points, grid only. Right button or
@@ -35,11 +39,14 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.1"
+VERSION = "0.2"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
-RANK = {"End": 0.0, "Center": 0.0, "Origin": 0.0, "Midpoint": 2.0, "Face center": 4.0}
+RANK = {"End": 0.0, "Center": 0.0, "Origin": 0.0, "Close": 0.0, "Point": 1.0, "Midpoint": 2.0,
+        "Face center": 4.0}
+# Samples per segment next to a curve point of a Sketch.
+CURVE_STEPS = 10
 # Faces whose normals differ by less than this belong to the same flat area.
 FLAT_COS = math.cos(math.radians(1.0))
 MAX_TOPO_FACES = 300000
@@ -244,6 +251,64 @@ def ground_plane():
     return pl
 
 
+def sketch_outline(pts, smooth):
+    """The closed outline through a Sketch's points: corners stay sharp,
+    curve points get a smooth curve through them (Catmull-Rom tangents)."""
+    k = len(pts)
+    out = []
+    for i in range(k):
+        a, b = pts[i], pts[(i + 1) % k]
+        if not (smooth[i] or smooth[(i + 1) % k]):
+            out.append(om.MPoint(a))
+            continue
+        ta = om.MVector(pts[(i + 1) % k] - pts[i - 1]) * 0.5 if smooth[i] else om.MVector(b - a) * 0.0
+        tb = om.MVector(pts[(i + 2) % k] - pts[i]) * 0.5 if smooth[(i + 1) % k] else om.MVector(b - a) * 0.0
+        va, vb = om.MVector(a), om.MVector(b)
+        for j in range(CURVE_STEPS):
+            t = j / float(CURVE_STEPS)
+            t2, t3 = t * t, t * t * t
+            v = (va * (2 * t3 - 3 * t2 + 1) + ta * (t3 - 2 * t2 + t)
+                 + vb * (-2 * t3 + 3 * t2) + tb * (t3 - t2))
+            out.append(om.MPoint(v))
+    return out
+
+
+def ccw(outline, n):
+    """The outline turned counter-clockwise seen from n (its face then looks along n)."""
+    k = len(outline)
+    area = 0.0
+    for i in range(k):
+        a = om.MVector(outline[i] - outline[0])
+        b = om.MVector(outline[(i + 1) % k] - outline[0])
+        area += (a ^ b) * n
+    return list(outline) if area >= 0 else list(reversed(outline))
+
+
+def prism(outline, n, lo, hi):
+    """A closed prism: the outline (counter-clockwise around n) from lo to hi
+    along n. Vertices, face counts, face vertices; faces look outward."""
+    k = len(outline)
+    verts = [om.MPoint(p + n * lo) for p in outline] + [om.MPoint(p + n * hi) for p in outline]
+    counts, conn = [k, k], list(range(k, 2 * k)) + list(range(k - 1, -1, -1))
+    for i in range(k):
+        j = (i + 1) % k
+        counts.append(4)
+        conn += [i, j, k + j, k + i]
+    return verts, counts, conn
+
+
+def _no_undo(fn, *a, **kw):
+    """Runs fn out of Maya's undo queue (the live previews)."""
+    state = cmds.undoInfo(q=True, state=True)
+    if state:
+        cmds.undoInfo(stateWithoutFlush=False)
+    try:
+        return fn(*a, **kw)
+    finally:
+        if state:
+            cmds.undoInfo(stateWithoutFlush=True)
+
+
 # --------------------------------------------------------------------------
 # The viewport
 # --------------------------------------------------------------------------
@@ -312,6 +377,8 @@ class Overlay(QtWidgets.QWidget):
         self.marker = None   # (x, y, label)
         self.text = None     # (x, y, text)
         self.axis = None     # ((x, y), (x, y))
+        self.paths = []      # [[(x, y)]] open lines (a Sketch being drawn)
+        self.dots = []       # [(x, y)] a Sketch's points
 
     def cover(self, widget):
         g = QtCore.QRect(widget.mapToGlobal(QtCore.QPoint(0, 0)), widget.size())
@@ -322,6 +389,7 @@ class Overlay(QtWidgets.QWidget):
 
     def clear(self):
         self.loops, self.marker, self.text, self.axis = [], None, None, None
+        self.paths, self.dots = [], []
         self.update()
 
     def paintEvent(self, _):
@@ -334,6 +402,16 @@ class Overlay(QtWidgets.QWidget):
             if len(loop) > 1:
                 poly = QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in loop])
                 p.drawPolygon(poly)
+        for path in self.paths:
+            if len(path) > 1:
+                p.setPen(QtGui.QPen(QtGui.QColor(0xFF, 0xF1, 0xB8), 2.0))
+                p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in path]))
+        if self.dots:
+            p.setPen(QtGui.QPen(QtGui.QColor(0x0F, 0x11, 0x14), 1.2))
+            p.setBrush(QtGui.QColor(0xF2, 0xF3, 0xF5))
+            for x, y in self.dots:
+                p.drawEllipse(QtCore.QPointF(x, y), 3.5, 3.5)
+            p.setBrush(QtCore.Qt.NoBrush)
         if self.axis:
             dash = QtGui.QPen(QtGui.QColor(255, 255, 255, 200), 1.2, QtCore.Qt.DashLine)
             p.setPen(dash)
@@ -395,6 +473,10 @@ class Placer(QtCore.QObject):
         self.p0 = self.p1 = None
         self.h = 0.0
         self._press = None
+        self.sk = []              # a Sketch's points (MPoint) and which are curve points
+        self.sk_smooth = []
+        self.outline = []         # its closed outline, counter-clockwise around the plane's normal
+        self._preview_fn = None
 
     # ---- on / off
     def start(self, kind):
@@ -584,12 +666,157 @@ class Placer(QtCore.QObject):
         self._draw(view, None, c + n * t, kind, self._sizes(), axis=(c, c + n * t))
         cmds.refresh(currentView=True)
 
+    # ---- the Sketch (x, y in port pixels, y up)
+    def sketch_snap(self, view, x, y, ctrl):
+        """A Sketch's point: its first point closes, its own points and the
+        face's catch, else the grid."""
+        if len(self.sk) >= 3:
+            sx, sy = view.project(self.sk[0])
+            if math.hypot(sx - x, sy - y) / view.scale < CATCH:
+                return om.MPoint(self.sk[0]), "Close"
+        saved = self.plane.pts
+        self.plane.pts = saved + [(q, "Point") for q in self.sk]
+        try:
+            return self.snap(view, x, y, self.plane, ctrl)
+        finally:
+            self.plane.pts = saved
+
+    def sketch_press(self, view, x, y, ctrl=False):
+        """A press: the first one finds the plane; on the first point, closes."""
+        if not self.sk:
+            self.refresh_meshes()
+            self.plane = self.detect(view, x, y)
+            self.stage = "sketch"
+        p, kind = self.sketch_snap(view, x, y, ctrl)
+        if p is None:
+            return
+        if kind == "Close":
+            self.sketch_close()
+            return
+        if self.sk and p.distanceTo(self.sk[-1]) < 1e-6:
+            return
+        self.sk.append(p)
+        self.sk_smooth.append(False)
+        self._press = (x, y)
+        self.sketch_move(view, x, y, ctrl)
+
+    def sketch_drag(self, view, x, y, ctrl=False):
+        """The pointer moved with the button held: a curve point past 4 pixels."""
+        if self._press and self.sk and math.hypot(x - self._press[0], y - self._press[1]) / view.scale > 4.0:
+            self.sk_smooth[-1] = True
+        self.sketch_move(view, x, y, ctrl)
+
+    def sketch_move(self, view, x, y, ctrl=False):
+        p, kind = self.sketch_snap(view, x, y, ctrl)
+        ov = self.overlay
+        if ov is None:
+            return
+        ov.cover(view.widget)
+        pts = list(self.sk) + ([p] if p is not None and kind != "Close" else [])
+        flags = list(self.sk_smooth) + [False] * (len(pts) - len(self.sk))
+        line = []
+        if len(pts) >= 2:
+            line = sketch_outline(pts, flags)
+            if kind != "Close":
+                line = line[:len(line) - (CURVE_STEPS if flags[-1] or flags[0] else 1) + 1]
+            else:
+                line = line + [line[0]]
+        ov.paths = [[view.logical(q) for q in line]] if line else []
+        ov.dots = [view.logical(q) for q in self.sk]
+        ov.loops = [[view.logical(q) for q in loop] for loop in self.plane.loops if len(loop) <= 400] \
+            if self.plane.mesh else []
+        ov.marker = ov.text = ov.axis = None
+        if p is not None:
+            lx, ly = view.logical(p)
+            if kind:
+                ov.marker = (lx, ly, kind)
+            if len(self.sk) >= 3:
+                ov.text = (lx, ly, "%d points · Enter closes" % len(self.sk))
+        ov.update()
+        self.status.emit(("Face" if self.plane.mesh else "Grid") + (" · " + kind if kind else "")
+                         + " · %d points" % len(self.sk))
+
+    def sketch_back(self, view=None):
+        """Backspace: the last point goes."""
+        if self.sk:
+            self.sk.pop()
+            self.sk_smooth.pop()
+        if not self.sk:
+            self.cancel()
+        elif view is not None and self.overlay:
+            x, y = view.port(view.widget.mapFromGlobal(QtGui.QCursor.pos()))
+            self.sketch_move(view, x, y)
+
+    def sketch_close(self):
+        """The outline is closed: a flat preview, then the height."""
+        if len(self.sk) < 3:
+            self.cancel()
+            return False
+        pl = self.plane
+        self.outline = ccw([pl.on_plane(q) for q in sketch_outline(self.sk, self.sk_smooth)], pl.n)
+        self.h = 0.0
+        verts, counts, conn = prism(self.outline, pl.n, 0.0, self._eps())
+
+        def make():
+            fn = om.MFnMesh()
+            tr = fn.create(verts, counts, conn)
+            path = om.MFnDagNode(tr).fullPathName()
+            name = cmds.rename(path, "Sketch#")
+            shape = cmds.listRelatives(name, shapes=True, fullPath=True)[0]
+            cmds.sets(shape, edit=True, forceElement="initialShadingGroup")
+            sel = om.MSelectionList()
+            sel.add(shape)
+            return name, om.MFnMesh(sel.getDagPath(0))
+        self.node, self._preview_fn = _no_undo(make)
+        self.stage = "height"
+        self.status.emit("Move for the height, click to finish")
+        return True
+
+    def _eps(self):
+        if self.kind == "sketch":
+            ext = max([p.distanceTo(self.outline[0]) for p in self.outline] or [1e-4])
+            return max(ext * 0.002, _internal(0.01))
+        a, b = self._dims()
+        return max(max(a, b, 1e-4) * 0.002, _internal(0.01))  # Maya: sizes >= 0.01
+
+    def _span(self):
+        """The shape's bottom and top along the plane's normal."""
+        eps = self._eps()
+        h = self.h
+        if abs(h) < eps:
+            return 0.0, eps
+        if h > 0:
+            return 0.0, h
+        # a cutter goes a little above the face: no coplanar faces
+        return h, (max(-h * 0.02, eps) if self._is_sub() else 0.0)
+
+    def _commit_sketch(self):
+        """The preview (out of the undo queue) replaced by the same prism made
+        with commands, in one undo step."""
+        lo, hi = self._span()
+        n = self.plane.n
+        bottom = [p + n * lo for p in self.outline]
+        _no_undo(cmds.delete, self.node)
+        self._preview_fn = None
+        cmds.undoInfo(openChunk=True, chunkName="Forme Sketch")
+        self._chunk = True
+        f = cmds.polyCreateFacet(point=[(_ui(p.x), _ui(p.y), _ui(p.z)) for p in bottom], ch=False)[0]
+        cmds.polyExtrudeFacet(f + ".f[0]", keepFacesTogether=True, localTranslateZ=_ui(hi - lo), ch=False)
+        cmds.polyCloseBorder(f, ch=False)
+        cmds.polySoftEdge(f, angle=30, ch=False)
+        cmds.xform(f, centerPivots=True)
+        cmds.sets(f, edit=True, forceElement="initialShadingGroup")
+        self.node = cmds.rename(f, "Sketch#")
+
     def commit(self):
         try:
             if abs(self.h) < 1e-7:
                 self.cancel()
                 return None
-            self._apply()
+            if self.kind == "sketch":
+                self._commit_sketch()
+            else:
+                self._apply()
             out = self.node
             if self._is_sub():
                 out = self._subtract()
@@ -597,6 +824,7 @@ class Placer(QtCore.QObject):
         finally:
             self._end_chunk()
         self.stage = self.node = self.hist = None
+        self.sk, self.sk_smooth, self.outline = [], [], []
         if self.overlay:
             self.overlay.clear()
         self.refresh_meshes()
@@ -608,9 +836,14 @@ class Placer(QtCore.QObject):
             return
         try:
             if self.node and cmds.objExists(self.node):
-                cmds.delete(self.node)
+                if self._preview_fn is not None:
+                    _no_undo(cmds.delete, self.node)
+                else:
+                    cmds.delete(self.node)
         finally:
             self._end_chunk()
+        self._preview_fn = None
+        self.sk, self.sk_smooth, self.outline = [], [], []
         self.stage = self.node = self.hist = None
         if self.overlay:
             self.overlay.clear()
@@ -631,6 +864,11 @@ class Placer(QtCore.QObject):
 
     def _centre(self):
         pl = self.plane
+        if self.kind == "sketch":
+            c = om.MVector()
+            for p in self.outline:
+                c += om.MVector(p)
+            return om.MPoint(c / max(len(self.outline), 1))
         if self.kind == "cylinder":
             return om.MPoint(self.p0)
         v = self.p1 - self.p0
@@ -648,6 +886,8 @@ class Placer(QtCore.QObject):
         a, b = self._dims()
         h = abs(self.h)
         f = lambda v: ("%.3f" % _ui(v)).rstrip("0").rstrip(".")
+        if self.kind == "sketch":
+            return "Sketch · H " + f(abs(self.h)) + ("  SUB" if self._is_sub() else "")
         if self.kind == "cylinder":
             s = "R " + f(a)
         else:
@@ -658,16 +898,13 @@ class Placer(QtCore.QObject):
 
     def _apply(self):
         pl = self.plane
+        lo, hi = self._span()
+        if self.kind == "sketch":
+            verts = prism(self.outline, pl.n, lo, hi)[0]
+            self._preview_fn.setPoints(om.MPointArray(verts), om.MSpace.kObject)
+            return
         a, b = self._dims()
-        eps = max(max(a, b, 1e-4) * 0.002, _internal(0.01))  # Maya: sizes >= 0.01
-        h = self.h
-        if abs(h) < eps:
-            lo, hi = 0.0, eps
-        elif h > 0:
-            lo, hi = 0.0, h
-        else:
-            # a cutter goes a little above the face: no coplanar faces
-            lo, hi = h, (max(-h * 0.02, eps) if self._is_sub() else 0.0)
+        eps = self._eps()
         c = self._centre() + pl.n * ((lo + hi) * 0.5)
         ax, n, az = pl.ax, pl.n, pl.az
         cmds.xform(self.node, worldSpace=True, matrix=[
@@ -736,6 +973,12 @@ class Placer(QtCore.QObject):
         if self.kind is None:
             return False
         if t == E.KeyPress:
+            if self.stage == "sketch" and ev.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
+                self.sketch_close()
+                return True
+            if self.stage == "sketch" and ev.key() == QtCore.Qt.Key_Backspace:
+                self.sketch_back(view_under_pointer())
+                return True
             if ev.key() == QtCore.Qt.Key_Escape:
                 if self.stage:
                     self.cancel()
@@ -773,7 +1016,28 @@ class Placer(QtCore.QObject):
                 self.hover(view, x, y, ctrl)
                 return False
             if t in (E.MouseButtonPress, E.MouseButtonDblClick) and left:
+                if self.kind == "sketch":
+                    self.sketch_press(view, x, y, ctrl)
+                    return True
                 return self.press(view, x, y, ctrl)
+            return False
+        if self.stage == "sketch":
+            if t == E.MouseMove:
+                if ev.buttons() & QtCore.Qt.LeftButton:
+                    self.sketch_drag(view, x, y, ctrl)
+                    return True
+                self.sketch_move(view, x, y, ctrl)
+                return False
+            if t in (E.MouseButtonPress, E.MouseButtonDblClick):
+                if left:
+                    self.sketch_press(view, x, y, ctrl)
+                else:
+                    self.sketch_close()
+                    self._swallow = True
+                return True
+            if t == E.MouseButtonRelease:
+                self._press = None
+                return True
             return False
         if self.stage == "base":
             if t == E.MouseMove:
@@ -850,7 +1114,7 @@ class Window(QtWidgets.QWidget):
         self.buttons = {}
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(6)
-        for kind, label in (("cube", "CUBE"), ("cylinder", "CYLINDER")):
+        for kind, label in (("cube", "CUBE"), ("cylinder", "CYLINDER"), ("sketch", "SKETCH")):
             b = QtWidgets.QPushButton(label)
             b.setObjectName("tool")
             b.setCheckable(True)
@@ -889,6 +1153,8 @@ class Window(QtWidgets.QWidget):
             w.valueChanged.connect(self._settings)
         lay.addWidget(self._line())
         tips = QtWidgets.QLabel("Drag the base, release, move for the height, click.\n"
+                                "Sketch: click the corners (drag: a curve point),\n"
+                                "close on the first point or Enter, then the height.\n"
                                 "Click: a shape of the click size.\n"
                                 "Alt: camera.  Ctrl: grid only.  Esc: cancel.")
         tips.setObjectName("help")
@@ -1067,6 +1333,66 @@ def selftest(out_dir, quit_after=False):
         cmds.select(clear=True)
         tool.hover(view, *at(P(0, 2, -3)))
         shot("5-final")
+
+        def volume(node):
+            sel = om.MSelectionList()
+            sel.add(node)
+            fn = om.MFnMesh(sel.getDagPath(0))
+            pts = fn.getPoints(om.MSpace.kWorld)
+            v = 0.0
+            for f in range(fn.numPolygons):
+                ids = fn.getPolygonVertices(f)
+                p0 = om.MVector(pts[ids[0]])
+                for i in range(1, len(ids) - 1):
+                    v += p0 * (om.MVector(pts[ids[i]]) ^ om.MVector(pts[ids[i + 1]])) / 6.0
+            return _ui(_ui(_ui(v)))
+
+        # 5. a Sketch: an L of 6 corners on the top face, closed on its first point, pulled up by 1
+        w._pick("sketch", True)
+        L = [(2, -2.5), (4.5, -2.5), (4.5, 0), (3.5, 0), (3.5, 2), (2, 2)]
+        for x_, z_ in L:
+            tool.sketch_press(view, *at(P(x_, 2, z_)), ctrl=True)
+            tool.sketch_move(view, *at(P(x_, 2, z_)), ctrl=True)
+        tool.sketch_move(view, *at(P(2.6, 2, 1.2)), ctrl=True)
+        shot("6-sketch-drawing")
+        tool.sketch_press(view, *at(P(2, 2, -2.5)), ctrl=True)
+        tool.height(view, *at(P(3, 3, -1)), ctrl=True)
+        shot("7-sketch-height")
+        sk = tool.commit()
+        bb = cmds.exactWorldBoundingBox(sk) if sk else None
+        want = [2, 2, -2.5, 4.5, 3, 2]
+        vol = volume(sk) if sk else 0
+        ok = (bb is not None and all(abs(a - b) < 1e-3 for a, b in zip(bb, want))
+              and cmds.polyEvaluate(sk, face=True) == 8 and abs(vol - 9.25) < 1e-3)
+        step("sketch L on the top face", ok, bbox=bb, expected=want,
+             faces=cmds.polyEvaluate(sk, face=True) if sk else None, volume=vol, expected_volume=9.25)
+        cmds.undo()
+        gone = not cmds.objExists(sk)
+        cmds.redo()
+        step("sketch undo and redo", gone and cmds.objExists(sk))
+
+        # 6. a Sketch with a curve point on the +Z face, pushed in by 1.5: subtracted
+        before = cmds.polyEvaluate("Block", face=True)
+        tool.sketch_press(view, *at(P(-4, -1, 3)), ctrl=True)
+        tool.sketch_press(view, *at(P(-1, -1, 3)), ctrl=True)
+        tool.sketch_press(view, *at(P(-2.5, 1, 3)), ctrl=True)
+        tool.sketch_drag(view, *at(P(-2.2, 1.4, 3)), ctrl=True)
+        curve = list(tool.sk_smooth)
+        tool.sketch_move(view, *at(P(-3.5, 0.5, 3)), ctrl=True)
+        tool.sketch_close()
+        tool.height(view, *at(P(-2.5, 0, 1.5)), ctrl=True)
+        shot("8-sketch-push-in")
+        res = tool.commit()
+        info = dict(result=res, curve_points=curve, faces_before=before,
+                    faces_after=cmds.polyEvaluate("Block", face=True) if cmds.objExists("Block") else None)
+        bb = cmds.exactWorldBoundingBox("Block") if cmds.objExists("Block") else None
+        ok = (curve == [False, False, True] and bool(res) and bb is not None and info["faces_after"] != before
+              and all(abs(a - b) < 1e-3 for a, b in zip(bb, [-5, -2, -3, 5, 2, 3])))
+        step("sketch with a curve point subtracted", ok, bbox=bb, **info)
+        cmds.select(clear=True)
+        w._pick("sketch", True)
+        tool.sketch_move(view, *at(P(0, 2, -3)))
+        shot("9-final")
     except Exception:
         log["ok"] = False
         log["error"] = traceback.format_exc()
