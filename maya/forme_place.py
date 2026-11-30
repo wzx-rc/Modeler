@@ -764,6 +764,7 @@ class Placer(QtCore.QObject):
             name = cmds.rename(path, "Sketch#")
             shape = cmds.listRelatives(name, shapes=True, fullPath=True)[0]
             cmds.sets(shape, edit=True, forceElement="initialShadingGroup")
+            cmds.polySoftEdge(name, angle=30, ch=False)
             sel = om.MSelectionList()
             sel.add(shape)
             return name, om.MFnMesh(sel.getDagPath(0))
@@ -902,6 +903,7 @@ class Placer(QtCore.QObject):
         if self.kind == "sketch":
             verts = prism(self.outline, pl.n, lo, hi)[0]
             self._preview_fn.setPoints(om.MPointArray(verts), om.MSpace.kObject)
+            self._preview_fn.updateSurface()
             return
         a, b = self._dims()
         eps = self._eps()
@@ -1356,7 +1358,8 @@ def selftest(out_dir, quit_after=False):
         tool.sketch_move(view, *at(P(2.6, 2, 1.2)), ctrl=True)
         shot("6-sketch-drawing")
         tool.sketch_press(view, *at(P(2, 2, -2.5)), ctrl=True)
-        tool.height(view, *at(P(3, 3, -1)), ctrl=True)
+        c_ = tool._centre()  # the height is read on the axis through the outline's centre
+        tool.height(view, *at(P(c_.x / k, 3, c_.z / k)), ctrl=True)
         shot("7-sketch-height")
         sk = tool.commit()
         bb = cmds.exactWorldBoundingBox(sk) if sk else None
@@ -1391,7 +1394,7 @@ def selftest(out_dir, quit_after=False):
         step("sketch with a curve point subtracted", ok, bbox=bb, **info)
         cmds.select(clear=True)
         w._pick("sketch", True)
-        tool.sketch_move(view, *at(P(0, 2, -3)))
+        tool.hover(view, *at(P(0, 2, -3)))
         shot("9-final")
     except Exception:
         log["ok"] = False
