@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.9"
+VERSION = "0.9.10"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2824,7 +2824,8 @@ def rb_strip(e, segments=RB_SEGMENTS, planes=None):
 
 
 # ------------------------------------------------- 4. round walls (cylinders)
-def rb_cyls(M, lab, planes, min_area=RB_MIN_PLANE, rmax=RB_CYL_MAX, sides=4 * RB_SEGMENTS, cell=0.5):
+def rb_cyls(M, lab, planes, min_area=RB_MIN_PLANE, rmax=RB_CYL_MAX, sides=4 * RB_SEGMENTS, cell=0.5,
+            min_turn=150.0):
     """Block 4. The round walls along a world axis (a barrel, a pin, a hole),
     among the faces no plane has. As the Cylinder tool reads a round, with no
     drag: each face says where its round's centre is (on its normal's line,
@@ -2933,7 +2934,7 @@ def rb_cyls(M, lab, planes, min_area=RB_MIN_PLANE, rmax=RB_CYL_MAX, sides=4 * RB
                     if ar < need or fit > max(0.15, 0.03 * rr):
                         continue
                     # half a turn or more; less (a wide shell) only when large
-                    if not (cover >= 150.0 or (cover >= 100.0 and rr >= 6.0 and ar >= 5.0 * min_area)):
+                    if not (cover >= min_turn or (cover >= 100.0 and rr >= 6.0 and ar >= 5.0 * min_area)):
                         continue
                     cyl[cand[idx]] = len(out)
                     out.append(dict(axis=ai, c=c.copy(), r=rr, lo=float(lo), hi=float(hi), boss=bool(r0 > 0),
@@ -3179,7 +3180,7 @@ def rb_explained(M, lab, cyl, planes, owner, edges):
 
 def rb_read(V, F, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simplify=RB_SIMPLIFY,
             min_area=RB_MIN_PLANE, detail=RB_DETAIL, tilted=True, round_walls=True, symmetry=True,
-            step_walls=True, close=True, say=None):
+            step_walls=True, close=True, ribs=True, say=None):
     """The whole reading of a scan (points in mm, triangles), with no Maya:
     1. the planes of the world; 2. the round walls along the world's axes and
     the planes facing any way, in what the first pass left; then the edges
@@ -3227,6 +3228,17 @@ def rb_read(V, F, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simp
     # the top of a wall where the scan had a bevel: a holding edge too
     rims = rims + [w["top"] for w in steps if w["bevel"] >= 0.25]
     ok = rb_cover(M, planes, outs, walls, forms, steps) | rb_cover_holds(M, holds)
+    if round_walls and ribs:
+        # 3. the ribs: the rounds of less than half a turn, in what nothing accounts for yet (the
+        # round of an edge between two planes is its green edge or its blue bevel, never a wall)
+        say("Ribs...")
+        taken = ok | (cyl >= 0) | rb_cover_holds(M, [dict(e, r=min(e["r"], 3.0)) for e in edges
+                                                     if e["kind"] == "unsure" and e.get("r")])
+        cyl2, more = rb_cyls(M, np.where(taken, 0, lab), planes, min_area, sides=4 * segments, min_turn=110.0)
+        cyl[cyl2 >= 0] = cyl2[cyl2 >= 0] + len(walls)
+        walls = walls + more
+        if more:
+            ok = rb_cover(M, planes, outs, walls, forms, steps) | rb_cover_holds(M, holds)
     closed = None
     if close:
         say("Closing...")
