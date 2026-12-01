@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.8"
+VERSION = "0.9.9"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -5227,7 +5227,8 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
             if len(q) >= 3: lp.append(q)
         rloops[r] = lp
     # a knot made by moving the vertices onto their surfaces: those vertices back where the scan has them
-    for sweep in range(4):
+    lined = set()                   # the vertices set in a row: not to be put back
+    for sweep in range(8):
         undone = 0
         for r, lp in rloops.items():
             si = rsurf[r]
@@ -5240,35 +5241,66 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                 for i, j in _rb_cross_pairs(np.stack([pos[qa] @ u, pos[qa] @ w], 1)):
                     inner = list(range(i + 1, j + 1)) if j - i <= len(q) - (j - i) else list(range(j + 1, len(q))) + list(range(0, i + 1))
                     if len(inner) > 8: continue
+                    back = 0
                     for x in inner:
                         v = q[x]; y = s.proj(V[v:v + 1])[0]
-                        if np.linalg.norm(pos[v] - y) > 1e-6: pos[v] = y; undone += 1
+                        if v not in lined and np.linalg.norm(pos[v] - y) > 1e-6: pos[v] = y; back += 1
+                    if not back:
+                        # still a knot where the scan has them: in a row between the knot's two ends
+                        e0, e1 = pos[q[inner[0] - 1]], pos[q[(inner[-1] + 1) % len(q)]]
+                        for k, x in enumerate(inner):
+                            y = e0 + (e1 - e0) * ((k + 1.0) / (len(inner) + 1.0))
+                            lined.add(q[x])
+                            if np.linalg.norm(pos[q[x]] - y) > 1e-6: pos[q[x]] = y; back += 1
+                    undone += back
         if undone: say('  sweep %d: %d vertices put back' % (sweep, undone))
         if not undone: break
     order_f = np.argsort(reg, kind='stable'); rs = np.searchsorted(reg[order_f], np.arange(nreg + 1))
     fails = 0
+    fell = []                                 # the planes that could not be one polygon, with their loops
     for r in range(nreg):
         si = rsurf[r]
         lp = rloops.get(r, [])
         if si >= 0 and S[si].kind == 'plane' and lp:
             s = S[si]
             u = np.eye(3)[int(np.argmin(np.abs(s.n)))]; u = u - s.n * (u @ s.n); u /= np.linalg.norm(u); w = np.cross(s.n, u)
-            ar = []
-            for q in lp:
-                P2 = np.stack([pos[q] @ u, pos[q] @ w], 1)
-                ar.append(0.5 * float(np.sum(P2[:, 0] * np.roll(P2[:, 1], -1) - np.roll(P2[:, 0], -1) * P2[:, 1])))
-            outer = int(np.argmax(ar))
-            good = ar[outer] > 0.5 and all(a < 0 for i, a in enumerate(ar) if i != outer)
+            # a loop that passes twice by a vertex is two loops that touch there
+            cut = []
+            stack = [list(q) for q in lp]
+            while stack:
+                c = stack.pop()
+                seen = {}
+                for i2, v in enumerate(c):
+                    if v in seen:
+                        stack.append(c[seen[v]:i2])
+                        stack.append(c[i2:] + c[:seen[v]])
+                        break
+                    seen[v] = i2
+                else:
+                    if len(c) >= 3: cut.append(c)
+            P2s = [np.stack([pos[q] @ u, pos[q] @ w], 1) for q in cut]
+            ar = [0.5 * float(np.sum(P2[:, 0] * np.roll(P2[:, 1], -1) - np.roll(P2[:, 0], -1) * P2[:, 1])) for P2 in P2s]
+            outers = [k for k, a in enumerate(ar) if a > 0.02]
+            holes = {k: [] for k in outers}
+            good = bool(outers)
+            if not good: why[2] += 1
+            for k, a in enumerate(ar):
+                if not good or k in holes: continue
+                # a hole goes to the smallest outer loop around it
+                mid = 0.5 * (P2s[k][0] + P2s[k][1])
+                inside = [o for o in outers if _rb_in_loops(mid[None], [dict(uv=P2s[o])])[0]]
+                if a > -1e-9 or not inside: good = False; why[2] += 1; break
+                holes[min(inside, key=lambda o: ar[o])].append(k)
             if good:
-                for q in lp:
-                    if len(set(q)) < len(q): good = False; why[0] += 1; break
-                    if len(q) > 3 and not _rb_simple(np.stack([pos[q] @ u, pos[q] @ w], 1)): good = False; why[1] += 1; break
-            else:
-                why[2] += 1
+                for k, q in enumerate(cut):
+                    if len(q) > 3 and not _rb_simple(P2s[k]): good = False; why[1] += 1; break
             if good:
-                polys.append((si, [lp[outer]] + [q for i, q in enumerate(lp) if i != outer]))
+                why[0] += len(cut) - len(lp)
+                for o in outers:
+                    polys.append((si, [cut[o]] + [cut[k] for k in holes[o]]))
                 continue
             fails += 1
+            fell.append((int(si), lp))
         # a light mesh. First the way that gives the best faces; if what comes out is not a clean
         # sheet hung on the region's border (an edge with three faces, a fold), a safer way
         fr = order_f[rs[r]:rs[r + 1]]
@@ -5299,7 +5331,10 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
     X, parted = _rb_unpinch(X, polys, tris)
     if parted:
         say('  %d vertices where two fans touched by a point, parted' % parted)
-    say('  fallbacks: %d a vertex twice, %d sides crossing, %d loops wrong way' % tuple(why))
+    polys, tris, crumbs = _rb_crumbs(X, polys, tris)
+    if crumbs:
+        say('  %d flat pieces left alone by that, taken away' % crumbs)
+    say('  planes: %d loops cut where they touched themselves; fell back: %d sides crossing, %d loops wrong way' % tuple(why))
     say('  %d round parts not on their grid; %d light meshes still not clean' % tuple(retried))
     say('  %d polygons (%d quads on rounds), %d light meshes with %d triangles; %d planes fell back' % (len(polys), nquads, len(tris), sum(len(t) for _, t in tris), fails))
     # only the points that a face uses
@@ -5312,7 +5347,13 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
     num = np.cumsum(used) - 1
     polys = [(si, [num[q].tolist() for q in lp]) for si, lp in polys]
     tris = [(si, num[T]) for si, T in tris]
-    return dict(X=X[used], polys=polys, tris=tris, unclean=retried[1])
+    fell = [(si, [num[np.asarray(q)].tolist() for q in lp]) for si, lp in fell]
+    ids = np.nonzero(used)[0]
+    X = X[used]
+    apart = _rb_apart(X, np.where((ids < nv)[:, None], V[np.minimum(ids, nv - 1)], np.nan))
+    if apart:
+        say('  %d vertices that stood at the place of another, moved apart' % apart)
+    return dict(X=X, polys=polys, tris=tris, unclean=retried[1], fell=fell)
 
 def _rb_face_edges(polys, tris):
     """Every side of every face: its two ends (in the face's way), and the
@@ -5496,6 +5537,97 @@ def _rb_unpinch(X, polys, tris):
     if not new:
         return X, 0
     return np.vstack([X, np.array(new)]), len(new)
+
+
+def _rb_crumbs(X, polys, tris, small=0.5):
+    """The pieces that hold together by their vertices: all but the largest
+    go when they enclose next to nothing (a flat pillow left where a small
+    part was swallowed by what is around it). Returns the polygons, the
+    light meshes and how many pieces went."""
+    par = list(range(len(X)))
+
+    def find(a):
+        while par[a] != a:
+            par[a] = par[par[a]]
+            a = par[a]
+        return a
+
+    for _, lp in polys:
+        r = find(int(lp[0][0]))
+        for q in lp:
+            for v in q:
+                par[find(int(v))] = r
+    for _, T in tris:
+        for a, b, c in np.asarray(T).tolist():
+            r = find(a)
+            par[find(b)] = r
+            par[find(c)] = r
+    root = np.array([find(v) for v in range(len(X))])
+    vol = {}
+    cnt = {}
+    for _, lp in polys:
+        r = int(root[int(lp[0][0])])
+        cnt[r] = cnt.get(r, 0) + 1
+        for q in lp:                              # a hole runs the other way: its fan takes away
+            P = X[np.asarray(q)]
+            vol[r] = vol.get(r, 0.0) + float((np.cross(P[1:-1], P[2:]) @ P[0]).sum()) / 6.0
+    for _, T in tris:
+        T = np.asarray(T)
+        r = root[T[:, 0]]
+        v6 = np.einsum("ij,ij->i", X[T[:, 0]], np.cross(X[T[:, 1]], X[T[:, 2]])) / 6.0
+        for k in np.unique(r).tolist():
+            vol[k] = vol.get(k, 0.0) + float(v6[r == k].sum())
+            cnt[k] = cnt.get(k, 0) + int((r == k).sum())
+    if len(cnt) < 2:
+        return polys, tris, 0
+    main = max(cnt, key=lambda k: cnt[k])
+    gone = {k for k in cnt if k != main and abs(vol.get(k, 0.0)) < small}
+    if not gone:
+        return polys, tris, 0
+    polys = [(si, lp) for si, lp in polys if int(root[int(lp[0][0])]) not in gone]
+    out = []
+    for si, T in tris:
+        T = np.asarray(T)
+        T = T[~np.isin(root[T[:, 0]], list(gone))]
+        if len(T):
+            out.append((si, T))
+    return polys, out, len(gone)
+
+
+def _rb_apart(X, back, eps=0.01):
+    """Two vertices at one place (two corners brought onto the same meeting
+    point of their surfaces) would be welded in the scene, and the faces
+    around them tied in a knot: the second goes back where the scan has it
+    (`back`; or a hair aside, for a point that is not the scan's: nan
+    there). X is changed in place. Returns how many were moved."""
+    moved = 0
+    rnd = np.random.RandomState(3)
+    for _ in range(4):
+        d = rnd.randn(3)
+        d /= np.linalg.norm(d)
+        t = X @ d
+        o = np.argsort(t)
+        ts = t[o]
+        hit = []
+        for k in range(1, 64):
+            if k >= len(o):
+                break
+            near = np.nonzero(ts[k:] - ts[:-k] < eps)[0]
+            if not len(near):
+                break
+            a, b = o[near], o[near + k]
+            close = np.linalg.norm(X[a] - X[b], axis=1) < eps
+            hit += list(zip(a[close].tolist(), b[close].tolist()))
+        if not hit:
+            break
+        for a, b in hit:
+            b = max(a, b)
+            if np.isfinite(back[b, 0]) and np.linalg.norm(back[b] - X[b]) > eps:
+                X[b] = back[b]
+            else:
+                X[b] = X[b] + rnd.randn(3) * 2.0 * eps
+            moved += 1
+    return moved
 
 
 def rb_guides(planes, outs):
