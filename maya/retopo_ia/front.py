@@ -27,6 +27,10 @@ SIGHT_TOP, SIGHT_BACK = 108.0, 44.5
 PLATE_Y = 52.0; PLATE_X = (35.5, 47.0)   # its underside, shorter than its foot (leaning ends)
 R_BACK = 7.0                  # the back's two discs (a hidden cap)
 ZF = ZH - R
+ZMID = 0.3                    # the scan's own mirror plane stands near z = +0.3: every piece is built round 0, then moved there
+
+def _placed(V):
+    return [(x, y, z + ZMID) for (x, y, z) in V]
 
 def _profile():
     """The right half of the profile, bottom to top: (y, z, ny, nz)."""
@@ -141,7 +145,7 @@ def build():
         for a, b in zip(rings[:-1], rings[1:]): band(a, b)
         disc(rings[-1])
         k0 = circle(cy, way, R_BACK, xk); band(ring_border(xk, upper), k0); disc(k0)
-    return V, _outward(V, F)
+    return _placed(V), _outward(V, F)
 
 def _outward(V, F):
     """The faces all turned the same way, outward (and the mesh checked: closed, every side held by two faces)."""
