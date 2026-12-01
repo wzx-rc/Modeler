@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.7"
+VERSION = "0.9.8"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -4710,7 +4710,318 @@ def _rb_cross_pairs(Q):
         out += [(i, int(x)) for x in j[(s1 * s2 < 0) & (s3 * s4 < 0)]]
     return out
 
-def rb_close(M, S, L, reg, tol=0.5, cell=2.0, guides=None, snap=1.2, far=2.0, say=None):
+def _rb_decimate(P, T, pinned, err=0.12, rounds=80):
+    """A triangle mesh made light: edges collapsed, one end onto the other,
+    while the surface stays within err (mm, on average) of the planes of the
+    triangles it stands for (quadrics). Many edges a round, none touching
+    another; a collapse that would turn a triangle over is left. The pinned
+    points (the borders) never move nor go. Returns the triangles left
+    (indices in P)."""
+    n = len(P)
+    a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+    nn = np.cross(b - a, c - a)
+    ar = np.linalg.norm(nn, axis=1) * 0.5
+    nn = nn / (2.0 * ar + 1e-15)[:, None]
+    pl = np.concatenate([nn, -np.einsum("ij,ij->i", nn, a)[:, None]], 1)
+    K = (pl[:, :, None] * pl[:, None, :] * ar[:, None, None]).reshape(-1, 16)
+    Q = np.zeros((n, 16))
+    W = np.zeros(n)
+    for k in range(3):
+        for d in range(16):
+            Q[:, d] += np.bincount(T[:, k], K[:, d], n)
+        W += np.bincount(T[:, k], ar, n)
+    Q = Q.reshape(n, 4, 4)
+    H = np.concatenate([P, np.ones((n, 1))], 1)
+    lim = err * err
+    rnd = np.random.RandomState(7)
+    blocked = np.zeros(0, np.int64)       # the collapses (gone * n + stay) that would turn a triangle over
+    for _ in range(rounds):
+        E = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), 1)
+        E = np.unique(E[:, 0] * n + E[:, 1])
+        i, j = E // n, E % n
+        Qs = Q[i] + Q[j]
+        Ws = W[i] + W[j] + 1e-15
+        ci = np.einsum("ek,ekl,el->e", H[i], Qs, H[i]) / Ws        # j onto i
+        cj = np.einsum("ek,ekl,el->e", H[j], Qs, H[j]) / Ws        # i onto j
+        ci[pinned[j]] = np.inf
+        cj[pinned[i]] = np.inf
+        if len(blocked):
+            ci[np.isin(j * n + i, blocked)] = np.inf
+            cj[np.isin(i * n + j, blocked)] = np.inf
+        # where all is flat the costs are all nothing: the short edges first, then by lot
+        cost = np.minimum(ci, cj) + 1e-9 * np.einsum("ij,ij->i", P[i] - P[j], P[i] - P[j]) + 1e-12 * rnd.rand(len(E))
+        ok = cost < lim
+        if not ok.any():
+            break
+        vmin = np.full(n, np.inf)
+        np.minimum.at(vmin, i[ok], cost[ok])
+        np.minimum.at(vmin, j[ok], cost[ok])
+        sel = ok & (cost <= vmin[i]) & (cost <= vmin[j])
+        stay = np.where(ci <= cj, i, j)[sel]
+        gone = np.where(ci <= cj, j, i)[sel]
+        if len(gone):
+            # the sheet stays a sheet: the two ends must share two neighbours, no more
+            AK = np.sort(np.concatenate([i * n + j, j * n + i]))
+            a0, a1 = np.searchsorted(AK, gone * n), np.searchsorted(AK, (gone + 1) * n)
+            ln = a1 - a0
+            own = np.repeat(np.arange(len(gone)), ln)
+            nb = AK[np.repeat(a0, ln) + np.arange(int(ln.sum())) - np.repeat(np.cumsum(ln) - ln, ln)] % n
+            both = np.isin(stay[own] * n + nb, AK)
+            fine = np.bincount(own[both], minlength=len(gone)) == 2
+            blocked = np.concatenate([blocked, gone[~fine] * n + stay[~fine]])
+            stay, gone = stay[fine], gone[fine]
+        m = np.arange(n)
+        m[gone] = stay
+        T2 = m[T]
+        live = (T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0])
+        n0 = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+        n1 = np.cross(P[T2[:, 1]] - P[T2[:, 0]], P[T2[:, 2]] - P[T2[:, 0]])
+        flip = live & (np.einsum("ij,ij->i", n0, n1) < 0.2 * np.linalg.norm(n0, axis=1) * np.linalg.norm(n1, axis=1))
+        if flip.any():
+            badv = np.zeros(n, bool)
+            badv[T[flip].ravel()] = True
+            keep = ~badv[gone]
+            blocked = np.concatenate([blocked, gone[~keep] * n + stay[~keep]])
+            stay, gone = stay[keep], gone[keep]
+            m = np.arange(n)
+            m[gone] = stay
+            T2 = m[T]
+            live = (T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0])
+        if not len(gone):
+            continue
+        Q[stay] += Q[gone]
+        W[stay] += W[gone]
+        T = T2[live]
+        srt = np.sort(T, 1)
+        _, first, cnt = np.unique(srt, axis=0, return_index=True, return_counts=True)
+        T = T[first[cnt % 2 == 1]]
+        if not len(T):
+            break
+    return T
+
+
+def _rb_sheet_bad(quads, T, loops):
+    """The vertices at the edges that keep these faces from being one clean
+    sheet hung on the loops: an edge must be between two faces that run
+    opposite ways along it, or on a loop (once, the loop's way). None: the
+    sheet is clean."""
+    A = [np.asarray(T[:, k], np.int64) for k in range(3)] if len(T) else []
+    B = [np.asarray(T[:, (k + 1) % 3], np.int64) for k in range(3)] if len(T) else []
+    for q in quads:
+        q = np.asarray(q, np.int64)
+        A.append(q)
+        B.append(np.roll(q, -1))
+    la = [np.asarray(q, np.int64) for q in loops]
+    sh = np.int64(31)
+    if la:
+        LA = np.concatenate(la)
+        LB = np.concatenate([np.roll(q, -1) for q in la])
+        lk = (LA << sh) + LB
+        # a loop's side used twice by the loop itself (out and back) is no border
+        lk = np.unique(lk[~np.isin(lk, (LB << sh) + LA)])
+    else:
+        lk = np.zeros(0, np.int64)
+    if A:
+        A, B = np.concatenate(A), np.concatenate(B)
+        key = (A << sh) + B
+        uk, cnt = np.unique(key, return_counts=True)
+        lone = uk[~np.isin(uk, (B << sh) + A)]             # the edges with no face across
+        bad = np.concatenate([uk[cnt > 1], lone[~np.isin(lone, lk)], lk[~np.isin(lk, lone)]])
+    else:
+        bad = lk
+    if not len(bad):
+        return bad
+    return np.unique(np.concatenate([bad >> sh, bad & ((np.int64(1) << sh) - 1)]))
+
+
+def _rb_sheet(quads, T, loops):
+    """Whether these faces are one clean sheet hung on the loops."""
+    return not len(_rb_sheet_bad(quads, T, loops))
+
+
+def _rb_split_chords(V, T, deg, base):
+    """The inner edges of a region that join two of its border vertices
+    (chords), each cut in two by a new point at its middle (numbered from
+    `base`). Bringing the border's vertices together along the border then
+    cannot fold a pocket of the region onto one edge. Returns the triangles
+    and the new points."""
+    nv = len(V)
+    T = np.asarray(T, np.int64).copy()
+    P = []
+    npts = 0
+    N = np.int64(nv + base + 4 * len(T) + 8)
+    for _ in range(60):
+        A = T.reshape(-1)
+        Bv = T[:, [1, 2, 0]].reshape(-1)
+        on = (A < nv) & (Bv < nv)
+        on[on] = (deg[A[on]] > 0) & (deg[Bv[on]] > 0)
+        if not on.any():
+            break
+        key = np.minimum(A, Bv) * N + np.maximum(A, Bv)
+        uk, inv, cnt = np.unique(key, return_inverse=True, return_counts=True)
+        ch = on & (cnt[inv] == 2)
+        if not ch.any():
+            break
+        # one chord per triangle at most: a chord goes when both its triangles have none lower
+        big = np.iinfo(np.int64).max
+        low = np.where(ch, key, big).reshape(-1, 3).min(1)
+        pick = ch & (key == np.repeat(low, 3))
+        h = np.nonzero(pick)[0]
+        o = np.argsort(key[h], kind="stable")
+        h = h[o]
+        kk = key[h]
+        pair = np.nonzero(kk[1:] == kk[:-1])[0]
+        if not len(pair):
+            break
+        h1, h2 = h[pair], h[pair + 1]
+        a, b = A[h1], Bv[h1]
+        x, y = T[h1 // 3, (h1 % 3 + 2) % 3], T[h2 // 3, (h2 % 3 + 2) % 3]
+        m = base + npts + np.arange(len(pair), dtype=np.int64)
+        P.append(0.5 * (V[a] + V[b]))
+        npts += len(pair)
+        T[h1 // 3] = np.stack([a, m, x], 1)
+        T[h2 // 3] = np.stack([b, m, y], 1)
+        T = np.vstack([T, np.stack([m, b, x], 1), np.stack([m, a, y], 1)])
+    return T, (np.vstack(P) if P else np.zeros((0, 3)))
+
+
+def _rb_light(V, T, pos, rep, deg, surf, way, size, err, base, levels, loops):
+    """A region's light mesh from its own triangles T (see rb_close). The
+    border vertices go to the kept ones (rep). The inner ones are gathered,
+    by `way`: "grid": on a round surface, at the nodes of its grid (its
+    steps around, the levels of its rings along), and two triangles that
+    fill a cell make a quad; "cells": by cells of `size`. Where gathering
+    breaks the sheet (two sides of a thin part brought together, an edge
+    with three faces), the vertices there are left as the scan has them and
+    it is done again. What is left of triangles is then made light. Returns
+    the quads, the triangles and the points made (numbered from `base`)."""
+    nv = len(V)
+    T, mids = _rb_split_chords(V, T, deg, base)
+    nmid = len(mids)
+    vid = np.unique(T)
+    li = np.searchsorted(vid, T)
+    old = vid < nv
+    vo = np.minimum(vid, nv - 1)
+    inn = ~old | (deg[vo] == 0)
+    Pin = np.where(old[inn][:, None], V[vo[inn]], mids[np.clip(vid[inn] - base, 0, max(nmid - 1, 0))]
+                   if nmid else V[vo[inn]])
+    mloc = np.where(old, rep[vo], vid)
+    loose = np.zeros(int(inn.sum()), bool)
+    bv = np.unique(rep[vo[old & ~inn]])
+    lv = None
+    if way == "grid" and len(Pin):
+        th, t = surf.param(Pin)
+        tk, kk = surf.snap_angle(th)
+        if surf.arc is None:
+            kk = np.mod(kk, surf.of)
+        lv = np.array(sorted(levels))
+        if len(lv):
+            lv = lv[np.r_[True, np.diff(lv) > 0.5]]
+        if len(lv) < 2:
+            lv = np.array([t.min(), t.max()]) if not len(lv) else \
+                np.unique(np.r_[lv, [t.min(), t.max()][int(abs(t.min() - lv[0]) < abs(t.max() - lv[0]))]])
+        code = kk.astype(np.int64) * len(lv) + np.argmin(np.abs(t[:, None] - lv[None]), axis=1)
+    elif len(Pin):
+        code = np.floor(Pin / size).astype(np.int64)
+    grid = None
+    cpts = np.zeros((0, 3))
+    T2 = np.zeros((0, 3), np.int64)
+    for turn in range(7):
+        tight = ~loose
+        target = vid[inn].copy()
+        cpts = np.zeros((0, 3))
+        grid = None
+        if tight.any() and way == "grid":
+            uq, inv = np.unique(code[tight], return_inverse=True)
+            cen = surf.point(surf.phase + (uq // len(lv)) * surf.step, lv[uq % len(lv)])
+            # a node where a kept border vertex already stands is that vertex
+            node = np.full(len(uq), -1, np.int64)
+            if len(bv):
+                dd = np.linalg.norm(cen[:, None, :] - pos[bv][None], axis=2)
+                jn = np.argmin(dd, axis=1)
+                hit = dd[np.arange(len(uq)), jn] < 0.08
+                node[hit] = bv[jn[hit]]
+            made = node < 0
+            node[made] = base + nmid + np.arange(int(made.sum()))
+            cpts = cen[made]
+            target[tight] = node[inv]
+            grid = (uq, node, len(lv))
+        elif tight.any():
+            uq, inv = np.unique(code[tight], axis=0, return_inverse=True)
+            inv = inv.reshape(-1)
+            cnt = np.bincount(inv).astype(float)
+            cpts = np.stack([np.bincount(inv, Pin[tight, d]) / cnt for d in range(3)], 1)
+            if surf is not None:
+                cpts = surf.proj(cpts)
+            target[tight] = base + nmid + inv
+        mloc[inn] = target
+        T2 = mloc[li]
+        T2 = T2[(T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0])]
+        if len(T2):
+            srt = np.sort(T2, 1)
+            _, first, cnt = np.unique(srt, axis=0, return_index=True, return_counts=True)
+            T2 = T2[first[cnt % 2 == 1]]
+        bad = _rb_sheet_bad((), T2, loops)
+        if not len(bad) or not tight.any():
+            break
+        # the gathered vertices at the bad places and next to them: left as they are
+        if len(T2):
+            E = np.concatenate([T2[:, [0, 1]], T2[:, [1, 2]], T2[:, [2, 0]]])
+            hot = np.unique(np.concatenate([bad, E[np.isin(E[:, 0], bad), 1], E[np.isin(E[:, 1], bad), 0]]))
+        else:
+            hot = bad
+        more = tight & np.isin(target, hot)
+        if turn >= 5 or not more.any():
+            more = tight
+        loose |= more
+    if surf is not None and loose.any():
+        lo = vid[inn][loose]
+        lo = lo[lo < nv]
+        pos[lo] = surf.proj(V[lo])
+    pts = np.vstack([mids, cpts])
+    quads = []
+    if grid is not None and len(T2):
+        # two triangles that fill a cell of the grid: one quad
+        uq, node, nl = grid
+        at = dict(zip(uq.tolist(), node.tolist()))
+        tset = {}
+        for i, tr in enumerate(T2.tolist()):
+            tset[frozenset(tr)] = i
+        gone = set()
+        for code_, n00 in at.items():
+            kq, jq = divmod(code_, nl)
+            k2 = (kq + 1) % surf.of if surf.arc is None else kq + 1
+            n10, n01, n11 = at.get(k2 * nl + jq), at.get(kq * nl + jq + 1), at.get(k2 * nl + jq + 1)
+            if jq + 1 >= nl or None in (n10, n01, n11) or len({n00, n10, n01, n11}) < 4:
+                continue
+            for d1, d2 in (((n00, n10, n11), (n00, n11, n01)), ((n00, n10, n01), (n10, n11, n01))):
+                i1, i2 = tset.get(frozenset(d1)), tset.get(frozenset(d2))
+                if i1 is None or i2 is None or i1 in gone or i2 in gone:
+                    continue
+                tr = T2[i1].tolist()
+                q = [n00, n10, n11, n01]
+                a = q.index(tr[0])
+                fwd = (q.index(tr[1]) - a) % 4 < (q.index(tr[2]) - a) % 4
+                quads.append(q if fwd else q[::-1])
+                gone.update((i1, i2))
+                break
+        T2 = T2[[i for i in range(len(T2)) if i not in gone]]
+    if len(T2) > 8 and (grid is None or loose.any()):
+        # made light: as few triangles as the shape allows, the border (and the grid) left alone
+        ids = np.unique(T2)
+        loc = np.searchsorted(ids, T2)
+        oldi = ids < nv
+        io = np.minimum(ids, nv - 1)
+        Pl = np.where(oldi[:, None], pos[io], pts[np.clip(ids - base, 0, max(len(pts) - 1, 0))]
+                      if len(pts) else pos[io])
+        pinned = oldi & (deg[io] > 0)
+        if grid is not None:
+            pinned |= np.isin(ids, grid[1])
+        T2 = ids[_rb_decimate(Pl, loc, pinned, err)]
+    return quads, T2, pts
+
+
+def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, far=2.0, say=None):
     """The closed mesh: per region a polygon (planes) or a light mesh (the rest), all on shared, cleaned borders."""
     say = say or (lambda *_: None)
     V, F = M.V, M.F
@@ -4893,6 +5204,7 @@ def rb_close(M, S, L, reg, tol=0.5, cell=2.0, guides=None, snap=1.2, far=2.0, sa
     nextra = 0
     nquads = 0
     why = [0, 0, 0]
+    retried = [0, 0]
     extra = []                                # the positions of the vertices made inside the light meshes
     by_reg = {}
     for r, c in loops:
@@ -4957,97 +5269,233 @@ def rb_close(M, S, L, reg, tol=0.5, cell=2.0, guides=None, snap=1.2, far=2.0, sa
                 polys.append((si, [lp[outer]] + [q for i, q in enumerate(lp) if i != outer]))
                 continue
             fails += 1
-        # a light mesh: the region's own triangles, its inner vertices gathered by cells
+        # a light mesh. First the way that gives the best faces; if what comes out is not a clean
+        # sheet hung on the region's border (an edge with three faces, a fold), a safer way
         fr = order_f[rs[r]:rs[r + 1]]
         T = F[fr]
-        vid = np.unique(T)
-        inner = vid[deg[vid] == 0]
-        m = rep.copy()
-        grid = None
-        if len(inner) and si >= 0 and S[si].kind == 'cyl':
-            s = S[si]
-            th, t = s.param(V[inner])
-            tk, kk = s.snap_angle(th)
-            if s.arc is None: kk = np.mod(kk, s.of)
-            lv = np.array(sorted(rings.get(int(si), [])))
-            if len(lv):
-                keepl = np.r_[True, np.diff(lv) > 0.5]; lv = lv[keepl]
-            if len(lv) < 2: lv = np.array([t.min(), t.max()]) if not len(lv) else np.unique(np.r_[lv, [t.min(), t.max()][int(abs(t.min() - lv[0]) < abs(t.max() - lv[0]))]])
-            j = np.argmin(np.abs(t[:, None] - lv[None]), axis=1)
-            code = kk.astype(np.int64) * len(lv) + j
-            uq, inv = np.unique(code, return_inverse=True)
-            cen = s.point(s.phase + (uq // len(lv)) * s.step, lv[uq % len(lv)])
-            # a node where a kept border vertex already stands is that vertex
-            bv = np.unique(rep[vid[deg[vid] > 0]])
-            node = np.full(len(uq), -1, np.int64)
-            if len(bv):
-                dd = np.linalg.norm(cen[:, None, :] - pos[bv][None], axis=2)
-                jn = np.argmin(dd, axis=1); hit = dd[np.arange(len(uq)), jn] < 0.08
-                node[hit] = bv[jn[hit]]
-            new = node < 0
-            node[new] = nv + nextra + np.arange(int(new.sum()))
-            nextra += int(new.sum())
-            extra.append(cen[new])
-            m[inner] = node[inv]
-            grid = (uq, node, len(lv))
-        elif len(inner):
-            cellk = np.floor(V[inner] / cell).astype(np.int64)
-            uq, inv = np.unique(cellk, axis=0, return_inverse=True)
-            inv = inv.reshape(-1)
-            cnt = np.bincount(inv).astype(float)
-            cen = np.stack([np.bincount(inv, V[inner, d]) / cnt for d in range(3)], 1)
-            if si >= 0: cen = S[si].proj(cen)
-            base = nv + nextra
-            nextra += len(cen)
-            extra.append(cen)
-            m[inner] = base + inv
-        T2 = m[T]
-        T2 = T2[(T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0])]
+        ways = [("grid", 0.0)] if si >= 0 and S[si].kind == "cyl" else []
+        ways += [("cells", cell)]
+        for wi, (way, size) in enumerate(ways):
+            quads, T2, pts = _rb_light(V, T, pos, rep, deg, S[si] if si >= 0 else None, way, size, err,
+                                       nv + nextra, rings.get(int(si), ()), lp)
+            clean = _rb_sheet(quads, T2, lp)
+            if clean:
+                break
+        retried[0] += int(wi > 0)
+        retried[1] += int(not clean)
+        if len(pts):
+            extra.append(pts)
+            nextra += len(pts)
+        for q in quads:
+            polys.append((si, [q]))
+        nquads += len(quads)
         if len(T2):
-            srt = np.sort(T2, 1)
-            _, first, cnt = np.unique(srt, axis=0, return_index=True, return_counts=True)
-            T2 = T2[first[cnt % 2 == 1]]
-            if grid is not None and len(T2):
-                # two triangles that fill a cell of the grid: one quad
-                uq, node, nl = grid
-                at = dict(zip(uq.tolist(), node.tolist()))
-                tset = {}
-                for i, tr in enumerate(T2.tolist()): tset[frozenset(tr)] = i
-                gone = set()
-                s = S[si]
-                for code, n00 in at.items():
-                    kq, jq = divmod(code, nl)
-                    k2 = (kq + 1) % s.of if s.arc is None else kq + 1
-                    n10, n01, n11 = at.get(k2 * nl + jq), at.get(kq * nl + jq + 1), at.get(k2 * nl + jq + 1)
-                    if jq + 1 >= nl or None in (n10, n01, n11) or len({n00, n10, n01, n11}) < 4: continue
-                    for d1, d2 in (((n00, n10, n11), (n00, n11, n01)), ((n00, n10, n01), (n10, n11, n01))):
-                        i1, i2 = tset.get(frozenset(d1)), tset.get(frozenset(d2))
-                        if i1 is None or i2 is None or i1 in gone or i2 in gone: continue
-                        tr = T2[i1].tolist()
-                        q = [n00, n10, n11, n01]
-                        a = q.index(tr[0])
-                        fwd = (q.index(tr[1]) - a) % 4 < (q.index(tr[2]) - a) % 4
-                        polys.append((si, [q if fwd else q[::-1]]))
-                        gone.update((i1, i2)); nquads += 1
-                        break
-                T2 = T2[[i for i in range(len(T2)) if i not in gone]]
-            if len(T2): tris.append((si, T2))
+            tris.append((si, T2))
     X = np.vstack([pos] + extra) if extra else pos
+    X, tris, cut = _rb_mend(X, polys, tris)
+    if cut:
+        say('  %d edges that two parts had in common, cut in two' % cut)
+    polys = [(si, [list(q) for q in lp]) for si, lp in polys]
+    X, parted = _rb_unpinch(X, polys, tris)
+    if parted:
+        say('  %d vertices where two fans touched by a point, parted' % parted)
     say('  fallbacks: %d a vertex twice, %d sides crossing, %d loops wrong way' % tuple(why))
+    say('  %d round parts not on their grid; %d light meshes still not clean' % tuple(retried))
     say('  %d polygons (%d quads on rounds), %d light meshes with %d triangles; %d planes fell back' % (len(polys), nquads, len(tris), sum(len(t) for _, t in tris), fails))
-    return dict(X=X, polys=polys, tris=tris, keep=keep)
+    # only the points that a face uses
+    used = np.zeros(len(X), bool)
+    for _, lp in polys:
+        for q in lp:
+            used[q] = True
+    for _, T in tris:
+        used[T.reshape(-1)] = True
+    num = np.cumsum(used) - 1
+    polys = [(si, [num[q].tolist() for q in lp]) for si, lp in polys]
+    tris = [(si, num[T]) for si, T in tris]
+    return dict(X=X[used], polys=polys, tris=tris, unclean=retried[1])
+
+def _rb_face_edges(polys, tris):
+    """Every side of every face: its two ends (in the face's way), and the
+    light mesh it belongs to (-1 for a polygon) with its place there."""
+    A, B, G, H = [], [], [], []
+    for _, lp in polys:
+        for q in lp:
+            q = np.asarray(q, np.int64)
+            A.append(q)
+            B.append(np.roll(q, -1))
+            G.append(np.full(len(q), -1, np.int64))
+            H.append(np.zeros(len(q), np.int64))
+    for g, (_, T) in enumerate(tris):
+        T = np.asarray(T, np.int64)
+        A.append(T.reshape(-1))
+        B.append(T[:, [1, 2, 0]].reshape(-1))
+        G.append(np.full(3 * len(T), g, np.int64))
+        H.append(np.arange(3 * len(T), dtype=np.int64))
+    if not A:
+        z = np.zeros(0, np.int64)
+        return z, z, z, z
+    return np.concatenate(A), np.concatenate(B), np.concatenate(G), np.concatenate(H)
+
+
+def _rb_mend(X, polys, tris):
+    """An edge that more than two faces use, once every part is a clean
+    sheet: a light mesh crosses, between two vertices of its border, along an
+    edge that another part has too. That inner edge of the light mesh is cut
+    in two by a new point. Returns the points, the light meshes and how many
+    edges were cut."""
+    tris = [(si, np.asarray(T, np.int64).copy()) for si, T in tris]
+    cut = 0
+    for _ in range(12):
+        A, B, G, H = _rb_face_edges(polys, tris)
+        N = np.int64(len(X) + 1)
+        key = np.minimum(A, B) * N + np.maximum(A, B)
+        uk, inv, cnt = np.unique(key, return_inverse=True, return_counts=True)
+        many = np.nonzero(cnt[inv] > 2)[0]
+        if not len(many):
+            break
+        # per edge and light mesh: an inner edge there when that mesh has it twice
+        o = many[np.lexsort((G[many], inv[many]))]
+        e, g = inv[o], G[o]
+        st = np.r_[0, np.nonzero((np.diff(e) != 0) | (np.diff(g) != 0))[0] + 1, len(o)]
+        todo = {}
+        left = {}
+        for a, b in zip(st[:-1].tolist(), st[1:].tolist()):
+            ee = int(e[a])
+            if g[a] >= 0 and b - a == 2:
+                todo.setdefault(ee, []).append((int(g[a]), int(H[o[a]]), int(H[o[a + 1]])))
+            else:
+                left[ee] = left.get(ee, 0) + b - a
+        new = []
+        used = set()
+        for ee, lst in todo.items():
+            if not left.get(ee, 0):
+                lst = lst[1:]               # nobody else has it: one of the meshes keeps it
+            for nth, (gi, h1, h2) in enumerate(lst):
+                if (gi, h1 // 3) in used or (gi, h2 // 3) in used:
+                    continue                # one cut per triangle and per turn
+                used.update(((gi, h1 // 3), (gi, h2 // 3)))
+                T = tris[gi][1]
+                m = len(X) + len(new)
+                a, b = int(T[h1 // 3, h1 % 3]), int(T[h1 // 3, (h1 % 3 + 1) % 3])
+                x, y = int(T[h1 // 3, (h1 % 3 + 2) % 3]), int(T[h2 // 3, (h2 % 3 + 2) % 3])
+                if int(T[h2 // 3, h2 % 3]) != b:
+                    continue                # the two triangles run the same way: not a sheet's inner edge
+                w = 0.5 + 0.1 * ((nth + 1) // 2) * (1 - 2 * (nth % 2))      # never two new points at one place
+                lo_, hi_ = (a, b) if a < b else (b, a)
+                new.append(X[lo_] * (1.0 - w) + X[hi_] * w)
+                T[h1 // 3] = (a, m, x)
+                T[h2 // 3] = (b, m, y)
+                tris[gi] = (tris[gi][0], np.vstack([T, [[m, b, x], [m, a, y]]]))
+                cut += 1
+        if not new:
+            break
+        X = np.vstack([X, np.array(new)])
+    return X, tris, cut
+
 
 def rb_open_edges(res):
-    """The edges used an odd number of times: the holes left."""
-    E = []
-    for _, lp in res['polys']:
+    """The edges that are not between exactly two faces running opposite
+    ways along them: the holes left, and the places where more than two
+    faces meet. Returns those edges and the number of edges."""
+    A, B, _, _ = _rb_face_edges(res["polys"], res["tris"])
+    if not len(A):
+        return np.zeros((0, 2), np.int64), 0
+    N = np.int64(max(int(A.max()), int(B.max())) + 1)
+    key = np.minimum(A, B) * N + np.maximum(A, B)
+    uk, inv, cnt = np.unique(key, return_inverse=True, return_counts=True)
+    fwd = np.bincount(inv, (A < B).astype(float), minlength=len(uk))
+    bad = (cnt != 2) | (fwd != 1)
+    return np.stack([uk[bad] // N, uk[bad] % N], 1), len(uk)
+
+
+def rb_pinched(res):
+    """The vertices where the faces around do not make one turn (two fans
+    that touch by a point only)."""
+    link = {}
+    for _, lp in res["polys"]:
         for q in lp:
-            q = np.array(q); E.append(np.stack([q, np.roll(q, -1)], 1))
-    for _, T in res['tris']:
-        E += [T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]
-    E = np.sort(np.vstack(E), 1)
-    u, cnt = np.unique(E, axis=0, return_counts=True)
-    return u[cnt % 2 == 1], len(u)
+            q = [int(v) for v in q]
+            for i in range(len(q)):
+                link.setdefault(q[i], []).append((q[i - 1], q[(i + 1) % len(q)]))
+    for _, T in res["tris"]:
+        for a, b, c in np.asarray(T).tolist():
+            link.setdefault(a, []).append((c, b))
+            link.setdefault(b, []).append((a, c))
+            link.setdefault(c, []).append((b, a))
+    bad = []
+    for v, cs in link.items():
+        nb = {}
+        for p, q in cs:
+            nb.setdefault(p, []).append(q)
+            nb.setdefault(q, []).append(p)
+        seen = {cs[0][0]}
+        stack = [cs[0][0]]
+        while stack:
+            for w in nb[stack.pop()]:
+                if w not in seen:
+                    seen.add(w)
+                    stack.append(w)
+        if len(seen) < len(nb):
+            bad.append(v)
+    return np.array(sorted(bad), np.int64)
+
+
+def _rb_unpinch(X, polys, tris):
+    """A vertex where two fans of faces touch by a point only: every fan but
+    the main one (the one where the most parts meet) gets a vertex of its
+    own, set halfway to the middle of its neighbours. Returns the points and
+    how many vertices were parted."""
+    bad = set(rb_pinched(dict(polys=polys, tris=tris)).tolist())
+    if not bad:
+        return X, 0
+    at = {}
+    for n, (_, lp) in enumerate(polys):
+        for li, q in enumerate(lp):
+            for i in range(len(q)):
+                if int(q[i]) in bad:
+                    at.setdefault(int(q[i]), []).append((0, n, li, i, int(q[i - 1]), int(q[(i + 1) % len(q)])))
+    for n, (_, T) in enumerate(tris):
+        rows, cols = np.nonzero(np.isin(T, list(bad)))
+        for r, c in zip(rows.tolist(), cols.tolist()):
+            at.setdefault(int(T[r, c]), []).append((1, n, r, c, int(T[r, (c + 2) % 3]), int(T[r, (c + 1) % 3])))
+    new = []
+    for v, cs in at.items():
+        nb = {}
+        for k, c in enumerate(cs):
+            nb.setdefault(c[4], []).append(k)
+            nb.setdefault(c[5], []).append(k)
+        fan = [-1] * len(cs)
+        fans = []
+        for k in range(len(cs)):
+            if fan[k] >= 0:
+                continue
+            fan[k] = len(fans)
+            stack, mine = [k], []
+            while stack:
+                j = stack.pop()
+                mine.append(j)
+                for w in cs[j][4:6]:
+                    for i in nb[w]:
+                        if fan[i] < 0:
+                            fan[i] = len(fans)
+                            stack.append(i)
+            fans.append(mine)
+        main = max(range(len(fans)), key=lambda f: (len({cs[j][:2] for j in fans[f]}), len(fans[f])))
+        for f, mine in enumerate(fans):
+            if f == main:
+                continue
+            m = len(X) + len(new)
+            around = sorted({w for j in mine for w in cs[j][4:6]})
+            new.append(0.5 * (X[v] + X[around].mean(0)))
+            for j in mine:
+                kind, n, i1, i2 = cs[j][:4]
+                if kind:
+                    tris[n][1][i1, i2] = m
+                else:
+                    polys[n][1][i1][i2] = m
+    if not new:
+        return X, 0
+    return np.vstack([X, np.array(new)]), len(new)
 
 
 def rb_guides(planes, outs):
@@ -5080,6 +5528,7 @@ def rb_closed(M, planes, outs, walls, edges, lab, cyl, segments=RB_SEGMENTS, say
     res = rb_close(M, S, L, reg, guides=rb_guides(planes, outs), say=say)
     res["kinds"] = [(s.kind, s.src, bool(getattr(s, "tilted", False))) for s in S]
     res["open"], res["edges"] = rb_open_edges(res)
+    res["pinched"] = rb_pinched(res)
     res["on_surface"] = float(M.A[L >= 0].sum() / M.A.sum())
     return res
 
@@ -5272,7 +5721,8 @@ def _rb_build_closed(top, closed, planes, say):
     """The closed object in the scene, from rb_closed: the planes' n-gons
     (those with holes through polyCreateFacet), the quads and triangles of
     the rest, united then welded where they share a point. Returns the node,
-    its faces, the border edges left (0 = closed) and the n-gons that failed."""
+    its faces, the border edges left (0 = closed), the n-gons that failed and
+    the edges and vertices where more than one sheet meets (non-manifold)."""
     X, kinds = closed["X"], closed["kinds"]
     mats = {"plane": (REBUILD_PLANE_MAT, (0.86, 0.86, 0.84)), "wall": (REBUILD_ROUND_MAT, (0.62, 0.45, 1.0)),
             "bevel": (REBUILD_BEVEL_MAT, (0.22, 0.52, 1.0)), "free": (REBUILD_FREE_MAT, (0.93, 0.6, 0.32))}
@@ -5303,7 +5753,7 @@ def _rb_build_closed(top, closed, planes, say):
         cmds.sets(node, edit=True, forceElement=_standard_material(mats[src][0], mats[src][1], 0.0))
         nodes.append(node)
     if not nodes:
-        return None, 0, 0, failed
+        return None, 0, 0, failed, 0
     if len(nodes) > 1:
         node = cmds.polyUnite(nodes, name="Rebuild_Closed", ch=False, mergeUVSets=True)[0]
     else:
@@ -5323,7 +5773,14 @@ def _rb_build_closed(top, closed, planes, say):
         if it.onBoundary():
             border += 1
         it.next()
-    return node, int(cmds.polyEvaluate(node, face=True)), border, failed
+    odd = 0
+    try:
+        for flag in ("nonManifoldEdges", "nonManifoldVertices"):
+            got = cmds.polyInfo(node, **{flag: True}) or []
+            odd += len(cmds.ls(got, flatten=True) or [])
+    except Exception:
+        odd = -1
+    return node, int(cmds.polyEvaluate(node, face=True)), border, failed, odd
 
 
 def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simplify=RB_SIMPLIFY,
@@ -5458,10 +5915,10 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
             cmds.sets(node, edit=True,
                       forceElement=_standard_material(REBUILD_PLANE_MAT, (0.86, 0.86, 0.84), 0.0))
         # 6. the closed object: all of it in one, shown first (the blocks above stay, hidden)
-        closed_node, closed_faces, border, closed_failed = None, 0, -1, 0
+        closed_node, closed_faces, border, closed_failed, odd = None, 0, -1, 0, 0
         if got.get("closed"):
             say("Closing...")
-            closed_node, closed_faces, border, closed_failed = _rb_build_closed(top, got["closed"], planes, say)
+            closed_node, closed_faces, border, closed_failed, odd = _rb_build_closed(top, got["closed"], planes, say)
             if closed_node:
                 for name in ("Rebuild_Planes", "Rebuild_Walls", "Rebuild_FormBevels", "Rebuild_Cylinders"):
                     if cmds.objExists(top + "|" + name):
@@ -5484,7 +5941,8 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
                walls=len(steps), red=bool(red), closed=bool(closed_node), closed_faces=closed_faces,
                closed_triangles=(sum(len(t) for _, t in got["closed"]["tris"]) if got.get("closed") else 0),
                open_edges=border, open_read=(len(got["closed"]["open"]) if got.get("closed") else -1),
-               closed_failed=closed_failed,
+               closed_failed=closed_failed, nonmanifold=odd,
+               pinched_read=(len(got["closed"]["pinched"]) if got.get("closed") else -1),
                on_surface=(round(100.0 * got["closed"]["on_surface"], 1) if got.get("closed") else 0.0),
                explained=round(100.0 * got["explained"], 1),
                mirror=("XYZ"[got["sym"]["axis"]] if got["sym"] else ""),
@@ -6617,7 +7075,7 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
                 step("rebuild: the gun closed (one object, no open edge)", got["closed"] and got["open_edges"] == 0
                      and got["closed_failed"] == 0, faces=got["closed_faces"], triangles=got["closed_triangles"],
                      open_edges=got["open_edges"], open_read=got["open_read"], failed=got["closed_failed"],
-                     on_surface=got["on_surface"])
+                     nonmanifold=got["nonmanifold"], on_surface=got["on_surface"])
                 bb = cmds.exactWorldBoundingBox(SCAN_GROUP)
                 c3 = [(bb[i] + bb[i + 3]) * 0.5 for i in range(3)]
                 size = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
