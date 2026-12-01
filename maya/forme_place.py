@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.7"
+VERSION = "0.8"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -54,6 +54,8 @@ RANK = {"End": 0.0, "Center": 0.0, "Origin": 0.0, "Midpoint": 2.0, "Face center"
 # Faces whose normals differ by less than this belong to the same flat area.
 FLAT_COS = math.cos(math.radians(1.0))
 MAX_TOPO_FACES = 300000
+WORK_PLANE_PX = 130.0            # the work plane's radius on screen (logical pixels)
+DEPTH_GAIN = 0.5                 # a Cube's depth on a scan: world units per pointer unit
 MAX_REGION = 20000
 # A mesh of this many faces or more is a scan: the Cylinder reads its round parts.
 SCAN_FACES = 20000
@@ -685,6 +687,7 @@ class Overlay(QtWidgets.QWidget):
         self.paths = []      # [[(x, y)]] open lines (a drag across a scan)
         self.dots = []       # [(x, y)] its ends
         self.rings = []      # [(x, y, r)] circles on screen
+        self.disc = None     # ([(x, y)], (cx, cy), radius): the plane a shape sits on
 
     def cover(self, widget):
         g = QtCore.QRect(widget.mapToGlobal(QtCore.QPoint(0, 0)), widget.size())
@@ -695,13 +698,24 @@ class Overlay(QtWidgets.QWidget):
 
     def clear(self):
         self.loops, self.marker, self.text, self.axis = [], None, None, None
-        self.paths, self.dots, self.rings = [], [], []
+        self.paths, self.dots, self.rings, self.disc = [], [], [], None
         self.update()
 
     def paintEvent(self, _):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         hot = QtGui.QColor(0xFF, 0xCF, 0x5A)
+        if self.disc:
+            # the plane the shape will sit on (Forme's): white, fading out from its middle
+            pts, (cx, cy), r = self.disc
+            g = QtGui.QRadialGradient(QtCore.QPointF(cx, cy), max(r, 1.0))
+            g.setColorAt(0.0, QtGui.QColor(255, 255, 255, 70))
+            g.setColorAt(0.55, QtGui.QColor(255, 255, 255, 34))
+            g.setColorAt(1.0, QtGui.QColor(255, 255, 255, 0))
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(QtGui.QBrush(g))
+            p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in pts]))
+            p.setBrush(QtCore.Qt.NoBrush)
         pen = QtGui.QPen(hot, 1.5)
         p.setPen(pen)
         for loop in self.loops:
@@ -764,7 +778,7 @@ class Placer(QtCore.QObject):
         self.kind = None          # "cube" / "cylinder" / "slot" / "plane"
         self.stage = None         # None / "base" / "height" / "scan" / "slot" / "slot_width"
         self.snap_points = True
-        self.grid = 0.5           # in the scene's unit, 0: off
+        self.grid = 0.0           # in the scene's unit, 0: off (fluid, points still catch)
         self.click_size = 2.0
         self.sides = 38
         self.read_scans = True
@@ -796,6 +810,7 @@ class Placer(QtCore.QObject):
         self.scan = None          # the scan dragged across: (path, MFnMesh)
         self.centred = False      # a Cube on the scan's middle plane (both ways)
         self.fit = None           # its half depth read on the scan
+        self._depth0 = None       # (pointer y, half depth) when the depth began
         self.slot_w = 0.0         # a Slot's width
         self.sample = None        # the Library's sample being placed: (name, source)
         self.preview = None       # its copy under the pointer (out of the undo queue)
@@ -806,6 +821,9 @@ class Placer(QtCore.QObject):
         self._hold = None         # Ctrl / Shift held: (x, angle, scale) when it began
         self._drop = False        # armed by a press on a tile: its release on a face places it
         self._last_place = None
+        self.align = False        # the Library: its up rounded to the world's planes
+        self.align_step = 90.0    # by this angle (degrees)
+        self._sample_r = 1.0      # the sample's footprint radius (scene's internal unit)
         self.outline = []         # its outline while its height is set
         self._preview_fn = None
 
@@ -865,6 +883,8 @@ class Placer(QtCore.QObject):
         _no_undo(cmds.setAttr, self.preview + ".overrideDisplayType", 2)
         _no_undo(cmds.setAttr, self.preview + ".visibility", 0)
         self._skip = set(cmds.listRelatives(self.preview, allDescendents=True, type="mesh", fullPath=True) or [])
+        bb = cmds.exactWorldBoundingBox(self.preview)
+        self._sample_r = _internal(max(abs(bb[0]), abs(bb[3]), abs(bb[2]), abs(bb[5]), 1e-3))
         self.status.emit(name + " \u00b7 click on a face \u00b7 [ ] 15\u00b0 \u00b7 Ctrl turn \u00b7 Shift scale "
                          "\u00b7 Esc: done")
 
@@ -905,10 +925,50 @@ class Placer(QtCore.QObject):
             p, kind = self.snap(view, x, y, pl, False)
             if p is None:
                 return
-            self._spot = (p, om.MVector(pl.n), om.MVector(pl.ax))
+            n, ax = om.MVector(pl.n), om.MVector(pl.ax)
+            ro, rd = view.ray(x, y)
+            hit = self._raycast(ro, rd)
+            dense = hit is not None and hit[4].numPolygons >= SCAN_FACES
+            if dense or self.align:
+                # a scan's normal is noise: the plane fitted round the spot
+                n = self._mean_normal(p, n, self._sample_r * self.scale)
+            if self.align:
+                n = round_to_world(n, self.align_step)
+            if dense or self.align:
+                ax = world_x_on(n)
+            show = Plane(p, n, ax, pl.mesh, pl.faces)
+            show.loops = pl.loops
+            self._spot = (p, n, om.MVector(show.ax))
             self._spot_kind = kind
-            self._spot_plane = pl
+            self._spot_plane = show
         self._show_preview(view)
+
+    def _mean_normal(self, p, n, radius):
+        """The normal of the plane fitted to the surface round p (rays along
+        -n from above, on a 5 x 5 grid as wide as the sample), else n."""
+        if np is None:
+            return n
+        radius = max(radius, _internal(0.05))
+        t1 = world_x_on(n)
+        t2 = (n ^ t1).normal()
+        pts = []
+        for i in range(5):
+            for j in range(5):
+                u, v = (i - 2) * 0.5 * radius, (j - 2) * 0.5 * radius
+                o = p + n * (radius * 2.0) + t1 * u + t2 * v
+                hit = self._raycast(o, -n)
+                if hit is not None and hit[1] < radius * 4.0:
+                    pts.append((hit[3].x, hit[3].y, hit[3].z))
+        if len(pts) < 6:
+            return n
+        P = np.array(pts)
+        P -= P.mean(axis=0)
+        w, vecs = np.linalg.eigh(P.T @ P)
+        m = om.MVector(*[float(c) for c in vecs[:, 0]])
+        if m.length() < 1e-9:
+            return n
+        m.normalize()
+        return m if m * n >= 0 else -m
 
     def _show_preview(self, view):
         m = self._place_matrix()
@@ -1185,6 +1245,7 @@ class Placer(QtCore.QObject):
             self.commit()
             return
         self.stage = "height"
+        self._depth0 = None
         if self.centred:
             self._centre_on_scan()
             self.h = self.fit or 0.0
@@ -1211,18 +1272,29 @@ class Placer(QtCore.QObject):
         self.fit = max((front - back) * 0.5, _internal(0.005))
 
     def height(self, view, x, y, ctrl=False):
-        """The height: the point of the shape's axis nearest to the pointer."""
+        """The height: the point of the shape's axis nearest to the pointer.
+        A Cube on a scan's middle plane (its axis towards the eye, where that
+        point jumps) reads the pointer's rise instead, at half speed."""
         pl = self.plane
         c = self._centre()
         ro, rd = view.ray(x, y)
         n = pl.n
-        w0 = om.MVector(c - ro)
-        b = n * rd
-        den = 1.0 - b * b
-        if abs(den) < 1e-9:
-            return
-        t = (b * (rd * w0) - (n * w0)) / den
         kind = None
+        if self.centred:
+            if self._depth0 is None:
+                self._depth0 = (y, self.h)
+            ref = _internal(1.0)
+            a, b = view.project(c), view.project(c + pl.ax * ref)
+            per_unit = max(math.hypot(a[0] - b[0], a[1] - b[1]) / view.scale / ref, 1e-9)
+            t = self._depth0[1] + (y - self._depth0[0]) / view.scale / per_unit * DEPTH_GAIN
+            ctrl = True       # no point catching: the depth only catches the scan's
+        else:
+            w0 = om.MVector(c - ro)
+            b = n * rd
+            den = 1.0 - b * b
+            if abs(den) < 1e-9:
+                return
+            t = (b * (rd * w0) - (n * w0)) / den
         # a point of interest under the pointer gives its height
         if self.snap_points and not ctrl:
             hit = self._raycast(ro, rd)
@@ -1240,10 +1312,9 @@ class Placer(QtCore.QObject):
             # both ways from the scan's middle: the depth's half, catching the scan's
             t = abs(t)
             kind = None
-            if self.fit:
-                a, b = view.project(c + n * t), view.project(c + n * self.fit)
-                if math.hypot(a[0] - b[0], a[1] - b[1]) / view.scale < CATCH:
-                    t, kind = self.fit, "Scan depth"
+            # caught when the pointer is near where the scan's depth is
+            if self.fit and abs(t - self.fit) * per_unit / DEPTH_GAIN < CATCH:
+                t, kind = self.fit, "Scan depth"
         if kind is None:
             step = _internal(self.grid)
             if step > 1e-9:
@@ -1656,6 +1727,23 @@ class Placer(QtCore.QObject):
         cmds.setAttr(self.hist + ".height", _ui(hi - lo))
 
     # ---- drawing
+    def _disc(self, view, plane, p):
+        """The plane under the pointer as a disc about WORK_PLANE_PX wide on
+        screen, round its point: screen points, centre, radius."""
+        c = om.MPoint(p) if p is not None else om.MPoint(plane.o)
+        ref = _internal(1.0)
+        a, b = view.project(c), view.project(c + plane.ax * ref)
+        per_unit = math.hypot(a[0] - b[0], a[1] - b[1]) / view.scale / ref
+        if per_unit < 1e-9:
+            return None
+        r = WORK_PLANE_PX / per_unit
+        pts = []
+        for i in range(48):
+            t = 2 * math.pi * i / 48.0
+            pts.append(view.logical(c + plane.ax * (r * math.cos(t)) + plane.az * (r * math.sin(t))))
+        cx, cy = view.logical(c)
+        return pts, (cx, cy), max(math.hypot(x - cx, y - cy) for x, y in pts)
+
     def _draw(self, view, plane, p, kind, text, axis=None):
         self._redraw = (self._draw, (view, plane, p, kind, text, axis))
         ov = self.overlay
@@ -1663,6 +1751,7 @@ class Placer(QtCore.QObject):
             return
         ov.cover(view.widget)
         ov.loops = []
+        ov.disc = self._disc(view, plane, p) if plane is not None else None
         if plane is not None and plane.mesh:
             for loop in plane.loops:
                 if len(loop) <= 400:
@@ -1860,8 +1949,8 @@ SCAN_GREY = (0.30, 0.315, 0.345)   # Forme's REF_GREY
 GHOST = 0.75                        # the Ghost's transparency
 LAST_SCAN_VAR = "formePlaceLastScan"
 ORANGE_MAT = "Forme_Orange_MAT"
-ORANGE = (1.0, 0.42, 0.05)
-ORANGE_SEE = 0.55                   # the orange's transparency
+ORANGE = (0.86, 0.40, 0.12)
+ORANGE_SEE = 0.55                   # the orange's transparency (its opacity: 1 - this)
 
 
 def _material(name, colour, transparency):
@@ -1874,6 +1963,26 @@ def _material(name, colour, transparency):
     cmds.setAttr(name + ".transparency", transparency, transparency, transparency, type="double3")
     sg = (cmds.listConnections(name + ".outColor", type="shadingEngine") or [None])[0]
     return sg
+
+
+def _standard_material(name, colour, transparency):
+    """A standardSurface and its shading group, made once; an older shader
+    of that name (a lambert) is replaced in its group."""
+    old_sg = None
+    if cmds.objExists(name) and cmds.nodeType(name) != "standardSurface":
+        old_sg = (cmds.listConnections(name + ".outColor", type="shadingEngine") or [None])[0]
+        cmds.delete(name)
+    if not cmds.objExists(name):
+        cmds.shadingNode("standardSurface", asShader=True, name=name)
+        sg = old_sg or cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=name + "SG")
+        cmds.connectAttr(name + ".outColor", sg + ".surfaceShader", force=True)
+    cmds.setAttr(name + ".base", 0.9)
+    cmds.setAttr(name + ".baseColor", *colour, type="double3")
+    cmds.setAttr(name + ".specular", 0.3)
+    cmds.setAttr(name + ".specularRoughness", 0.45)
+    see = 1.0 - transparency
+    cmds.setAttr(name + ".opacity", see, see, see, type="double3")
+    return (cmds.listConnections(name + ".outColor", type="shadingEngine") or [None])[0]
 
 
 def forme_docs_dir():
@@ -2031,7 +2140,7 @@ def orange_shader(nodes=None):
     """The orange see-through material (made once), on the selected meshes
     (or `nodes`); faces picked get it alone. Returns what got it."""
     nodes = nodes if nodes is not None else cmds.ls(selection=True, long=True)
-    sg = _material(ORANGE_MAT, ORANGE, ORANGE_SEE)
+    sg = _standard_material(ORANGE_MAT, ORANGE, ORANGE_SEE)
     targets = []
     for n in nodes or []:
         if "." in n:                      # components: faces
@@ -2044,6 +2153,31 @@ def orange_shader(nodes=None):
     if targets:
         cmds.sets(targets, edit=True, forceElement=sg)
     return targets
+
+
+def round_to_world(n, step):
+    """n rounded to the world: its slope from the ground and its heading
+    round Y, each to a multiple of `step` degrees (90: one of the six axes)."""
+    step = max(float(step), 0.1)
+    n = om.MVector(n).normal()
+    el = math.degrees(math.asin(max(-1.0, min(1.0, n.y))))
+    el = max(-90.0, min(90.0, round(el / step) * step))
+    if abs(abs(el) - 90.0) < 1e-6:
+        return om.MVector(0, 1 if el > 0 else -1, 0)
+    hd = round(math.degrees(math.atan2(n.x, n.z)) / step) * step
+    ce, se = math.cos(math.radians(el)), math.sin(math.radians(el))
+    v = om.MVector(ce * math.sin(math.radians(hd)), se, ce * math.cos(math.radians(hd)))
+    # snap the zeros (a cos of 90 degrees is 6e-17)
+    return om.MVector(*[0.0 if abs(c) < 1e-12 else c for c in (v.x, v.y, v.z)]).normal()
+
+
+def world_x_on(n):
+    """The world's X laid on the plane of normal n (Z when n is along X)."""
+    for a in (om.MVector(1, 0, 0), om.MVector(0, 0, 1)):
+        v = a - n * (a * n)
+        if v.length() > 0.2:
+            return v.normal()
+    return om.MVector(0, 1, 0)
 
 
 # --------------------------------------------------------------------------
@@ -2469,6 +2603,30 @@ class Window(QtWidgets.QWidget):
         self.lib.hide()
         self.lib_save.hide()
         lay.addWidget(self.lib)
+        self.lib_opts = QtWidgets.QWidget()
+        arow = QtWidgets.QHBoxLayout(self.lib_opts)
+        arow.setContentsMargins(0, 0, 0, 0)
+        arow.setSpacing(6)
+        self.align = QtWidgets.QCheckBox("Align to world")
+        self.align.setToolTip("Round the face's slope to the world's planes (a face 3 degrees off the "
+                              "ground counts as the ground), its normal averaged under the sample")
+        self.align_step = QtWidgets.QComboBox()
+        self.align_step.addItems(["15\u00b0", "45\u00b0", "90\u00b0", "Custom"])
+        self.align_step.setCurrentIndex(2)
+        self.align_deg = QtWidgets.QDoubleSpinBox()
+        self.align_deg.setRange(0.5, 90.0)
+        self.align_deg.setDecimals(1)
+        self.align_deg.setSuffix("\u00b0")
+        self.align_deg.setValue(30.0)
+        self.align_deg.setEnabled(False)
+        for wd in (self.align, self.align_step, self.align_deg):
+            arow.addWidget(wd)
+        arow.addStretch(1)
+        self.align.toggled.connect(self._settings)
+        self.align_step.currentIndexChanged.connect(self._align_step)
+        self.align_deg.valueChanged.connect(self._settings)
+        self.lib_opts.hide()
+        lay.addWidget(self.lib_opts)
         lay.addWidget(self._line())
         tips = QtWidgets.QLabel("Drag the base, release, move for the height, click.\n"
                                 "Cube with a scan: drawn facing the view, its depth\n"
@@ -2500,6 +2658,10 @@ class Window(QtWidgets.QWidget):
         t = self.tool
         t.grid, t.click_size, t.sides = self.grid.value(), self.csize.value(), self.sides.value()
         t.snap_points, t.read_scans = self.snap.isChecked(), self.scans.isChecked()
+        if hasattr(self, "align"):
+            t.align = self.align.isChecked()
+            i = self.align_step.currentIndex()
+            t.align_step = (15.0, 45.0, 90.0)[i] if i < 3 else self.align_deg.value()
 
     def _pick(self, kind, on):
         for k, b in self.buttons.items():
@@ -2513,9 +2675,14 @@ class Window(QtWidgets.QWidget):
     def _status(self, text):
         self.status.setText(text)
 
+    def _align_step(self, *_):
+        self.align_deg.setEnabled(self.align_step.currentIndex() == 3)
+        self._settings()
+
     def _library_toggle(self, on):
         self.lib.setVisible(on)
         self.lib_save.setVisible(on)
+        self.lib_opts.setVisible(on)
         if on:
             self._library_fill()
         self.adjustSize()
@@ -2794,6 +2961,9 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         w = show()
         w.move(_maya_window().mapToGlobal(QtCore.QPoint(60, 160)))
         tool = w.tool
+        step("grid off by default", w.grid.value() == 0.0 and tool.grid == 0.0)
+        # the gestures below are replayed on a grid of 0.5
+        w.grid.setValue(0.5)
         w._pick("cube", True)
         view = active_view()
         at = lambda p: view.project(p)
@@ -2960,6 +3130,15 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         step("library: undo and redo", gone and cmds.objExists(boss))
         tool.stop()
         step("library: Esc ends", tool.kind is None and not cmds.objExists(PREVIEW))
+        r3, c3 = math.radians(3), math.cos
+        a40, a45 = math.radians(40), math.radians(45)
+        nb = lambda v, w_: (v - om.MVector(*w_)).length() < 1e-6
+        mn = tool._mean_normal(P(3, 0, 3), om.MVector(0.1, 0.05, 1).normal(), _internal(0.5))
+        step("library: align to world", nb(round_to_world(om.MVector(math.sin(r3), c3(r3), 0), 90), (0, 1, 0))
+             and nb(round_to_world(om.MVector(math.sin(a40), c3(a40), 0), 45), (math.sin(a45), c3(a45), 0))
+             and nb(round_to_world(om.MVector(0.05, 0.02, 0.998).normal(), 90), (0, 0, 1))
+             and nb(round_to_world(om.MVector(0.05, 0.02, 0.998).normal(), 15), (0, 0, 1))
+             and nb(mn, (0, 0, 1)), mean=[mn.x, mn.y, mn.z])
         path = save_sample("Selftest boss", [boss])
         own = [n for n, src in library_samples() if n == "Selftest boss"]
         g = _load_sample(path)
@@ -3093,6 +3272,20 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         tool.drag(view, *at(P(31, 0.5, 0.3)), ctrl=True)
         tool.release(view, *at(P(31, 0.5, 0.3)), ctrl=True)
         fit = tool.fit
+        # its depth: the pointer's rise at half speed, caught back at the scan's
+        x0, y0 = at(P(31, 0.5, 0.3))
+        tool.height(view, x0, y0)
+        h0 = tool.h
+        c = tool._centre()
+        ref = _internal(1.0)
+        a_, b_ = view.project(c), view.project(c + tool.plane.ax * ref)
+        per_unit = math.hypot(a_[0] - b_[0], a_[1] - b_[1]) / view.scale / ref
+        tool.height(view, x0, y0 + 40 * view.scale)
+        h1 = tool.h
+        tool.height(view, x0, y0 + 2 * view.scale)
+        h2 = tool.h
+        step("cube depth on the scan, soft", abs(h0 - fit) < 1e-9 and abs((h1 - h0) - 40 / per_unit * DEPTH_GAIN) < 1e-6
+             and abs(h2 - fit) < 1e-9, depth=[_ui(h0), _ui(h1), _ui(h2)])
         shot("7b-cube-on-scan")
         cube2 = tool.commit()
         bb = cmds.exactWorldBoundingBox(cube2) if cube2 else None
@@ -3105,7 +3298,8 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         got = orange_shader()
         osg = cmds.listConnections(cmds.listRelatives("Block", shapes=True, fullPath=True)[0], type="shadingEngine")
         step("orange see-through on the selection", bool(got) and osg == [ORANGE_MAT + "SG"]
-             and abs(cmds.getAttr(ORANGE_MAT + ".transparencyR") - ORANGE_SEE) < 1e-6, shading=osg)
+             and cmds.nodeType(ORANGE_MAT) == "standardSurface"
+             and abs(cmds.getAttr(ORANGE_MAT + ".opacityR") - (1 - ORANGE_SEE)) < 1e-6, shading=osg)
         cmds.select(clear=True)
         cmds.viewFit(all=True)
         shot("8-orange")
