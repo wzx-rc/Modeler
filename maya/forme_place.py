@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.16"
+VERSION = "0.9.17"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -5672,6 +5672,26 @@ def _rb_round_mesh(surf, loops, pos, sag=0.8, base=None):
     return quads, T[~used], P3[len(P3) - npts:]
 
 
+def _rb_on_line(a, b, X):
+    """The points X put on the line where the planes a and b meet; None when the two run alike."""
+    c = float(a.n @ b.n)
+    if abs(c) > 0.9999:
+        return None
+    da, db = a.dist(X), b.dist(X)
+    k = 1.0 / (1.0 - c * c)
+    return X - np.outer(k * (da - c * db), a.n) - np.outer(k * (db - c * da), b.n)
+
+
+def _rb_step(a, b, X, near=1.2):
+    """Whether the planes a and b, where their regions touch along the points
+    X, make a step and not a crease: they face nearly the same way and the
+    line where they meet (if any) is not there."""
+    if float(a.n @ b.n) <= 0.95:
+        return False
+    Y = _rb_on_line(a, b, X)
+    return Y is None or float(np.median(np.linalg.norm(Y - X, axis=1))) > near
+
+
 def _rb_drawn(D, snap=None, tol=RB_SIMPLIFY, segments=RB_SEGMENTS):
     """The border loop of a plane's region (its points in the plane, 2D) as
     it would be drawn by hand: a circle, a slot, else straight sides at 0 /
@@ -5722,7 +5742,7 @@ def _rb_drawn(D, snap=None, tol=RB_SIMPLIFY, segments=RB_SEGMENTS):
     return Q, a
 
 
-def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, far=2.0, draw=True, eat=1.0, undrawn=(), say=None):
+def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, far=2.0, draw=True, eat=1.0, jfar=1.5, undrawn=(), blamed=None, say=None):
     """The closed mesh: per region a polygon (planes) or a light mesh (the rest), all on shared, cleaned borders.
     With `draw`, a plane's border is not left where the scan's faces happen to leave the plane: each loop of the
     plane's region is drawn as by hand (_rb_drawn: straight sides at 0 / 45 / 90 degrees, slots, circles) and
@@ -5771,8 +5791,8 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
     keep[jv] = True
     # a plane's border with what is on no surface: drawn as by hand, per loop of the plane's region (straight
     # sides, slots, circles), not left where the scan's faces happen to leave the plane
-    vdrawn, hdrawn, redo = {}, {}, set()    # per vertex the drawn chains that placed it; per such chain its half-edges; the chains to undo
-    undrawn = np.asarray(sorted(undrawn), np.int64)
+    vdrawn, hdrawn, redo = {}, {}, {}       # per vertex the drawn chains that placed it; per such chain its half-edges; per plane gone wrong, the chains to undo
+    undrawn = np.unique(np.asarray(undrawn, np.int64))
     recs = []                       # per drawn loop: its corners (3D), the loop's vertex at each, the corners a junction took
     hrec = np.full(3 * nf, -1, np.int64); hidx = np.zeros(3 * nf, np.int64); hsoft = np.zeros(3 * nf, bool)
     jside = {}                      # per junction, the drawn sides that end there (as planes: normal, offset)
@@ -5796,13 +5816,20 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
             idx = np.arange(a0, a1 + 1) % N
             Xr = V[vi[idx]]
             if S[so].kind == 'plane':
-                if float(S[so].n @ s.n) > 0.95:
-                    up = float(np.mean(S[so].dist(s.proj(Xr))))
-                    if up > 0.05 or (abs(up) <= 0.05 and si < so): soft[idx[:-1]] = True
+                if _rb_step(s, S[so], Xr):
+                    # (seen from the other plane's loop the same stretch gives the opposite: one of the two draws it)
+                    up = float(np.mean(S[so].dist(Xr) - s.dist(Xr)))
+                    if up > 1e-9 or (abs(up) <= 1e-9 and si < so): soft[idx[:-1]] = True
             elif S[so].src == 'wall':
                 th, t = S[so].param(Xr)
                 arc = float(np.ptp(np.unwrap(th))) * S[so].r
-                if arc <= 1.2 * S[so].step * S[so].r and not (arc < 0.8 and float(np.ptp(t)) > 1.0): soft[idx[:-1]] = True
+                if arc <= 1.2 * S[so].step * S[so].r or arc < 0.5 * float(np.ptp(t)):
+                    # (a wall met at a shallow angle: where the two surfaces meet is not where the scan has the border)
+                    Y = Xr
+                    for _ in range(8):
+                        Y = S[so].proj(s.proj(Y))
+                    if not (arc < 0.8 and float(np.ptp(t)) > 1.0) or float(np.median(np.linalg.norm(Y - Xr, axis=1))) > 1.0:
+                        soft[idx[:-1]] = True
         if len(undrawn): soft &= ~np.isin(ca, undrawn)
         if not soft.any(): continue
         g = guides.get(int(si)) if guides else None
@@ -5815,9 +5842,11 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
         for so in np.unique(osf[(osf >= 0) & ~soft]).tolist():
             e = np.nonzero((osf == so) & ~soft)[0]
             e = np.unique(np.r_[e, (e + 1) % N])
-            Y = P3[e]
-            for _ in range(8):
-                Y = S[so].proj(s.proj(Y))
+            Y = _rb_on_line(s, S[so], P3[e]) if S[so].kind == 'plane' else None
+            if Y is None:
+                Y = P3[e]
+                for _ in range(8):
+                    Y = S[so].proj(s.proj(Y))
             ok = np.linalg.norm(Y - V[vi[e]], axis=1) < far
             P3[e[ok]] = Y[ok]
         D2 = np.stack([P3 @ u, P3 @ w], 1)
@@ -5850,13 +5879,25 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
     for v, a, b in zip(jv.tolist(), st.tolist(), en.tolist()):
         ss = [S[i] for i in set(tr[a:b].tolist()) if i >= 0]
         if not ss: continue
-        for sd in ((jside[v], ()) if v in jside else ((),)):
-            x = V[v:v + 1].copy()
+        # (of planes that face the same way, one a step above another, the upper one only: they do not meet here)
+        pl = [s for s in ss if s.kind == 'plane']
+        if len(pl) > 1:
+            d = [float(s.dist(V[v:v + 1])[0]) for s in pl]
+            under = [any(j != i and _rb_step(q, s, V[v:v + 1]) and (dq, j) < (ds, i) for j, (q, dq) in enumerate(zip(pl, d)))
+                     for i, (s, ds) in enumerate(zip(pl, d))]
+            gone = [s for s, low in zip(pl, under) if low]
+            ss = [s for s in ss if not any(s is g for g in gone)]
+        x = V[v:v + 1].copy()
+        for _ in range(25):
+            for s in ss: x = s.proj(x)
+        if np.linalg.norm(x[0] - V[v]) < far: pos[v] = x[0]
+        if v in jside:
+            # on the drawn sides that end here too, when they pass near (two sides that run nearly alike meet far away)
+            y = pos[v:v + 1].copy()
             for _ in range(25):
-                for N3, off in sd: x = x - np.outer(x @ N3 - off, N3)
-                for s in ss: x = s.proj(x)
-            if np.linalg.norm(x[0] - V[v]) < (1.5 * far if sd else far):
-                pos[v] = x[0]; break
+                for N3, off in jside[v]: y = y - np.outer(y @ N3 - off, N3)
+                for s in ss: y = s.proj(y)
+            if np.linalg.norm(y[0] - pos[v]) < jfar: pos[v] = y[0]
         for s in ss:
             if s.kind != 'cyl': continue
             y = pos[v:v + 1].copy()
@@ -5895,6 +5936,13 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
             sa, sb = rsurf[r], (rsurf[other[hs[0]]] if other[hs[0]] >= 0 else -1)
             X = V[ids].copy()
             ss = [S[i] for i in (sa, sb) if i >= 0]
+            if len(ss) == 2 and ss[0].kind == 'plane' and ss[1].kind == 'plane':
+                if _rb_step(ss[0], ss[1], X):
+                    # (two planes that face the same way, one a step above the other: the border is the upper one's)
+                    ss = [ss[0] if float(np.mean(ss[1].dist(X) - ss[0].dist(X))) >= 0 else ss[1]]
+                else:
+                    Y = _rb_on_line(ss[0], ss[1], X)
+                    if Y is not None: X = Y
             for _ in range(8 if len(ss) > 1 else 1):
                 for s in ss: X = s.proj(X)
             if not closed:
@@ -6162,13 +6210,21 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
             fails += 1
             fell.append((int(si), lp))
             # (the drawn chains at the sides that cross, or all of the region's when it is wrong otherwise: to undo)
+            redo[r] = set()
             for v in (blame if blame is not None else [v for q in lp for v in q]):
-                redo.update(vdrawn.get(int(v), ()))
-    if redo:
-        # a plane whose drawn border gave no clean polygon: again, the stretches at fault left as the scan has them
-        say('  %d planes wrong with their drawn borders: again, %d stretches left as the scan has them' % (fails, len(redo)))
-        return rb_close(M, S, L, reg, tol, cell, err, guides, snap, far, draw, eat,
-                        np.concatenate([undrawn] + [hdrawn[k] for k in redo]), say)
+                redo[r].update(vdrawn.get(int(v), ()))
+    # a plane whose drawn border gave no clean polygon: again, the stretches at fault left as the scan has them;
+    # and once more if some of the planes are wrong all the same, with what was undone for those drawn after all
+    if blamed is None and any(redo.values()):
+        say('  %d planes wrong with their drawn borders: again, %d stretches left as the scan has them'
+            % (fails, len(set().union(*redo.values()))))
+        blamed = {r: np.concatenate([hdrawn[k] for k in ks]) for r, ks in redo.items() if ks}
+        return rb_close(M, S, L, reg, tol, cell, err, guides, snap, far, draw, eat, jfar,
+                        np.concatenate(list(blamed.values())), blamed, say)
+    if isinstance(blamed, dict) and any(r in redo for r in blamed):
+        say('  %d of them wrong all the same: once more, their stretches drawn' % sum(r in redo for r in blamed))
+        return rb_close(M, S, L, reg, tol, cell, err, guides, snap, far, draw, eat, jfar,
+                        np.concatenate([np.zeros(0, np.int64)] + [h for r, h in blamed.items() if r not in redo]), 'last', say)
     for r in range(nreg):
         if r in flat: continue
         si = rsurf[r]
