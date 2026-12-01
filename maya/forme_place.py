@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.12"
+VERSION = "0.9.13"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -5295,14 +5295,73 @@ def _rb_cuts(a, b, P, Q):
     return bool(np.any((s1 * s2 < -1e-12) & (s3 * s4 < -1e-12)))
 
 
-def _rb_round_mesh(surf, loops, pos, sag=0.8):
+def _rb_sees(a, b, A, B):
+    """Whether the segment a-b crosses none of the sides A[i]-B[i] and passes by none of their ends."""
+    if _rb_cuts(a, b, A, B):
+        return False
+    d = b - a
+    L2 = float(d @ d)
+    if L2 < 1e-18:
+        return False
+    w = ((A - a) @ d) / L2
+    off = np.abs((A[:, 0] - a[0]) * d[1] - (A[:, 1] - a[1]) * d[0]) / np.sqrt(L2)
+    return not bool(((w > 1e-6) & (w < 1 - 1e-6) & (off < 1e-6)).any())
+
+
+def _rb_strips(C, kx, free, reach=0.45):
+    """An unrolled round region (its corners C, counter-clockwise; kx: how
+    far round each stands, in the surface's steps) cut along the surface's
+    lines: at each step, between two corners that stand near that line
+    (within reach) and see each other across the region. Only the corners
+    of `free` may be joined (not those the polygon passes twice). Returns
+    the cells (lists of corner indices), one when nothing was cut."""
+    n = len(C)
+    A, B = C, np.roll(C, -1, axis=0)
+
+    def inside(p):
+        c = (A[:, 1] > p[1]) != (B[:, 1] > p[1])
+        x = A[c, 0] + (p[1] - A[c, 1]) / (B[c, 1] - A[c, 1]) * (B[c, 0] - A[c, 0])
+        return bool(np.sum(x > p[0]) % 2)
+
+    cuts = []
+    for q in range(int(np.ceil(kx.min() + 0.3)), int(np.floor(kx.max() - 0.3)) + 1):
+        cand = np.nonzero(free & (np.abs(kx - q) < reach))[0].tolist()
+        if len(cand) < 2:
+            continue
+        took = []
+        for _, i, j in sorted((abs(kx[i] - q) + abs(kx[j] - q), i, j) for a_, i in enumerate(cand) for j in cand[a_ + 1:]):
+            if (j - i) % n in (1, n - 1):
+                continue
+            d = C[j] - C[i]
+            lo, hi = sorted((C[i, 1], C[j, 1]))
+            # (a line along the surface, not a side of the border nor a second line over one taken)
+            if abs(d[1]) < 2.0 * abs(d[0]) + 1e-6 or any(lo < h2 - 1e-9 and l2 < hi - 1e-9 for l2, h2 in took):
+                continue
+            if not _rb_sees(C[i], C[j], A, B) or not inside(0.5 * (C[i] + C[j])):
+                continue
+            took.append((lo, hi))
+            cuts.append((i, j))
+    cells = [list(range(n))]
+    for i, j in cuts:
+        for ci, cell in enumerate(cells):
+            if i in cell and j in cell:
+                a, b = sorted((cell.index(i), cell.index(j)))
+                if b - a >= 2 and len(cell) - (b - a) >= 2:
+                    cells[ci] = cell[a:b + 1]
+                    cells.append(cell[b:] + cell[:a + 1])
+                break
+    return cells
+
+
+def _rb_round_mesh(surf, loops, pos, sag=0.8, base=None):
     """A round region's faces from its border alone. The surface is unrolled
     (the way round, the way along); the region there is a polygon (with
     holes; a band that goes all the way round is opened along one line from
     ring to ring), cut into triangles whose sides run along the surface;
     two triangles between the same two lines along it make a quad. Nothing
     is gathered, so nothing folds. Returns the quads and the triangles
-    (vertex ids), or None when the border does not make a clean polygon
+    (vertex ids) and the points added inside (numbered from `base`; none
+    without it), or None when the border does not make a clean polygon
     there, or a side would pass too far (sag, mm) from the surface."""
     per = 2.0 * np.pi * surf.r
     L = []
@@ -5374,18 +5433,31 @@ def _rb_round_mesh(surf, loops, pos, sag=0.8):
         ih = int(np.argmax(ch[:, 0]))
         done = False
         for io in np.argsort(np.linalg.norm(C - ch[ih], axis=1)).tolist()[:24]:
-            if not _rb_cuts(ch[ih], C[io], A, B):
+            if _rb_sees(ch[ih], C[io], A, B):
                 ids = np.concatenate([ids[:io + 1], np.roll(qh, -ih), qh[ih:ih + 1], ids[io:]])
                 C = np.vstack([C[:io + 1], np.roll(ch, -ih, axis=0), ch[ih:ih + 1], C[io:]])
                 done = True
                 break
         if not done:
             return None
-    # (one step round counts as the whole way along: the new sides go from ring to ring first)
-    tri = _rb_ears(C / [max(abs(surf.step) * surf.r, 1e-6), max(float(np.ptp(C[:, 1])), 1e-6)])
-    if tri is None:
-        return None
-    tri = np.array(tri, np.int64)
+    # cut along the surface's lines first: a cell between two lines next to each other is one face (a quad;
+    # more corners when the border has some between the two lines)
+    stepr = max(abs(surf.step) * surf.r, 1e-6)
+    kx = (C[:, 0] / (surf.sign * surf.r) - surf.phase) / surf.step
+    _, first, cnt = np.unique(ids, return_index=True, return_counts=True)
+    once = np.zeros(len(ids), bool)
+    once[first[cnt == 1]] = True
+    faces, tri = [], []
+    for cell in _rb_strips(C, kx, once):
+        if 4 <= len(cell) <= 12 and float(np.ptp(kx[cell])) <= 1.95 and len(set(ids[cell].tolist())) == len(cell):
+            faces.append(cell)
+            continue
+        # (one step round counts as the whole way along: the new sides go from ring to ring first)
+        t3 = _rb_ears(C[cell] / [stepr, max(float(np.ptp(C[:, 1])), 1e-6)]) if len(cell) > 3 else [(0, 1, 2)]
+        if t3 is None:
+            return None
+        tri += [[cell[a], cell[b], cell[c]] for a, b, c in t3]
+    tri = np.array(tri, np.int64).reshape(-1, 3)
     T = ids[tri]
     ok = (T[:, 0] != T[:, 1]) & (T[:, 1] != T[:, 2]) & (T[:, 2] != T[:, 0])
     # (a triangle with no area between three corners in a row is nothing; with a vertex twice, the border is wrong)
@@ -5394,13 +5466,73 @@ def _rb_round_mesh(surf, loops, pos, sag=0.8):
     if (~ok & ~flat3).any():
         return None
     tri, T = tri[ok], T[ok]
-    if not len(T):
+    if not len(T) and not faces:
         return None
-    # no side cutting far through the surface (measured from where its two ends stand)
-    E = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
-    off = surf.dist(pos)
-    if float(np.abs(surf.dist(0.5 * (pos[E[:, 0]] + pos[E[:, 1]])) - 0.5 * (off[E[:, 0]] + off[E[:, 1]])).max()) > sag:
-        return None
+    # no side cutting far through the surface (measured from where its two ends stand; the border's own
+    # sides are as they are, whoever draws the part). An inner side between two triangles that does is cut in
+    # two by a point put on the surface, and again as long as needed.
+    N_ = np.int64(1) << 31
+    lk = np.concatenate([np.asarray(q, np.int64) * N_ + np.roll(np.asarray(q, np.int64), -1) for q in loops])
+    lim = min(sag, max(0.15, 0.03 * surf.r))
+    P3 = pos[ids]
+    npts = 0
+    for turn in range(8):
+        if not len(tri):
+            break
+        nt = len(tri)
+        ei = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+        offc = surf.dist(P3)
+        sg = np.abs(surf.dist(0.5 * (P3[ei[:, 0]] + P3[ei[:, 1]])) - 0.5 * (offc[ei[:, 0]] + offc[ei[:, 1]]))
+        sg[np.isin(ids[ei[:, 0]] * N_ + ids[ei[:, 1]], lk)] = 0.0
+        far = np.nonzero(sg > lim)[0]
+        if not len(far):
+            break
+        made = 0
+        if base is not None and turn < 7 and npts < 4 * len(loops[0]):
+            big = np.int64(len(C) + 1)
+            key = ei[:, 0] * big + ei[:, 1]
+            order = np.argsort(key)
+            ks = key[order]
+            busy = set()
+            addC, addP, addT = [], [], []
+            tri = tri.copy()
+            for f in far[np.argsort(-sg[far])].tolist():
+                i, j = int(ei[f, 0]), int(ei[f, 1])
+                w = int(np.searchsorted(ks, j * big + i))
+                if w >= len(ks) or ks[w] != j * big + i:
+                    continue                # (across: a face of a strip, or the seam: left as it is)
+                tw = int(order[w])
+                n_, m_ = f % nt, tw % nt
+                if n_ in busy or m_ in busy:
+                    continue
+                busy.update((n_, m_))
+                c, d = int(tri[n_, (f // nt + 2) % 3]), int(tri[m_, (tw // nt + 2) % 3])
+                x = len(C) + len(addC)
+                cm = 0.5 * (C[i] + C[j])
+                addC.append(cm)
+                addP.append(surf.point(np.array([cm[0] / (surf.sign * surf.r)]), np.array([cm[1]]))[0])
+                tri[n_] = (i, x, c)
+                tri[m_] = (j, x, d)
+                addT += [(x, j, c), (x, i, d)]
+                made += 1
+            if made:
+                C = np.vstack([C, np.array(addC)])
+                P3 = np.vstack([P3, np.array(addP)])
+                ids = np.concatenate([ids, base + npts + np.arange(made, dtype=np.int64)])
+                npts += made
+                tri = np.vstack([tri, np.array(addT, np.int64)])
+        if not made:
+            if float(sg[far].max()) > sag:
+                return None
+            break
+    T = ids[tri]
+    for c in faces:
+        c = np.asarray(c)
+        a, b = c, np.roll(c, -1)
+        offc = surf.dist(P3[c])
+        sg = np.abs(surf.dist(0.5 * (P3[a] + P3[b])) - 0.5 * (offc + np.roll(offc, -1)))
+        if float(sg[~np.isin(ids[a] * N_ + ids[b], lk)].max(initial=0.0)) > sag:
+            return None
     # two triangles between the same two lines along the surface: a quad
     tol = max(0.05, 0.25 * abs(surf.step) * surf.r)
     at = {}
@@ -5409,7 +5541,7 @@ def _rb_round_mesh(surf, loops, pos, sag=0.8):
         at[(b, c)] = (n_, 1)
         at[(c, a)] = (n_, 2)
     used = np.zeros(len(T), bool)
-    quads = []
+    quads = [ids[c].tolist() for c in faces]
     for n_ in range(len(T)):
         if used[n_]:
             continue
@@ -5433,7 +5565,7 @@ def _rb_round_mesh(surf, loops, pos, sag=0.8):
                 quads.append([a, d_, b, c])
                 used[n_] = used[m_] = True
                 break
-    return quads, T[~used]
+    return quads, T[~used], P3[len(P3) - npts:]
 
 
 def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, far=2.0, say=None):
@@ -5506,6 +5638,7 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
     done = set()
     nfar = [0]
     rings = {}                      # per round surface, the levels (along its axis) of the rings found on it
+    stood = {}                      # where a border's vertex was put on a step of a round surface: which vertex
     jl = junction.tolist()
     nchain = 0
     for r, c in loops:
@@ -5616,6 +5749,9 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                             if i in k or abs(stp[i] - q) > 0.75: continue      # (no vertex of the scan near this step, here)
                             y = at(q, i)
                             if not closed and min(np.linalg.norm(y - X[0]), np.linalg.norm(y - X[-1])) < 0.3: continue      # the ends stand there already
+                            # (never where another border's vertex was put: two borders one upon the other leave no room between)
+                            spot = tuple(np.round(y / 0.02).astype(np.int64).tolist())
+                            if stood.setdefault(spot, ids[i]) != ids[i]: continue
                             X[i] = y; k.add(i)
                     k = sorted(k)
                     if ring:
@@ -5760,8 +5896,11 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
         T = F[fr]
         if si >= 0 and S[si].kind == "cyl":
             # a round part: its faces from its border alone, when the border makes a clean polygon round it
-            made = _rb_round_mesh(S[si], lp, pos)
+            made = _rb_round_mesh(S[si], lp, pos, base=nv + nextra)
             if made is not None and _rb_sheet(made[0], made[1], lp):
+                if len(made[2]):
+                    extra.append(made[2])
+                    nextra += len(made[2])
                 for q in made[0]:
                     rquad[len(polys)] = drawn
                     polys.append((si, [q]))
@@ -5867,7 +6006,7 @@ def _rb_demote(polys, tris, rquad, rtris):
         q = [int(v) for v in polys[pi][1][0]]
         if not any(int(min(a, b) * N + max(a, b)) in over for a, b in zip(q, q[1:] + q[:1])):
             continue
-        two = np.array([[q[0], q[1], q[2]], [q[0], q[2], q[3]]], np.int64)
+        two = np.array([[q[0], q[k_], q[k_ + 1]] for k_ in range(1, len(q) - 1)], np.int64)
         g = rtris.get(part)
         if g is None:
             rtris[part] = len(tris)
