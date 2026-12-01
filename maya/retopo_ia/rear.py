@@ -1,0 +1,91 @@
+# -*- coding: utf-8 -*-
+"""Retopo by reading: the rear of the gun (x -60.5 to -27): the rear plate, the tilted cap with its pad, the upper
+piece with the rear sight and its tongue on the back block's slope, the neck between them. Pieces apart, all quads,
+open where they are hidden (they go into each other); the same on both sides of the gun.
+
+Sizes read on the scan in the frame of its own mirror plane (front.FRAME), mean of the two sides."""
+import math
+import front
+from front import _outward, _mesh, write_obj, borders, sheet, dome
+from barrel import _placed, panel, loft, tube
+
+# ---- the rear plate: a flat face (it leans a little), an edge that falls in an S to its foot --------------------------
+PLATE = [(-34.05, 87.3), (-42.4, 87.3), (-52.3, 76.7), (-50.3, 74.0), (-49.0, 70.2), (-47.4, 67.0), (-40.7, 67.0), (-34.05, 72.9)]
+def _plate_z(x, y): return 7.9 + 0.017 * (x + 42.0)
+
+def core():
+    """What shows in the grooves between the plate, the cap and the back block: a flat face under them."""
+    return panel(PLATE, [[(d, 6.3)] for d in (-0.3, -1.3, -1.3, -1.3, -1.3, -1.0, -1.0, -1.3)], [1, 0, 0, 0, 0, 0, 0, 3], (0, 2, 6, 8))
+
+def plate():
+    f = _plate_z; band = [(0.95, f), (0.45, lambda x, y: f(x, y) - 0.45), (0.0, lambda x, y: f(x, y) - 1.45), (0.0, lambda x, y: f(x, y) - 2.4)]
+    return panel(PLATE, [band] * 8, [1, 0, 0, 0, 0, 0, 0, 3], (0, 2, 6, 8))
+
+# ---- the tilted cap: flat sides, wide facets toward its top-back face and its rear face, a face across the gun there -----
+CAP = [(-53.35, 75.8), (-43.3, 86.76), (-49.5, 92.6), (-57.75, 85.45), (-59.5, 82.6), (-59.95, 79.0), (-59.6, 75.8)]
+CAP_GROOVE = [(0.7, 7.5), (0.45, 7.4), (0.2, 7.0), (0.0, 6.3), (0.0, 5.3)]         # toward the plate
+CAP_SOFT = [(1.4, 7.5), (0.9, 7.35), (0.4, 7.0), (0.0, 6.5), (0.0, 2.2)]          # its upper front edge
+CAP_TOP = [(3.8, 7.5), (2.0, 6.5), (0.6, 5.3), (0.05, 4.5), (0.0, 2.2)]          # the facet to the top-back face
+CAP_REAR = [(3.8, 7.5), (2.6, 7.2), (1.0, 6.0), (0.0, 4.7), (0.0, 2.2)]           # the facet to the rear face (as wide: the crest turns evenly)
+CAP_LOW = [(0.9, 7.5), (0.55, 7.4), (0.25, 7.1), (0.0, 6.6), (0.0, 5.6)]          # its underside
+
+def cap():
+    return panel(CAP, [CAP_GROOVE, CAP_SOFT, CAP_TOP, CAP_REAR, CAP_REAR, CAP_REAR, CAP_LOW], [1, 2, 0, 0, 0, 0, 0], (0, 2, 5, 7), bridge=[(2, 9)])
+
+# the pad on the top-back face: along u (from the face's back end toward its front), h out of the face
+PAD_O, PAD_U, PAD_H = (-58.6, 84.9), (0.781, 0.625), (-0.625, 0.781)
+PAD_US = [(-0.45, 2.7), (-0.3, 0.6), (0.25, 0.0), (10.05, 0.0), (10.55, 0.6), (10.7, 2.7)]      # (u, how far under the top)
+PAD_ZS = [(3.2, 2.7), (3.1, 0.6), (2.6, 0.0)]                                                   # (half width, how far under the top)
+
+def cap_pad():
+    nz = len(PAD_ZS)
+    def P(a, b):
+        u, du = PAD_US[a]; k = b if b < nz else 2 * nz - 1 - b; z, dz = PAD_ZS[k]; h = 1.95 + 0.06 * u - max(du, dz)
+        return (PAD_O[0] + u * PAD_U[0] + h * PAD_H[0], PAD_O[1] + u * PAD_U[1] + h * PAD_H[1], z if b >= nz else -z)
+    return sheet(P, len(PAD_US) - 1, 2 * nz - 1)
+
+# ---- the upper piece: a block of half width 5, its top a shoulder with the rear sight's blade in the middle; the blade
+# and the shoulder go down toward the front, where the piece ends as a tongue on the back block's slope ---------------------
+UP_Z = [1.2, 2.0, 2.45, 3.5, 4.1, 4.6, 4.88, 5.0, 5.0, 4.3, 3.9]             # the rows' half widths
+# sections: x, the blade's top, the shoulder's height, how far the section is drawn in (the rear end's round)
+UP_X = [(-41.9, 94.5, 94.3, 0.9), (-41.6, 95.2, 95.0, 0.35), (-40.3, 99.5, 99.3, 0.0), (-39.9, 100.0, 99.45, 0.0), (-39.2, 102.6, 100.0, 0.0),
+        (-38.0, 102.9, 100.2, 0.0), (-36.5, 102.5, 99.9, 0.0), (-35.0, 100.8, 99.1, 0.0), (-33.0, 99.1, 98.2, 0.0), (-30.5, 97.65, 97.2, 0.0),
+        (-28.3, 96.85, 96.6, 0.0), (-27.0, 96.3, 96.2, 0.0)]
+
+def upper():
+    def P(i, j, side):
+        x, yb, s, d = UP_X[j]; foot = 88.45 - 0.135 * (x + 41.9)
+        y = (yb, yb - 0.35, s + 0.25, s - 0.2, s - 0.6, s - 1.3, s - 2.7, 91.0, foot + 0.7, foot, foot - 0.9)[i]
+        z = UP_Z[i] - d * (0.3 if i < 3 else 1.0)
+        return (x, min(y, s - 2.7) if 7 <= i and y > s - 2.7 else y, side * z)
+    return loft(P, len(UP_Z), len(UP_X), ends=(True, False), across=(True, False))
+
+# ---- the neck from the cap to the upper piece: a round bar, a collar at the upper piece ------------------------------------
+def neck():
+    return tube([((-49.5, 89.9, 0.0), 2.45), ((-43.8, 91.0, 0.0), 2.45), ((-43.7, 91.05, 0.0), 3.3), ((-43.4, 91.1, 0.0), 3.6), ((-41.7, 91.2, 0.0), 3.6)], n=16)
+
+# ---- rivets: the middle on the face, the face's normal, the radius -------------------------------------------------------
+RIVETS = {'Plate': ((-44.1, 68.55, 7.86), (0.0, 0.0, 1.0), 0.85), 'CapA': ((-46.9, 86.55, 7.45), (0.0, 0.0, 1.0), 1.15),
+          'CapB': ((-54.6, 78.65, 7.5), (0.0, 0.0, 1.0), 1.25), 'Upper': ((-37.85, 89.95, 5.0), (0.0, 0.0, 1.0), 0.9)}
+
+def _rivet(name, side):
+    c, n, r = RIVETS[name]
+    return lambda: dome((c[0], c[1], side * c[2]), (n[0], n[1], side * n[2]), r)
+
+PIECES = (('Retopo_RearPlate', plate), ('Retopo_RearCore', core), ('Retopo_Cap', cap), ('Retopo_CapPad', cap_pad), ('Retopo_Upper', upper), ('Retopo_Neck', neck)) + \
+         tuple(('Retopo_Rivet%s%s' % (k, 'L' if s > 0 else 'R'), _rivet(k, s)) for k in ('Plate', 'CapA', 'CapB', 'Upper') for s in (1, -1))
+
+def build():
+    V, F = [], []
+    for _, piece in PIECES:
+        v, f = piece(); o = len(V); V += v; F += [[i + o for i in q] for q in f]
+    return V, F
+
+def build_in_maya(scale=0.1):
+    return [front.to_maya(name, piece, scale) for name, piece in PIECES]
+
+if __name__ == '__main__':
+    import sys
+    for name, piece in PIECES:
+        V, F = piece(); print('%s: %d points, %d quads, %d open sides' % (name, len(V), len(F), borders(F)))
+    if len(sys.argv) > 1: V, F = build(); write_obj(sys.argv[1], V, F)

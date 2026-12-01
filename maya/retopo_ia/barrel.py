@@ -129,6 +129,93 @@ def ribbed(half, x0, x1, centres, offs, deps, i_d, i_b, depth_at=lambda i: 1.0, 
             if made: quad(P(i, x, 0, 1), P(i + 1, x, 0, 1), P(i + 1, x, 0, -1), P(i, x, 0, -1))
     return _placed(V), _outward(V, F, parts=2)
 
+def loft(P, n, m, ends=(True, True), across=(True, True)):
+    """As sweep, from the points themselves: P(i, j, side) is row i (0 .. n - 1, top to bottom) of section j
+    (0 .. m - 1) on that side of the gun."""
+    V, F, quad = _mesh()
+    for j in range(m - 1):
+        for side in (1, -1):
+            for i in range(n - 1): quad(P(i, j, side), P(i + 1, j, side), P(i + 1, j + 1, side), P(i, j + 1, side))
+        if across[0]: quad(P(0, j, 1), P(0, j, -1), P(0, j + 1, -1), P(0, j + 1, 1))
+        if across[1]: quad(P(n - 1, j, 1), P(n - 1, j, -1), P(n - 1, j + 1, -1), P(n - 1, j + 1, 1))
+    for j, made in zip((0, m - 1), ends):
+        for i in range(n - 1):
+            if made: quad(P(i, j, 1), P(i + 1, j, 1), P(i + 1, j, -1), P(i, j, -1))
+    return _placed(V), _outward(V, F, parts=2)
+
+def _offset(poly, dists):
+    """The corners of the polygon (seen from the side, any turn) whose side i (corner i to i + 1) is moved in by dists[i]."""
+    n = len(poly); area = sum(poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1] for i in range(n)); sg = 1.0 if area > 0 else -1.0
+    lines = []
+    for i in range(n):
+        (x0, y0), (x1, y1) = poly[i], poly[(i + 1) % n]; l = math.hypot(x1 - x0, y1 - y0); nx, ny = -sg * (y1 - y0) / l, sg * (x1 - x0) / l
+        lines.append(((x0 + nx * dists[i], y0 + ny * dists[i]), ((x1 - x0) / l, (y1 - y0) / l)))
+    out = []
+    for i in range(n):
+        (p, t), (q, u) = lines[i - 1], lines[i]; den = t[0] * u[1] - t[1] * u[0]
+        if abs(den) < 1e-6: out.append(((p[0] + t[0] * math.hypot(poly[i][0] - poly[i - 1][0], poly[i][1] - poly[i - 1][1]) + q[0]) / 2, (p[1] + t[1] * math.hypot(poly[i][0] - poly[i - 1][0], poly[i][1] - poly[i - 1][1]) + q[1]) / 2))
+        else:
+            a = ((q[0] - p[0]) * u[1] - (q[1] - p[1]) * u[0]) / den; out.append((p[0] + t[0] * a, p[1] + t[1] * a))
+    return out
+
+def panel(corners, edges, mids, fill, bridge=(), z_at=None):
+    """A flat piece seen from the side, the same on both sides of the gun: its face, and an edge band that follows
+    its outline. corners: the outline's corners (x, y). edges[i]: the band's lines along the side from corner i to
+    i + 1, from the crest (on the face) outward, each (how far inside the outline, its half width z: a number or a
+    function of x, y); every side has as many lines. mids[i]: how many stations are added along side i. fill: the
+    four stations (counted round the outline, mids included) that are the corners of the face's grid; opposite
+    sides must hold as many stations. bridge: (from station, to station) where the last line goes across the gun
+    to the other side (a face that shows from above or behind); elsewhere the last line is an open border.
+    z_at: {(station, line): half width} to set single points."""
+    n = len(corners); L = len(edges[0]); val = lambda z, x, y: z(x, y) if callable(z) else z
+    loops = [_offset(corners, [edges[i][l][0] for i in range(n)]) for l in range(L)]
+    st = []                                           # stations: [points of the L lines]
+    for i in range(n):
+        st.append([(loops[l][i][0], loops[l][i][1], (val(edges[i - 1][l][1], *loops[l][i]) + val(edges[i][l][1], *loops[l][i])) / 2.0) for l in range(L)])
+        for k in range(mids[i]):
+            t = (k + 1.0) / (mids[i] + 1); row = []
+            for l in range(L):
+                a, b = loops[l][i], loops[l][(i + 1) % n]; x, y = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t; row.append((x, y, val(edges[i][l][1], x, y)))
+            st.append(row)
+    for (k, l), z in (z_at or {}).items(): st[k][l] = (st[k][l][0], st[k][l][1], z)
+    N = len(st); Q = []
+    for k in range(N):
+        for l in range(L - 1): Q.append([st[k][l], st[(k + 1) % N][l], st[(k + 1) % N][l + 1], st[k][l + 1]])
+    def run(a, b):
+        out = [a]
+        while out[-1] != b: out.append((out[-1] + 1) % N)
+        return [st[k][0] for k in out]
+    s0, s1, s2, s3 = fill
+    Q += front._coons(run(s0, s1), run(s2, s3)[::-1], run(s3, s0)[::-1], run(s1, s2))
+    V, F, quad = _mesh()
+    for q in Q: quad(*q); quad(*[(p[0], p[1], -p[2]) for p in q])
+    for a, b in bridge:
+        k = a
+        while k != b:
+            p, q = st[k][L - 1], st[(k + 1) % N][L - 1]; quad(p, q, (q[0], q[1], -q[2]), (p[0], p[1], -p[2])); k = (k + 1) % N
+    return _placed(V), _outward(V, F, parts=2)
+
+def tube(path, n=12, turn=0.0, caps=(False, False)):
+    """A round tube, open at both ends: rings of n points round the path's points ((x, y, z), radius). caps: an end
+    closed by a small dome (n must be 8 or 16 then: a grid of quads)."""
+    V, F, quad = _mesh(); P = [p for p, _ in path]; m = len(P)
+    def sub(a, b): return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+    def unit(a): l = math.sqrt(a[0] ** 2 + a[1] ** 2 + a[2] ** 2) or 1.0; return (a[0] / l, a[1] / l, a[2] / l)
+    def cross(a, b): return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+    def dot(a, b): return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    T = [unit(sub(P[min(k + 1, m - 1)], P[max(k - 1, 0)])) for k in range(m)]
+    u = unit(cross(T[0], (0.0, 0.0, 1.0) if abs(T[0][2]) < 0.9 else (1.0, 0.0, 0.0))); rings = []
+    for k in range(m):
+        u = unit(sub(u, tuple(dot(u, T[k]) * c for c in T[k]))); v = cross(T[k], u); r = path[k][1]
+        rings.append([tuple(P[k][c] + r * (math.cos(turn + 2 * math.pi * a / n) * u[c] + math.sin(turn + 2 * math.pi * a / n) * v[c]) for c in range(3)) for a in range(n)])
+    for A, B in zip(rings[:-1], rings[1:]):
+        for a in range(n): quad(A[a], A[(a + 1) % n], B[(a + 1) % n], B[a])
+    for end, made in zip((0, m - 1), caps):
+        if made:
+            c = rings[end]; g = n // 4
+            for q4 in front._coons([c[a] for a in range(g + 1)], [c[(3 * g - a) % n] for a in range(g + 1)], [c[(n - a) % n] for a in range(g + 1)], [c[g + a] for a in range(g + 1)]): quad(*q4)
+    return _placed(V), _outward(V, F)
+
 def cover():
     """The ribbed cover of the barrel: an upside-down U whose sides lean, 5 round grooves of 6 mm pitch that pass
     over the top and end on each side in a U, above a plain band. An open shell: its two ends are in the breech and
