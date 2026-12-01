@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.3"
+VERSION = "0.9.4"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2456,6 +2456,8 @@ RB_SPLIT = 0.5          # mm: a region spread over more is split by depth
 RB_MERGE = 0.45         # mm: patches of one axis this near in depth are one plane
 RB_THIN = 1.5           # mm: a tail or a slit thinner than this is not drawn
 RB_DETAIL = 3.0         # mm: what stands lower on a plane is a detail: the plane runs under it
+RB_CYL_MAX = 40.0       # mm: the largest round wall looked for
+RB_BEND = 0.035         # 1 / mm: a region bending more than this is not a plane
 
 RB_AX = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
 
@@ -2591,15 +2593,17 @@ def _rb_depths(d, w, bin_=0.1):
 
 
 # ------------------------------------------------ growth and plane pairs
-def rb_grow(M, lab, reach=RB_GROW):
-    """Each face given to the nearest plane over the surface (within reach)."""
+def rb_grow(M, lab, reach=RB_GROW, stop=None):
+    """Each face given to the nearest plane over the surface (within reach;
+    never the faces of `stop`: the round walls)."""
     dist = np.where(lab >= 0, 0.0, np.inf)
     owner = lab.copy()
+    free = (lab < 0) if stop is None else ((lab < 0) & ~stop)
     for _ in range(400):
         ch = False
         for a, b in ((M.fa, M.fb), (M.fb, M.fa)):
             cand = dist[a] + M.el
-            m = (owner[a] >= 0) & (cand < dist[b] - 1e-9) & (lab[b] < 0) & (cand < reach)
+            m = (owner[a] >= 0) & (cand < dist[b] - 1e-9) & free[b] & (cand < reach)
             if not m.any():
                 continue
             ch = True
@@ -2622,7 +2626,6 @@ def rb_edges(M, lab, planes, owner, dist, hold_r=RB_HOLD_R):
     P = (M.C[M.fa][m] + M.C[M.fb][m]) * 0.5
     key = ra * 1000003 + rb
     edges = []
-    c15 = np.cos(np.radians(15))
     for k in np.unique(key):
         s = key == k
         if s.sum() < 6:
@@ -2634,6 +2637,8 @@ def rb_edges(M, lab, planes, owner, dist, hold_r=RB_HOLD_R):
             continue
         d = np.cross(na, nb)
         d /= np.linalg.norm(d)
+        cab = float(na @ nb)
+        lim = np.cos(min(np.radians(15.0), th / 4.0))
         tt = P[s] @ d
         pt = np.linalg.solve(np.array([na, nb, d]), [planes[a]["o"], planes[b]["o"], tt.mean()])
         for lo, hi, part in _rb_stretches(tt):
@@ -2643,11 +2648,20 @@ def rb_edges(M, lab, planes, owner, dist, hold_r=RB_HOLD_R):
             t = M.C[g] @ d
             sel = (t > lo) & (t < hi)
             Cg, Ng = M.C[g][sel], M.Ns[g][sel]
+            # (only what lies round the line: the two planes own faces far from it too)
+            away = np.linalg.norm(np.cross(Cg - pt, d), axis=1)
+            keep = away < 1.5 * RB_FORM_R_MAX
+            Cg, Ng, away = Cg[keep], Ng[keep], away[keep]
             sa, sb = Cg @ na - planes[a]["o"], Cg @ nb - planes[b]["o"]
-            curve = (Ng @ na < c15) & (Ng @ nb < c15) & (np.abs(Ng @ d) < 0.35) & (Ng @ na > -0.2) & (Ng @ nb > -0.2)
+            curve = ((Ng @ na < lim) & (Ng @ nb < lim) & (np.abs(Ng @ d) < 0.35) & (Ng @ na > cab - 0.2)
+                     & (Ng @ nb > cab - 0.2))
             # a sharp edge (no round): the ridge sits on the line
             ridge_off = float(np.median(np.linalg.norm(np.cross(Ps - pt, d), axis=1)))
-            sharp = dict(a=a, b=b, d=d, p=pt, lo=float(lo), hi=float(hi), r=0.0,
+            if (away < 3.0).sum() >= 6:
+                # (where the two planes' growths met may be off the line: what
+                # lies between the planes, close round the line, says it as well)
+                ridge_off = min(ridge_off, float(np.median(away[away < 3.0])) / 1.5)
+            sharp = dict(a=a, b=b, d=d, p=pt, lo=float(lo), hi=float(hi), r=0.0, c=cab,
                          convex=bool(np.median(Ps @ na - planes[a]["o"] + Ps @ nb - planes[b]["o"]) < 0),
                          angle=float(np.degrees(th)), kind="hold", n=len(Ps), fit=ridge_off, cover=0.0)
             sharp_tol = max(0.5, 1.5 * float(np.mean(M.el)))
@@ -2663,19 +2677,45 @@ def rb_edges(M, lab, planes, owner, dist, hold_r=RB_HOLD_R):
                 if ridge_off < sharp_tol:
                     edges.append(sharp)
                 continue
-            # a round of radius r tangent to both planes (90 degrees between them)
-            r = float(np.median((x + y)[ok] + np.sqrt(2 * x[ok] * y[ok])))
-            # is it a round? the points on its circle, spread over its quarter
+            # a round of radius r tangent to both planes, whatever their angle
+            # (x, y: depths under the two planes; at 90 degrees r = x + y + sqrt(2 x y))
             xs, ys = x[ok], y[ok]
-            res = float(np.median(np.abs(np.hypot(xs - r, ys - r) - r)))
-            ph = np.degrees(np.arctan2(r - ys, r - xs))
+            r = float(np.median((xs + ys + np.sqrt(2 * xs * ys * (1 + cab))) / (1 - cab)))
+            # once more with only what lies as near the line as such a round does
+            nearer = away[curve][ok] < 1.6 * r + 1.5
+            if 10 <= nearer.sum() < len(xs):
+                xs, ys = xs[nearer], ys[nearer]
+                r = float(np.median((xs + ys + np.sqrt(2 * xs * ys * (1 + cab))) / (1 - cab)))
+            # is it a round? the points on its circle, spread over its turn
+            off = np.sqrt(np.maximum((xs - r) ** 2 + (ys - r) ** 2 - 2 * cab * (xs - r) * (ys - r), 0.0) / (1 - cab ** 2))
+            res = float(np.median(np.abs(off - r)))
+            ph = np.degrees(np.arctan2((r - ys) - cab * (r - xs), (r - xs) * np.sqrt(1 - cab ** 2)))
             cover = float(np.percentile(ph, 90) - np.percentile(ph, 10))
             kind = "hold" if r < hold_r else ("form" if r <= RB_FORM_R_MAX else "unsure")
-            if kind == "form" and (res > max(0.08 * r, 0.4) or cover < 40.0):
+            if kind == "form" and (res > max(0.08 * r, 0.4) or cover < 0.45 * np.degrees(th)):
                 kind = "unsure"
-            edges.append(dict(a=a, b=b, d=d, p=pt, lo=float(lo), hi=float(hi), r=r, convex=convex,
+            if kind == "form" and abs(cab) > 0.05 and (th < np.radians(40.0) or r > 12.0):
+                # two planes at a slant, a wide round between them: more likely one bent surface
+                kind = "unsure"
+            edges.append(dict(a=a, b=b, d=d, p=pt, lo=float(lo), hi=float(hi), r=r, convex=convex, c=cab,
                               angle=float(np.degrees(th)), kind=kind, n=len(Ps), fit=res, cover=cover))
     _rb_ends(M, lab, planes, edges)
+    # a form bevel is believed when the scan is there over most of it
+    for e in edges:
+        if e["kind"] != "form":
+            continue
+        na, nb = planes[e["a"]]["n"], planes[e["b"]]["n"]
+        sg = -1.0 if e["convex"] else 1.0
+        cc = e["p"] + sg * e["r"] / (1.0 + e["c"]) * (na + nb)
+        g = np.nonzero(((owner == e["a"]) | (owner == e["b"])) & (lab < 0))[0]
+        X = M.C[g] - cc
+        t = M.C[g] @ e["d"]
+        rad = np.linalg.norm(X - np.outer(X @ e["d"], e["d"]), axis=1)
+        on = (t > e["lo"]) & (t < e["hi"]) & (np.abs(rad - e["r"]) < max(0.4, 0.08 * e["r"]))
+        full = e["r"] * np.radians(e["angle"]) * (e["hi"] - e["lo"])
+        e["support"] = float(M.A[g[on]].sum() / max(full, 1e-9))
+        if e["support"] < 0.35:
+            e["kind"] = "unsure"
     _rb_trim_holds(planes, edges)
     return edges
 
@@ -2713,7 +2753,8 @@ def _rb_trim_holds(planes, edges):
             c = float(h["d"] @ nb)
             if abs(c) < 0.5:
                 continue
-            lim = -f["r"] if f["convex"] else f["r"]
+            lim = f["r"] * (1.0 - f.get("c", 0.0))
+            lim = -lim if f["convex"] else lim
             # the line's point where it reaches the tangent line on A
             t = h["p"] @ h["d"] + (lim + ob - h["p"] @ nb) / c
             if (c > 0) == f["convex"]:
@@ -2738,7 +2779,7 @@ def _rb_ends(M, lab, planes, edges):
     """An edge runs to the planes across its ends (a box's upright round runs
     from its bottom to its top), when such a plane is there, near its end."""
     for e in edges:
-        reach = e["r"] + 8.0
+        reach = min(e["r"], 6.0) + 3.0
         e["caps"] = {}
         for side in ("lo", "hi"):
             best = None
@@ -2762,20 +2803,416 @@ def _rb_ends(M, lab, planes, edges):
 
 
 def rb_strip(e, segments=RB_SEGMENTS, planes=None):
-    """A form bevel as by Maya's Bevel: `segments` rows between its tangent
-    lines on the two planes (90 degrees between them). Rows of 3D points:
-    (segments + 1) x 2 (its two ends)."""
+    """A form bevel as by Maya's Bevel: `segments` rows of one width between
+    its tangent lines on the two planes (whatever their angle). Rows of 3D
+    points: (segments + 1) x 2 (its two ends)."""
     na, nb = planes[e["a"]]["n"], planes[e["b"]]["n"]
     r = e["r"]
     sg = -1.0 if e["convex"] else 1.0
-    c = e["p"] + sg * r * (na + nb)
+    cab = float(na @ nb)
+    th = np.arccos(np.clip(cab, -1.0, 1.0))
+    c = e["p"] + sg * r / (1.0 + cab) * (na + nb)
     ends = [e["p"] + e["d"] * (e["lo"] - e["p"] @ e["d"]), e["p"] + e["d"] * (e["hi"] - e["p"] @ e["d"])]
     rows = []
     for i in range(segments + 1):
-        ph = 0.5 * np.pi * i / segments
-        u = -sg * r * (np.cos(ph) * na + np.sin(ph) * nb)
+        ph = th * i / segments
+        u = -sg * r * (np.sin(th - ph) * na + np.sin(ph) * nb) / np.sin(th)
         rows.append([c + u + (q - e["p"]) for q in ends])
     return np.array(rows)
+
+
+
+# ------------------------------------------------- 4. round walls (cylinders)
+def rb_cyls(M, lab, planes, min_area=RB_MIN_PLANE, rmax=RB_CYL_MAX, sides=4 * RB_SEGMENTS, cell=0.5):
+    """Block 4. The round walls along a world axis (a barrel, a pin, a hole),
+    among the faces no plane has. As the Cylinder tool reads a round, with no
+    drag: each face says where its round's centre is (on its normal's line,
+    as far as its own bend tells); where the centres gather is an axis; round
+    it, the radii that gather are walls, cut where they stop along the axis.
+    Returns a label per face (-1: none) and the walls: axis (0..2), c (the
+    centre in _rb_basis(axis)), r, lo, hi, boss (else a hole), a0 and sides
+    (its arc in steps of 360 / of degrees), full."""
+    cyl = np.full(M.nf, -1)
+    out = []
+    need = 0.75 * min_area
+    for ai in range(3):
+        u, v = _rb_basis(np.eye(3)[ai])
+        cm = (lab < 0) & (cyl < 0) & (np.abs(M.Ns[:, ai]) < 0.2)
+        if cm.sum() < 100:
+            continue
+        # each face's bend in the section: how its normal turns along the surface
+        e = cm[M.fa] & cm[M.fb]
+        fa, fb = M.fa[e], M.fb[e]
+        Pu, Pv = M.C @ u, M.C @ v
+        th = np.arctan2(M.Ns @ v, M.Ns @ u)
+        dth = (th[fb] - th[fa] + np.pi) % (2 * np.pi) - np.pi
+        tm = th[fa] + 0.5 * dth
+        ds = (Pu[fb] - Pu[fa]) * -np.sin(tm) + (Pv[fb] - Pv[fa]) * np.cos(tm)
+        num = np.bincount(fa, dth * ds, M.nf) + np.bincount(fb, dth * ds, M.nf)
+        den = np.bincount(fa, ds * ds, M.nf) + np.bincount(fb, ds * ds, M.nf)
+        for _ in range(6):
+            num = num + np.bincount(fa, num[fb], M.nf) + np.bincount(fb, num[fa], M.nf)
+            den = den + np.bincount(fa, den[fb], M.nf) + np.bincount(fb, den[fa], M.nf)
+            top = max(float(den.max()), 1e-30)
+            num, den = num / top, den / top
+        cand = np.nonzero(cm)[0]
+        k = num[cand] / np.maximum(den[cand], 1e-30)
+        P = np.stack([Pu[cand], Pv[cand]], 1)
+        N2 = np.stack([np.cos(th[cand]), np.sin(th[cand])], 1)
+        T = M.C[cand, ai]
+        W = M.A[cand].copy()
+        mn = P.min(0) - 1.0
+        gw, gh = (np.ceil((P.max(0) + 1.0 - mn) / cell).astype(int) + 1)
+        bent = (np.abs(k) > 1.0 / (1.5 * rmax)) & (np.abs(k) < 2.0)
+        Pb, Nb, Rb, Wb = P[bent], N2[bent], 1.0 / k[bent], W[bent]
+        acc = np.zeros(gw * gh)
+        for f in np.geomspace(0.55, 1.9, 20):
+            ij = ((Pb - Nb * (Rb * f)[:, None] - mn) / cell).astype(int)
+            ok = (ij[:, 0] >= 0) & (ij[:, 0] < gw) & (ij[:, 1] >= 0) & (ij[:, 1] < gh)
+            acc += np.bincount(ij[ok, 1] * gw + ij[ok, 0], Wb[ok], gw * gh)
+        acc = acc.reshape(gh, gw)
+        sm = acc.copy()
+        sm[1:] += acc[:-1]
+        sm[:-1] += acc[1:]
+        sm[:, 1:] += acc[:, :-1]
+        sm[:, :-1] += acc[:, 1:]
+        for _ in range(80):
+            kmax = int(np.argmax(sm))
+            if sm.flat[kmax] < need:
+                break
+            cy, cx = divmod(kmax, gw)
+            c0 = np.array([cx + 0.5, cy + 0.5]) * cell + mn
+            sm[max(cy - 3, 0):cy + 4, max(cx - 3, 0):cx + 4] = 0
+            # the faces whose normal's line passes by this centre
+            X = P - c0
+            l = X[:, 0] * N2[:, 0] + X[:, 1] * N2[:, 1]
+            off = np.abs(X[:, 0] * N2[:, 1] - X[:, 1] * N2[:, 0])
+            loc = np.nonzero((W > 0) & (off < 2.5) & (np.abs(l) < rmax + 1.0))[0]
+            near = (off[loc] < 0.8) & (np.abs(l[loc]) > 0.8) & (np.abs(l[loc]) < rmax)
+            if W[loc][near].sum() < need:
+                continue
+            Pl, Nl, ll = P[loc], N2[loc], l[loc]
+            h = np.bincount(((ll[near] + rmax) / 0.1).astype(int), W[loc][near], int(2 * rmax / 0.1) + 2)
+            hs = np.convolve(h, [1, 2, 1], "same")
+            got = []
+            for i in np.argsort(-hs):
+                if hs[i] < 3.0 or len(got) >= 8:
+                    break
+                if all(abs(i - j) >= 5 for j in got):
+                    got.append(int(i))
+            for i in got:
+                r0 = (i + 0.5) * 0.1 - rmax
+                sgn = 1.0 if r0 > 0 else -1.0
+                Wl = W[loc]
+                mem = near & (Wl > 0) & (np.abs(ll - r0) < max(0.3, 0.06 * abs(r0)))
+                c, rr = c0, abs(r0)
+                for _ in range(3):
+                    if mem.sum() < 30:
+                        break
+                    A_ = np.c_[2 * Pl[mem], np.ones(mem.sum())] * Wl[mem, None]
+                    sol = np.linalg.lstsq(A_, (Pl[mem] ** 2).sum(1) * Wl[mem], rcond=None)[0]
+                    c = sol[:2]
+                    rr = float(np.sqrt(max(sol[2] + c @ c, 1e-9)))
+                    X2 = Pl - c
+                    d2 = np.linalg.norm(X2, axis=1)
+                    rad = (X2[:, 0] * Nl[:, 0] + X2[:, 1] * Nl[:, 1]) / np.maximum(d2, 1e-9)
+                    mem = (Wl > 0) & (np.abs(d2 - rr) < max(0.25, 0.04 * rr)) & (rad * sgn > 0.9)
+                if mem.sum() < 30 or np.linalg.norm(c - c0) > 1.5 or rr > rmax or rr < 0.8:
+                    continue
+                X2 = Pl[mem] - c
+                ang = np.arctan2(X2[:, 1], X2[:, 0])
+                glob = loc[mem]
+                for lo, hi, part in _rb_stretches(T[glob], 1.0):
+                    idx = glob[part]
+                    ar = float(W[idx].sum())
+                    ab = np.bincount(((ang[part] + np.pi) / (2 * np.pi) * 72).astype(int) % 72, W[idx], 72)
+                    on = ab > 0.3 * (2 * np.pi * rr * (hi - lo) / 72.0)
+                    cover = float(on.sum() * 5.0)
+                    fit = float(np.median(np.abs(np.linalg.norm(P[idx] - c, axis=1) - rr)))
+                    if ar < need or fit > max(0.15, 0.03 * rr):
+                        continue
+                    # half a turn or more; less (a wide shell) only when large
+                    if not (cover >= 150.0 or (cover >= 100.0 and rr >= 6.0 and ar >= 5.0 * min_area)):
+                        continue
+                    cyl[cand[idx]] = len(out)
+                    out.append(dict(axis=ai, c=c.copy(), r=rr, lo=float(lo), hi=float(hi), boss=bool(r0 > 0),
+                                    cover=cover, area=ar, fit=fit, on=on))
+                    W[idx] = 0
+    _rb_cyl_clean(out, planes, sides)
+    return cyl, out
+
+
+def _rb_cyl_clean(cyls, planes, sides):
+    """The walls as they were meant: those round (nearly) one axis share it,
+    an end near a plane square to the axis (or near another wall's end) is on
+    it, an arc starts and stops on the steps of the full circle."""
+    for ai in range(3):
+        mine = [c for c in cyls if c["axis"] == ai]
+        done = set()
+        for c in sorted(mine, key=lambda c: -c["area"]):
+            if id(c) in done:
+                continue
+            grp = [q for q in mine if id(q) not in done and np.linalg.norm(q["c"] - c["c"]) < 0.6]
+            # (a full turn places its centre better than an arc)
+            w = np.array([q["area"] * (q["cover"] / 360.0) ** 2 for q in grp])
+            mean = (np.array([q["c"] for q in grp]) * w[:, None]).sum(0) / w.sum()
+            for q in grp:
+                q["c"] = mean.copy()
+                done.add(id(q))
+        marks = [p["o"] * p["n"][ai] for p in planes if abs(p["n"][ai]) > 0.9999]
+        for c in mine:
+            for key in ("lo", "hi"):
+                near = [m for m in marks if abs(m - c[key]) < 1.0]
+                if near:
+                    c[key] = float(min(near, key=lambda m: abs(m - c[key])))
+    step = 2 * np.pi / sides
+    for c in cyls:
+        on = c.pop("on")
+        c["of"] = sides
+        c["full"] = bool(c["cover"] >= 300.0)
+        if c["full"]:
+            c["a0"], c["sides"] = 0.0, sides
+            continue
+        # the arc: all but the widest empty run of the circle
+        n = len(on)
+        best, run, start = (0, 0), 0, 0
+        for i in range(2 * n):
+            if not on[i % n]:
+                if run == 0:
+                    start = i
+                run += 1
+                if run > best[0]:
+                    best = (min(run, n), start)
+            else:
+                run = 0
+        a0 = (best[1] + best[0]) % n * (2 * np.pi / n) - np.pi
+        span = (n - best[0]) * (2 * np.pi / n)
+        c["a0"] = float(np.round(a0 / step) * step)
+        c["sides"] = int(max(np.round((a0 + span - c["a0"]) / step), 2))
+
+
+def rb_cyl_mesh(c):
+    """A round wall as a tube of quads, one span long: its points (3D) and
+    its quads (looking out of a boss, into a hole)."""
+    a = np.eye(3)[c["axis"]]
+    u, v = _rb_basis(a)
+    n = c["sides"]
+    k = n if c["full"] else n + 1
+    t = c["a0"] + (2 * np.pi / c["of"]) * np.arange(k)
+    ring = (c["c"][0] + c["r"] * np.cos(t))[:, None] * u + (c["c"][1] + c["r"] * np.sin(t))[:, None] * v
+    pts = np.vstack([ring + a * c["lo"], ring + a * c["hi"]])
+    quads = []
+    for i in range(n):
+        j = (i + 1) % k
+        q = [i, j, k + j, k + i]
+        quads.append(q if c["boss"] else q[::-1])
+    return pts, quads
+
+
+# ------------------------------------------- 1b. planes facing any way
+def _rb_nice(n, flat=4.0, snap=2.5):
+    """A plane's normal as it was meant: a world axis when nearly one; else
+    square to a world axis when nearly so, its angle on a multiple of 15
+    degrees when near one, else on a whole degree; else as read."""
+    n = np.asarray(n, float) / np.linalg.norm(n)
+    k = int(np.argmax(np.abs(n)))
+    if np.degrees(np.arccos(min(abs(n[k]), 1.0))) < flat:
+        out = np.zeros(3)
+        out[k] = np.sign(n[k])
+        return out
+    small = np.abs(n) < np.sin(np.radians(flat))
+    if small.sum() == 1:
+        z = int(np.argmax(small))
+        i, j = (z + 1) % 3, (z + 2) % 3
+        ang = np.degrees(np.arctan2(n[j], n[i]))
+        q = round(ang / 15.0) * 15.0
+        ang = q if abs(ang - q) < snap else round(ang)
+        out = np.zeros(3)
+        out[i], out[j] = np.cos(np.radians(ang)), np.sin(np.radians(ang))
+        return out
+    return n
+
+
+def rb_dirs(N, w, tol, min_area, most=48, B=24):
+    """The ways the faces look most: the peaks of their normals, by area."""
+    idx = np.arange(len(N))
+    ax = np.argmax(np.abs(N), 1)
+    den = np.abs(N[idx, ax]) + 1e-12
+    a, b = N[idx, (ax + 1) % 3] / den, N[idx, (ax + 2) % 3] / den
+    key = (((ax * 2 + (N[idx, ax] > 0)) * B + np.clip(((a + 1) * 0.5 * B).astype(int), 0, B - 1)) * B
+           + np.clip(((b + 1) * 0.5 * B).astype(int), 0, B - 1))
+    left = w.copy()
+    c4, ct = np.cos(np.radians(4.0)), np.cos(np.radians(tol))
+    dirs = []
+    for _ in range(most):
+        h = np.bincount(key, left, 6 * B * B)
+        k = int(np.argmax(h))
+        if h[k] < 0.3 * min_area:
+            break
+        m = (key == k) & (left > 0)
+        n = (N[m] * left[m, None]).sum(0)
+        n /= np.linalg.norm(n)
+        for _ in range(3):
+            mm = (N @ n > c4) & (left > 0)
+            if not mm.any():
+                break
+            n = (N[mm] * left[mm, None]).sum(0)
+            n /= np.linalg.norm(n)
+        mm = (N @ n > ct) & (left > 0)
+        if left[mm].sum() >= 2 * min_area:
+            dirs.append(n)
+        left[mm | m] = 0
+    return dirs
+
+
+def _rb_bend(P2, D2, w):
+    """How much a region bends (1 / mm): its normals' drift over its positions."""
+    X = np.c_[P2 - np.average(P2, axis=0, weights=w), np.ones(len(P2))] * w[:, None]
+    S = np.linalg.lstsq(X, D2 * w[:, None], rcond=None)[0][:2].T
+    return float(np.abs(np.linalg.eigvalsh(0.5 * (S + S.T))).max())
+
+
+def rb_tilted(M, lab, planes, taken=None, tol=RB_PLANE_TOL, min_area=RB_MIN_PLANE):
+    """Second pass, block 1: the planes facing any way, among the faces the
+    first pass (and the round walls: `taken`) left. The ways the faces look
+    most are made nice (_rb_nice), their regions cut by depth as the first
+    pass does; a region that bends is not a plane. Adds to `planes` (tilted:
+    True when not a world plane) and returns the labels."""
+    free = lab < 0
+    if taken is not None:
+        free = free & ~taken
+    fi = np.nonzero(free)[0]
+    lab = lab.copy()
+    if len(fi) < 10:
+        return lab
+    dirs = []
+    for n in rb_dirs(M.Ns[fi], M.A[fi], tol, min_area):
+        q = _rb_nice(n)
+        if not any(q @ d > 0.9999 for d in dirs):
+            dirs.append(q)
+    if not dirs:
+        return lab
+    D = np.array(dirs)
+    best = np.zeros(len(fi), int)
+    top = np.full(len(fi), -1.0)
+    for k, d in enumerate(D):
+        c = M.Ns[fi] @ d
+        m = c > top
+        best[m], top[m] = k, c[m]
+    on = top > np.cos(np.radians(tol))
+    lab_d = np.full(M.nf, -1)
+    lab_d[fi[on]] = best[on]
+    L = M.components((lab_d[M.fa] == lab_d[M.fb]) & (lab_d[M.fa] >= 0))
+    L[lab_d < 0] = -1
+    ids, inv = np.unique(L, return_inverse=True)
+    area = np.bincount(inv, M.A)
+    found = []
+    for g in np.nonzero((area >= min_area) & (ids >= 0))[0]:
+        idx = np.nonzero(inv == g)[0]
+        kd = int(lab_d[idx[0]])
+        n = D[kd]
+        u, v = _rb_basis(n)
+        d = M.C[idx] @ n
+        for off in _rb_depths(d, M.A[idx]):
+            onp = np.abs(d - off) < RB_ON_PLANE
+            ar = float(M.A[idx[onp]].sum())
+            if ar < min_area:
+                continue
+            j = idx[onp]
+            if len(j) > 4000:
+                j = j[::len(j) // 4000]
+            bend = _rb_bend(np.stack([M.C[j] @ u, M.C[j] @ v], 1), np.stack([M.Ns[j] @ u, M.Ns[j] @ v], 1),
+                            M.A[j] / M.A[j].mean())
+            if bend > RB_BEND:
+                continue
+            found.append(dict(k=kd, n=n, o=float(off), area=ar, idx=idx[onp],
+                              spread=float(np.percentile(np.abs(d[onp] - off), 90))))
+    # patches of one way at (nearly) one depth are one plane, a first pass plane when one is there
+    found.sort(key=lambda f: (f["k"], f["o"]))
+    last, had = None, len(planes)
+    for f in found:
+        world = float(np.abs(f["n"]).max()) > 0.9999
+        home = None
+        if world:
+            for q, p in enumerate(planes):
+                if p["n"] @ f["n"] > 0.9999 and abs(p["o"] - f["o"]) < RB_MERGE:
+                    home = q
+        if home is None and last is not None and last[0] == f["k"] and abs(planes[last[1]]["o"] - f["o"]) < RB_MERGE:
+            home = last[1]
+        if home is None:
+            home = len(planes)
+            planes.append(dict(n=f["n"], o=f["o"], area=0.0, spread=f["spread"], patches=0, tilted=not world))
+        p = planes[home]
+        if home >= had:
+            # one of this pass: at its patches' mean depth
+            p["o"] = float((p["o"] * p["area"] + f["o"] * f["area"]) / (p["area"] + f["area"]))
+        p["area"] += f["area"]
+        p["patches"] = p.get("patches", 1) + 1
+        lab[f["idx"]] = home
+        last = (f["k"], home)
+    return lab
+
+
+def rb_explained(M, lab, cyl, planes, owner, edges):
+    """Which faces of the scan the reconstruction accounts for: those on a
+    plane (or grown to it and lying on it), on a round wall, or in a form
+    bevel's round."""
+    ok = (lab >= 0) | (cyl >= 0)
+    o = np.array([p["o"] for p in planes] + [0.0])
+    n = np.array([p["n"] for p in planes] + [[0.0, 0.0, 0.0]])
+    own = np.where(owner >= 0, owner, len(planes))
+    ok |= (owner >= 0) & (np.abs(np.einsum("ij,ij->i", M.C, n[own]) - o[own]) < RB_ON_PLANE)
+    for e in edges:
+        if e["kind"] != "form":
+            continue
+        na, nb = planes[e["a"]]["n"], planes[e["b"]]["n"]
+        sg = -1.0 if e["convex"] else 1.0
+        c = e["p"] + sg * e["r"] / (1.0 + e.get("c", 0.0)) * (na + nb)
+        X = M.C - c
+        t = M.C @ e["d"]
+        rad = np.linalg.norm(X - np.outer(X @ e["d"], e["d"]), axis=1)
+        ok |= ((owner == e["a"]) | (owner == e["b"])) & (t > e["lo"]) & (t < e["hi"]) & \
+            (np.abs(rad - e["r"]) < max(0.4, 0.08 * e["r"]))
+    return ok
+
+
+def rb_read(V, F, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simplify=RB_SIMPLIFY,
+            min_area=RB_MIN_PLANE, detail=RB_DETAIL, tilted=True, round_walls=True, say=None):
+    """The whole reading of a scan (points in mm, triangles), with no Maya:
+    1. the planes of the world; 2. the round walls along the world's axes and
+    the planes facing any way, in what the first pass left; then the edges
+    (holding, form), the outlines. A dict of all of it."""
+    say = say or (lambda *_: None)
+    M = RbMesh(V, F)
+    M.smooth_normals()
+    say("Planes...")
+    lab, planes = rb_planes(M, tol, min_area)
+    first = len(planes)
+    cyl, walls = np.full(M.nf, -1), []
+    if round_walls:
+        say("Round walls...")
+        cyl, walls = rb_cyls(M, lab, planes, min_area, sides=4 * segments)
+    if tilted:
+        say("Tilted planes...")
+        lab = rb_tilted(M, lab, planes, cyl >= 0, tol, min_area)
+    owner, dist = rb_grow(M, lab, stop=cyl >= 0)
+    say("Edges...")
+    edges = rb_edges(M, lab, planes, owner, dist, hold_r)
+    say("Outlines...")
+    outs = rb_outlines(M, planes, owner, edges, tol=simplify, lab=lab, detail=detail, segments=segments,
+                       hold_r=hold_r, min_area=min_area, cyls=walls)
+    forms = [e for e in edges if e["kind"] == "form"]
+    strips = [rb_strip(e, segments, planes) for e in forms]
+    rims = rb_rims(edges, strips)
+    # how even the rows of a bevel are: the widest minus the narrowest, over the mean (0 = all alike)
+    spread = 0.0
+    for S in strips:
+        w = np.linalg.norm(S[1:, 0] - S[:-1, 0], axis=1)
+        spread = max(spread, float((w.max() - w.min()) / max(w.mean(), 1e-9)))
+    ok = rb_explained(M, lab, cyl, planes, owner, edges)
+    return dict(M=M, lab=lab, planes=planes, first=first, cyl=cyl, walls=walls, owner=owner, edges=edges,
+                outs=outs, forms=forms, holds=[e for e in edges if e["kind"] == "hold"], strips=strips,
+                rims=rims, spread=spread, ok=ok, explained=float(M.A[ok].sum() / M.A.sum()))
 
 
 # ------------------------------------------------------------- outlines
@@ -2885,9 +3322,9 @@ def _rb_straighten(P, tol_deg=6.0):
 
 
 def _rb_basis(n):
-    a = np.array([1.0, 0, 0]) if abs(n[0]) < 0.9 else np.array([0, 1.0, 0])
-    if abs(n[1]) > 0.9:
-        a = np.array([1.0, 0, 0])
+    """Two axes in the plane square to n: u along the world axis the plane
+    holds when it holds one (the first of them), v = n ^ u."""
+    a = np.eye(3)[int(np.argmin(np.round(np.abs(n), 6)))]
     u = a - n * (a @ n)
     u /= np.linalg.norm(u)
     return u, np.cross(n, u)
@@ -3158,18 +3595,24 @@ def _rb_no_spikes(Q, sharp=22.0, flat=2.0):
     return np.array(Q)
 
 
-def _rb_round_loop(D, segments=RB_SEGMENTS):
+def _rb_round_loop(D, segments=RB_SEGMENTS, rounds=()):
     """A loop that is a circle or a slot: its clean polygon (as it winds),
-    else None."""
+    else None. `rounds`: the circles known here (centre, radius: the round
+    walls that cross the plane); a loop near one takes it, point for point."""
     area = _rb_area(D)
+    n = 4 * segments
+    t = 2 * np.pi * np.arange(n) / n
+    for kc, kr in rounds:
+        rad = np.linalg.norm(D - kc, axis=1)
+        if abs(float(np.median(rad)) - kr) < 1.0 and np.percentile(np.abs(rad - kr), 90) < max(0.8, 0.15 * kr):
+            Q = kc + kr * np.stack([np.cos(t), np.sin(t)], 1)
+            return Q if area > 0 else Q[::-1]
     c = D.mean(0)
     X = D - c
     rad = np.linalg.norm(X, axis=1)
     r0 = float(np.median(rad))
     dev = np.abs(rad - r0)
-    n = 4 * segments
     if r0 > 0.8 and np.median(dev) < max(0.15, 0.03 * r0) and np.percentile(dev, 95) < max(0.45, 0.1 * r0):
-        t = 2 * np.pi * np.arange(n) / n
         Q = c + r0 * np.stack([np.cos(t), np.sin(t)], 1)
         return Q if area > 0 else Q[::-1]
     w, vec = np.linalg.eigh(X.T @ X)
@@ -3268,7 +3711,7 @@ def _rb_raster(M, planes, owner, lab, edges, r, cell, detail):
         t = P3 @ e["d"]
         band = (t > e["lo"] - 0.5) & (t < e["hi"] + 0.5)
         sb = P3 @ nb - ob
-        cut = 0.0 if e["kind"] == "hold" else e["r"]
+        cut = 0.0 if e["kind"] == "hold" else e["r"] * (1.0 - e.get("c", 0.0))
         if e["convex"]:
             ok = sb <= -cut
             reach = (sb > -cut - 3.0)
@@ -3279,7 +3722,7 @@ def _rb_raster(M, planes, owner, lab, edges, r, cell, detail):
         adds.append(band & reach & ok & grown)
         cuts.append(band & ~ok)
     for e in edges:
-        if e["kind"] != "form" or r not in e.get("caps", {}).values():
+        if e["kind"] != "form" or r not in e.get("caps", {}).values() or abs(e.get("c", 0.0)) > 0.05:
             continue
         na, nb = planes[e["a"]]["n"], planes[e["b"]]["n"]
         sg = -1.0 if e["convex"] else 1.0
@@ -3336,7 +3779,7 @@ def rb_dense(M, planes, owner, edges, cell=RB_CELL, lab=None, detail=RB_DETAIL):
 
 
 def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY, lab=None, detail=RB_DETAIL,
-                segments=RB_SEGMENTS, hold_r=RB_HOLD_R, dense=None, min_area=RB_MIN_PLANE):
+                segments=RB_SEGMENTS, hold_r=RB_HOLD_R, dense=None, min_area=RB_MIN_PLANE, cyls=()):
     """Each plane's n-gons, as drawn by hand: its region read on a raster in
     its own plane (see _rb_raster), then each loop a circle, a slot, or sides
     at 0 / 45 / 90 degrees laid on construction lines shared by the whole
@@ -3349,16 +3792,28 @@ def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY, lab=None
     # 2. the construction lines, per world axis: the planes, the tangent
     # lines of the form bevels, then where the sides themselves crowd
     fixed = {0: [], 1: [], 2: []}
+    world = lambda w: float(np.abs(w).max()) > 0.9999
     for p in planes:
-        k = int(np.argmax(np.abs(p["n"])))
-        fixed[k].append(p["o"] * p["n"][k])
+        if world(p["n"]):
+            k = int(np.argmax(np.abs(p["n"])))
+            fixed[k].append(p["o"] * p["n"][k])
     for e in edges:
         if e["kind"] != "form":
             continue
         for q in (e["a"], e["b"]):
             p = planes[q]
+            if not world(p["n"]):
+                continue
             k = int(np.argmax(np.abs(p["n"])))
-            fixed[k].append((p["o"] - e["r"] if e["convex"] else p["o"] + e["r"]) * p["n"][k])
+            t = e["r"] * (1.0 - e.get("c", 0.0))
+            fixed[k].append((p["o"] - t if e["convex"] else p["o"] + t) * p["n"][k])
+    for c in cyls:
+        # a round wall's ends, and its centre
+        ua, va = _rb_basis(np.eye(3)[c["axis"]])
+        fixed[c["axis"]] += [c["lo"], c["hi"]]
+        ku, kv = int(np.argmax(np.abs(ua))), int(np.argmax(np.abs(va)))
+        fixed[ku].append(c["c"][0] * ua[ku])
+        fixed[kv].append(c["c"][1] * va[kv])
     loose = {0: ([], []), 1: ([], []), 2: ([], [])}
     for loops, u, v in dense:
         for D in loops:
@@ -3369,6 +3824,8 @@ def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY, lab=None
                 if s["c"] not in (0, 2) or s["L"] < 2.0:
                     continue
                 w = v if s["c"] == 0 else u          # the axis its offset is along
+                if not world(w):
+                    continue
                 k = int(np.argmax(np.abs(w)))
                 loose[k][0].append(s["off"] * w[k])
                 loose[k][1].append(s["L"])
@@ -3387,15 +3844,28 @@ def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY, lab=None
         if loops:
             pl = planes[r]
             ku, kv = int(np.argmax(np.abs(u))), int(np.argmax(np.abs(v)))
-            snap = {0: lines[kv] * v[kv], 2: lines[ku] * u[ku]}
+            snap = {}
+            if world(v):
+                snap[0] = lines[kv] * v[kv]
+            if world(u):
+                snap[2] = lines[ku] * u[ku]
             arcs = []
             for e in edges:
-                if e["kind"] == "form" and r in e.get("caps", {}).values():
+                if e["kind"] == "form" and r in e.get("caps", {}).values() and abs(e.get("c", 0.0)) < 0.05:
                     sg = -1.0 if e["convex"] else 1.0
                     c3 = e["p"] + sg * e["r"] * (planes[e["a"]]["n"] + planes[e["b"]]["n"])
                     arcs.append((np.array([c3 @ u, c3 @ v]), e["r"]))
+            # the round walls that cross this plane: their circles are known
+            rounds = []
+            if world(pl["n"]):
+                kn = int(np.argmax(np.abs(pl["n"])))
+                for c in cyls:
+                    if c["axis"] == kn and c["lo"] - 1.0 <= pl["o"] * pl["n"][kn] <= c["hi"] + 1.0:
+                        ua, va = _rb_basis(np.eye(3)[kn])
+                        c3 = c["c"][0] * ua + c["c"][1] * va
+                        rounds.append((np.array([c3 @ u, c3 @ v]), c["r"]))
             for D in loops:
-                Q = _rb_round_loop(D, segments)
+                Q = _rb_round_loop(D, segments, rounds)
                 if Q is None:
                     Q, _ = _rb_regular(D, tol, snap, arcs, segments, hold_r)
                 if Q is None:
@@ -3503,10 +3973,69 @@ def rb_test_box(size=(40.0, 20.0, 24.0), r_side=6.0, r_cap=1.0, step=0.5):
     return P, T
 
 
+def rb_test_part(step=0.5):
+    """A part (mm) for the second pass, as a scan would give it: a block
+    40 x 20 x 24 with one upright edge cut at 45 degrees (a tilted plane, 8 mm
+    each way), sharp edges, and a round boss (radius 5, 8 high) standing on
+    its top. Two shells, each a mesh of triangles about `step` apart.
+    Vertices, triangles."""
+    pts, tris = [], []
+
+    def shell(loop, a, lo, hi, bottom=True):
+        # the loop (in the plane square to the axis a, counter-clockwise round it) from lo to hi
+        k = len(loop)
+        nz = max(int(round((hi - lo) / step)), 2)
+        base = len(pts)
+        for j in range(nz + 1):
+            for q in loop:
+                pts.append(q + a * (lo + (hi - lo) * j / float(nz)))
+        for j in range(nz):
+            for i in range(k):
+                p0, p1 = base + j * k + i, base + j * k + (i + 1) % k
+                tris.extend([(p0, p1, p1 + k), (p0, p1 + k, p0 + k)])
+        c = loop.mean(0)
+        rings = max(int(round(np.linalg.norm(loop - c, axis=1).min() / step)), 2)
+        for end, h, flip in ((0, lo, True), (nz, hi, False)):
+            if end == 0 and not bottom:
+                continue
+            prev = [base + end * k + i for i in range(k)]
+            for r_ in range(1, rings):
+                cur = list(range(len(pts), len(pts) + k))
+                for q in loop:
+                    pts.append(c + (q - c) * (1.0 - r_ / float(rings)) + a * h)
+                for i in range(k):
+                    i1 = (i + 1) % k
+                    for t in ((prev[i], prev[i1], cur[i1]), (prev[i], cur[i1], cur[i])):
+                        tris.append(t[::-1] if flip else t)
+                prev = cur
+            top = len(pts)
+            pts.append(c + a * h)
+            for i in range(k):
+                t = (prev[i], prev[(i + 1) % k], top)
+                tris.append(t[::-1] if flip else t)
+
+    def dense(corners):
+        out = []
+        for i in range(len(corners)):
+            p0, p1 = corners[i], corners[(i + 1) % len(corners)]
+            n = max(int(round(np.linalg.norm(p1 - p0) / step)), 1)
+            out += [p0 + (p1 - p0) * (j / float(n)) for j in range(n)]
+        return np.array(out)
+    X, Y, Z = np.eye(3)
+    block = dense([np.array(q, float) for q in ((-20, 0, 0), (20, 0, 0), (20, 20, 0), (-12, 20, 0), (-20, 12, 0))])
+    shell(block, Z, -12.0, 12.0)
+    n = int(round(2 * np.pi * 5.0 / step))
+    t = 2 * np.pi * np.arange(n) / n
+    boss = np.array([6.0, 0, 0]) + 5.0 * (np.cos(t)[:, None] * Z + np.sin(t)[:, None] * X)
+    shell(boss, Y, 20.0, 28.0, bottom=False)
+    return np.array(pts), np.array(tris)
+
+
 # ------------------------------------------------------------- in Maya
 REBUILD_GROUP = "Forme_Rebuild"
 REBUILD_PLANE_MAT = "Forme_RebuildPlane_MAT"
 REBUILD_BEVEL_MAT = "Forme_RebuildBevel_MAT"
+REBUILD_ROUND_MAT = "Forme_RebuildRound_MAT"
 REBUILD_DATA = "formeHoldEdges"
 
 
@@ -3576,10 +4105,11 @@ def _rb_facet(face, name, normal=None):
 
 def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simplify=RB_SIMPLIFY,
                  min_area=RB_MIN_PLANE, detail=RB_DETAIL, log=None):
-    """Reads the mesh (the scan by default) and builds its reconstruction:
-    the planes as n-gons (white), the holding bevels as green edges kept for
-    a bevel later (their lines are stored on the group), the form bevels as
-    strips of `segments` rows (blue). Returns counts and the time it took."""
+    """Reads the mesh (the scan by default) and builds its reconstruction
+    (see rb_read): the planes as n-gons (white), the holding bevels as green
+    edges kept for a bevel later (their lines are stored on the group), the
+    form bevels as strips of `segments` rows (blue), the round walls as tubes
+    (violet). Returns counts and the time it took."""
     import json
     import time
     say = log or (lambda *_: None)
@@ -3591,25 +4121,9 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
     t0 = time.time()
     say("Reading %s" % shape.split("|")[-1])
     V, F = _rb_arrays(shape)
-    M = RbMesh(V, F)
-    M.smooth_normals()
-    say("Planes...")
-    lab, planes = rb_planes(M, tol, min_area)
-    owner, dist = rb_grow(M, lab)
-    say("Edges...")
-    edges = rb_edges(M, lab, planes, owner, dist, hold_r)
-    say("Outlines...")
-    outs = rb_outlines(M, planes, owner, edges, tol=simplify, lab=lab, detail=detail, segments=segments,
-                       hold_r=hold_r, min_area=min_area)
-    forms = [e for e in edges if e["kind"] == "form"]
-    holds = [e for e in edges if e["kind"] == "hold"]
-    strips = [rb_strip(e, segments, planes) for e in forms]
-    rims = rb_rims(edges, strips)
-    # how even the rows of a bevel are: the widest minus the narrowest, over the mean (0 = all alike)
-    spread = 0.0
-    for S in strips:
-        w = np.linalg.norm(np.array([r_[0] for r_ in S[1:]]) - np.array([r_[0] for r_ in S[:-1]]), axis=1)
-        spread = max(spread, float((w.max() - w.min()) / max(w.mean(), 1e-9)))
+    R = rb_read(V, F, tol, hold_r, segments, simplify, min_area, detail, say=say)
+    planes, edges, outs, walls = R["planes"], R["edges"], R["outs"], R["walls"]
+    forms, holds, strips, rims, spread = R["forms"], R["holds"], R["strips"], R["rims"], R["spread"]
     read = time.time() - t0
     say("Building...")
     cmds.undoInfo(openChunk=True, chunkName="Forme Rebuild")
@@ -3685,16 +4199,35 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
             node = top + "|" + node.split("|")[-1]
             cmds.sets(node, edit=True,
                       forceElement=_standard_material(REBUILD_BEVEL_MAT, (0.22, 0.52, 1.0), 0.0))
+        # 4. the round walls: tubes, one span long, on the steps of the planes' circles
+        if walls:
+            pts, counts, conn = om.MPointArray(), [], []
+            for c in walls:
+                P, quads = rb_cyl_mesh(c)
+                base = len(pts)
+                for q in P:
+                    pts.append(om.MPoint(*[_internal(x) for x in _rb_scene(q)]))
+                for q in quads:
+                    counts.append(4)
+                    conn += [base + i for i in q]
+            tr = om.MFnMesh().create(pts, counts, conn)
+            node = cmds.rename(om.MFnDagNode(tr).fullPathName(), "Rebuild_Cylinders")
+            cmds.parent(node, top)
+            node = top + "|" + node.split("|")[-1]
+            cmds.sets(node, edit=True,
+                      forceElement=_standard_material(REBUILD_ROUND_MAT, (0.62, 0.45, 1.0), 0.0))
         cmds.select(clear=True)
     finally:
         cmds.undoInfo(closeChunk=True)
     took = time.time() - t0
     res = dict(planes=len(planes), faces=n_faces, hold=len(holds), form=len(forms), rims=len(rims),
                unsure=sum(e["kind"] == "unsure" for e in edges), read_seconds=round(read, 1),
+               tilted=sum(bool(p_.get("tilted")) for p_ in planes), cylinders=len(walls),
+               explained=round(100.0 * R["explained"], 1),
                verts=sum(len(lp["uv"]) for loops in outs for lp in loops), spread=round(spread, 6),
                seconds=round(took, 1), triangles=int(len(F)))
-    say("%d planes (%d faces), %d holding edges, %d form bevels, in %.0f s"
-        % (res["planes"], res["faces"], res["hold"], res["form"], took))
+    say("%d planes (%d tilted), %d green edges, %d blue bevels, %d cylinders: %.0f%% of the scan, in %.0f s"
+        % (res["planes"], res["tilted"], res["hold"], res["form"], res["cylinders"], res["explained"], took))
     return res
 
 
@@ -3704,7 +4237,8 @@ def rebuild_clear():
 
 
 def rebuild_show(part, on):
-    node = {"planes": "Rebuild_Planes", "hold": "Rebuild_HoldEdges", "form": "Rebuild_FormBevels"}[part]
+    node = {"planes": "Rebuild_Planes", "hold": "Rebuild_HoldEdges", "form": "Rebuild_FormBevels",
+            "round": "Rebuild_Cylinders"}[part]
     path = REBUILD_GROUP + "|" + node
     if cmds.objExists(path):
         _no_undo(cmds.setAttr, path + ".visibility", bool(on))
@@ -3943,10 +4477,11 @@ class Window(QtWidgets.QWidget):
         lay.setContentsMargins(0, 8, 0, 0)
         lay.setSpacing(8)
         info = QtWidgets.QLabel("Reads the scan (or the selected mesh) as it would be\n"
-                                "rebuilt by hand: planes laid on the world's planes\n"
-                                "(white n-gons), small holding bevels kept as green\n"
-                                "edges for a bevel at the end, form bevels rebuilt\n"
-                                "in blue as a bevel of 8 segments. A first try.")
+                                "rebuilt by hand. First the planes of the world (white\n"
+                                "n-gons); then, in what is left, the round walls\n"
+                                "(violet) and the tilted planes. Small holding bevels\n"
+                                "are kept as green edges for a bevel at the end, form\n"
+                                "bevels are rebuilt in blue as a bevel of 8 segments.")
         info.setObjectName("help")
         lay.addWidget(info)
         form = QtWidgets.QGridLayout()
@@ -3977,7 +4512,12 @@ class Window(QtWidgets.QWidget):
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(6)
         self.rb_show = {}
-        for part, label in (("planes", "Planes"), ("hold", "Green edges"), ("form", "Blue bevels")):
+        for part, label in (("planes", "Planes"), ("hold", "Green edges"), ("form", "Blue bevels"),
+                            ("round", "Cylinders")):
+            if part == "round":
+                lay.addLayout(row)
+                row = QtWidgets.QHBoxLayout()
+                row.setSpacing(6)
             c = QtWidgets.QPushButton(label)
             c.setObjectName("chip")
             c.setCheckable(True)
@@ -4748,7 +5288,8 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
             try:
                 got = rebuild_scan()
                 step("rebuild: the gun", got["planes"] > 20 and got["form"] > 3 and got["hold"] > 3
-                     and got["spread"] < 1e-4 and got["faces"] < 60, **got)
+                     and got["spread"] < 1e-4 and got["faces"] < 100 and got["cylinders"] >= 4
+                     and got["tilted"] >= 5, **got)
                 bb = cmds.exactWorldBoundingBox(SCAN_GROUP)
                 c3 = [(bb[i] + bb[i + 3]) * 0.5 for i in range(3)]
                 size = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
@@ -4809,6 +5350,25 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         step("rebuild: an n-gon with its hole", cmds.polyEvaluate(f, face=True) == 1
              and cmds.polyEvaluate(f, vertex=True) == 8, faces=cmds.polyEvaluate(f, face=True),
              vertices=cmds.polyEvaluate(f, vertex=True))
+        cmds.select(clear=True)
+        # 10. the second pass, on a part made here (mm): a block with one edge
+        # cut at 45 degrees and a round boss on its top
+        cmds.file(new=True, force=True)
+        bV, bF = rb_test_part()
+        pts = om.MPointArray([om.MPoint(*[float(c) / MM for c in p]) for p in bV])
+        tr = om.MFnMesh().create(pts, [3] * len(bF), [int(i) for i in bF.reshape(-1)])
+        part = cmds.rename(om.MFnDagNode(tr).fullPathName(), "RbPart")
+        cmds.sets(part, edit=True, forceElement="initialShadingGroup")
+        cmds.select(part)
+        got = rebuild_scan()
+        tube = REBUILD_GROUP + "|Rebuild_Cylinders"
+        step("rebuild: part (a plane at 45 degrees, a round boss)", got["planes"] == 8 and got["tilted"] == 1
+             and got["cylinders"] == 1 and got["hold"] == 15 and got["form"] == 0 and cmds.objExists(tube)
+             and cmds.polyEvaluate(tube, face=True) == 4 * RB_SEGMENTS and got["explained"] > 95.0, **got)
+        _no_undo(cmds.setAttr, part + ".visibility", 0)
+        cmds.viewFit("persp", REBUILD_GROUP, fitFactor=0.8)
+        cmds.refresh(force=True)
+        shot("12-rebuild-part")
         cmds.select(clear=True)
     except Exception:
         log["ok"] = False
