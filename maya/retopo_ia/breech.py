@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Retopo by reading: the breech (x -33.4 to -0.6), the side plate that goes on from it under the barrel's cover
-(to x 28.3) and the slide under it. Closed pieces, all quads, that sit into each other (not welded): the body (the
-front block with its hood over the cover, the side plate and its stem: one piece, as one face goes on from the
-block into the plate), the back block with its sloping top, a square button and a round one (each a bar through
-the gun, so one piece gives both sides), four rivets, and the slide under the block: a base band, a pad, a handle.
+"""Retopo by reading: the breech (x -33.5 to -0.6), the side plate that goes on from it under the barrel's cover
+(to x 28.3) and the slide under it. Pieces apart, all quads, that sit into each other (not welded) and are open
+where they are hidden: the body (the front block with its hood over the cover, the side plate and its stem: one
+piece, as one face goes on from the block into the plate), the back block with its sloping top, a square button
+and a round one, four rivets (half balls), and the slide under the block: a base band, a pad, a handle.
 
 Sizes read on the scan's sections in the frame of its own mirror plane (front.FRAME), mean of the two sides."""
 import math
 import front
-from front import _outward, write_obj
-from barrel import _mesh, _normals, _placed, sweep, shell, rivet
+from front import _outward, _mesh, write_obj, borders
+from barrel import _normals, _placed, sweep, shell, rivet
 from barrel import PLATE_X, PLATE_Y, STEM_Z, TOP_Z, JH, JG, JUP, EDGE, HALF_EDGE, LINE_X, LINE, LINE_DEPTH
 
 # ---- the body: the breech block, its hood, the side plate and its stem, one piece -----------------------------------
@@ -93,28 +93,58 @@ def body():
     quad(G(3, nt), B2[0], M2[0], A2[0]); quad(A1[0], M1[0], B1[0], P(0, JC))                     # the two kites
     cells = set((i, j) for i in range(LINE_COL) for j in range(JH, len(Y) - 1) if i > 0 or j < JC) | set((i, j) for i in range(2, 7) for j in range(JH))
     for (i, j) in cells: quad(P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1))
-    return shell(Q)
+    # (walls through the gun only where they show: the top's middle and the back; the rest of the outline is hidden)
+    return shell(Q, wall=lambda a, b: max(a[2], b[2]) < 2.6 or max(a[0], b[0]) < BACK_X[0] + 0.01)
 
 def plate_front():
     """The plate's front part, from the panel line to the housing: a piece of its own, which begins in the line's
-    floor, on the body's end wall."""
+    floor, where the body ends. Open all round: its edges are hidden."""
     n = len(PLATE_COLS) - 1
-    return shell([[_plate(i, j), _plate(i + 1, j), _plate(i + 1, j + 1), _plate(i, j + 1)] for i in range(LINE_COL, n) for j in range(JH, len(PLATE_Y) - 1)])
+    return shell([[_plate(i, j), _plate(i + 1, j), _plate(i + 1, j + 1), _plate(i, j + 1)] for i in range(LINE_COL, n) for j in range(JH, len(PLATE_Y) - 1)],
+                 wall=lambda a, b: False)
 
 # ---- the back block -------------------------------------------------------------------------------------------------
-BACK = [(100.25, 2.5), (100.0, 4.8), (99.5, 7.9), (99.1, 8.55), (97.5, 9.4), (96.0, 9.77), (85.0, 10.03),
-        (74.3, 10.08), (73.85, 9.8), (73.45, 9.1), (73.1, 8.3)]
+# Narrower and lower than the front one. A strip (its top) runs from the body to the back: flat, a small step down, a
+# short ledge, a slope of 49 degrees, then over a sharp edge and down the back face, so the top's lines go on down
+# the whole back face. An edge band (a wide chamfer that gets narrower down the slope) follows the strip's border
+# and turns down the back edge; the flat side hangs under it.
+BACK_Z = [2.5, 4.8, 7.9, 8.55, 9.4, 9.8]            # the strip's lines (3), the band's (3: the last one is the side's crest)
+# stations along the top: x, the heights of the six lines
+BACK_TOP = [(-17.0, (100.10, 99.81, 99.36, 98.85, 97.45, 95.95)), (-23.6, (100.10, 99.81, 99.36, 98.85, 97.45, 95.95)),
+            (-24.45, (99.90, 99.60, 99.10, 98.30, 96.55, 94.60)), (-24.85, (98.10, 98.05, 98.10, 97.90, 96.10, 94.20)),
+            (-26.3, (97.55, 97.55, 97.30, 96.90, 95.00, 93.30)), (-30.0, (93.30, 93.30, 93.10, 92.95, 92.20, 91.10))]
+BACK_EDGE = [(-33.3, 89.35, 2.5), (-33.3, 89.35, 4.8), (-33.3, 89.2, 7.9), (-33.25, 89.0, 8.5), (-33.05, 88.6, 9.25), (-32.55, 87.9, 9.9)]   # the back's top edge
+BACK_FACE = -33.5; BACK_ROUND = [(-33.5, 8.6), (-33.3, 9.15), (-32.5, 10.0)]     # the back face; the band down the back edge: (x, z)
+BACK_ROWS = [(85.0, 0.0), (74.3, -0.05), (73.6, 0.3), (73.0, 1.15)]              # rows of the side and the back: height, the side drawn in
+
+def _back_side(y):
+    """The back block's half width at a height (its side leans a little)."""
+    return 9.8 + 0.23 * (95.95 - y) / 10.95 if y > 85.0 else 10.03 + 0.05 * (85.0 - y) / 10.7
 
 def back():
-    """The back block: narrower and lower than the front one; behind x -24.4 its top slopes down to the back (48
-    degrees): the rows of the top are lowered section by section, the side under them gets shorter. On the slope
-    the side leans in later than on the flat top: its two lowest rows come down less."""
-    xs = [-33.4, -33.2, -32.9, -24.9, -24.4, -23.9, -17.9]
-    down = [1.096 * (-24.4 - x) if x <= -24.9 else 0.2 if x < -24.0 else 0.0 for x in xs]
-    part = [1.0, 1.0, 1.0, 0.95, 0.79, 0.75]; flat = [0.75, 0.5]      # (the slope is flat from side to side: the top's crown goes)
-    edge = [0.5, 0.17, 0.0, 0.0, 0.0, 0.0, 0.0]
-    return sweep(BACK, xs, inset=lambda j, i, y: edge[j],
-                 drop=lambda j, i: down[j] * part[i] + (flat[i] if i <= 1 and j <= 3 else 0.0) if i <= 5 else 0.0)
+    """The back block: open toward the body (it goes into it) and underneath."""
+    V, F, quad = _mesh(); nz = len(BACK_Z)
+    def L(s, k):                                   # station s (along the top, over the edge, down the back), line k (-6 .. 5)
+        side = 1 if k >= 0 else -1; k = k if k >= 0 else -k - 1
+        if s < len(BACK_TOP): x, ys = BACK_TOP[s]; p = (x, ys[k], BACK_Z[k])
+        elif s == len(BACK_TOP): p = BACK_EDGE[k]
+        else:
+            y, d = BACK_ROWS[s - len(BACK_TOP) - 1]; x, z = (BACK_FACE, BACK_Z[k]) if k < 3 else BACK_ROUND[k - 3]
+            p = (x, y, z - d * (0.4, 0.6, 1.0)[k - 3] if k >= 3 else z)
+        return (p[0], p[1], side * p[2])
+    ns = len(BACK_TOP) + 1 + len(BACK_ROWS)
+    for s in range(ns - 1):
+        for k in range(-nz, nz - 1): quad(L(s, k), L(s, k + 1), L(s + 1, k + 1), L(s + 1, k))
+    # -- the sides: columns under the top's stations, rows of BACK_ROWS; the last column is the crest down the back edge
+    nt = len(BACK_TOP)
+    def S(c, r, side):
+        if r == 0: return L(c, nz - 1 if side > 0 else -nz)
+        if c == nt: return L(nt + r, nz - 1 if side > 0 else -nz)
+        y, d = BACK_ROWS[r - 1]; return (BACK_TOP[c][0], y, side * (_back_side(y) - d))
+    for side in (1, -1):
+        for c in range(nt):
+            for r in range(len(BACK_ROWS)): quad(S(c, r, side), S(c + 1, r, side), S(c + 1, r + 1, side), S(c, r + 1, side))
+    return _placed(V), _outward(V, F)
 
 # ---- the buttons ------------------------------------------------------------------------------------------------------
 def _cap16(quad, c):
@@ -133,8 +163,8 @@ ROUND = (-25.55, 80.88)
 ROUND_STEPS = [(5.25, 9.6), (5.25, 10.95), (4.95, 11.28), (3.75, 11.3), (3.65, 12.8), (3.28, 13.4), (2.6, 13.57)]   # (radius, z)
 
 def button_round():
-    """The round button of the back block, in two steps with round edges: rings of 16, a grid on top; a bar
-    through the gun, so both sides are one piece."""
+    """The round button of the back block, in two steps with round edges: rings of 16, a grid on top; the same
+    on both sides, each open where it stands in the block."""
     V, F, quad = _mesh(); cx, cy = ROUND
     def circ(r, z): return [(cx + r * math.cos(math.radians(225 + 22.5 * k)), cy + r * math.sin(math.radians(225 + 22.5 * k)), z) for k in range(16)]
     for side in (1, -1):
@@ -142,16 +172,15 @@ def button_round():
         for A, B in zip(rings[:-1], rings[1:]):
             for k in range(16): quad(A[k], A[(k + 1) % 16], B[(k + 1) % 16], B[k])
         _cap16(quad, rings[-1])
-    A, B = circ(ROUND_STEPS[0][0], ROUND_STEPS[0][1]), circ(ROUND_STEPS[0][0], -ROUND_STEPS[0][1])
-    for k in range(16): quad(A[k], A[(k + 1) % 16], B[(k + 1) % 16], B[k])
-    return _placed(V), _outward(V, F)
+    return _placed(V), _outward(V, F, parts=2)
 
-def _rounded_bar(half, xs, turn, soft):
+def _rounded_bar(half, xs, turn, soft, ends=(True, True)):
     """A bar through the gun whose face is a rectangle with round corners: the section `half` carried along `xs`;
     turn[j] draws the two edges of the face toward each other at section j (the corners' round, seen from the
-    side), soft[j] lowers the face there (the round of the ends' edges)."""
+    side), soft[j] lowers the face there (the round of the ends' edges). Open above and under, inside the gun."""
     nrm = _normals(half); mid = len(half) // 2
-    return sweep(half, xs, inset=lambda j, i, y: soft[j] * abs(nrm[i][1]), drop=lambda j, i: turn[j] if i < mid else -turn[j])
+    return sweep(half, xs, inset=lambda j, i, y: soft[j] * abs(nrm[i][1]), drop=lambda j, i: turn[j] if i < mid else -turn[j],
+                 ends=ends, across=(False, False))
 
 def button_square():
     """The square button of the front block: a boss of 6.45 by 5.8, 2.4 high, corners of radius 1.55, round edges."""
@@ -164,7 +193,7 @@ def slide_base():
     """The band the slide runs on: flat, 10.2 from the middle, from under the block down to the rail."""
     edge = [0.5, 0.17, 0.0, 0.0, 0.17, 0.5]
     return sweep([(73.3, 10.2), (63.3, 10.2), (62.95, 9.95), (62.7, 9.4), (62.6, 8.0)], [-20.1, -19.9, -19.5, -2.75, -2.35, -2.15],
-                 inset=lambda j, i, y: edge[j])
+                 inset=lambda j, i, y: edge[j], across=(False, False))
 
 def slide_pad():
     """The long pad of the slide: a flat face with round edges; its front end is a round nose (half an ellipse)."""
@@ -176,16 +205,16 @@ def slide_handle():
     half = [(73.4, 10.0), (73.0, 11.75), (72.4, 13.0), (71.4, 14.0), (70.3, 14.55), (69.0, 14.79), (67.6, 14.6), (66.5, 14.08),
             (65.6, 13.25), (65.0, 12.1), (64.6, 10.0)]
     edge = [0.7, 0.23, 0.0, 0.0, 0.23, 0.7]
-    return sweep(half, [-21.15, -20.95, -20.55, -16.7, -16.3, -16.1], inset=lambda j, i, y: edge[j])
+    return sweep(half, [-21.15, -20.95, -20.55, -16.7, -16.3, -16.1], inset=lambda j, i, y: edge[j], across=(False, False))
 
-# ---- rivets: (centre x, y, radius), (z of the foot, of the wall's top, of the dome's ring, of its middle) ------------------
-RIVET_BLOCK = ((-15.0, 96.35, 1.45), (11.4, 12.55, 12.85, 12.92))
-RIVET_BACK = ((-21.4, 96.0, 1.35), (9.4, 10.5, 10.76, 10.83))
+# ---- rivets: the middle on the face, the face's normal, the radius ---------------------------------------------------------
+RIVET_BLOCK = ((-15.0, 96.35, 11.66), (0.0, 0.15, 0.99), 1.45)
+RIVET_BACK = ((-21.4, 96.0, 9.72), (0.0, 0.14, 0.99), 1.35)
 
 PIECES = (('Retopo_Body', body), ('Retopo_PlateFront', plate_front), ('Retopo_BreechBack', back), ('Retopo_ButtonSquare', button_square), ('Retopo_ButtonRound', button_round),
           ('Retopo_SlideBase', slide_base), ('Retopo_SlidePad', slide_pad), ('Retopo_SlideHandle', slide_handle),
-          ('Retopo_BreechRivetL', lambda: rivet(1, *RIVET_BLOCK)), ('Retopo_BreechRivetR', lambda: rivet(-1, *RIVET_BLOCK)),
-          ('Retopo_BackRivetL', lambda: rivet(1, *RIVET_BACK)), ('Retopo_BackRivetR', lambda: rivet(-1, *RIVET_BACK)))
+          ('Retopo_BreechRivetL', lambda: rivet(1, RIVET_BLOCK)), ('Retopo_BreechRivetR', lambda: rivet(-1, RIVET_BLOCK)),
+          ('Retopo_BackRivetL', lambda: rivet(1, RIVET_BACK)), ('Retopo_BackRivetR', lambda: rivet(-1, RIVET_BACK)))
 
 def build():
     """Every piece as one list of points and quads (pieces apart)."""
@@ -200,5 +229,5 @@ def build_in_maya(scale=0.1):
 if __name__ == '__main__':
     import sys
     for name, piece in PIECES:
-        V, F = piece(); print('%s: %d points, %d faces, all of 4 sides: %s' % (name, len(V), len(F), all(len(f) == 4 for f in F)))
+        V, F = piece(); print('%s: %d points, %d quads, %d open sides' % (name, len(V), len(F), borders(F)))
     if len(sys.argv) > 1: V, F = build(); write_obj(sys.argv[1], V, F)

@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Retopo by reading: the front third of the gun (housing, two muzzles, 4 slots a side, sight, bottom plate).
+"""Retopo by reading: the front third of the gun (housing with 4 slots a side, two muzzles, sight, bottom plate).
 
 Every size here was read on the scan (sections and close views), then rounded and set on the axes of the scan's
-own mirror plane (FRAME below). The mesh is built by hand rules, all quads:
-  - the housing: one rounded profile (46 points) carried along X, its rows placed where the slots need them;
+own mirror plane (FRAME below). The meshes are built by hand rules, all quads. Pieces are apart and may be open:
+only what shows is meshed, and a piece's hidden border lies inside its neighbour.
+  - the housing: one rounded profile (46 points) carried along X, its rows placed where the slots need them; its
+    front is a plain face (a grid), its back is open (hidden in the pieces behind);
   - each slot: a ring of 10 quads between the grid and its mouth, 10 for its wall, 6 for its floor;
-  - the front face: two rings of 32 quads that turn round the muzzles and end on the profile;
-  - each muzzle: rings of 32, its bore closed by a grid of 8 x 8.
+  - each muzzle: a piece of its own, a tube of rings of 32 set into the front face, its bore closed by a grid;
+  - the sight and the bottom plate: pieces of their own, open underneath, set into the housing.
 Run alone (python3 front.py out.obj) or in Maya: import front; front.build_in_maya().
 """
 import math
@@ -27,9 +29,16 @@ MUZZLES = [(67.5, 1.0), (88.5, -1.0)]                           # centre height,
 MID = 78.0                    # the row between the two muzzles
 R_OUT, R_BORE, X_TIP, X_FLOOR = 9.5, 4.5, 59.5, 53.0
 LIP = 1.5                     # the round of the muzzles' lip, in 2 rows
-SIGHT_TOP, SIGHT_BACK = 108.0, 44.5
-PLATE_Y = 52.0; PLATE_X = (35.5, 47.0)   # its underside, shorter than its foot (leaning ends)
-R_BACK = 7.0                  # the back's two discs (a hidden cap)
+MUZZLE_IN = 51.5              # the muzzles' tubes start here, inside the housing
+# the sight: its section across (y, half width) from the top's middle to its foot (the last point is in the housing),
+# and, section by section along X, how far the top comes down (a leaning back, a steep front, both end in the housing)
+SIGHT = [(108.0, 0.0), (108.0, 1.7), (107.9, 2.4), (107.55, 2.8), (107.0, 2.95), (103.6, 3.05), (102.3, 3.1)]
+SIGHT_X = [(40.4, 5.8), (43.2, 0.75), (43.8, 0.15), (44.5, -0.1), (51.8, 0.15), (52.3, 0.4), (52.65, 1.0), (53.9, 5.8)]
+# the bottom plate: a rail on a wider base. Section across (half width, level: 0 rail ... 1 base, lower by);
+# then (x, the rail's underside, the base's underside); where they pass the housing's underside the piece is hidden
+PAD = [(0.0, 0, 0.0), (2.9, 0, 0.0), (3.3, 0, 0.2), (3.65, 0.6, 0.0), (4.0, 1, -0.05), (6.0, 1, 0.0), (6.35, 1, 0.2), (6.7, 1, 0.85), (7.1, 1, 2.2)]
+PAD_X = [(33.7, 55.0, 55.3), (34.4, 53.8, 54.6), (35.3, 52.7, 54.1), (36.3, 52.05, 53.55), (46.6, 52.1, 53.6), (47.0, 52.2, 53.95),
+         (47.6, 52.45, 55.6), (49.0, 53.5, 55.8), (50.8, 55.0, 56.0)]
 ZF = Z_TOP - R_TOP            # half width of the flat top
 TOP_ARC = (0, 22.5, 33.75, 45, 56.25, 67.5, 78.75, 90)
 
@@ -63,8 +72,8 @@ def _step(i, NP=46):
     k = min(i % NP, NP - 1 - i % NP) - 15
     return STEP + (STEP_TOP - STEP) * math.sin(math.radians(TOP_ARC[k])) if k >= 0 else STEP
 
-def build():
-    """The mesh: (points, quads)."""
+def housing():
+    """The housing: (points, quads). Open at the back."""
     half = _profile(); NP = 2 * len(half)                       # 46
     prof = half + [(y, -z, ny, -nz) for (y, z, ny, nz) in reversed(half)]
     V = []; idx = {}; F = []
@@ -82,10 +91,6 @@ def build():
     for lo, c, hi in slot_rows:
         for j in (NB + 4, NB + 5, NB + 6):
             for i in (lo, c): skip.add((i, j)); skip.add((NP - 2 - i, j))
-    for j in (NB + 5, NB + 6): skip.add((22, j))
-    plate_i = [43, 44, 45, 0, 1]
-    for j in (NB + 3, NB + 4, NB + 5):
-        for i in plate_i: skip.add((i, j))
     for j in range(len(XS) - 1):
         for i in range(NP):
             if (i, j) not in skip: quad(PX(i, j), PX(i + 1, j), PX(i + 1, j + 1), PX(i, j + 1))
@@ -115,84 +120,141 @@ def build():
             # floor: B0 low-left, B1 low xl, B2 low xr, B3 low-right, B4 right, B5 up-right, B6 up xr, B7 up xl, B8 up-left, B9 left
             quad(fl, B[9], B[0], B[1]); quad(fl, B[7], B[8], B[9]); quad(fl, B[1], B[2], fr); quad(fl, fr, B[6], B[7])
             quad(fr, B[2], B[3], B[4]); quad(fr, B[4], B[5], B[6])
-    # -- the sight: the top's two faces raised, its back leaning
-    xb, xm, xf = XS[NB + 5], XS[NB + 6], XS[NB + 7]; yt = Y_TOP + R_TOP
-    for z in (ZF, -ZF):
-        quad((xb, yt, z), (xm, yt, z), (xm, SIGHT_TOP, z), (SIGHT_BACK, SIGHT_TOP, z))
-        quad((xm, yt, z), (xf, yt, z), (xf, SIGHT_TOP, z), (xm, SIGHT_TOP, z))
-    quad((xb, yt, ZF), (xb, yt, -ZF), (SIGHT_BACK, SIGHT_TOP, -ZF), (SIGHT_BACK, SIGHT_TOP, ZF))
-    quad((xf, yt, ZF), (xf, yt, -ZF), (xf, SIGHT_TOP, -ZF), (xf, SIGHT_TOP, ZF))
-    quad((SIGHT_BACK, SIGHT_TOP, ZF), (SIGHT_BACK, SIGHT_TOP, -ZF), (xm, SIGHT_TOP, -ZF), (xm, SIGHT_TOP, ZF))
-    quad((xm, SIGHT_TOP, ZF), (xm, SIGHT_TOP, -ZF), (xf, SIGHT_TOP, -ZF), (xf, SIGHT_TOP, ZF))
-    # -- the plate under: the bottom's faces lowered
-    pi = [43, 44, 45, 46, 47, 48]                               # (46 = 0, 47 = 1, 48 = 2: the profile's points across the plate)
-    def low(i, j): p = PX(i, j); return (PLATE_X[0] if j == NB + 3 else PLATE_X[1] if j == NB + 6 else p[0], PLATE_Y, p[2])
-    for j in (NB + 3, NB + 4, NB + 5):
-        for a, b in zip(pi[:-1], pi[1:]): quad(low(a, j), low(b, j), low(b, j + 1), low(a, j + 1))
-        for i in (pi[0], pi[-1]): quad(PX(i, j), PX(i, j + 1), low(i, j + 1), low(i, j))
-    for j in (NB + 3, NB + 6):
-        for a, b in zip(pi[:-1], pi[1:]): quad(PX(a, j), PX(b, j), low(b, j), low(a, j))
-    # -- the front and the back: two rings of 32 round the muzzles, from the profile and the middle row
-    mids = [10.5 * math.tan(math.radians(5.625 + 11.25 * k)) for k in range(4)]
-    def ring_border(j, upper):
-        row = list(range(11, 23)) if upper else list(range(11, -1, -1)); x = XS[j]
-        b = [(x, MID, z) for z in mids] + [PX(i, j) for i in row] + [PX(NP - 1 - i, j) for i in reversed(row)] + [(x, MID, -z) for z in reversed(mids)]
-        return b
-    def circle(cy, way, r, x):
-        return [(x, cy + way * r * math.cos(math.radians(5.625 + 11.25 * m)), r * math.sin(math.radians(5.625 + 11.25 * m))) for m in range(32)]
-    def band(A, B):
-        for m in range(32):
-            n = (m + 1) % 32; quad(A[m], A[n], B[n], B[m])
-    def disc(C):
-        """A circle of 32 points closed by a grid of 8 x 8 (its sides the circle's four quarters)."""
-        m0 = 28
-        def Bp(m): return C[(m0 + m) % 32]
-        G = [[None] * 9 for _ in range(9)]
-        for u in range(9): G[u][0] = Bp(u); G[u][8] = Bp(24 - u)
-        for v in range(9): G[8][v] = Bp(8 + v); G[0][v] = Bp(32 - v)
-        for u in range(1, 8):
-            for v in range(1, 8):
-                t, w = u / 8.0, v / 8.0
-                G[u][v] = tuple((1 - t) * G[0][v][k] + t * G[8][v][k] + (1 - w) * G[u][0][k] + w * G[u][8][k]
-                                - ((1 - t) * (1 - w) * G[0][0][k] + t * (1 - w) * G[8][0][k] + (1 - t) * w * G[0][8][k] + t * w * G[8][8][k]) for k in range(3))
-        for u in range(8):
-            for v in range(8): quad(G[u][v], G[u + 1][v], G[u + 1][v + 1], G[u][v + 1])
-    xf = XS[-1]; xk = XS[0]
-    for cy, way in MUZZLES:
-        upper = way < 0
-        rings = [ring_border(len(XS) - 1, upper), circle(cy, way, R_OUT, xf), circle(cy, way, R_OUT, X_TIP - LIP),
-                 circle(cy, way, R_OUT - LIP * (1 - q), X_TIP - LIP * (1 - q)), circle(cy, way, R_OUT - LIP, X_TIP),
-                 circle(cy, way, R_BORE + 0.5, X_TIP), circle(cy, way, R_BORE, X_TIP - 0.5), circle(cy, way, R_BORE, X_FLOOR)]
-        for a, b in zip(rings[:-1], rings[1:]): band(a, b)
-        disc(rings[-1])
-        k0 = circle(cy, way, R_BACK, xk); band(ring_border(0, upper), k0); disc(k0)
+    # -- the front: a plain face, a grid whose corners are the middles of the profile's four rounds
+    jf = len(XS) - 1; bot = [PX(i, jf) for i in [41, 42, 43, 44, 45, 0, 1, 2, 3, 4]]; top = [PX(i, jf) for i in [27, 26, 25, 24, 23, 22, 21, 20, 19, 18]]
+    left = [PX(i, jf) for i in range(41, 26, -1)]; right = [PX(i, jf) for i in range(4, 19)]
+    for q4 in _coons(bot, top, left, right): quad(*q4)
     return _placed(V), _outward(V, F)
 
-def _outward(V, F):
-    """The faces all turned the same way, outward (and the mesh checked: closed, every side held by two faces)."""
+def _mesh():
+    V = []; idx = {}; F = []
+    def vid(p):
+        k = (round(p[0], 4), round(p[1], 4), round(p[2], 4))
+        if k not in idx: idx[k] = len(V); V.append((float(p[0]), float(p[1]), float(p[2])))
+        return idx[k]
+    def quad(a, b, c, d): F.append([vid(a), vid(b), vid(c), vid(d)])
+    return V, F, quad
+
+def _coons(bot, top, left, right):
+    """The quads of a grid that fills four border lines (bot and top from left to right, left and right from bot
+    to top; they share their corners)."""
+    nu, nv = len(bot) - 1, len(left) - 1
+    G = [[None] * (nv + 1) for _ in range(nu + 1)]
+    for u in range(nu + 1): G[u][0] = bot[u]; G[u][nv] = top[u]
+    for v in range(nv + 1): G[0][v] = left[v]; G[nu][v] = right[v]
+    for u in range(1, nu):
+        for v in range(1, nv):
+            t, w = u / float(nu), v / float(nv)
+            G[u][v] = tuple((1 - t) * G[0][v][k] + t * G[nu][v][k] + (1 - w) * G[u][0][k] + w * G[u][nv][k]
+                            - ((1 - t) * (1 - w) * G[0][0][k] + t * (1 - w) * G[nu][0][k] + (1 - t) * w * G[0][nv][k] + t * w * G[nu][nv][k]) for k in range(3))
+    return [[G[u][v], G[u + 1][v], G[u + 1][v + 1], G[u][v + 1]] for u in range(nu) for v in range(nv)]
+
+def sheet(P, nu, nv, loop_u=False, inside=None):
+    """An open piece: the grid of the points P(u, v), u in 0..nu, v in 0..nv (loop_u: u = nu joins u = 0)."""
+    V, F, quad = _mesh()
+    for u in range(nu):
+        for v in range(nv): quad(P(u, v), P((u + 1) % nu if loop_u else u + 1, v), P((u + 1) % nu if loop_u else u + 1, v + 1), P(u, v + 1))
+    return _placed(V), _outward(V, F, inside)
+
+def dome(c, n, r, seg=4):
+    """A small rivet is not modelled: half a ball set a little into the face (a quarter of its radius). c: the
+    middle of the ring where it leaves the face, n: the face's normal there, r: the ring's radius. All quads:
+    a cube's top and the upper half of its sides, blown round; open underneath."""
+    V, F, quad = _mesh(); l = math.sqrt(sum(k * k for k in n)); n = [k / l for k in n]
+    a = (1.0, 0.0, 0.0) if abs(n[0]) < 0.9 else (0.0, 1.0, 0.0); d = sum(a[k] * n[k] for k in range(3))
+    e1 = [a[k] - d * n[k] for k in range(3)]; l = math.sqrt(sum(k * k for k in e1)); e1 = [k / l for k in e1]
+    e2 = (n[1] * e1[2] - n[2] * e1[1], n[2] * e1[0] - n[0] * e1[2], n[0] * e1[1] - n[1] * e1[0])
+    R = r / math.sqrt(1 - 0.0625); o = [c[k] - 0.25 * R * n[k] for k in range(3)]; h = seg // 2
+    def P(u, v, w):
+        l = math.sqrt(u * u + v * v + w * w)
+        return tuple(o[k] + R * (u * e1[k] + v * e2[k] + w * n[k]) / l for k in range(3))
+    t = [math.tan(math.pi / 4 * (2.0 * i / seg - 1)) for i in range(seg + 1)]; tw = [math.tan(math.pi / 4 * i / h) for i in range(h + 1)]
+    for i in range(seg):
+        for j in range(seg): quad(P(t[i], t[j], 1), P(t[i + 1], t[j], 1), P(t[i + 1], t[j + 1], 1), P(t[i], t[j + 1], 1))
+        for j in range(h):
+            for su, sv in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                g = lambda ti, wj: P(su if su else ti, sv if sv else ti, wj)
+                quad(g(t[i], tw[j]), g(t[i + 1], tw[j]), g(t[i + 1], tw[j + 1]), g(t[i], tw[j + 1]))
+    return _placed(V), _outward(V, F)
+
+def muzzle(k):
+    """A muzzle: a tube set into the housing's front face (open inside it), a round lip, the bore and its floor."""
+    V, F, quad = _mesh(); cy, way = MUZZLES[k]; q = math.sqrt(0.5)
+    def circle(r, x): return [(x, cy + way * r * math.cos(math.radians(5.625 + 11.25 * m)), r * math.sin(math.radians(5.625 + 11.25 * m))) for m in range(32)]
+    rings = [circle(R_OUT, MUZZLE_IN), circle(R_OUT, X_TIP - LIP), circle(R_OUT - LIP * (1 - q), X_TIP - LIP * (1 - q)), circle(R_OUT - LIP, X_TIP),
+             circle(R_BORE + 0.5, X_TIP), circle(R_BORE, X_TIP - 0.5), circle(R_BORE, X_FLOOR)]
+    for A, B in zip(rings[:-1], rings[1:]):
+        for m in range(32): quad(A[m], A[(m + 1) % 32], B[(m + 1) % 32], B[m])
+    C = rings[-1]; c = lambda m: C[(28 + m) % 32]
+    for q4 in _coons([c(u) for u in range(9)], [c(24 - u) for u in range(9)], [c(32 - v) for v in range(9)], [c(8 + v) for v in range(9)]): quad(*q4)
+    return _placed(V), _outward(V, F)
+
+def sight():
+    """The sight: a block set into the housing's top (open underneath), round edges, a leaning back, a steep front."""
+    n = len(SIGHT); foot = SIGHT[-1][0]
+    def P(u, v):
+        x, down = SIGHT_X[u]; y, z = SIGHT[abs(v - (n - 1))]
+        return (x, max(y - down, foot) if abs(v - (n - 1)) < n - 1 else foot, z if v >= n - 1 else -z)
+    return sheet(P, len(SIGHT_X) - 1, 2 * (n - 1))
+
+def pad():
+    """The plate under the housing: a rail on a wider base, leaning ends; open above, where it is in the housing."""
+    n = len(PAD)
+    def P(u, v):
+        x, rail, base = PAD_X[u]; z, level, low = PAD[abs(v - (n - 1))]
+        return (x, rail + (base - rail) * level + low, z if v >= n - 1 else -z)
+    return sheet(P, len(PAD_X) - 1, 2 * (n - 1))
+
+PIECES = (('Retopo_Front', housing), ('Retopo_MuzzleLow', lambda: muzzle(0)), ('Retopo_MuzzleTop', lambda: muzzle(1)),
+          ('Retopo_Sight', sight), ('Retopo_Pad', pad))
+
+def build():
+    """Every piece as one list of points and quads (pieces apart)."""
+    V, F = [], []
+    for _, piece in PIECES:
+        v, f = piece(); o = len(V); V += v; F += [[i + o for i in q] for q in f]
+    return V, F
+
+def _outward(V, F, inside=None, parts=1):
+    """The faces all turned the same way, outward, and the mesh checked: four sides everywhere, no side held by
+    more than two faces (a side held by one face is an open border: allowed where it is hidden), and no more than
+    `parts` parts (2 for a piece that is the same open patch on both sides of the gun).
+    inside: a point inside the piece (by default the mean of its points)."""
     E = {}
     for fi, f in enumerate(F):
+        if len(f) != 4 or len(set(f)) != 4: raise ValueError('a face is not a quad: %s' % ([tuple(round(c, 2) for c in V[i]) for i in f],))
         for a, b in zip(f, f[1:] + f[:1]): E.setdefault((min(a, b), max(a, b)), []).append((fi, a, b))
-    bad = [k for k, l in E.items() if len(l) != 2]
-    if bad: raise ValueError('%d sides not held by two faces, first %s' % (len(bad), [tuple(round(c, 2) for c in V[i]) for i in bad[0]]))
-    seen = {0}; todo = [0]; F = [list(f) for f in F]
-    while todo:
-        fi = todo.pop(); f = F[fi]
-        for a, b in zip(f, f[1:] + f[:1]):
-            for fj, _, _ in E[(min(a, b), max(a, b))]:
-                if fj == fi or fj in seen: continue
-                g = F[fj]
-                if any(g[k] == a and g[(k + 1) % len(g)] == b for k in range(len(g))): g.reverse()
-                seen.add(fj); todo.append(fj)
-    if len(seen) != len(F): raise ValueError('%d pieces apart' % 2)
-    vol = 0.0
-    for f in F:
-        p0 = V[f[0]]
-        for k in range(1, len(f) - 1):
-            a, b = V[f[k]], V[f[k + 1]]
-            vol += (p0[0] * (a[1] * b[2] - a[2] * b[1]) - p0[1] * (a[0] * b[2] - a[2] * b[0]) + p0[2] * (a[0] * b[1] - a[1] * b[0])) / 6.0
-    if vol < 0: F = [f[::-1] for f in F]
+    bad = [k for k, l in E.items() if len(l) > 2]
+    if bad: raise ValueError('%d sides held by more than two faces, first %s' % (len(bad), [tuple(round(c, 2) for c in V[i]) for i in bad[0]]))
+    c = inside or tuple(sum(p[k] for p in V) / len(V) for k in range(3))
+    F = [list(f) for f in F]; seen = set(); count = 0
+    for f0 in range(len(F)):
+        if f0 in seen: continue
+        count += 1; seen.add(f0); todo = [f0]; part = [f0]
+        while todo:
+            fi = todo.pop(); f = F[fi]
+            for a, b in zip(f, f[1:] + f[:1]):
+                for fj, _, _ in E[(min(a, b), max(a, b))]:
+                    if fj == fi or fj in seen: continue
+                    g = F[fj]
+                    if any(g[k] == a and g[(k + 1) % len(g)] == b for k in range(len(g))): g.reverse()
+                    seen.add(fj); todo.append(fj); part.append(fj)
+        out = 0.0
+        for fi in part:
+            p = [V[i] for i in F[fi]]; m = [sum(q[k] for q in p) / 4.0 - c[k] for k in range(3)]
+            d1 = [p[2][k] - p[0][k] for k in range(3)]; d2 = [p[3][k] - p[1][k] for k in range(3)]
+            out += m[0] * (d1[1] * d2[2] - d1[2] * d2[1]) + m[1] * (d1[2] * d2[0] - d1[0] * d2[2]) + m[2] * (d1[0] * d2[1] - d1[1] * d2[0])
+        if out < 0:
+            for fi in part: F[fi].reverse()
+    if count > parts: raise ValueError('the piece is in %d parts' % count)
     return F
+
+def borders(F):
+    """How many sides of the mesh are open (held by one face)."""
+    E = {}
+    for f in F:
+        for a, b in zip(f, f[1:] + f[:1]): E[(min(a, b), max(a, b))] = E.get((min(a, b), max(a, b)), 0) + 1
+    return sum(1 for c in E.values() if c == 1)
 
 def write_obj(path, V, F):
     with open(path, 'w') as f:
@@ -216,11 +278,11 @@ def to_maya(name, piece, scale=0.1):
         cmds.xform(tr, matrix=m[0:3] + [0.0] + m[3:6] + [0.0] + m[6:9] + [0.0] + [SHIFT[0] * scale, SHIFT[1] * scale, SHIFT[2] * scale, 1.0])
     return tr
 
-def build_in_maya(name='Retopo_Front', scale=0.1):
-    return to_maya(name, build, scale)
+def build_in_maya(scale=0.1):
+    return [to_maya(name, piece, scale) for name, piece in PIECES]
 
 if __name__ == '__main__':
     import sys
-    V, F = build()
-    print('%d points, %d faces, all of 4 sides: %s' % (len(V), len(F), all(len(f) == 4 for f in F)))
-    if len(sys.argv) > 1: write_obj(sys.argv[1], V, F)
+    for name, piece in PIECES:
+        V, F = piece(); print('%s: %d points, %d quads, %d open sides' % (name, len(V), len(F), borders(F)))
+    if len(sys.argv) > 1: V, F = build(); write_obj(sys.argv[1], V, F)
