@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """Retopo by reading: the zone behind the front housing (x -3 to 28.3): the ribbed cover of the barrel, the side
-plate with its stem and its rivets, the block under with its three grooves. Closed pieces, all quads, that sit
-against each other and against the housing (front.py), as the parts of the real object would.
+plate with its stem and its rivets, the block under with its three grooves, the ribbed body and the rail seen in
+the window left of the stem. Closed pieces, all quads, that sit against or into each other and into the housing
+(front.py), as the parts of the real object would; they are not welded.
 
 Sizes read on the scan's sections in the frame of its own mirror plane (front.FRAME), rounded. Hand rules:
   - a groove that ends on a face ends in a round: its loops turn round the end (a half disc of 2 quads, a strip
@@ -34,15 +35,15 @@ def _normals(half):
         out.append((tz / l, -ty / l))
     return out
 
-def sweep(half, xs, inset=lambda j, i, y: 0.0, bosses=None):
+def sweep(half, xs, inset=lambda j, i, y: 0.0, bosses=None, drop=lambda j, i: 0.0):
     """A closed piece: the profile `half` (its right side, top to bottom, as (y, z) with z > 0) and its mirror,
-    carried along the sections `xs`; inset(j, i, y) draws point i in at section j. The two ends are closed by
-    rungs from one side to the other. bosses: {(i, j): (height, draw-in)} raises that face of each flat side as a
-    boss (four walls and a top)."""
+    carried along the sections `xs`; inset(j, i, y) draws point i in at section j, drop(j, i) lowers it. The two
+    ends are closed by rungs from one side to the other. bosses: {(i, j): (height, draw-in)} raises that face of
+    each flat side as a boss (four walls and a top)."""
     V, F, quad = _mesh(); n = len(half); nrm = _normals(half)
     def P(i, j, side):
         y, z = half[i]; d = inset(j, i, y); ny, nz = nrm[i]
-        return (xs[j], y - d * ny, side * (z - d * nz))
+        return (xs[j], y - d * ny - drop(j, i), side * (z - d * nz))
     for j in range(len(xs) - 1):
         for side in (1, -1):
             for i in range(n - 1):
@@ -153,21 +154,51 @@ def plate():
             if (i + di, j + dj) not in cells: quad(P(a[0], a[1], 1), P(b[0], b[1], 1), P(b[0], b[1], -1), P(a[0], a[1], -1))
     return _placed(V), _outward(V, F)
 
+# ---- inside the window left of the stem ---------------------------------------------------------------------------
+CORE_X = [-3.0, -1.7, -1.1, -0.5, 0.3, 1.1, 1.75, 2.4, 3.0, 3.6, 4.5, 5.25, 5.7, 6.0, 6.3]
+CORE_RIB = [5.1, 5.1, 5.35, 6.0, 6.25, 6.18, 5.79, 4.95, 5.7, 6.05, 6.17, 6.36, 6.8, 7.9, 9.5]   # two upright ribs, a fillet to the stem
+CORE_Y = [63.5, 67.0, 70.4, 71.25, 71.75, 72.05, 72.35, 72.8, 73.25, 73.6]
+CORE_TOP = {71.25: 6.28, 71.75: 7.34, 72.05: 7.7, 72.35: 8.2, 72.8: 9.9, 73.25: 11.4, 73.6: 12.4}   # the ribs fade, a lip, the slope under the plate
+
+def core():
+    """The body seen through the window: two upright ribs that fade under a lip, then the slope that goes out
+    under the plate's edge. Its ends and its foot are hidden in the breech, the stem and the rail."""
+    V, F, quad = _mesh(); X, Y = CORE_X, CORE_Y
+    def P(i, j, side):
+        y = Y[j]; v = CORE_RIB[i] if y not in CORE_TOP else max(CORE_TOP[y], CORE_RIB[i] if i >= 12 else 0.0)
+        return (X[i], y, side * v)
+    ni, nj = len(X) - 1, len(Y) - 1
+    for i in range(ni):
+        for j in range(nj):
+            for side in (1, -1): quad(P(i, j, side), P(i + 1, j, side), P(i + 1, j + 1, side), P(i, j + 1, side))
+        for j in (0, nj): quad(P(i, j, 1), P(i + 1, j, 1), P(i + 1, j, -1), P(i, j, -1))
+    for j in range(nj):
+        for i in (0, ni): quad(P(i, j, 1), P(i, j + 1, 1), P(i, j + 1, -1), P(i, j, -1))
+    return _placed(V), _outward(V, F)
+
+def rail():
+    """The rail under the window (the top of the frame, to carry on to the back with the frame): flat sides, round
+    edges; its underside is the roof of the trigger guard's opening and turns down into the stem at the front."""
+    half = [(64.3, 6.9), (64.15, 7.45), (63.7, 7.8), (60.5, 7.88), (60.0, 7.78), (59.6, 7.4), (59.4, 6.8)]
+    down = [0.0, 0.0, 0.35, 1.0, 2.2]
+    return sweep(half, [-3.0, 4.4, 5.2, 5.75, 6.3], drop=lambda j, i: down[j] if i >= 3 else 0.0)
+
 RIVET = (8.95, 66.0, 1.1)       # the stem's rivet: centre, radius
 
-def rivet(side=1):
-    """A rivet of the stem: a small dome of 8 sides, a piece of its own set in the face."""
-    V, F, quad = _mesh(); cx, cy, r = RIVET
+def rivet(side=1, spec=RIVET, zs=(12.7, 13.2, 13.48, 13.55)):
+    """A rivet (the stem's by default): a small dome of 8 sides, a piece of its own set in the face.
+    zs: the foot (in the face), the wall's top, the dome's ring, its middle."""
+    V, F, quad = _mesh(); cx, cy, r = spec
     def ring(rr, zz): return [(cx + rr * math.cos(math.radians(45 * k)), cy + rr * math.sin(math.radians(45 * k)), side * zz) for k in range(8)]
-    rings = [ring(r, 12.7), ring(r, 13.2), ring(0.72 * r, 13.48)]
+    rings = [ring(r, zs[0]), ring(r, zs[1]), ring(0.72 * r, zs[2])]
     for A, B in zip(rings[:-1], rings[1:]):
         for k in range(8): quad(A[k], A[(k + 1) % 8], B[(k + 1) % 8], B[k])
-    for C, zz in ((rings[0], 12.7), (rings[-1], 13.55)):
+    for C, zz in ((rings[0], zs[0]), (rings[-1], zs[3])):
         m = (cx, cy, side * zz)
         for k in range(0, 8, 2): quad(m, C[k], C[k + 1], C[(k + 2) % 8])
     return _placed(V), _outward(V, F)
 
-PIECES = (('Retopo_Cover', cover), ('Retopo_Plate', plate), ('Retopo_Under', under),
+PIECES = (('Retopo_Cover', cover), ('Retopo_Plate', plate), ('Retopo_Under', under), ('Retopo_Core', core), ('Retopo_Rail', rail),
           ('Retopo_RivetL', lambda: rivet(1)), ('Retopo_RivetR', lambda: rivet(-1)))
 
 def build():
