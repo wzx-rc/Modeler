@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.21"
+VERSION = "0.9.22"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -4813,6 +4813,100 @@ def rb_label(M, planes, outs, S, lab, cyl, grow_d=1.0, grow_cos=0.64, say=None):
     say('  grown in %d rounds; on a surface %.1f%% of the area' % (it + 1, 100 * M.A[L >= 0].sum() / M.A.sum()))
     return L
 
+def rb_facets(M, L, S, min_area=4.0, tol=9.0, reach=0.5, on=0.3, rounds=6, say=None):
+    """The small flat faces among what is on no surface: a chamfer, a facet,
+    the end of a boss, too small or too tilted for the reading, each a plane
+    of the closed object (the reading's own planes stay as they are: drawn,
+    shown, mirrored). Read on normals smoothed over `reach` only, so that a
+    facet a few mm wide keeps its own; the ways those faces look most are
+    made nice (_rb_nice, or an existing plane's way when nearly it), their
+    regions cut by depth, a region that bends left out. A patch at the depth
+    of a plane there already joins it. Then each new plane is grown into
+    the faces next to it that lie on it (a holding bevel's half). Returns
+    the labels and the surfaces with the new planes at the end."""
+    say = say or (lambda *_: None)
+    L, S = L.copy(), list(S)
+    base = len(S)
+    passes = int(min(max((reach / max(float(np.mean(M.el)), 1e-6)) ** 2, 2), 80))
+    Nl = M.N * M.A[:, None]
+    for _ in range(passes):
+        Nl = M.nb_sum(Nl)
+        Nl /= np.linalg.norm(Nl, axis=1)[:, None] + 1e-15
+    c3, ct = np.cos(np.radians(3.0)), np.cos(np.radians(tol))
+    area = 0.0
+    for rnd in range(rounds):
+        fi = np.nonzero(L < 0)[0]
+        if len(fi) < 10:
+            break
+        dirs = []
+        for n in rb_dirs(Nl[fi], M.A[fi], tol, min_area, most=64):
+            q = _rb_nice(n)
+            near = [t.n for t in S if t.kind == 'plane' and float(t.n @ q) > c3]
+            if near:
+                q = max(near, key=lambda d: float(d @ q))
+            if not any(float(q @ d) > 0.9999 for d in dirs):
+                dirs.append(np.asarray(q, float))
+        if not dirs:
+            break
+        D = np.array(dirs)
+        best = np.zeros(len(fi), int)
+        top = np.full(len(fi), -1.0)
+        for k, d in enumerate(D):
+            c = Nl[fi] @ d
+            m = c > top
+            best[m], top[m] = k, c[m]
+        lab_d = np.full(M.nf, -1)
+        lab_d[fi[top > ct]] = best[top > ct]
+        comp = M.components((lab_d[M.fa] == lab_d[M.fb]) & (lab_d[M.fa] >= 0))
+        comp[lab_d < 0] = -1
+        ids, inv = np.unique(comp, return_inverse=True)
+        ar = np.bincount(inv, M.A)
+        got = 0
+        for g in np.nonzero((ar >= min_area) & (ids >= 0))[0]:
+            idx = np.nonzero(inv == g)[0]
+            n = D[int(lab_d[idx[0]])]
+            u, v = _rb_basis(n)
+            d = M.C[idx] @ n
+            for off in _rb_depths(d, M.A[idx]):
+                j = idx[np.abs(d - off) < on]
+                a = float(M.A[j].sum())
+                if a < min_area:
+                    continue
+                q = j if len(j) <= 4000 else j[::len(j) // 4000]
+                if _rb_bend(np.stack([M.C[q] @ u, M.C[q] @ v], 1), np.stack([Nl[q] @ u, Nl[q] @ v], 1),
+                            M.A[q] / M.A[q].mean()) > RB_BEND:
+                    continue
+                off = float(np.average(M.C[j] @ n, weights=M.A[j]))
+                home = None
+                for i, t in enumerate(S):
+                    if t.kind == 'plane' and float(t.n @ n) > 0.9999 and abs(t.o - off) < (RB_MERGE if i < base else on):
+                        home = i
+                if home is None:
+                    home = len(S)
+                    S.append(RbSurf('plane', n=n, o=off, tilted=float(np.abs(n).max()) < 0.9999, src='plane', facet=True))
+                L[j] = home
+                got += 1
+                area += a
+        if not got:
+            break
+    # grown into the faces that lie on them
+    if len(S) > base:
+        Pn = np.array([t.n if t.kind == 'plane' else [0.0, 0.0, 0.0] for t in S])
+        Po = np.array([t.o if t.kind == 'plane' else 0.0 for t in S])
+        for it in range(40):
+            got = 0
+            for a, b in ((M.fa, M.fb), (M.fb, M.fa)):
+                m = (L[a] >= base) & (L[b] < 0)
+                src, dst = L[a[m]], b[m]
+                ok = ((np.abs(np.einsum('ij,ij->i', M.C[dst], Pn[src]) - Po[src]) < on)
+                      & (np.einsum('ij,ij->i', M.Ns[dst], Pn[src]) > 0.64))
+                L[dst[ok]] = src[ok]
+                got += int(ok.sum())
+            if not got:
+                break
+    say('  %d small planes more (%.0f mm2 of flat faces that were on no surface)' % (len(S) - base, area))
+    return L, S
+
 def rb_settle(M, L, S, grow_d=1.0, rounds=40, margin=1.2, steps=False, say=None):
     """The border between two surfaces put where the faces turn from the one
     to the other: a face on that border goes to the neighbour's surface when
@@ -6803,6 +6897,7 @@ def rb_closed(M, planes, outs, walls, edges, lab, cyl, segments=RB_SEGMENTS, say
     left open (none when the scan itself is closed)."""
     S = rb_surfaces(planes, walls, edges, segments)
     L = rb_label(M, planes, outs, S, lab, cyl, say=say)
+    L, S = rb_facets(M, L, S, say=say)
     L = rb_settle(M, L, S, say=say)
     L = rb_thin(M, L, S, say=say)
     L, reg = rb_regions(M, L, say=say)
