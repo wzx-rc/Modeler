@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.14"
+VERSION = "0.9.15"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -4861,6 +4861,72 @@ def _rb_cross_pairs(Q):
         out += [(i, int(x)) for x in j[(s1 * s2 < 0) & (s3 * s4 < 0)]]
     return out
 
+def _rb_tidy(P, T, ref=None, rounds=8, gap=0.1):
+    """A light mesh's triangles put right by turning edges. An inner edge
+    between two triangles is turned to the other diagonal of their quad
+    when that undoes a fold (a triangle that looks away from ref, or the
+    two folded back on each other) without making one; or, where the four
+    points are nearly in one plane (within gap, mm), when that undoes a
+    sliver. The border's edges stay. Returns the triangles."""
+    T = np.array(T, np.int64).reshape(-1, 3)
+    if len(T) < 2:
+        return T
+
+    def look(q):
+        n = np.cross(P[q[1]] - P[q[0]], P[q[2]] - P[q[0]])
+        l = float(np.linalg.norm(n))
+        e = [float(np.linalg.norm(P[q[(k + 1) % 3]] - P[q[k]])) for k in range(3)]
+        e.sort()
+        # (the smallest angle faces the shortest side)
+        return n / max(l, 1e-15), np.degrees(np.arcsin(min(l / max(e[1] * e[2], 1e-15), 1.0)))
+
+    for _ in range(rounds):
+        at = {}
+        for n, (a, b, c) in enumerate(T.tolist()):
+            at[(a, b)] = (n, c)
+            at[(b, c)] = (n, a)
+            at[(c, a)] = (n, b)
+        done = set()
+        turned = 0
+        for (a, b), (n, c) in list(at.items()):
+            if a > b or n in done or (b, a) not in at:
+                continue
+            m, d = at[(b, a)]
+            if m in done or m == n or c == d or (c, d) in at or (d, c) in at:
+                continue
+            n1, s1 = look((a, b, c))
+            n2, s2 = look((b, a, d))
+            m1, t1 = look((a, d, c))
+            m2, t2 = look((d, b, c))
+            r = None
+            if ref is not None:
+                r = ref[[a, b, c, d]].sum(0)
+                r = r / np.linalg.norm(r) if np.linalg.norm(r) > 1e-9 else None
+            if r is None:
+                r = n1 + n2
+                if np.linalg.norm(r) < 0.5:
+                    continue                # (folded flat with nothing to say which way is out)
+                r = r / np.linalg.norm(r)
+            was = min(float(n1 @ r), float(n2 @ r))
+            now = min(float(m1 @ r), float(m2 @ r))
+            go = False
+            if (was < 0.2 or float(n1 @ n2) < -0.5) and now > 0.3 and float(m1 @ m2) > 0.0 and min(t1, t2) > 2.0:
+                go = True
+            elif was > 0.5 and now > 0.5 and float(m1 @ m2) > 0.9 and min(s1, s2) < 20.0 and min(t1, t2) > min(s1, s2) + 5.0:
+                # the gap between the two diagonals: how far the four points are from one plane
+                x = np.cross(P[b] - P[a], P[d] - P[c])
+                lx = float(np.linalg.norm(x))
+                go = lx > 1e-12 and abs(float((P[c] - P[a]) @ x)) / lx < gap
+            if go:
+                T[n] = (a, d, c)
+                T[m] = (d, b, c)
+                done.update((n, m))
+                turned += 1
+        if not turned:
+            break
+    return T
+
+
 def _rb_decimate(P, T, pinned, err=0.12, rounds=80, ref=None):
     """A triangle mesh made light: edges collapsed, one end onto the other,
     while the surface stays within err (mm, on average) of the planes of the
@@ -5089,7 +5155,10 @@ def _rb_light(V, T, pos, rep, deg, surf, way, size, err, base, levels, loops):
                 np.unique(np.r_[lv, [t.min(), t.max()][int(abs(t.min() - lv[0]) < abs(t.max() - lv[0]))]])
         code = kk.astype(np.int64) * len(lv) + np.argmin(np.abs(t[:, None] - lv[None]), axis=1)
     elif len(Pin):
-        code = np.floor(Pin / size).astype(np.int64)
+        # (by cell and by the way the scan looks there: the two sides of a thin part are never gathered together)
+        Nw = np.stack([np.bincount(li.ravel(), np.repeat(N0[:, d], 3), len(vid)) for d in range(3)], 1)[inn]
+        code = np.concatenate([np.floor(Pin / size).astype(np.int64),
+                               (2 * np.argmax(np.abs(Nw), axis=1) + (Nw[np.arange(len(Nw)), np.argmax(np.abs(Nw), axis=1)] > 0))[:, None]], 1)
     grid = None
     cpts = np.zeros((0, 3))
     T2 = np.zeros((0, 3), np.int64)
@@ -5143,6 +5212,41 @@ def _rb_light(V, T, pos, rep, deg, surf, way, size, err, base, levels, loops):
         if turn >= 5 or not more.any():
             more = tight
         loose |= more
+    # the border's vertices were moved (onto their surfaces, the outlines, the steps of the rounds): an inner
+    # vertex that the border went past makes a triangle that looks the other way than the scan's. Tucked in:
+    # the inner corners of such a triangle go to its nearest border corner
+    ptl = np.vstack([mids, cpts])
+    l0 = np.linalg.norm(N0, axis=1)
+    before = (T2, rows, len(_rb_sheet_bad((), T2, loops)))
+    for _ in range(30):
+        if not len(T2):
+            break
+        isb = (T2 < nv) & (deg[np.minimum(T2, nv - 1)] > 0)
+        Pc = np.where(isb[..., None], pos[np.minimum(T2, nv - 1)], V[np.minimum(T2, nv - 1)])
+        if len(ptl):
+            Pc = np.where((T2 >= nv)[..., None], ptl[np.clip(T2 - base, 0, len(ptl) - 1)], Pc)
+        nn = np.cross(Pc[:, 1] - Pc[:, 0], Pc[:, 2] - Pc[:, 0])
+        away = np.einsum("ij,ij->i", nn, N0[rows]) < 0.2 * np.linalg.norm(nn, axis=1) * l0[rows]
+        go = {}
+        for t_ in np.nonzero(away & isb.any(1) & ~isb.all(1))[0].tolist():
+            bs = [k_ for k_ in range(3) if isb[t_, k_]]
+            for k_ in range(3):
+                if not isb[t_, k_] and int(T2[t_, k_]) not in go:
+                    go[int(T2[t_, k_])] = int(T2[t_, min(bs, key=lambda b_: float(np.linalg.norm(Pc[t_, b_] - Pc[t_, k_])))])
+        if not go:
+            break
+        ks = np.array(sorted(go))
+        vs = np.array([go[k_] for k_ in ks.tolist()])
+        at_ = np.minimum(np.searchsorted(ks, T2), len(ks) - 1)
+        T2 = np.where(ks[at_] == T2, vs[at_], T2)
+        keep = np.nonzero((T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0]))[0]
+        T2, rows = T2[keep], rows[keep]
+        if len(T2):
+            _, first, cnt = np.unique(np.sort(T2, 1), axis=0, return_index=True, return_counts=True)
+            first = first[cnt % 2 == 1]
+            T2, rows = T2[first], rows[first]
+    if T2 is not before[0] and len(_rb_sheet_bad((), T2, loops)) > before[2]:
+        T2, rows = before[0], before[1]         # (the sheet did not stand it: as it was)
     # what even the scan's own triangles leave folded: a thin part whose two borders went to the same
     # kept vertices. Closed like a zip: of each edge with more than two faces, the inner end goes to the other
     big = np.int64(base + nmid + len(cpts) + 1)
@@ -5231,7 +5335,7 @@ def _rb_light(V, T, pos, rep, deg, surf, way, size, err, base, levels, loops):
             Nt = np.stack([np.bincount(tinv, Nv[:, d], len(tg)) for d in range(3)], 1)
             at = np.minimum(np.searchsorted(tg, ids), len(tg) - 1)
             ref = np.where((tg[at] == ids)[:, None], Nt[at], 0.0)
-        T2 = ids[_rb_decimate(Pl, loc, pinned, err, ref=ref)]
+        T2 = ids[_rb_tidy(Pl, _rb_decimate(Pl, loc, pinned, err, ref=ref), ref)]
     # the share of the region whose triangles look away from its surface (folds)
     share = 0.0
     if surf is not None and len(T2):
