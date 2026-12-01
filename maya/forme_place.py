@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.17"
+VERSION = "0.9.18"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2457,6 +2457,7 @@ RB_MERGE = 0.45         # mm: patches of one axis this near in depth are one pla
 RB_THIN = 1.5           # mm: a tail or a slit thinner than this is not drawn
 RB_DETAIL = 3.0         # mm: what stands lower on a plane is a detail: the plane runs under it
 RB_CYL_MAX = 40.0       # mm: the largest round wall looked for
+RB_FINE_R = 3.8         # mm: a round wall this large is cut in 4 x RB_SEGMENTS sides; half under, a quarter under half
 RB_BEND = 0.035         # 1 / mm: a region bending more than this is not a plane
 RB_SYM_MIN = 0.8        # the share of the scan that must fall on itself, mirrored, to call it symmetric
 
@@ -3064,7 +3065,8 @@ def rb_axes(M, mask, planes, rmax=RB_CYL_MAX, min_area=40.0, most=4):
 def _rb_cyl_clean(cyls, planes, sides):
     """The walls as they were meant: those round (nearly) one axis share it,
     an end near a plane square to the axis (or near another wall's end) is on
-    it, an arc starts and stops on the steps of the full circle."""
+    it, an arc starts and stops on the steps of the full circle (`sides` of
+    them for a large wall, fewer for a small one: see RB_FINE_R)."""
     groups = {}
     for c in cyls:
         groups.setdefault(tuple(np.round(_rb_wall_axis(c), 6).tolist()), []).append(c)
@@ -3087,13 +3089,15 @@ def _rb_cyl_clean(cyls, planes, sides):
                 near = [m for m in marks if abs(m - c[key]) < 1.0]
                 if near:
                     c[key] = float(min(near, key=lambda m: abs(m - c[key])))
-    step = 2 * np.pi / sides
     for c in cyls:
         on = c.pop("on")
-        c["of"] = sides
+        # (a small round is not cut as fine as a large one: sides about 0.8 mm long at least)
+        of = sides if c["r"] >= RB_FINE_R else max(sides // 2 if c["r"] >= 0.5 * RB_FINE_R else sides // 4, 4)
+        step = 2 * np.pi / of
+        c["of"] = of
         c["full"] = bool(c["cover"] >= 300.0)
         if c["full"]:
-            c["a0"], c["sides"] = 0.0, sides
+            c["a0"], c["sides"] = 0.0, of
             continue
         # the arc: all but the widest empty run of the circle
         n = len(on)
