@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.22"
+VERSION = "0.9.23"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -4907,6 +4907,220 @@ def rb_facets(M, L, S, min_area=4.0, tol=9.0, reach=0.5, on=0.3, rounds=6, say=N
     say('  %d small planes more (%.0f mm2 of flat faces that were on no surface)' % (len(S) - base, area))
     return L, S
 
+def _rb_comp(n, a, b):
+    """The connected parts of a small graph: a label per node (its part's lowest node)."""
+    L = np.arange(n)
+    while True:
+        la, lb = L[a], L[b]
+        ch = la != lb
+        if not ch.any():
+            return L
+        m = np.minimum(la[ch], lb[ch])
+        np.minimum.at(L, la[ch], m)
+        np.minimum.at(L, lb[ch], m)
+        while True:
+            L2 = L[L]
+            if (L2 == L).all():
+                break
+            L = L2
+
+
+def _rb_round_fit(C, N, w, ax=None):
+    """The round some faces lie on: its axis the way their normals look
+    least (they turn about it), its circle the one through them across the
+    axis. Returns the axis, a point of it, the radius and how the normals
+    spread (least first: 0 when they all lie across the axis)."""
+    ev = np.zeros(3)
+    if ax is None:
+        ev, evec = np.linalg.eigh((N * w[:, None]).T @ N / w.sum())
+        ax = evec[:, 0]
+    u, v = _rb_basis(ax)
+    P2 = np.stack([C @ u, C @ v], 1)
+    sol = np.linalg.lstsq(np.c_[2 * P2, np.ones(len(P2))] * w[:, None], (P2 ** 2).sum(1) * w, rcond=None)[0]
+    return ax, sol[0] * u + sol[1] * v, float(np.sqrt(max(sol[2] + sol[:2] @ sol[:2], 0.0))), ev
+
+
+def rb_rounds(M, L, S, min_area=8.0, tol=0.25, reach=0.5, cell=2.5, hold_r=RB_HOLD_R, rmax=RB_CYL_MAX,
+              sides=4 * RB_SEGMENTS, fit=0.15, say=None):
+    """The round faces among what is on no surface, whatever their axis: a
+    fillet that runs across, a boss or a hole that leans, a tube. The
+    reading looks for rounds along the world axes and the grip's ways only;
+    here each place of the free faces is asked in turn (the fullest cells of
+    a grid first, so the same scan gives the same rounds): the faces round
+    it tell an axis (the way their normals look least) and a circle, the
+    free faces connected to it that lie on that round join, and the round
+    is read again from them until it holds. Kept when it fits (`fit` mm),
+    turns enough to be a round and is no holding bevel (a small radius that
+    turns less than half a turn: those stay edges). An axis nearly a world
+    axis, a plane's normal or another round's axis is that one. A round
+    there already (same axis, centre and radius) takes the faces. Returns
+    the labels and the surfaces with the new rounds at the end."""
+    say = say or (lambda *_: None)
+    L, S = L.copy(), list(S)
+    base = len(S)
+    fi = np.nonzero(L < 0)[0]
+    if len(fi) < 50:
+        return L, S
+    passes = int(min(max((reach / max(float(np.mean(M.el)), 1e-6)) ** 2, 2), 80))
+    Nl = M.N * M.A[:, None]
+    for _ in range(passes):
+        Nl = M.nb_sum(Nl)
+        Nl /= np.linalg.norm(Nl, axis=1)[:, None] + 1e-15
+    C, N, A = M.C[fi], Nl[fi], M.A[fi]
+    nfree = len(fi)
+    idx = np.full(M.nf, -1)
+    idx[fi] = np.arange(nfree)
+    # each free face's free neighbours (nfree: none)
+    em = (idx[M.fa] >= 0) & (idx[M.fb] >= 0)
+    src, dst = np.r_[idx[M.fa[em]], idx[M.fb[em]]], np.r_[idx[M.fb[em]], idx[M.fa[em]]]
+    o = np.argsort(src, kind='stable')
+    src, dst = src[o], dst[o]
+    slot = np.arange(len(src)) - np.searchsorted(src, src)
+    nb = np.full((nfree, 3), nfree)
+    nb[src[slot < 3], slot[slot < 3]] = dst[slot < 3]
+    left = np.ones(nfree, bool)
+    loc = np.full(nfree + 1, -1)
+    # a grid over the free faces: who is near, fast; and the seeds, in each cell the face nearest the middle of its faces
+    g0 = np.floor(C.min(0) / cell).astype(np.int64)
+    g = np.floor(C / cell).astype(np.int64) - g0
+    dims = g.max(0) + 1
+    ids, inv = np.unique((g[:, 0] * dims[1] + g[:, 1]) * dims[2] + g[:, 2], return_inverse=True)
+    grid = np.full(int(dims.prod()), -1)
+    grid[ids] = np.arange(len(ids))
+    by_cell = np.argsort(inv, kind='stable')
+    start = np.searchsorted(inv[by_cell], np.arange(len(ids) + 1))
+    ar = np.bincount(inv, A)
+    mid = np.stack([np.bincount(inv, A * C[:, d]) for d in range(3)], 1) / ar[:, None]
+    o = np.lexsort((((C - mid[inv]) ** 2).sum(1), inv))
+    seed = o[np.r_[True, inv[o][1:] != inv[o][:-1]]]
+    seed = seed[np.argsort(-ar, kind='stable')]
+    seed = seed[np.sort(ar)[::-1] >= 0.25 * min_area]
+    ways = [np.eye(3)[k] for k in range(3)] + [t.n if t.kind == 'plane' else t.a for t in S if t.kind in ('plane', 'cyl')]
+    c4 = np.cos(np.radians(4.0))
+
+    def box(lo, hi):
+        """The free faces not taken yet in the cells a box touches."""
+        a = np.maximum(np.floor(lo / cell).astype(np.int64) - g0, 0)
+        b = np.minimum(np.floor(hi / cell).astype(np.int64) - g0, dims - 1)
+        if (b < a).any():
+            return np.zeros(0, np.int64)
+        ii = np.mgrid[a[0]:b[0] + 1, a[1]:b[1] + 1, a[2]:b[2] + 1].reshape(3, -1)
+        k = grid[(ii[0] * dims[1] + ii[1]) * dims[2] + ii[2]]
+        k = k[k >= 0]
+        if not len(k):
+            return np.zeros(0, np.int64)
+        f = np.concatenate([by_cell[start[c]:start[c + 1]] for c in k])
+        return f[left[f]]
+
+    def on(f, ax, c, r, sg=0.0):
+        D = C[f] - c
+        D = D - np.outer(D @ ax, ax)
+        rad = np.linalg.norm(D, axis=1)
+        cs = np.einsum('ij,ij->i', D / np.maximum(rad, 1e-9)[:, None], N[f])
+        if not sg:
+            sg = 1.0 if float(np.average(cs, weights=A[f])) > 0 else -1.0
+        return (np.abs(rad - r) < tol) & (cs * sg > 0.9), sg, rad
+
+    def part(f, s):
+        """Of the faces f, those connected to s (None when s is not one of them)."""
+        loc[f] = np.arange(len(f))
+        out = None
+        if loc[s] >= 0:
+            nl = loc[nb[f]]
+            i, j = np.nonzero(nl >= 0)
+            lab = _rb_comp(len(f), i, nl[i, j])
+            out = f[lab == lab[loc[s]]]
+        loc[f] = -1
+        return out
+
+    got, area, joined = 0, 0.0, 0
+    for s in seed:
+        if not left[s]:
+            continue
+        near = box(C[s] - cell, C[s] + cell)
+        near = near[np.linalg.norm(C[near] - C[s], axis=1) < cell]
+        if A[near].sum() < 0.5 * min_area:
+            continue
+        ax, c, r, ev = _rb_round_fit(C[near], N[near], A[near])
+        if ev[0] > 0.02 or ev[1] < 0.01 or not 0.6 <= r <= rmax:
+            continue
+        f, n_was, sg = near, -1, 0.0
+        for it in range(16):
+            ext = max(3.0, 0.5 * float(np.ptp(C[f], axis=0).max()))
+            cand = box(C[f].min(0) - ext, C[f].max(0) + ext)
+            m, sg, _ = on(cand, ax, c, r)
+            f = part(cand[m], s)
+            if f is None or A[f].sum() < 0.75 * min_area:
+                f = None
+                break
+            ax, c, r, ev = _rb_round_fit(C[f], N[f], A[f])
+            if ev[0] > 0.02 or not 0.6 <= r <= rmax:
+                f = None
+                break
+            if len(f) == n_was:
+                break
+            n_was = len(f)
+        if f is None:
+            continue
+        # an axis nearly one known is that one, when the faces still fit it
+        for q in ways:
+            if c4 < abs(float(q @ ax)) < 1.0 - 1e-9:
+                q = q * np.sign(float(q @ ax))
+                _, c2, r2, _ = _rb_round_fit(C[f], N[f], A[f], ax=q)
+                m2, _, rad2 = on(f, q, c2, r2, sg)
+                f2 = part(f[m2], s)
+                if (f2 is not None and A[f2].sum() > 0.9 * A[f].sum()
+                        and float(np.sqrt(np.average((rad2 - r2) ** 2, weights=A[f]))) < fit):
+                    ax, c, r, f = q, c2, r2, f2
+                break
+        m, sg, rad = on(f, ax, c, r, sg)
+        rms = float(np.sqrt(np.average((rad - r) ** 2, weights=A[f])))
+        a = float(A[f].sum())
+        u, v = _rb_basis(ax)
+        D = C[f] - c
+        th = np.sort(np.arctan2(D @ v, D @ u))
+        gaps = np.diff(np.r_[th, th[0] + 2 * np.pi])
+        k = int(np.argmax(gaps))
+        turn = 2 * np.pi - float(gaps[k])
+        if rms > fit or a < min_area or turn < np.radians(12.0):
+            continue
+        if r < hold_r and turn < np.radians(150.0):
+            left[f] = False                              # a holding bevel: an edge, not a surface
+            continue
+        t = C[f] @ ax
+        lo, hi = float(t.min()), float(t.max())
+        c = c - ax * float(c @ ax)
+        home = None
+        for i, q in enumerate(S):
+            if (q.kind == 'cyl' and q.src == 'wall' and abs(float(q.a @ ax)) > 0.9995 and abs(q.r - r) < 0.3
+                    and np.linalg.norm((q.c - c) - ax * float((q.c - c) @ ax)) < 0.3 and q.sign == sg):
+                home = i
+        if home is not None:
+            q = S[home]
+            lo, hi = (lo, hi) if float(q.a @ ax) > 0 else (-hi, -lo)
+            q.lo, q.hi = min(q.lo, lo), max(q.hi, hi)
+            joined += 1
+        else:
+            of = sides if r >= RB_FINE_R else max(sides // 2 if r >= 0.5 * RB_FINE_R else sides // 4, 4)
+            if turn >= np.radians(300.0):
+                e1, e2, step, phase, arc = u, v, 2 * np.pi / of, 0.0, None
+            else:
+                # an arc: its steps from its one end to the other, its middle at angle 0
+                n = int(max(np.round(turn / (2 * np.pi / of)), 2))
+                am = float(th[(k + 1) % len(th)]) + 0.5 * turn
+                e1, e2 = np.cos(am) * u + np.sin(am) * v, -np.sin(am) * u + np.cos(am) * v
+                step, phase, arc = turn / n, -0.5 * turn, n
+            home = len(S)
+            S.append(RbSurf('cyl', c=c, a=ax, r=r, sign=sg, lo=lo, hi=hi, src='wall', e1=e1, e2=e2, step=step, phase=phase, arc=arc,
+                          of=of if arc is None else 0, found=True))
+            ways.append(ax)
+            got += 1
+        L[fi[f]] = home
+        left[f] = False
+        area += a
+    say('  %d rounds more of any axis, %d joined to a wall (%.0f mm2 of round faces that were on no surface)' % (got, joined, area))
+    return L, S
+
 def rb_settle(M, L, S, grow_d=1.0, rounds=40, margin=1.2, steps=False, say=None):
     """The border between two surfaces put where the faces turn from the one
     to the other: a face on that border goes to the neighbour's surface when
@@ -6898,6 +7112,7 @@ def rb_closed(M, planes, outs, walls, edges, lab, cyl, segments=RB_SEGMENTS, say
     S = rb_surfaces(planes, walls, edges, segments)
     L = rb_label(M, planes, outs, S, lab, cyl, say=say)
     L, S = rb_facets(M, L, S, say=say)
+    L, S = rb_rounds(M, L, S, say=say)
     L = rb_settle(M, L, S, say=say)
     L = rb_thin(M, L, S, say=say)
     L, reg = rb_regions(M, L, say=say)
