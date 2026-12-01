@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.4"
+VERSION = "0.9.5"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2458,6 +2458,7 @@ RB_THIN = 1.5           # mm: a tail or a slit thinner than this is not drawn
 RB_DETAIL = 3.0         # mm: what stands lower on a plane is a detail: the plane runs under it
 RB_CYL_MAX = 40.0       # mm: the largest round wall looked for
 RB_BEND = 0.035         # 1 / mm: a region bending more than this is not a plane
+RB_SYM_MIN = 0.8        # the share of the scan that must fall on itself, mirrored, to call it symmetric
 
 RB_AX = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
 
@@ -3177,7 +3178,7 @@ def rb_explained(M, lab, cyl, planes, owner, edges):
 
 
 def rb_read(V, F, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simplify=RB_SIMPLIFY,
-            min_area=RB_MIN_PLANE, detail=RB_DETAIL, tilted=True, round_walls=True, say=None):
+            min_area=RB_MIN_PLANE, detail=RB_DETAIL, tilted=True, round_walls=True, symmetry=True, say=None):
     """The whole reading of a scan (points in mm, triangles), with no Maya:
     1. the planes of the world; 2. the round walls along the world's axes and
     the planes facing any way, in what the first pass left; then the edges
@@ -3195,12 +3196,18 @@ def rb_read(V, F, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simp
     if tilted:
         say("Tilted planes...")
         lab = rb_tilted(M, lab, planes, cyl >= 0, tol, min_area)
+    sym = None
+    if symmetry:
+        say("Symmetry...")
+        sym = rb_symmetry(M, planes, walls)
     owner, dist = rb_grow(M, lab, stop=cyl >= 0)
     say("Edges...")
     edges = rb_edges(M, lab, planes, owner, dist, hold_r)
+    if sym is not None:
+        _rb_sym_edges(planes, edges, sym)
     say("Outlines...")
     outs = rb_outlines(M, planes, owner, edges, tol=simplify, lab=lab, detail=detail, segments=segments,
-                       hold_r=hold_r, min_area=min_area, cyls=walls)
+                       hold_r=hold_r, min_area=min_area, cyls=walls, sym=sym)
     forms = [e for e in edges if e["kind"] == "form"]
     strips = [rb_strip(e, segments, planes) for e in forms]
     rims = rb_rims(edges, strips)
@@ -3210,9 +3217,271 @@ def rb_read(V, F, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simp
         w = np.linalg.norm(S[1:, 0] - S[:-1, 0], axis=1)
         spread = max(spread, float((w.max() - w.min()) / max(w.mean(), 1e-9)))
     ok = rb_explained(M, lab, cyl, planes, owner, edges)
-    return dict(M=M, lab=lab, planes=planes, first=first, cyl=cyl, walls=walls, owner=owner, edges=edges,
+    return dict(M=M, lab=lab, planes=planes, first=first, cyl=cyl, walls=walls, owner=owner, edges=edges, sym=sym,
                 outs=outs, forms=forms, holds=[e for e in edges if e["kind"] == "hold"], strips=strips,
                 rims=rims, spread=spread, ok=ok, explained=float(M.A[ok].sum() / M.A.sum()))
+
+
+
+# ------------------------------------------------------------- symmetry
+def _rb_mirror(P, k, s):
+    """Points mirrored across the plane (axis k) = s."""
+    Q = np.array(P, float)
+    Q[..., k] = 2.0 * s - Q[..., k]
+    return Q
+
+
+def rb_symmetry(M, planes, walls):
+    """The mirror plane of the object, when it has one square to a world
+    axis: where the scan, mirrored, falls on itself best (by cells of 2.5 mm,
+    then finer), then set by what was read (the middles of planes facing each
+    other, the round walls' centres). Both sides are then read together: the
+    planes that are each other's mirror are set truly so (p["mirror"]: the
+    other plane, itself when it crosses the mirror, -1), the round walls
+    too. Returns dict(axis, s, score) or None."""
+    def cells(P, size):
+        q = np.floor(P / size).astype(np.int64) + 100000
+        return (q[:, 0] * 400000 + q[:, 1]) * 400000 + q[:, 2]
+    S = M.V[::max(len(M.V) // 120000, 1)]
+    occ = np.unique(cells(M.V, 2.5))
+    best = (0.0, 0, 0.0)
+    for k in range(3):
+        lo, hi = float(M.V[:, k].min()), float(M.V[:, k].max())
+        for s in np.arange(0.5 * (lo + hi) - 0.15 * (hi - lo), 0.5 * (lo + hi) + 0.15 * (hi - lo) + 0.25, 0.5):
+            key = cells(_rb_mirror(S, k, s), 2.5)
+            i = np.clip(np.searchsorted(occ, key), 0, len(occ) - 1)
+            score = float((occ[i] == key).mean())
+            if score > best[0]:
+                best = (score, k, float(s))
+    score, k, s = best
+    if score < RB_SYM_MIN:
+        return None
+    occ = np.unique(cells(M.V, 0.6))
+    fine = []
+    for t in np.arange(s - 0.7, s + 0.75, 0.1):
+        key = cells(_rb_mirror(S, k, t), 0.6)
+        i = np.clip(np.searchsorted(occ, key), 0, len(occ) - 1)
+        fine.append((float((occ[i] == key).mean()), float(t)))
+    s = max(fine)[1]
+    # what was read says it finer: planes facing each other, the round walls' centres
+    vals, wts = [], []
+    for p in planes:
+        for q in planes:
+            if p["n"][k] > 0.9999 and q["n"][k] < -0.9999 and abs(0.5 * (p["o"] - q["o"]) - s) < 0.6:
+                vals.append(0.5 * (p["o"] - q["o"]))
+                wts.append(min(p["area"], q["area"]))
+    for c in walls:
+        if c["axis"] != k:
+            ua, va = _rb_basis(np.eye(3)[c["axis"]])
+            x = float((c["c"][0] * ua + c["c"][1] * va)[k])
+            if abs(x - s) < 1.2 and c["cover"] >= 300.0:
+                vals.append(x)
+                wts.append(4.0 * c["area"] * (c["cover"] / 360.0) ** 2)
+    if vals:
+        s = float(np.average(vals, weights=wts))
+    e = np.eye(3)[k]
+    for p in planes:
+        p["mirror"] = -1
+    for i, p in enumerate(planes):
+        if abs(p["n"][k]) < 1e-6:
+            p["mirror"] = i
+            continue
+        n2, o2 = p["n"] - 2 * p["n"][k] * e, p["o"] - 2 * s * p["n"][k]
+        near = [(abs(q["o"] - o2), j) for j, q in enumerate(planes) if j != i and q["n"] @ n2 > 0.9995
+                and abs(q["o"] - o2) < 0.8]
+        if near:
+            p["mirror"] = min(near)[1]
+    for i, p in enumerate(planes):
+        j = p["mirror"]
+        if j >= 0 and j != i and planes[j]["mirror"] != i:
+            p["mirror"] = -1
+    for i, p in enumerate(planes):
+        j = p["mirror"]
+        if j > i:
+            q = planes[j]
+            err = q["o"] - (p["o"] - 2 * s * p["n"][k])
+            p["o"], q["o"] = float(p["o"] + 0.5 * err), float(q["o"] - 0.5 * err)
+            q["n"] = p["n"] - 2 * p["n"][k] * e
+    # the round walls
+    for c in walls:
+        c["mirror"] = False
+    for i, c in enumerate(walls):
+        if c["axis"] == k:
+            twin = [q for q in walls[i:] if q["axis"] == k and np.linalg.norm(q["c"] - c["c"]) < 0.8
+                    and abs(q["r"] - c["r"]) < 0.4 and abs(q["lo"] + c["hi"] - 2 * s) < 1.5
+                    and abs(q["hi"] + c["lo"] - 2 * s) < 1.5]
+            if twin and not c["mirror"]:
+                q = twin[0]
+                r, cc = 0.5 * (c["r"] + q["r"]), 0.5 * (c["c"] + q["c"])
+                h0, h1 = 0.5 * (c["hi"] - q["lo"]), 0.5 * (q["hi"] - c["lo"])     # their ends' distances to the mirror
+                c["r"] = q["r"] = float(r)
+                c["c"], q["c"] = cc.copy(), cc.copy()
+                c["hi"], q["lo"] = float(s + 0.5 * h0 + 0.5 * (c["hi"] - s)) if q is c else float(s + h0), float(s - h0)
+                c["lo"], q["hi"] = float(s - h1), float(s + h1)
+                c["mirror"] = q["mirror"] = True
+            continue
+        ua, va = _rb_basis(np.eye(3)[c["axis"]])
+        j = 0 if abs(ua[k]) > 0.5 else 1
+        w = float((ua if j == 0 else va)[k])
+        if abs(c["c"][j] * w - s) < 1.2:
+            c["c"][j] = s * w
+            c["mirror"] = True
+            continue
+        for q in walls[i + 1:]:
+            if (q["axis"] == c["axis"] and not q["mirror"] and abs(q["r"] - c["r"]) < 0.4
+                    and abs(q["c"][j] * w + c["c"][j] * w - 2 * s) < 0.8 and abs(q["c"][1 - j] - c["c"][1 - j]) < 0.8
+                    and abs(q["lo"] - c["lo"]) < 1.5 and abs(q["hi"] - c["hi"]) < 1.5):
+                half = 0.5 * (c["c"][j] * w - q["c"][j] * w)
+                c["c"][j], q["c"][j] = (s + half) * w, (s - half) * w
+                c["c"][1 - j] = q["c"][1 - j] = 0.5 * (c["c"][1 - j] + q["c"][1 - j])
+                for key in ("r", "lo", "hi"):
+                    c[key] = q[key] = float(0.5 * (c[key] + q[key]))
+                c["mirror"] = q["mirror"] = True
+                break
+    return dict(axis=k, s=s, score=score)
+
+
+def _rb_sym_edges(planes, edges, sym):
+    """Both sides read together: an edge and its mirror take one kind and one
+    radius (the better read of the two); an edge read on one side only is
+    given to the other."""
+    k, s = sym["axis"], sym["s"]
+    mir = [p.get("mirror", -1) for p in planes]
+    by = {}
+    for e in edges:
+        by.setdefault((e["a"], e["b"]), []).append(e)
+    rank = {"form": 2, "hold": 1, "unsure": 0}
+
+    def ends(e):
+        return [e["p"] + e["d"] * (t - e["p"] @ e["d"]) for t in (e["lo"], e["hi"])]
+
+    new = []
+    for e in list(edges):
+        a2, b2 = mir[e["a"]], mir[e["b"]]
+        if a2 < 0 or b2 < 0 or e.get("twin"):
+            continue
+        A, B = min(a2, b2), max(a2, b2)
+        E0, E1 = [_rb_mirror(q, k, s) for q in ends(e)]
+        d2 = np.cross(planes[A]["n"], planes[B]["n"])
+        d2 /= np.linalg.norm(d2)
+        t0, t1 = sorted((float(E0 @ d2), float(E1 @ d2)))
+        twins = [f for f in by.get((A, B), []) if f is not e and not f.get("twin")
+                 and min(f["hi"], t1) - max(f["lo"], t0) > 0.3 * min(f["hi"] - f["lo"], t1 - t0)]
+        if (A, B) == (e["a"], e["b"]):
+            # it crosses the mirror (or lies in it): its two ends at one distance
+            if abs(e["d"][k]) > 0.9:
+                half = 0.5 * (e["hi"] - e["lo"])
+                mid = s * np.sign(e["d"][k])
+                if abs(0.5 * (e["hi"] + e["lo"]) - mid) < 1.5:
+                    e["lo"], e["hi"] = float(mid - half), float(mid + half)
+            if not twins:
+                continue
+        if twins:
+            f = max(twins, key=lambda f: min(f["hi"], t1) - max(f["lo"], t0))
+            lead = e if (rank[e["kind"]], e.get("n", 0)) >= (rank[f["kind"]], f.get("n", 0)) else f
+            if e["kind"] == f["kind"] == "form":
+                e["r"] = f["r"] = 0.5 * (e["r"] + f["r"])
+            else:
+                for key in ("kind", "r", "convex"):
+                    e[key] = f[key] = lead[key]
+            # one extent, mirrored
+            F0, F1 = [_rb_mirror(q, k, s) for q in ends(f)]
+            u0, u1 = sorted((float(F0 @ e["d"]), float(F1 @ e["d"])))
+            if "lo" not in e.get("caps", {}):
+                e["lo"] = 0.5 * (e["lo"] + u0)
+            if "hi" not in e.get("caps", {}):
+                e["hi"] = 0.5 * (e["hi"] + u1)
+            E0, E1 = [_rb_mirror(q, k, s) for q in ends(e)]
+            f["lo"], f["hi"] = sorted((float(E0 @ f["d"]), float(E1 @ f["d"])))
+            e["twin"] = f["twin"] = True
+        elif e["kind"] in ("form", "hold"):
+            m = dict(e, a=A, b=B, d=d2, p=_rb_mirror(e["p"], k, s), lo=t0, hi=t1, twin=True, caps={})
+            for side, q in e.get("caps", {}).items():
+                if mir[q] >= 0:
+                    t = float(_rb_mirror(ends(e)[0 if side == "lo" else 1], k, s) @ d2)
+                    m["caps"]["lo" if abs(t - t0) < abs(t - t1) else "hi"] = mir[q]
+            e["twin"] = True
+            new.append(m)
+    edges += new
+    return edges
+
+
+def _rb_sym_poly(Q, w, s, tol=1.0):
+    """A loop that crosses the mirror (in its plane: the line q . w = s) made
+    truly its own mirror: each point and its twin set so, when every point
+    has one (else left as read)."""
+    R = Q - 2.0 * np.outer(Q @ w - s, w)
+    twin = np.zeros(len(Q), int)
+    for i in range(len(Q)):
+        d = np.linalg.norm(Q - R[i], axis=1)
+        twin[i] = int(np.argmin(d))
+        if d[twin[i]] > tol:
+            return Q
+    if not (twin[twin] == np.arange(len(Q))).all():
+        return Q
+    out = Q.copy()
+    for i, j in enumerate(twin):
+        if j == i:
+            out[i] = Q[i] - (Q[i] @ w - s) * w
+        elif i < j:
+            m = 0.5 * (Q[i] + R[j])
+            out[i], out[j] = m, m - 2.0 * (m @ w - s) * w
+    return out
+
+
+def _rb_sym_rasters(M, planes, rasters, sym, cell):
+    """Both sides read together: a plane and its mirror take one region, read
+    in the first's frame (the second is its mirror, point for point); a plane
+    that crosses the mirror takes its region and its mirror's. A cell one
+    side has and the other has not is kept when the scan is there (near the
+    plane) on the other side too: there the other side was only read less
+    well; a hole on one side stays a hole on both."""
+    k, s = sym["axis"], sym["s"]
+
+    def near(i):
+        p = planes[i]
+        m = (np.abs(M.C @ p["n"] - p["o"]) < 1.2) & (M.Ns @ p["n"] > 0.7)
+        return M.C[m]
+
+    def cells(got):
+        grid, mn, u, v = got
+        ys, xs = np.nonzero(grid)
+        return (xs[:, None] * cell + mn[0] + cell / 2) * u + (ys[:, None] * cell + mn[1] + cell / 2) * v
+
+    for i, p in enumerate(planes):
+        j = p.get("mirror", -1)
+        if j < i or (rasters[i] is None and rasters[j] is None):
+            continue
+        u, v = _rb_basis(p["n"])
+        base = p["o"] * p["n"]
+        mine = cells(rasters[i]) + base if rasters[i] is not None else np.zeros((0, 3))
+        if j == i:
+            other = _rb_mirror(mine, k, s)
+            n_mine = near(i)
+            n_other = _rb_mirror(n_mine, k, s)
+        else:
+            q = planes[j]
+            other = (_rb_mirror(cells(rasters[j]) + q["o"] * q["n"], k, s) if rasters[j] is not None
+                     else np.zeros((0, 3)))
+            n_mine, n_other = near(i), _rb_mirror(near(j), k, s)
+        every = np.vstack([mine, other])
+        P2 = np.stack([every @ u, every @ v], 1)
+        mn0 = rasters[i][1] if rasters[i] is not None else P2.min(0)
+        lo = mn0 + np.floor((P2.min(0) - 2.0 - mn0) / cell) * cell           # on the first's own lattice
+        W, H = (np.ceil((P2.max(0) + 2.0 - lo) / cell).astype(int) + 1)
+
+        def paint(P3, grow):
+            g = np.zeros((H, W), bool)
+            if len(P3):
+                ij = ((np.stack([P3 @ u, P3 @ v], 1) - lo) / cell).astype(int)
+                ok = (ij[:, 0] >= 0) & (ij[:, 0] < W) & (ij[:, 1] >= 0) & (ij[:, 1] < H)
+                g[ij[ok, 1], ij[ok, 0]] = True
+            return _rb_close(g, grow) if grow else g
+        A, B = paint(mine, 0), paint(other, 1)
+        NA, NB = _rb_dilate(paint(n_mine, 2), 2), _rb_dilate(paint(n_other, 2), 2)
+        rasters[i] = ((A & B) | (A & NB) | (B & NA), lo, u, v)
+        if j != i:
+            rasters[j] = None
 
 
 # ------------------------------------------------------------- outlines
@@ -3756,11 +4025,15 @@ def _rb_cluster(vals, wts, tol=0.5):
     return np.array(out)
 
 
-def rb_dense(M, planes, owner, edges, cell=RB_CELL, lab=None, detail=RB_DETAIL):
-    """Each plane's loops as its raster gives them: (loops, u, v) per plane."""
+def rb_dense(M, planes, owner, edges, cell=RB_CELL, lab=None, detail=RB_DETAIL, sym=None):
+    """Each plane's loops as its raster gives them: (loops, u, v) per plane
+    (none for a plane that is drawn as its mirror's mirror)."""
+    rasters = [_rb_raster(M, planes, owner, lab, edges, r, cell, detail) for r in range(len(planes))]
+    if sym is not None:
+        _rb_sym_rasters(M, planes, rasters, sym, cell)
     dense = []
     for r in range(len(planes)):
-        got = _rb_raster(M, planes, owner, lab, edges, r, cell, detail)
+        got = rasters[r]
         loops = []
         if got is not None:
             grid, mn, u, v = got
@@ -3779,7 +4052,7 @@ def rb_dense(M, planes, owner, edges, cell=RB_CELL, lab=None, detail=RB_DETAIL):
 
 
 def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY, lab=None, detail=RB_DETAIL,
-                segments=RB_SEGMENTS, hold_r=RB_HOLD_R, dense=None, min_area=RB_MIN_PLANE, cyls=()):
+                segments=RB_SEGMENTS, hold_r=RB_HOLD_R, dense=None, min_area=RB_MIN_PLANE, cyls=(), sym=None):
     """Each plane's n-gons, as drawn by hand: its region read on a raster in
     its own plane (see _rb_raster), then each loop a circle, a slot, or sides
     at 0 / 45 / 90 degrees laid on construction lines shared by the whole
@@ -3788,7 +4061,7 @@ def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY, lab=None
     (pts in 3D, uv in the plane, hole or not)."""
     # 1. the loops as the raster gives them
     if dense is None:
-        dense = rb_dense(M, planes, owner, edges, cell, lab, detail)
+        dense = rb_dense(M, planes, owner, edges, cell, lab, detail, sym)
     # 2. the construction lines, per world axis: the planes, the tangent
     # lines of the form bevels, then where the sides themselves crowd
     fixed = {0: [], 1: [], 2: []}
@@ -3837,6 +4110,10 @@ def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY, lab=None
             far = np.min(np.abs(vals[:, None] - fx[None, :]), axis=1) > 0.6
             vals, wts = vals[far], wts[far]
         lines[k] = np.concatenate([fx, _rb_cluster(vals, wts)])
+        if sym is not None and sym["axis"] == k and len(lines[k]):
+            # the same lines on both sides of the mirror
+            half = _rb_cluster(np.abs(lines[k] - sym["s"]), np.ones(len(lines[k])), 0.3)
+            lines[k] = np.unique(np.concatenate([sym["s"] + half, sym["s"] - half]))
     # 3. each loop drawn clean
     out = []
     for r, (loops, u, v) in enumerate(dense):
@@ -3864,6 +4141,11 @@ def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY, lab=None
                         ua, va = _rb_basis(np.eye(3)[kn])
                         c3 = c["c"][0] * ua + c["c"][1] * va
                         rounds.append((np.array([c3 @ u, c3 @ v]), c["r"]))
+            # a plane that crosses the mirror: the mirror's line in it
+            w2 = None
+            if sym is not None and pl.get("mirror", -1) == r:
+                ek = np.eye(3)[sym["axis"]]
+                w2 = np.array([ek @ u, ek @ v])
             for D in loops:
                 Q = _rb_round_loop(D, segments, rounds)
                 if Q is None:
@@ -3874,6 +4156,8 @@ def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY, lab=None
                     Q = _rb_straighten(_rb_dp(D, tol))
                     if len(Q) < 3:
                         continue
+                if w2 is not None:
+                    Q = _rb_sym_poly(Q, w2, sym["s"])
                 ar = _rb_area(Q)
                 per = float(np.sum(np.linalg.norm(Q - np.roll(Q, -1, axis=0), axis=1)))
                 if abs(ar) < (6.0 if ar < 0 else min_area) or 2.0 * abs(ar) / max(per, 1e-9) < 0.75:
@@ -3882,6 +4166,19 @@ def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY, lab=None
                                 area=abs(ar), uv=Q))
             res.sort(key=lambda t: -t["area"])
         out.append(res)
+    if sym is not None:
+        # a plane drawn as its mirror's mirror, point for point
+        for r, pl in enumerate(planes):
+            j = pl.get("mirror", -1)
+            if j < 0 or j >= r:
+                continue
+            u, v = _rb_basis(pl["n"])
+            for lp in out[j]:
+                P3 = _rb_mirror(lp["pts"], sym["axis"], sym["s"])
+                Q = np.stack([P3 @ u, P3 @ v], 1)
+                if (_rb_area(Q) < 0) != lp["hole"]:
+                    P3, Q = P3[::-1], Q[::-1]
+                out[r].append(dict(pts=P3, hole=lp["hole"], area=lp["area"], uv=Q))
     return out
 
 
@@ -4121,9 +4418,9 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
     t0 = time.time()
     say("Reading %s" % shape.split("|")[-1])
     V, F = _rb_arrays(shape)
-    R = rb_read(V, F, tol, hold_r, segments, simplify, min_area, detail, say=say)
-    planes, edges, outs, walls = R["planes"], R["edges"], R["outs"], R["walls"]
-    forms, holds, strips, rims, spread = R["forms"], R["holds"], R["strips"], R["rims"], R["spread"]
+    got = rb_read(V, F, tol, hold_r, segments, simplify, min_area, detail, say=say)
+    planes, edges, outs, walls = got["planes"], got["edges"], got["outs"], got["walls"]
+    forms, holds, strips, rims, spread = got["forms"], got["holds"], got["strips"], got["rims"], got["spread"]
     read = time.time() - t0
     say("Building...")
     cmds.undoInfo(openChunk=True, chunkName="Forme Rebuild")
@@ -4223,11 +4520,13 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
     res = dict(planes=len(planes), faces=n_faces, hold=len(holds), form=len(forms), rims=len(rims),
                unsure=sum(e["kind"] == "unsure" for e in edges), read_seconds=round(read, 1),
                tilted=sum(bool(p_.get("tilted")) for p_ in planes), cylinders=len(walls),
-               explained=round(100.0 * R["explained"], 1),
+               explained=round(100.0 * got["explained"], 1),
+               mirror=("XYZ"[got["sym"]["axis"]] if got["sym"] else ""),
                verts=sum(len(lp["uv"]) for loops in outs for lp in loops), spread=round(spread, 6),
                seconds=round(took, 1), triangles=int(len(F)))
-    say("%d planes (%d tilted), %d green edges, %d blue bevels, %d cylinders: %.0f%% of the scan, in %.0f s"
-        % (res["planes"], res["tilted"], res["hold"], res["form"], res["cylinders"], res["explained"], took))
+    say("%d planes (%d tilted), %d green edges, %d blue bevels, %d cylinders%s: %.0f%% of the scan, in %.0f s"
+        % (res["planes"], res["tilted"], res["hold"], res["form"], res["cylinders"],
+           (", mirror across " + res["mirror"]) if res["mirror"] else "", res["explained"], took))
     return res
 
 
@@ -5288,8 +5587,8 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
             try:
                 got = rebuild_scan()
                 step("rebuild: the gun", got["planes"] > 20 and got["form"] > 3 and got["hold"] > 3
-                     and got["spread"] < 1e-4 and got["faces"] < 100 and got["cylinders"] >= 4
-                     and got["tilted"] >= 5, **got)
+                     and got["spread"] < 1e-4 and got["faces"] < 110 and got["cylinders"] >= 4
+                     and got["tilted"] >= 5 and got["mirror"] != "", **got)
                 bb = cmds.exactWorldBoundingBox(SCAN_GROUP)
                 c3 = [(bb[i] + bb[i + 3]) * 0.5 for i in range(3)]
                 size = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
