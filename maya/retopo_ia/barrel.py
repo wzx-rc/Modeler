@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Retopo by reading: the zone behind the front housing (x -3 to 28.3): the ribbed cover of the barrel, the side
-plate with its stem and its rivets, the block under with its three grooves, the ribbed body and the rail seen in
-the window left of the stem. Closed pieces, all quads, that sit against or into each other and into the housing
-(front.py), as the parts of the real object would; they are not welded.
+"""Retopo by reading: the zone behind the front housing (x -3 to 28.3): the ribbed cover of the barrel, the block
+under with its three grooves, the ribbed body and the rail seen in the window left of the stem, the stem's rivets.
+(The side plate and its stem are one piece with the breech: breech.body; their sizes are kept here.) Closed pieces,
+all quads, that sit against or into each other and into the housing (front.py), as the parts of the real object
+would; they are not welded.
 
 Sizes read on the scan's sections in the frame of its own mirror plane (front.FRAME), rounded. Hand rules:
   - a groove that ends on a face ends in a round: its loops turn round the end (a half disc of 2 quads, a strip
@@ -58,6 +59,30 @@ def sweep(half, xs, inset=lambda j, i, y: 0.0, bosses=None, drop=lambda j, i: 0.
         quad(P(n - 1, j, 1), P(n - 1, j, -1), P(n - 1, j + 1, -1), P(n - 1, j + 1, 1))
     for j in (0, len(xs) - 1):
         for i in range(n - 1): quad(P(i, j, 1), P(i + 1, j, 1), P(i + 1, j, -1), P(i, j, -1))
+    return _placed(V), _outward(V, F)
+
+def shell(quads):
+    """A closed piece from the quads of its right side (points with z > 0), whatever their layout (grids, strips
+    that turn, fans): the same quads on the left side, and a wall through the gun along the patch's outline. The
+    outline must be one loop: a side that only one quad holds anywhere else is a mistake in the patch."""
+    V, F, quad = _mesh(); held = {}
+    def key(p): return (round(p[0], 4), round(p[1], 4), round(p[2], 4))
+    for q in quads:
+        for a, b in zip(q, q[1:] + q[:1]): held.setdefault(tuple(sorted((key(a), key(b)))), []).append((a, b))
+    rim = [l[0] for l in held.values() if len(l) == 1]; ends = {}
+    for a, b in rim:
+        for p in (a, b): ends[key(p)] = ends.get(key(p), 0) + 1
+    odd = [k for k, c in ends.items() if c != 2]
+    if odd or any(len(l) > 2 for l in held.values()): raise ValueError('the patch does not fit together, near %s' % (odd[:4],))
+    nxt = {}
+    for a, b in rim: nxt.setdefault(key(a), []).append(key(b)); nxt.setdefault(key(b), []).append(key(a))
+    start = key(rim[0][0]); seen = {start}; todo = [start]
+    while todo:
+        for k in nxt[todo.pop()]:
+            if k not in seen: seen.add(k); todo.append(k)
+    if len(seen) != len(nxt): raise ValueError('the outline is not one loop')
+    for q in quads: quad(*q); quad(*[(p[0], p[1], -p[2]) for p in q])
+    for a, b in rim: quad(a, b, (b[0], b[1], -b[2]), (a[0], a[1], -a[2]))
     return _placed(V), _outward(V, F)
 
 def ribbed(half, x0, x1, centres, offs, deps, i_d, i_b, depth_at=lambda i: 1.0):
@@ -124,7 +149,7 @@ def under():
     return ribbed(half, 11.95, 28.3, [13.75, 19.65, 25.55], [1.8, 1.35, 0.75, 0.0], [0.0, 0.3, 1.5, 1.5], 7, 6,
                   lambda i: UNDER_DEPTH.get(i, 1.5) / 1.5)
 
-# ---- the side plate and its stem ------------------------------------------------------------------------------------
+# ---- the side plate and its stem: sizes (the piece is breech.body) -----------------------------------------------------
 PLATE_Y = [54.4, 55.0, 56.0, 57.0, 58.0, 59.0, 60.0, 61.0, 62.5, 73.35, 73.75, 74.3, 76.3, 77.1, 83.6, 84.1, 84.45, 85.0, 85.45]
 PLATE_X = [-3.0, 6.15, 6.35, 6.75, 11.75, 12.2, 12.45, None, None, None, None, 28.3]   # (7 to 10: the panel line)
 STEM_Z = {54.4: 6.3, 55.0: 7.4, 56.0: 9.0, 57.0: 10.3, 58.0: 11.1, 59.0: 11.75, 60.0: 12.3, 61.0: 12.7}   # its rounded foot
@@ -133,29 +158,8 @@ JH, JG, JUP = 9, 10, 13          # the rows of the bottom edge, of its bevel's m
 EDGE, HALF_EDGE = 0.7, 0.23      # a holding bevel: the edge's row and the middle row, under the face
 LINE_X = (17.4, 18.3); LINE = (-0.9, -0.2, 0.2, 0.9); LINE_DEPTH = 0.75   # the panel line: over and under its step, its section
 
-def plate():
-    """The side plate and its stem: a T through the gun. Its top edge slopes to the cover, its other edges carry a
-    holding bevel whose rows go on through the faces; a panel line with a step (an S) cuts it."""
-    V, F, quad = _mesh(); X, Y = PLATE_X, PLATE_Y
-    def z(i, j):
-        y = Y[j]; v = TOP_Z.get(y, STEM_Z.get(y, 12.95 - 0.05 * max(y - 74.3, 0.0)))
-        if j < JH: v -= {1: EDGE, 2: HALF_EDGE, 5: HALF_EDGE, 6: EDGE}.get(i, 0.0)
-        elif j == JH: v -= HALF_EDGE if i in (2, 5) else 0.0 if i in (3, 4) else EDGE
-        elif j == JG: v -= 0.0 if i in (3, 4) else HALF_EDGE
-        if i in (8, 9) and j >= JH: v -= {16: 0.5, 17: 0.25, 18: 0.0}.get(j, LINE_DEPTH)
-        return v
-    def P(i, j, side):
-        x = X[i] if X[i] is not None else LINE_X[0 if j >= JUP else 1] + LINE[i - 7]
-        return (x, Y[j], side * z(i, j))
-    cells = set((i, j) for i in range(len(X) - 1) for j in range(JH, len(Y) - 1)) | set((i, j) for i in range(1, 6) for j in range(JH))
-    for (i, j) in cells:
-        for side in (1, -1): quad(P(i, j, side), P(i + 1, j, side), P(i + 1, j + 1, side), P(i, j + 1, side))
-        for (di, dj, a, b) in ((-1, 0, (i, j), (i, j + 1)), (1, 0, (i + 1, j), (i + 1, j + 1)), (0, -1, (i, j), (i + 1, j)), (0, 1, (i, j + 1), (i + 1, j + 1))):
-            if (i + di, j + dj) not in cells: quad(P(a[0], a[1], 1), P(b[0], b[1], 1), P(b[0], b[1], -1), P(a[0], a[1], -1))
-    return _placed(V), _outward(V, F)
-
 # ---- inside the window left of the stem ---------------------------------------------------------------------------
-CORE_X = [-3.0, -1.7, -1.1, -0.5, 0.3, 1.1, 1.75, 2.4, 3.0, 3.6, 4.5, 5.25, 5.7, 6.0, 6.3]
+CORE_X = [-4.0, -1.7, -1.1, -0.5, 0.3, 1.1, 1.75, 2.4, 3.0, 3.6, 4.5, 5.25, 5.7, 6.0, 6.3]
 CORE_RIB = [5.1, 5.1, 5.35, 6.0, 6.25, 6.18, 5.79, 4.95, 5.7, 6.05, 6.17, 6.36, 6.8, 7.9, 9.5]   # two upright ribs, a fillet to the stem
 CORE_Y = [63.5, 67.0, 70.4, 71.25, 71.75, 72.05, 72.35, 72.8, 73.25, 73.6]
 CORE_TOP = {71.25: 6.28, 71.75: 7.34, 72.05: 7.7, 72.35: 8.2, 72.8: 9.9, 73.25: 11.4, 73.6: 12.4}   # the ribs fade, a lip, the slope under the plate
@@ -198,7 +202,7 @@ def rivet(side=1, spec=RIVET, zs=(12.7, 13.2, 13.48, 13.55)):
         for k in range(0, 8, 2): quad(m, C[k], C[k + 1], C[(k + 2) % 8])
     return _placed(V), _outward(V, F)
 
-PIECES = (('Retopo_Cover', cover), ('Retopo_Plate', plate), ('Retopo_Under', under), ('Retopo_Core', core), ('Retopo_Rail', rail),
+PIECES = (('Retopo_Cover', cover), ('Retopo_Under', under), ('Retopo_Core', core), ('Retopo_Rail', rail),
           ('Retopo_RivetL', lambda: rivet(1)), ('Retopo_RivetR', lambda: rivet(-1)))
 
 def build():
