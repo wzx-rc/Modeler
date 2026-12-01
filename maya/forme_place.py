@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -772,6 +772,14 @@ class Placer(QtCore.QObject):
         self._filtering = False
         self._nav = False
         self._swallow = False
+        # the overlay follows the camera: what was drawn is drawn again
+        # whenever a view's camera or projection changes (Alt navigation,
+        # the wheel, a framing), from its world points
+        self._redraw = None       # (function, arguments) of the last drawing
+        self._cams = {}
+        self._follow = QtCore.QTimer(self)
+        self._follow.setInterval(30)
+        self._follow.timeout.connect(self._follow_camera)
         self._meshes = []         # (path, MFnMesh, MObjectHandle)
         self._dirty = False       # undo / redo / a new scene: the meshes read again
         self._callbacks = []
@@ -809,6 +817,7 @@ class Placer(QtCore.QObject):
             self._filtering = True
         if self.overlay is None:
             self.overlay = Overlay(_maya_window())
+        self._follow.start()
         self.status.emit("Press and drag on a face or on the grid")
 
     def stop(self):
@@ -817,6 +826,8 @@ class Placer(QtCore.QObject):
         if self._filtering:
             QtWidgets.QApplication.instance().removeEventFilter(self)
             self._filtering = False
+        self._follow.stop()
+        self._redraw = None
         if self.overlay is not None:
             self.overlay.hide()
             self.overlay.deleteLater()
@@ -1246,7 +1257,33 @@ class Placer(QtCore.QObject):
         self.done()
         return made
 
+    def _follow_camera(self):
+        ov, rd = self.overlay, self._redraw
+        if ov is None or rd is None or not ov.isVisible():
+            return
+        if not (ov.loops or ov.marker or ov.text or ov.paths or ov.axis or ov.rings or ov.dots):
+            return
+        view = rd[1][0]
+        try:
+            v = view.view
+            key = (str(v.modelViewMatrix()), str(v.projectionMatrix()), v.portWidth(), v.portHeight())
+        except Exception:
+            return
+        if self._cams.get(id(view)) == key:
+            return
+        first = id(view) not in self._cams
+        self._cams = {id(view): key}
+        if first:
+            return
+        try:
+            view.scale = float(v.portWidth()) / max(view.widget.width(), 1)
+            view.ph = v.portHeight()
+            rd[0](*rd[1])
+        except Exception:
+            self._redraw = None
+
     def _draw_scan(self, view, p0, p1, text):
+        self._redraw = (self._draw_scan, (view, p0, p1, text))
         ov = self.overlay
         if ov is None:
             return
@@ -1398,6 +1435,7 @@ class Placer(QtCore.QObject):
         self.node = cmds.rename(f, "Slot#")
 
     def _draw_slot(self, view, kind):
+        self._redraw = (self._draw_slot, (view, kind))
         ov = self.overlay
         if ov is None:
             return
@@ -1516,6 +1554,7 @@ class Placer(QtCore.QObject):
 
     # ---- drawing
     def _draw(self, view, plane, p, kind, text, axis=None):
+        self._redraw = (self._draw, (view, plane, p, kind, text, axis))
         ov = self.overlay
         if ov is None:
             return
@@ -2258,6 +2297,24 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         pl, p, kind = tool.hover(view, *at(P(4.95, 2, 2.95)))
         step("catch a corner", kind == "End" and p.distanceTo(P(5, 2, 3)) < 1e-4, kind=kind)
         shot("1-hover-corner")
+        # the yellow outline follows the camera (no pointer move)
+        tool.overlay.show()
+        tool._follow_camera()
+        before_px = list(tool.overlay.loops[0][0]) if tool.overlay.loops else None
+        cam = cmds.xform("persp", q=True, worldSpace=True, translation=True)
+        cmds.xform("persp", worldSpace=True, translation=(cam[0] * 1.3, cam[1] * 0.8, cam[2] * 1.1))
+        cmds.viewLookAt("persp", pos=(0, 0, 0))
+        cmds.refresh(force=True)
+        tool._follow_camera()
+        after_px = list(tool.overlay.loops[0][0]) if tool.overlay.loops else None
+        want_px = list(view.logical(pl.loops[0][0])) if pl.loops else None
+        step("outline follows the camera", before_px is not None and after_px is not None
+             and math.hypot(after_px[0] - before_px[0], after_px[1] - before_px[1]) > 5
+             and math.hypot(after_px[0] - want_px[0], after_px[1] - want_px[1]) < 1.0,
+             before=before_px, after=after_px, expected=want_px)
+        cmds.xform("persp", worldSpace=True, translation=cam)
+        cmds.viewFit(all=True)
+        cmds.refresh(force=True)
 
         # 2. a cube dragged on the top face, pulled up by 2
         tool.press(view, *at(P(-2, 2, -1)))
