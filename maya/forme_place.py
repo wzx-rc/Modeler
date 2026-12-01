@@ -3274,6 +3274,7 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         fit = tool.fit
         # its depth: the pointer's rise at half speed, caught back at the scan's
         x0, y0 = at(P(31, 0.5, 0.3))
+        w.grid.setValue(0.0)              # the depth as it comes, not rounded to the grid
         tool.height(view, x0, y0)
         h0 = tool.h
         c = tool._centre()
@@ -3285,7 +3286,9 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         tool.height(view, x0, y0 + 2 * view.scale)
         h2 = tool.h
         step("cube depth on the scan, soft", abs(h0 - fit) < 1e-9 and abs((h1 - h0) - 40 / per_unit * DEPTH_GAIN) < 1e-6
-             and abs(h2 - fit) < 1e-9, depth=[_ui(h0), _ui(h1), _ui(h2)])
+             and abs(h2 - fit) < 1e-9, depth=[_ui(h0), _ui(h1), _ui(h2)], per_unit=per_unit,
+             expected_rise=_ui(40 / per_unit * DEPTH_GAIN))
+        w.grid.setValue(0.5)
         shot("7b-cube-on-scan")
         cube2 = tool.commit()
         bb = cmds.exactWorldBoundingBox(cube2) if cube2 else None
