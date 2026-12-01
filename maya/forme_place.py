@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.15"
+VERSION = "0.9.16"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -5672,8 +5672,63 @@ def _rb_round_mesh(surf, loops, pos, sag=0.8, base=None):
     return quads, T[~used], P3[len(P3) - npts:]
 
 
-def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, far=2.0, say=None):
-    """The closed mesh: per region a polygon (planes) or a light mesh (the rest), all on shared, cleaned borders."""
+def _rb_drawn(D, snap=None, tol=RB_SIMPLIFY, segments=RB_SEGMENTS):
+    """The border loop of a plane's region (its points in the plane, 2D) as
+    it would be drawn by hand: a circle, a slot, else straight sides at 0 /
+    45 / 90 degrees on the construction lines, with round corners (see
+    _rb_regular). Returns the polygon and, for each of its corners, the
+    loop's point nearest to it, in the loop's order; None when no such
+    drawing follows the loop."""
+    if len(D) < 12 or abs(_rb_area(D)) < 2.0:
+        return None
+    Q = _rb_round_loop(D, segments)
+    if Q is None and snap:
+        Q, _ = _rb_regular(D, tol, snap, (), segments)
+    if Q is None:
+        Q, _ = _rb_regular(D, tol, None, (), segments)
+    if Q is None:
+        Q, _ = _rb_regular(D, 0.6 * tol, None, (), segments)
+    if Q is None:
+        Q = _rb_no_spikes(_rb_straighten(_rb_dp(D, tol)))
+        if len(Q) < 3 or _rb_area(Q) * _rb_area(D) <= 0 or not _rb_simple(Q):
+            return None
+    # each corner its point of the loop, the corners in the loop's order: the nearest ones that keep that order
+    m, n = len(Q), len(D)
+    k = int(np.argmin(((D - Q[0]) ** 2).sum(1)))
+    Dr = np.roll(D, -k, axis=0)
+    cost = np.full(n, np.inf)
+    cost[0] = 0.0
+    back = np.zeros((m, n), np.int32)
+    for j in range(1, m):
+        # (the best so far strictly before each point)
+        run = np.minimum.accumulate(cost)
+        arg = np.maximum.accumulate(np.where(cost <= run, np.arange(n), 0))
+        d = np.sqrt(((Dr - Q[j]) ** 2).sum(1))
+        cost = np.r_[np.inf, run[:-1] + d[1:]]
+        back[j, 1:] = arg[:-1]
+    a = np.zeros(m, np.int64)
+    i = int(np.argmin(cost))
+    if not np.isfinite(cost[i]):
+        return None
+    for j in range(m - 1, 0, -1):
+        a[j] = i
+        i = int(back[j, i])
+    far = np.sqrt(((Dr[a] - Q) ** 2).sum(1))
+    if far.max() > 4.0:
+        return None                         # (a corner with nothing of the loop near it)
+    a = (a + k) % n
+    k = int(np.argmin(a))
+    Q, a = np.roll(Q, -k, axis=0), np.roll(a, -k)
+    return Q, a
+
+
+def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, far=2.0, draw=True, eat=1.0, undrawn=(), say=None):
+    """The closed mesh: per region a polygon (planes) or a light mesh (the rest), all on shared, cleaned borders.
+    With `draw`, a plane's border is not left where the scan's faces happen to leave the plane: each loop of the
+    plane's region is drawn as by hand (_rb_drawn: straight sides at 0 / 45 / 90 degrees, slots, circles) and
+    its corners are the border's vertices, along what is on no surface, along a parallel plane a step below,
+    along a round wall it neither goes round nor follows. A stretch whose drawing makes a plane cross itself
+    is done again as the scan has it (`undrawn`: its half-edges)."""
     say = say or (lambda *_: None)
     V, F = M.V, M.F
     nv, nf = len(V), len(F)
@@ -5714,16 +5769,94 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
     pos = V.copy(); keep = np.zeros(nv, bool); rep = np.arange(nv)
     jv = np.nonzero(junction)[0]
     keep[jv] = True
+    # a plane's border with what is on no surface: drawn as by hand, per loop of the plane's region (straight
+    # sides, slots, circles), not left where the scan's faces happen to leave the plane
+    vdrawn, hdrawn, redo = {}, {}, set()    # per vertex the drawn chains that placed it; per such chain its half-edges; the chains to undo
+    undrawn = np.asarray(sorted(undrawn), np.int64)
+    recs = []                       # per drawn loop: its corners (3D), the loop's vertex at each, the corners a junction took
+    hrec = np.full(3 * nf, -1, np.int64); hidx = np.zeros(3 * nf, np.int64); hsoft = np.zeros(3 * nf, bool)
+    jside = {}                      # per junction, the drawn sides that end there (as planes: normal, offset)
+    ndrawn = [0, 0]
+    for r, c in (loops if draw else ()):
+        si = rsurf[r]
+        if si < 0 or S[si].kind != 'plane': continue
+        s = S[si]; u, w = _rb_basis(s.n)
+        ca = np.array(c); N = len(c); vi = ta[ca]
+        oreg = other[ca]
+        osf = np.where(oreg >= 0, rsurf[np.maximum(oreg, 0)], -1)
+        # the stretches to draw (soft): along what is on no surface; along a plane that faces the same way, a
+        # step below (the upper one's border is the one drawn); along a round wall that the border neither goes
+        # round nor follows straight
+        soft = osf < 0
+        cut = np.nonzero(oreg != np.roll(oreg, 1))[0]
+        for q in range(len(cut)):
+            a0, a1 = int(cut[q]), int(cut[q + 1] if q + 1 < len(cut) else cut[0] + N)
+            so = int(osf[a0])
+            if so < 0: continue
+            idx = np.arange(a0, a1 + 1) % N
+            Xr = V[vi[idx]]
+            if S[so].kind == 'plane':
+                if float(S[so].n @ s.n) > 0.95:
+                    up = float(np.mean(S[so].dist(s.proj(Xr))))
+                    if up > 0.05 or (abs(up) <= 0.05 and si < so): soft[idx[:-1]] = True
+            elif S[so].src == 'wall':
+                th, t = S[so].param(Xr)
+                arc = float(np.ptp(np.unwrap(th))) * S[so].r
+                if arc <= 1.2 * S[so].step * S[so].r and not (arc < 0.8 and float(np.ptp(t)) > 1.0): soft[idx[:-1]] = True
+        if len(undrawn): soft &= ~np.isin(ca, undrawn)
+        if not soft.any(): continue
+        g = guides.get(int(si)) if guides else None
+        lines = None
+        if g is not None:
+            lines = {0: np.unique(np.round(g['A'][np.abs(g['D'][:, 1]) < 1e-6, 1], 4)), 2: np.unique(np.round(g['A'][np.abs(g['D'][:, 0]) < 1e-6, 0], 4))}
+        # (where the plane meets another surface the border is their meeting line, not the scan's: the loop is
+        # drawn from there)
+        P3 = V[vi].copy()
+        for so in np.unique(osf[(osf >= 0) & ~soft]).tolist():
+            e = np.nonzero((osf == so) & ~soft)[0]
+            e = np.unique(np.r_[e, (e + 1) % N])
+            Y = P3[e]
+            for _ in range(8):
+                Y = S[so].proj(s.proj(Y))
+            ok = np.linalg.norm(Y - V[vi[e]], axis=1) < far
+            P3[e[ok]] = Y[ok]
+        D2 = np.stack([P3 @ u, P3 @ w], 1)
+        got = _rb_drawn(D2, lines)
+        ndrawn[got is None] += 1
+        if got is None: continue
+        Q, at = got
+        m = len(Q)
+        dv = np.roll(Q, -1, axis=0) - Q; ln = np.linalg.norm(dv, axis=1)
+        n2 = np.stack([-dv[:, 1], dv[:, 0]], 1) / np.maximum(ln, 1e-12)[:, None]
+        N3 = n2[:, :1] * u + n2[:, 1:] * w; off = (Q * n2).sum(1)
+        eaten = set()
+        for i in np.nonzero(junction[vi])[0].tolist():
+            for fwd in (True, False):
+                e = i if fwd else (i - 1) % N
+                if not soft[e]: continue
+                j = (int(np.searchsorted(at, e, side='right')) - 1) % m
+                # (a corner right next to the junction is the junction itself: the side beyond it is the one that ends here)
+                if fwd and np.linalg.norm(Q[(j + 1) % m] - D2[i]) < eat:
+                    j = (j + 1) % m; eaten.add(j)
+                elif not fwd and np.linalg.norm(Q[j] - D2[i]) < eat:
+                    eaten.add(j); j = (j - 1) % m
+                if ln[j] > 1e-6: jside.setdefault(int(vi[i]), []).append((N3[j], float(off[j])))
+        hrec[ca] = len(recs); hidx[ca] = np.arange(N); hsoft[ca] = soft
+        recs.append(dict(Q3=Q[:, :1] * u + Q[:, 1:] * w + s.o * s.n, at=dict(zip(at.tolist(), range(m))), eaten=eaten, n=N))
+    if draw: say('  %d loops of planes drawn by hand, %d left as the scan has them' % tuple(ndrawn))
     # junction positions: on every surface that meets there
     order = np.argsort(ta[B], kind='stable'); tv = ta[B][order]; tr = rsurf[rg[B][order]]
     st = np.searchsorted(tv, jv); en = np.searchsorted(tv, jv, side='right')
     for v, a, b in zip(jv.tolist(), st.tolist(), en.tolist()):
         ss = [S[i] for i in set(tr[a:b].tolist()) if i >= 0]
         if not ss: continue
-        x = V[v:v + 1].copy()
-        for _ in range(25):
-            for s in ss: x = s.proj(x)
-        if np.linalg.norm(x[0] - V[v]) < far: pos[v] = x[0]
+        for sd in ((jside[v], ()) if v in jside else ((),)):
+            x = V[v:v + 1].copy()
+            for _ in range(25):
+                for N3, off in sd: x = x - np.outer(x @ N3 - off, N3)
+                for s in ss: x = s.proj(x)
+            if np.linalg.norm(x[0] - V[v]) < (1.5 * far if sd else far):
+                pos[v] = x[0]; break
         for s in ss:
             if s.kind != 'cyl': continue
             y = pos[v:v + 1].copy()
@@ -5768,7 +5901,31 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                 X[0], X[-1] = pos[ids[0]], pos[ids[-1]]
             forced = []
             g = None
-            if guides is not None:
+            rec = None
+            if hrec[hs[0]] >= 0 and hsoft[hs[0]]:
+                rec = recs[hrec[hs[0]]]; hh = np.asarray(hs)
+                li = np.r_[hidx[hh], (hidx[hh[-1]] + 1) % rec['n']]
+            elif twin[hs[0]] >= 0 and hrec[twin[hs[0]]] >= 0 and hsoft[twin[hs[0]]]:
+                tw = twin[np.asarray(hs)]
+                if (tw >= 0).all() and (hrec[tw] == hrec[tw[0]]).all():
+                    rec = recs[hrec[tw[0]]]
+                    li = np.r_[(hidx[tw] + 1) % rec['n'], hidx[tw[-1]]]
+            kd = None
+            if rec is not None:
+                # the drawn loop's corners that fall in this chain: its vertices, there; straight between
+                kd = []
+                for i in (range(len(ids) - 1) if closed else range(1, len(ids) - 1)):
+                    j = rec['at'].get(int(li[i]))
+                    if j is None or j in rec['eaten']: continue
+                    y = rec['Q3'][j]
+                    if not closed and min(np.linalg.norm(y - X[0]), np.linalg.norm(y - X[-1])) < 0.2: continue
+                    X[i] = y; kd.append(i)
+                if closed and len(kd) < 3: kd = None
+                elif not closed: kd = [0] + kd + [len(ids) - 1]
+                if kd is not None:
+                    hdrawn[kmin] = np.asarray(hs) if hrec[hs[0]] >= 0 and hsoft[hs[0]] else twin[np.asarray(hs)]
+                    for i in kd: vdrawn.setdefault(ids[i], set()).add(kmin)
+            if guides is not None and kd is None:
                 # a plane's border with what is not a surface: laid on the outline drawn for that plane
                 if sa >= 0 and sb < 0: g = guides.get(int(sa))
                 elif sb >= 0 and sa < 0: g = guides.get(int(sb))
@@ -5801,7 +5958,7 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                     X2[0], X2[-1] = X[0], X[-1]
                 X = X2
             k = None
-            cy = [(i, o) for i, o in ((sa, sb), (sb, sa)) if i >= 0 and S[i].kind == 'cyl']
+            cy = [(i, o) for i, o in ((sa, sb), (sb, sa)) if i >= 0 and S[i].kind == 'cyl' and kd is None]
             if cy:
                 # (between two round surfaces: the one the border goes further round, in its steps)
                 if len(cy) > 1:
@@ -5871,10 +6028,12 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                         k = sorted(set(k) | set(more))
                 elif arc < 0.8 and run > 1.0 and not closed:
                     k = [0, len(ids) - 1]
-            if k is None:
+            if kd is not None:
+                k = kd
+            elif k is None:
                 k = _rb_dp3(X, tol if (sa >= 0 and sb >= 0) else 2.0 * tol, closed)
                 if forced: k = sorted(set(k) | set(forced))
-            if closed and len(k) < 4:
+            if closed and len(k) < 4 and kd is None:
                 k = sorted(set(k) | {len(ids) // 3, 2 * len(ids) // 3})
             kk = np.array(k)
             mv = np.linalg.norm(X[kk] - V[np.array(ids)[kk]], axis=1) < far
@@ -5953,6 +6112,7 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
     drawn = 0
     rquad, rtris = {}, {}            # the quads of the round parts drawn from their border, and those parts' light meshes
     fell = []                                 # the planes that could not be one polygon, with their loops
+    flat = set()                              # the planes' regions made one polygon
     for r in range(nreg):
         si = rsurf[r]
         lp = rloops.get(r, [])
@@ -5986,16 +6146,33 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                 inside = [o for o in outers if _rb_in_loops(mid[None], [dict(uv=P2s[o])])[0]]
                 if a > -1e-9 or not inside: good = False; why[2] += 1; break
                 holes[min(inside, key=lambda o: ar[o])].append(k)
+            blame = None
             if good:
                 for k, q in enumerate(cut):
-                    if len(q) > 3 and not _rb_simple(P2s[k]): good = False; why[1] += 1; break
+                    if len(q) > 3 and not _rb_simple(P2s[k]):
+                        good = False; why[1] += 1
+                        blame = [q[x % len(q)] for i, j in _rb_cross_pairs(P2s[k]) for x in (i, i + 1, j, j + 1)]
+                        break
             if good:
                 why[0] += len(cut) - len(lp)
                 for o in outers:
                     polys.append((si, [cut[o]] + [cut[k] for k in holes[o]]))
+                flat.add(r)
                 continue
             fails += 1
             fell.append((int(si), lp))
+            # (the drawn chains at the sides that cross, or all of the region's when it is wrong otherwise: to undo)
+            for v in (blame if blame is not None else [v for q in lp for v in q]):
+                redo.update(vdrawn.get(int(v), ()))
+    if redo:
+        # a plane whose drawn border gave no clean polygon: again, the stretches at fault left as the scan has them
+        say('  %d planes wrong with their drawn borders: again, %d stretches left as the scan has them' % (fails, len(redo)))
+        return rb_close(M, S, L, reg, tol, cell, err, guides, snap, far, draw, eat,
+                        np.concatenate([undrawn] + [hdrawn[k] for k in redo]), say)
+    for r in range(nreg):
+        if r in flat: continue
+        si = rsurf[r]
+        lp = rloops.get(r, [])
         # a light mesh. First the way that gives the best faces; if what comes out is not a clean
         # sheet hung on the region's border (an edge with three faces, a fold), a safer way
         fr = order_f[rs[r]:rs[r + 1]]
