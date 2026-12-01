@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.11"
+VERSION = "0.9.12"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2824,22 +2824,29 @@ def rb_strip(e, segments=RB_SEGMENTS, planes=None):
 
 
 # ------------------------------------------------- 4. round walls (cylinders)
+def _rb_wall_axis(c):
+    """A round wall's axis (unit): a world axis, or the direction it was read along."""
+    return np.asarray(c["dir"], float) if c.get("dir") is not None else np.eye(3)[c["axis"]]
+
+
 def rb_cyls(M, lab, planes, min_area=RB_MIN_PLANE, rmax=RB_CYL_MAX, sides=4 * RB_SEGMENTS, cell=0.5,
-            min_turn=150.0):
+            min_turn=150.0, dirs=None):
     """Block 4. The round walls along a world axis (a barrel, a pin, a hole),
     among the faces no plane has. As the Cylinder tool reads a round, with no
     drag: each face says where its round's centre is (on its normal's line,
     as far as its own bend tells); where the centres gather is an axis; round
     it, the radii that gather are walls, cut where they stop along the axis.
-    Returns a label per face (-1: none) and the walls: axis (0..2), c (the
-    centre in _rb_basis(axis)), r, lo, hi, boss (else a hole), a0 and sides
-    (its arc in steps of 360 / of degrees), full."""
+    With dirs, the walls along those directions instead (a grip's rounds).
+    Returns a label per face (-1: none) and the walls: axis (0..2; 3 with
+    its own dir), c (the centre in _rb_basis(axis)), r, lo, hi, boss (else a
+    hole), a0 and sides (its arc in steps of 360 / of degrees), full."""
     cyl = np.full(M.nf, -1)
     out = []
     need = 0.75 * min_area
-    for ai in range(3):
-        u, v = _rb_basis(np.eye(3)[ai])
-        cm = (lab < 0) & (cyl < 0) & (np.abs(M.Ns[:, ai]) < 0.2)
+    axes = [(k, np.eye(3)[k]) for k in range(3)] if dirs is None else [(3, np.asarray(d, float)) for d in dirs]
+    for ai, axd in axes:
+        u, v = _rb_basis(axd)
+        cm = (lab < 0) & (cyl < 0) & (np.abs(M.Ns @ axd) < 0.2)
         if cm.sum() < 100:
             continue
         # each face's bend in the section: how its normal turns along the surface
@@ -2865,7 +2872,7 @@ def rb_cyls(M, lab, planes, min_area=RB_MIN_PLANE, rmax=RB_CYL_MAX, sides=4 * RB
         k = num / np.maximum(den, 1e-30)
         P = np.stack([Pu, Pv], 1)
         N2 = np.stack([np.cos(th), np.sin(th)], 1)
-        T = M.C[cand, ai]
+        T = M.C[cand] @ axd
         W = M.A[cand].copy()
         mn = P.min(0) - 1.0
         gw, gh = (np.ceil((P.max(0) + 1.0 - mn) / cell).astype(int) + 1)
@@ -2943,17 +2950,126 @@ def rb_cyls(M, lab, planes, min_area=RB_MIN_PLANE, rmax=RB_CYL_MAX, sides=4 * RB
                     cyl[cand[idx]] = len(out)
                     out.append(dict(axis=ai, c=c.copy(), r=rr, lo=float(lo), hi=float(hi), boss=bool(r0 > 0),
                                     cover=cover, area=ar, fit=fit, on=on))
+                    if ai == 3:
+                        out[-1]["dir"] = axd.copy()
                     W[idx] = 0
     _rb_cyl_clean(out, planes, sides)
     return cyl, out
+
+
+def _rb_shape(M, mask, rounds=5):
+    """How the faces of mask bend: the shape operator read from how the
+    smooth normals change towards the neighbours (gathered over `rounds`
+    rings). Returns the faces, their strongest bend k1 (1 / mm, over 0 on a
+    boss), the bend across it k2, and the direction of least bend (a
+    round's axis)."""
+    idx = np.nonzero(mask)[0]
+    nc = len(idx)
+    loc = np.full(M.nf, -1, np.int64)
+    loc[idx] = np.arange(nc)
+    e = mask[M.fa] & mask[M.fb]
+    fa, fb = loc[M.fa[e]], loc[M.fb[e]]
+    d = M.C[idx][fb] - M.C[idx][fa]
+    dn = M.Ns[idx][fb] - M.Ns[idx][fa]
+    z0 = np.zeros(len(d))
+    # rows for (W00, W01, W02, W11, W12, W22): W d = dn
+    R = [np.stack([d[:, 0], d[:, 1], d[:, 2], z0, z0, z0], 1), np.stack([z0, d[:, 0], z0, d[:, 1], d[:, 2], z0], 1),
+         np.stack([z0, z0, d[:, 0], z0, d[:, 1], d[:, 2]], 1)]
+    iu = np.triu_indices(6)
+    X = np.zeros((nc, 27))
+    for i in range(3):
+        for c in range(21):
+            w = R[i][:, iu[0][c]] * R[i][:, iu[1][c]]
+            X[:, c] += np.bincount(fa, w, nc) + np.bincount(fb, w, nc)
+        for c in range(6):
+            w = R[i][:, c] * dn[:, i]
+            X[:, 21 + c] += np.bincount(fa, w, nc) + np.bincount(fb, w, nc)
+    for _ in range(rounds):
+        Y = X.copy()
+        for c in range(27):
+            Y[:, c] += np.bincount(fa, X[fb, c], nc) + np.bincount(fb, X[fa, c], nc)
+        X = Y / (float(np.abs(Y[:, :1]).max()) + 1e-30)
+    A6 = np.zeros((nc, 6, 6))
+    A6[:, iu[0], iu[1]] = X[:, :21]
+    A6[:, iu[1], iu[0]] = X[:, :21]
+    tr = np.trace(A6, axis1=1, axis2=2)
+    A6 += (1e-3 * tr / 6 + 1e-30)[:, None, None] * np.eye(6)
+    p = np.linalg.solve(A6, X[:, 21:, None])[:, :, 0]
+    W = np.zeros((nc, 3, 3))
+    W[:, 0, 0], W[:, 0, 1], W[:, 0, 2], W[:, 1, 1], W[:, 1, 2], W[:, 2, 2] = p.T
+    W[:, 1, 0], W[:, 2, 0], W[:, 2, 1] = W[:, 0, 1], W[:, 0, 2], W[:, 1, 2]
+    n = M.Ns[idx]
+    Pm = np.eye(3)[None] - n[:, :, None] * n[:, None, :]
+    ev, evec = np.linalg.eigh(Pm @ W @ Pm)
+    # (the eigenvector along the normal is not a bend)
+    kn = np.argmax(np.abs(np.einsum('fik,fi->fk', evec, n)), axis=1)
+    keep = np.array([[1, 2], [0, 2], [0, 1]])[kn]
+    k = np.take_along_axis(ev, keep, 1)
+    big = np.argmax(np.abs(k), axis=1)
+    ar = np.arange(nc)
+    return idx, k[ar, big], k[ar, 1 - big], evec[ar, :, keep[ar, 1 - big]]
+
+
+def rb_axes(M, mask, planes, rmax=RB_CYL_MAX, min_area=40.0, most=4):
+    """The directions, away from the world axes, along which the faces of
+    mask are round: each face that bends one way only says its axis (its
+    direction of least bend), and where these gather is one. A direction is
+    put on a tilted plane's normal when near one (the round stands on that
+    plane), else made nice as a tilted plane's is. The strongest first."""
+    if int(mask.sum()) < 100:
+        return []
+    idx, k1, k2, d = _rb_shape(M, mask)
+    r = 1.0 / np.maximum(np.abs(k1), 1e-9)
+    m = (np.abs(k2) < 0.3 * np.abs(k1)) & (r > 1.5) & (r < 1.5 * rmax) & (np.abs(d).max(1) < np.cos(np.radians(8.0)))
+    d, w = d[m], M.A[idx][m]
+    if not len(d):
+        return []
+    d = d * np.where(d[:, 1] < 0, -1.0, 1.0)[:, None]
+    el = np.degrees(np.arcsin(np.clip(d[:, 2], -1, 1)))
+    az = np.degrees(np.arctan2(d[:, 1], d[:, 0])) % 360.0
+    H = np.bincount(np.clip(((el + 90) / 2).astype(int), 0, 89) * 180 + np.clip((az / 2).astype(int), 0, 179), w, 90 * 180)
+    out = []
+    left = np.ones(len(d), bool)
+    for _ in range(3 * most):
+        k = int(np.argmax(H))
+        if H[k] <= 0 or len(out) >= most:
+            break
+        i, j = divmod(k, 180)
+        H[k] = 0
+        e0, a0 = np.radians(i * 2 - 89), np.radians(j * 2 + 1)
+        v = np.array([np.cos(e0) * np.cos(a0), np.cos(e0) * np.sin(a0), np.sin(e0)])
+        for _ in range(2):
+            near = left & (np.abs(d @ v) > np.cos(np.radians(6.0)))
+            if not near.any():
+                break
+            dd = d[near] * np.sign(d[near] @ v)[:, None]
+            v = np.linalg.eigh((dd * w[near, None]).T @ dd)[1][:, 2]
+        if not near.any():
+            continue
+        area = float(w[near].sum())
+        left &= ~near
+        H = np.bincount(np.clip(((el[left] + 90) / 2).astype(int), 0, 89) * 180
+                        + np.clip((az[left] / 2).astype(int), 0, 179), w[left], 90 * 180)
+        if area < min_area:
+            continue
+        on = [p["n"] for p in planes if p.get("tilted") and abs(p["n"] @ v) > np.cos(np.radians(4.0))]
+        a = np.asarray(on[0], float) if on else _rb_nice(v)
+        a = a / np.linalg.norm(a)
+        if np.abs(a).max() > 0.9999 or any(abs(a @ q) > 0.9999 for q, _ in out):
+            continue
+        out.append((a * (1.0 if a[int(np.argmax(np.abs(a)))] > 0 else -1.0), area))
+    return [a for a, _ in sorted(out, key=lambda t: -t[1])]
 
 
 def _rb_cyl_clean(cyls, planes, sides):
     """The walls as they were meant: those round (nearly) one axis share it,
     an end near a plane square to the axis (or near another wall's end) is on
     it, an arc starts and stops on the steps of the full circle."""
-    for ai in range(3):
-        mine = [c for c in cyls if c["axis"] == ai]
+    groups = {}
+    for c in cyls:
+        groups.setdefault(tuple(np.round(_rb_wall_axis(c), 6).tolist()), []).append(c)
+    for key, mine in groups.items():
+        axd = np.array(key)
         done = set()
         for c in sorted(mine, key=lambda c: -c["area"]):
             if id(c) in done:
@@ -2965,7 +3081,7 @@ def _rb_cyl_clean(cyls, planes, sides):
             for q in grp:
                 q["c"] = mean.copy()
                 done.add(id(q))
-        marks = [p["o"] * p["n"][ai] for p in planes if abs(p["n"][ai]) > 0.9999]
+        marks = [p["o"] * float(p["n"] @ axd) for p in planes if abs(p["n"] @ axd) > 0.9999]
         for c in mine:
             for key in ("lo", "hi"):
                 near = [m for m in marks if abs(m - c[key]) < 1.0]
@@ -3000,7 +3116,7 @@ def _rb_cyl_clean(cyls, planes, sides):
 def rb_cyl_mesh(c):
     """A round wall as a tube of quads, one span long: its points (3D) and
     its quads (looking out of a boss, into a hole)."""
-    a = np.eye(3)[c["axis"]]
+    a = _rb_wall_axis(c)
     u, v = _rb_basis(a)
     n = c["sides"]
     k = n if c["full"] else n + 1
@@ -3243,6 +3359,25 @@ def rb_read(V, F, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simp
         walls = walls + more
         if more:
             ok = rb_cover(M, planes, outs, walls, forms, steps) | rb_cover_holds(M, holds)
+        if tilted:
+            # 4. the rounds along no world axis (a grip's back): where the left faces' axes gather
+            say("Tilted rounds...")
+            taken = taken | ok | (cyl >= 0)
+            dirs = rb_axes(M, ~taken & (lab < 0), planes)
+            cyl3, more = rb_cyls(M, np.where(taken, 0, lab), planes, min_area, sides=4 * segments, min_turn=110.0,
+                                 dirs=dirs) if dirs else (None, [])
+            for c in more:
+                # (a round whose axis lies in the mirror, near it: on it)
+                if sym is not None and abs(c["dir"][sym["axis"]]) < 1e-6:
+                    ua, va = _rb_basis(c["dir"])
+                    j = 0 if abs(ua[sym["axis"]]) > 0.5 else 1
+                    w = float((ua if j == 0 else va)[sym["axis"]])
+                    if abs(c["c"][j] * w - sym["s"]) < 1.2:
+                        c["c"][j] = sym["s"] * w
+            if more:
+                cyl[cyl3 >= 0] = cyl3[cyl3 >= 0] + len(walls)
+                walls = walls + more
+                ok = rb_cover(M, planes, outs, walls, forms, steps) | rb_cover_holds(M, holds)
     closed = None
     if close:
         say("Closing...")
@@ -4274,7 +4409,7 @@ def rb_cover(M, planes, outs, walls=(), forms=(), steps=(), tol=0.6):
             u, v = _rb_basis(pl["n"])
             ok[near[_rb_in_loops(np.stack([C[near] @ u, C[near] @ v], 1), loops)]] = True
     for c in walls:
-        a = np.eye(3)[c["axis"]]
+        a = _rb_wall_axis(c)
         u, v = _rb_basis(a)
         x, y, t = C @ u - c["c"][0], C @ v - c["c"][1], C @ a
         m = (np.abs(np.hypot(x, y) - c["r"]) < max(tol, 0.05 * c["r"])) & (t > c["lo"] - tol) & (t < c["hi"] + tol)
@@ -4590,7 +4725,7 @@ def rb_surfaces(planes, walls, edges, segments=RB_SEGMENTS):
     for p in planes:
         S.append(RbSurf('plane', n=np.asarray(p['n'], float), o=float(p['o']), tilted=bool(p.get('tilted')), src='plane'))
     for c in walls:
-        a = np.eye(3)[c['axis']]; u, v = _rb_basis(a)
+        a = _rb_wall_axis(c); u, v = _rb_basis(a)
         S.append(RbSurf('cyl', c=c['c'][0] * u + c['c'][1] * v, a=a, r=float(c['r']), sign=1.0 if c['boss'] else -1.0, lo=c['lo'], hi=c['hi'], src='wall',
                       e1=u, e2=v, step=2 * np.pi / c['of'], phase=float(c['a0']), arc=None, of=int(c['of'])))
     for e in edges:
@@ -5008,6 +5143,40 @@ def _rb_light(V, T, pos, rep, deg, surf, way, size, err, base, levels, loops):
         if turn >= 5 or not more.any():
             more = tight
         loose |= more
+    # what even the scan's own triangles leave folded: a thin part whose two borders went to the same
+    # kept vertices. Closed like a zip: of each edge with more than two faces, the inner end goes to the other
+    big = np.int64(base + nmid + len(cpts) + 1)
+    for _ in range(200):
+        if not len(T2):
+            break
+        E = np.concatenate([T2[:, [0, 1]], T2[:, [1, 2]], T2[:, [2, 0]]])
+        uk, cnt = np.unique(E.min(1) * big + E.max(1), return_counts=True)
+        over = uk[cnt > 2]
+        if not len(over):
+            break
+        a, b = over // big, over % big
+        ia = (a >= nv) | (deg[np.minimum(a, nv - 1)] == 0)
+        ib = (b >= nv) | (deg[np.minimum(b, nv - 1)] == 0)
+        src, dst = np.where(ib, b, a), np.where(ib, a, b)
+        go = {}
+        held = set()
+        for s_, d_, ok_ in zip(src.tolist(), dst.tolist(), (ia | ib).tolist()):
+            # (one move per vertex and per turn, and never onto a vertex that moves)
+            if ok_ and s_ not in go and s_ not in held and d_ not in go:
+                go[s_] = d_
+                held.add(d_)
+        if not go:
+            break
+        ks = np.array(sorted(go))
+        vs = np.array([go[k_] for k_ in ks.tolist()])
+        at_ = np.minimum(np.searchsorted(ks, T2), len(ks) - 1)
+        T2 = np.where(ks[at_] == T2, vs[at_], T2)
+        keep = np.nonzero((T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0]))[0]
+        T2, rows = T2[keep], rows[keep]
+        if len(T2):
+            _, first, cnt = np.unique(np.sort(T2, 1), axis=0, return_index=True, return_counts=True)
+            first = first[cnt % 2 == 1]
+            T2, rows = T2[first], rows[first]
     if surf is not None and loose.any():
         lo = vid[inn][loose]
         lo = lo[lo < nv]
@@ -5176,9 +5345,13 @@ def _rb_round_mesh(surf, loops, pos, sag=0.8):
             if best is None or cost < best[0]:
                 best = (cost, i, j, ds[j])
         _, i, j, ds = best
+        # (each ring from its new start on, still unrolled in one run)
         qa, ca = np.roll(qa, -i), np.roll(ca, -i, axis=0)
-        ca = ca + [0.0, 0.0]
+        if i:
+            ca[len(qa) - i:, 0] += per
         qb, cb = np.roll(qb, -j), np.roll(cb, -j, axis=0)
+        if j:
+            cb[len(qb) - j:, 0] -= per
         cb = cb + [ca[0, 0] + ds - cb[0, 0], 0.0]
         ids = np.concatenate([qa, qa[:1], qb[:1], qb[1:], qb[:1]])
         C = np.vstack([ca, ca[:1] + [per, 0.0], cb[:1] + [per, 0.0], cb[1:] + [per, 0.0], cb[:1]])
@@ -5407,6 +5580,19 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                     n = len(ids)
                     k = {0, n - 1}
                     stp = (th - s.phase) / s.step                # the way round, in steps
+
+                    def at(q, i):
+                        a = s.phase + q * s.step
+                        y = s.point(np.array([a]), np.array([t[i] if (so >= 0 or not ring) else lev]))
+                        if so >= 0:
+                            for _ in range(4):
+                                y = S[so].proj(y); y = s.point(np.array([a]), s.param(y)[1])
+                        return y[0]
+                    if closed:
+                        # (a closed border starts anywhere: its first vertex on a step too)
+                        q = float(np.round(stp[0]))
+                        X[0] = X[n - 1] = at(q, 0)
+                        stp[n - 1] += q - stp[0]; stp[0] = q
                     # the stretches where the border goes one way round (a border may go round, along, and back)
                     cuts, way, ext = [0], 0, 0
                     for i in range(1, n):
@@ -5428,13 +5614,9 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                             if i > 0 and abs(thm[i - 1] - sgn * q) < abs(thm[i] - sgn * q): i -= 1
                             i += c0
                             if i in k or abs(stp[i] - q) > 0.75: continue      # (no vertex of the scan near this step, here)
-                            a = s.phase + q * s.step
-                            y = s.point(np.array([a]), np.array([t[i] if (so >= 0 or not ring) else lev]))
-                            if so >= 0:
-                                for _ in range(4):
-                                    y = S[so].proj(y); y = s.point(np.array([a]), s.param(y)[1])
-                            if not closed and min(np.linalg.norm(y[0] - X[0]), np.linalg.norm(y[0] - X[-1])) < 0.3: continue      # the ends stand there already
-                            X[i] = y[0]; k.add(i)
+                            y = at(q, i)
+                            if not closed and min(np.linalg.norm(y - X[0]), np.linalg.norm(y - X[-1])) < 0.3: continue      # the ends stand there already
+                            X[i] = y; k.add(i)
                     k = sorted(k)
                     if ring:
                         rings.setdefault(int(cy[0][0]), []).append(lev)
@@ -5527,6 +5709,7 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
     order_f = np.argsort(reg, kind='stable'); rs = np.searchsorted(reg[order_f], np.arange(nreg + 1))
     fails = 0
     drawn = 0
+    rquad, rtris = {}, {}            # the quads of the round parts drawn from their border, and those parts' light meshes
     fell = []                                 # the planes that could not be one polygon, with their loops
     for r in range(nreg):
         si = rsurf[r]
@@ -5580,9 +5763,11 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
             made = _rb_round_mesh(S[si], lp, pos)
             if made is not None and _rb_sheet(made[0], made[1], lp):
                 for q in made[0]:
+                    rquad[len(polys)] = drawn
                     polys.append((si, [q]))
                 nquads += len(made[0])
                 if len(made[1]):
+                    rtris[drawn] = len(tris)
                     tris.append((si, made[1]))
                 drawn += 1
                 continue
@@ -5604,6 +5789,9 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
         if len(T2):
             tris.append((si, T2))
     X = np.vstack([pos] + extra) if extra else pos
+    polys, tris, back = _rb_demote(polys, tris, rquad, rtris)
+    if back:
+        say('  %d quads of round parts on an edge that another part has too, back to triangles' % back)
     X, tris, cut = _rb_mend(X, polys, tris)
     if cut:
         say('  %d edges that two parts had in common, cut in two' % cut)
@@ -5656,6 +5844,38 @@ def _rb_face_edges(polys, tris):
         z = np.zeros(0, np.int64)
         return z, z, z, z
     return np.concatenate(A), np.concatenate(B), np.concatenate(G), np.concatenate(H)
+
+
+def _rb_demote(polys, tris, rquad, rtris):
+    """A round part drawn from its border may cross, between two vertices of
+    that border, along an edge that another part has too. Its quads on such
+    an edge go back to two triangles in the part's own light mesh, where
+    _rb_mend can cut the edge. rquad: polygon index -> its part; rtris: part
+    -> its light mesh (index in tris). Returns the polygons, the light
+    meshes and how many quads went back."""
+    if not rquad:
+        return polys, tris, 0
+    A, B, _, _ = _rb_face_edges(polys, tris)
+    N = np.int64(max(int(A.max()), int(B.max())) + 1)
+    uk, cnt = np.unique(np.minimum(A, B) * N + np.maximum(A, B), return_counts=True)
+    over = set(uk[cnt > 2].tolist())
+    if not over:
+        return polys, tris, 0
+    tris = list(tris)
+    gone = set()
+    for pi, part in rquad.items():
+        q = [int(v) for v in polys[pi][1][0]]
+        if not any(int(min(a, b) * N + max(a, b)) in over for a, b in zip(q, q[1:] + q[:1])):
+            continue
+        two = np.array([[q[0], q[1], q[2]], [q[0], q[2], q[3]]], np.int64)
+        g = rtris.get(part)
+        if g is None:
+            rtris[part] = len(tris)
+            tris.append((polys[pi][0], two))
+        else:
+            tris[g] = (tris[g][0], np.vstack([np.asarray(tris[g][1], np.int64), two]))
+        gone.add(pi)
+    return [p for i, p in enumerate(polys) if i not in gone], tris, len(gone)
 
 
 def _rb_mend(X, polys, tris):
