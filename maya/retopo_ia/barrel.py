@@ -195,6 +195,53 @@ def panel(corners, edges, mids, fill, bridge=(), z_at=None):
             p, q = st[k][L - 1], st[(k + 1) % N][L - 1]; quad(p, q, (q[0], q[1], -q[2]), (p[0], p[1], -p[2])); k = (k + 1) % N
     return _placed(V), _outward(V, F, parts=2)
 
+def grid(nodes, cells, band, sunk=(), bare=lambda a, b: False, bridge=lambda a, b: False, depth=lambda k: 1.0):
+    """A face laid out by hand, the same on both sides of the gun. nodes: {(i, j): (x, y, z)}; cells: the (i, j) whose
+    corners are (i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1). Its border gets an edge band: band(a, b) gives the
+    lines beyond the border side a-b, each (how far out in the side plane, how far under the face); bare(a, b): a
+    side left without band (hidden in a neighbour). sunk: [(cells, lines)]: a groove or a pocket made of whole
+    cells: its rim goes in and down by the lines (in, under the face), its floor keeps the cells; depth(node)
+    scales how deep it is there (a groove that fades). bridge(a, b): the band's last line is joined across the gun."""
+    V, F, quad = _mesh(); cells = set(cells); Q = []
+    def sides(c):
+        i, j = c; k = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]; return [(k[a], k[(a + 1) % 4]) for a in range(4)]
+    def away(c, a, b):
+        m = [sum(nodes[k][d] for k, _ in sides(c)) / 4.0 for d in (0, 1)]; A, B = nodes[a], nodes[b]
+        tx, ty = B[0] - A[0], B[1] - A[1]; l = math.hypot(tx, ty); nx, ny = ty / l, -tx / l
+        if ((A[0] + B[0]) / 2 - m[0]) * nx + ((A[1] + B[1]) / 2 - m[1]) * ny < 0: nx, ny = -nx, -ny
+        return nx, ny
+    def rim(group, sign, lines, use, scale=lambda k: 1.0):
+        """The sides of the group that have no cell of the group beyond and their nodes' points on each line."""
+        own = set(s for c in group for s in sides(c)); at = {}; kept = []
+        for c in group:
+            for a, b in sides(c):
+                if (b, a) in own or not use(a, b): continue
+                n = away(c, a, b); kept.append((a, b))
+                for k in (a, b): at.setdefault(k, []).append(((sign * n[0], sign * n[1]), lines(a, b)))
+        pts = {}
+        for k, hits in at.items():
+            n1 = hits[0][0]; n2 = hits[-1][0]; d = max(1.0 + n1[0] * n2[0] + n1[1] * n2[1], 0.35) if len(hits) > 1 else 1.0
+            m = ((n1[0] + n2[0]) / d, (n1[1] + n2[1]) / d) if len(hits) > 1 else n1; x, y, z = nodes[k]; L = len(hits[0][1])
+            ln = [(sum(h[1][l][0] for h in hits) / len(hits), sum(h[1][l][1] for h in hits) / len(hits)) for l in range(L)]
+            pts[k] = [(x, y, z)] + [(x + m[0] * o, y + m[1] * o, z - u * scale(k)) for o, u in ln]
+        return kept, pts
+    low = set()
+    for group, lines in sunk:
+        group = set(group); low |= group; all_sides = set(s for c in cells for s in sides(c))
+        kept, pts = rim(group, -1.0, lambda a, b: lines, lambda a, b: (b, a) in all_sides, depth)
+        for a, b in kept:
+            for l in range(len(lines)): Q.append([pts[a][l], pts[b][l], pts[b][l + 1], pts[a][l + 1]])
+        for c in group:
+            Q.append([pts[k][-1] if k in pts else (nodes[k][0], nodes[k][1], nodes[k][2] - lines[-1][1] * depth(k)) for k, _ in sides(c)])
+    for c in cells - low: Q.append([nodes[k] for k, _ in sides(c)])
+    kept, pts = rim(cells, 1.0, band, lambda a, b: not bare(a, b))
+    for a, b in kept:
+        for l in range(len(pts[a]) - 1): Q.append([pts[a][l], pts[b][l], pts[b][l + 1], pts[a][l + 1]])
+    for q in Q: quad(*q); quad(*[(p[0], p[1], -p[2]) for p in q])
+    for a, b in kept:
+        if bridge(a, b): p, q = pts[a][-1], pts[b][-1]; quad(p, q, (q[0], q[1], -q[2]), (p[0], p[1], -p[2]))
+    return _placed(V), _outward(V, F, parts=2)
+
 def tube(path, n=12, turn=0.0, caps=(False, False)):
     """A round tube, open at both ends: rings of n points round the path's points ((x, y, z), radius). caps: an end
     closed by a small dome (n must be 8 or 16 then: a grid of quads)."""
