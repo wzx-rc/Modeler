@@ -2165,14 +2165,21 @@ def render_thumb(tris, size=THUMB):
     flat = []
     for a, b, c in tris:
         nrm = om.MVector(b - a) ^ om.MVector(c - a)
-        if nrm.length() < 1e-12:
+        ln = nrm.length()
+        # a degenerate or broken triangle (a NaN would reach int() below)
+        if not math.isfinite(ln) or ln < 1e-12:
             continue
-        nrm.normalize()
+        nrm = nrm / ln
+        lit = nrm * light
+        if not math.isfinite(lit):
+            continue
         va, vb, vc = view(a), view(b), view(c)
+        if not all(math.isfinite(v) for q in (va, vb, vc) for v in q):
+            continue
         # the side facing the eye only (the eye looks down -z in view space)
         if (vb[0] - va[0]) * (vc[1] - va[1]) - (vb[1] - va[1]) * (vc[0] - va[0]) <= 0:
             continue
-        flat.append(((va[2] + vb[2] + vc[2]) / 3.0, (va, vb, vc), max(nrm * light, 0.0)))
+        flat.append(((va[2] + vb[2] + vc[2]) / 3.0, (va, vb, vc), max(lit, 0.0)))
     if not flat:
         return QtGui.QPixmap.fromImage(img)
     xs = [q[0] for f in flat for q in f[1]]
@@ -2181,15 +2188,18 @@ def render_thumb(tris, size=THUMB):
     k = size * 0.8 / span
     ox, oy = (max(xs) + min(xs)) * 0.5, (max(ys) + min(ys)) * 0.5
     p = QtGui.QPainter(img)
-    p.setRenderHint(QtGui.QPainter.Antialiasing)
-    p.setPen(QtCore.Qt.NoPen)
-    for _, pts, lit in sorted(flat, key=lambda f: f[0]):
-        g = int(70 + 175 * (0.25 + 0.75 * lit))
-        p.setBrush(QtGui.QColor(g, g + 2, min(g + 6, 255)))
-        poly = QtGui.QPolygonF([QtCore.QPointF(size * 0.5 + (q[0] - ox) * k, size * 0.5 - (q[1] - oy) * k)
-                                for q in pts])
-        p.drawPolygon(poly)
-    p.end()
+    try:
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setPen(QtCore.Qt.NoPen)
+        for _, pts, lit in sorted(flat, key=lambda f: f[0]):
+            g = int(70 + 175 * (0.25 + 0.75 * min(lit, 1.0)))
+            p.setBrush(QtGui.QColor(g, g + 2, min(g + 6, 255)))
+            poly = QtGui.QPolygonF([QtCore.QPointF(size * 0.5 + (q[0] - ox) * k, size * 0.5 - (q[1] - oy) * k)
+                                    for q in pts])
+            p.drawPolygon(poly)
+    finally:
+        # a painter left open on the image aborts Qt (and Maya) when freed
+        p.end()
     return QtGui.QPixmap.fromImage(img)
 
 
@@ -2224,8 +2234,12 @@ def sample_thumb(name, src):
         return QtGui.QPixmap()
     try:
         pm = render_thumb(_sample_tris(grp))
+    except Exception:
+        pm = QtGui.QPixmap()
     finally:
         _no_undo(cmds.delete, grp)
+    if pm.isNull():
+        return pm
     pm.save(png)
     return pm
 
@@ -2261,11 +2275,17 @@ def save_sample(name, nodes=None):
         cmds.delete(tops)
         return tris
     tris = _no_undo(make)
+    log = None
     if keep:
         cmds.select(keep, replace=True)
     else:
         cmds.select(clear=True)
-    render_thumb(tris).save(os.path.splitext(path)[0] + ".png")
+    try:
+        render_thumb(tris).save(os.path.splitext(path)[0] + ".png")
+    except Exception as e:
+        log = str(e)
+    if log:
+        cmds.warning("Forme Place: no picture for " + safe + " (" + log + ")")
     return path
 
 
