@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.18"
+VERSION = "0.9.19"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -4790,6 +4790,52 @@ def rb_label(M, planes, outs, S, lab, cyl, grow_d=1.0, grow_cos=0.64, say=None):
     say('  grown in %d rounds; on a surface %.1f%% of the area' % (it + 1, 100 * M.A[L >= 0].sum() / M.A.sum()))
     return L
 
+def rb_thin(M, L, S, width=RB_THIN, least=1.0, say=None):
+    """The planes' regions without their thin tongues: what of a plane's
+    faces is narrower than `width` (mm, measured over the mesh) and more
+    than a corner's tip (`least`, mm2) goes back to no surface. A strip of
+    a plane grown along another's edge is no part of a hand-made plane; its
+    border would be two lines side by side. Returns the labels."""
+    say = say or (lambda *_: None)
+    nf = len(M.F)
+    twin = _rb_half_edges(M.F, len(M.V))[0]
+    nb = np.where(twin >= 0, twin // 3, np.repeat(np.arange(nf), 3)).reshape(nf, 3)
+    w = np.linalg.norm(M.C[nb] - M.C[:, None, :], axis=2)
+    isp = np.zeros(nf, bool)
+    kp = np.array([s.kind == 'plane' for s in S])
+    isp[L >= 0] = kp[L[L >= 0]]
+    same = L[nb] == L[:, None]
+    w = np.where(same, w, np.inf)
+    r = 0.5 * width
+
+    def spread(d, reach):
+        # (how far over the mesh, through faces of one label, from where d is 0)
+        for _ in range(400):
+            new = np.minimum(d, (d[nb] + w).min(1))
+            new[new > reach] = np.inf
+            if not (new < d).any():
+                break
+            d = new
+        return d
+    # how deep each face lies in its region: from the faces at the region's border
+    edge = ~same.all(1)
+    depth = spread(np.where(isp & edge, 0.0, np.inf), 2.0 * r)
+    core = isp & ~np.isfinite(depth) & ~edge | (isp & (depth >= r))
+    back = spread(np.where(core, 0.0, np.inf), r + 0.25)
+    thin = isp & ~np.isfinite(back)
+    if not thin.any():
+        return L
+    # by pieces: a corner's tip is left
+    comp = M.components(thin[M.fa] & thin[M.fb] & (L[M.fa] == L[M.fb]))
+    ids, inv = np.unique(comp[thin], return_inverse=True)
+    area = np.bincount(inv, M.A[thin])
+    go = np.zeros(nf, bool)
+    go[np.nonzero(thin)[0]] = area[inv] >= least
+    say('  %d thin tongues of planes (%.0f mm2) back to no surface' % (int((area >= least).sum()), float(M.A[go].sum())))
+    L = L.copy()
+    L[go] = -1
+    return L
+
 def rb_regions(M, L, min_area=3.0, say=None):
     """Connected regions of one surface (or of none). The small ones go to the neighbour they touch the most."""
     say = say or (lambda *_: None)
@@ -5862,6 +5908,7 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
         dv = np.roll(Q, -1, axis=0) - Q; ln = np.linalg.norm(dv, axis=1)
         n2 = np.stack([-dv[:, 1], dv[:, 0]], 1) / np.maximum(ln, 1e-12)[:, None]
         N3 = n2[:, :1] * u + n2[:, 1:] * w; off = (Q * n2).sum(1)
+        Q3 = Q[:, :1] * u + Q[:, 1:] * w + s.o * s.n
         eaten = set()
         for i in np.nonzero(junction[vi])[0].tolist():
             for fwd in (True, False):
@@ -5873,9 +5920,9 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                     j = (j + 1) % m; eaten.add(j)
                 elif not fwd and np.linalg.norm(Q[j] - D2[i]) < eat:
                     eaten.add(j); j = (j - 1) % m
-                if ln[j] > 1e-6: jside.setdefault(int(vi[i]), []).append((N3[j], float(off[j])))
+                if ln[j] > 1e-6: jside.setdefault(int(vi[i]), []).append((N3[j], float(off[j]), Q3[j], Q3[(j + 1) % m]))
         hrec[ca] = len(recs); hidx[ca] = np.arange(N); hsoft[ca] = soft
-        recs.append(dict(Q3=Q[:, :1] * u + Q[:, 1:] * w + s.o * s.n, at=dict(zip(at.tolist(), range(m))), eaten=eaten, n=N))
+        recs.append(dict(Q3=Q3, at=dict(zip(at.tolist(), range(m))), eaten=eaten, n=N))
     if draw: say('  %d loops of planes drawn by hand, %d left as the scan has them' % tuple(ndrawn))
     # junction positions: on every surface that meets there
     order = np.argsort(ta[B], kind='stable'); tv = ta[B][order]; tr = rsurf[rg[B][order]]
@@ -5896,12 +5943,15 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
             for s in ss: x = s.proj(x)
         if np.linalg.norm(x[0] - V[v]) < far: pos[v] = x[0]
         if v in jside:
-            # on the drawn sides that end here too, when they pass near (two sides that run nearly alike meet far away)
+            # on the drawn sides that end here too, when they pass near (two sides that run nearly alike meet far
+            # away), or further when that is on a drawn side itself: the drawing cut off a point of the region
             y = pos[v:v + 1].copy()
             for _ in range(25):
-                for N3, off in jside[v]: y = y - np.outer(y @ N3 - off, N3)
+                for N3, off, _, _ in jside[v]: y = y - np.outer(y @ N3 - off, N3)
                 for s in ss: y = s.proj(y)
-            if np.linalg.norm(y[0] - pos[v]) < jfar: pos[v] = y[0]
+            on = min(float(np.linalg.norm(y[0] - (A + (B - A) * np.clip((y[0] - A) @ (B - A) / max(float((B - A) @ (B - A)), 1e-12), 0.0, 1.0))))
+                     for _, _, A, B in jside[v])
+            if np.linalg.norm(y[0] - pos[v]) < jfar or (on < 0.2 and np.linalg.norm(y[0] - V[v]) < 2.0 * far): pos[v] = y[0]
         for s in ss:
             if s.kind != 'cyl': continue
             y = pos[v:v + 1].copy()
@@ -6638,6 +6688,7 @@ def rb_closed(M, planes, outs, walls, edges, lab, cyl, segments=RB_SEGMENTS, say
     left open (none when the scan itself is closed)."""
     S = rb_surfaces(planes, walls, edges, segments)
     L = rb_label(M, planes, outs, S, lab, cyl, say=say)
+    L = rb_thin(M, L, S, say=say)
     L, reg = rb_regions(M, L, say=say)
     res = rb_close(M, S, L, reg, guides=rb_guides(planes, outs), say=say)
     res["kinds"] = [(s.kind, s.src, bool(getattr(s, "tilted", False))) for s in S]
