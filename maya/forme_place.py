@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.13"
+VERSION = "0.9.14"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -5714,9 +5714,9 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                     k = {0, n - 1}
                     stp = (th - s.phase) / s.step                # the way round, in steps
 
-                    def at(q, i):
+                    def at(q, i, lv):
                         a = s.phase + q * s.step
-                        y = s.point(np.array([a]), np.array([t[i] if (so >= 0 or not ring) else lev]))
+                        y = s.point(np.array([a]), np.array([t[i] if (so >= 0 or not ring) else lv]))
                         if so >= 0:
                             for _ in range(4):
                                 y = S[so].proj(y); y = s.point(np.array([a]), s.param(y)[1])
@@ -5724,7 +5724,7 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                     if closed:
                         # (a closed border starts anywhere: its first vertex on a step too)
                         q = float(np.round(stp[0]))
-                        X[0] = X[n - 1] = at(q, 0)
+                        X[0] = X[n - 1] = at(q, 0, lev)
                         stp[n - 1] += q - stp[0]; stp[0] = q
                     # the stretches where the border goes one way round (a border may go round, along, and back)
                     cuts, way, ext = [0], 0, 0
@@ -5740,6 +5740,8 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                     for c0, c1 in zip(cuts[:-1], cuts[1:]):
                         if c1 - c0 < 2: continue
                         sgn = 1.0 if stp[c1] >= stp[c0] else -1.0
+                        # (a ring that goes and comes back, round a thin tongue: each way at its own level)
+                        lv = lev if len(cuts) == 2 else float(np.median(t[c0:c1 + 1]))
                         thm = np.maximum.accumulate(sgn * stp[c0:c1 + 1])       # never turning back along the stretch
                         q0 = int(np.ceil(min(stp[c0], stp[c1]) - 1e-6)); q1 = int(np.floor(max(stp[c0], stp[c1]) + 1e-6))
                         for q in (range(q0, q1 + 1) if sgn > 0 else range(q1, q0 - 1, -1)):
@@ -5747,7 +5749,7 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                             if i > 0 and abs(thm[i - 1] - sgn * q) < abs(thm[i] - sgn * q): i -= 1
                             i += c0
                             if i in k or abs(stp[i] - q) > 0.75: continue      # (no vertex of the scan near this step, here)
-                            y = at(q, i)
+                            y = at(q, i, lv)
                             if not closed and min(np.linalg.norm(y - X[0]), np.linalg.norm(y - X[-1])) < 0.3: continue      # the ends stand there already
                             # (never where another border's vertex was put: two borders one upon the other leave no room between)
                             spot = tuple(np.round(y / 0.02).astype(np.int64).tolist())
