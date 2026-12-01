@@ -4243,8 +4243,11 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
                     QtWidgets.QApplication.processEvents()
                 shot("9-gun")
             # the gun rebuilt (planes, green edges, blue bevels), alone in a new scene
-            cmds.file(new=True, force=True)
-            import_scan(scan_obj)
+            # (the scan kept: a second OBJ import of it may crash Maya's importer)
+            keep = set(cmds.ls(["persp", "top", "front", "side", SCAN_GROUP], long=True))
+            rest = [n for n in cmds.ls(assemblies=True, long=True) if n not in keep]
+            if rest:
+                cmds.delete(rest)
             cmds.select(clear=True)
             try:
                 got = rebuild_scan()
