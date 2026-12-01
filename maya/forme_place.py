@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.8"
+VERSION = "0.9"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2430,6 +2430,642 @@ def delete_sample(path):
 
 
 # --------------------------------------------------------------------------
+# Rebuild (a first try): a hard-surface scan read as a modeller would rebuild
+# it by hand, not a dense remesh. Three blocks, kept apart to be merged later:
+#   1. planes: flat regions facing a world axis (within a few degrees), laid
+#      on that axis, as n-gons (what the scan meant, not its wobble);
+#   2. holding bevels: small rounds between two planes, not rebuilt: the
+#      planes run to their meeting line, kept as a green edge for a bevel
+#      at the end, as in normal modelling;
+#   3. form bevels: larger rounds, rebuilt as strips of 8 rows (blue), the
+#      planes stopping at their tangent lines.
+# numpy only (Maya's Python has no scipy). Units: mm.
+# --------------------------------------------------------------------------
+
+RB_PLANE_TOL = 7.0      # degrees from a world axis
+RB_MIN_PLANE = 20.0     # mm2
+RB_SMOOTH_MM = 1.3      # mm: how far the normals are averaged (the scan's speckle)
+RB_GROW = 8.0           # mm: how far the planes are grown into the rest
+RB_HOLD_R = 2.5         # mm: below, a holding bevel
+RB_FORM_R_MAX = 25.0    # mm: above, not believed
+RB_SEGMENTS = 8
+RB_CELL = 0.25          # mm: the raster an outline is read on
+RB_SIMPLIFY = 0.8       # mm: outline tolerance (a hand-made outline, not the scan's wobble)
+RB_ON_PLANE = 0.45      # mm: a face this near a plane is on it
+RB_SPLIT = 0.5          # mm: a region spread over more is split by depth
+
+RB_AX = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
+
+
+
+
+# --------------------------------------------------------------------- mesh
+class RbMesh(object):
+    def __init__(self, V, F):
+        self.V, self.F = np.asarray(V, float), np.asarray(F, np.int64)
+        a, b, c = (self.V[self.F[:, i]] for i in range(3))
+        n = np.cross(b - a, c - a)
+        self.A = np.linalg.norm(n, axis=1) * 0.5
+        self.N = n / (2 * self.A + 1e-15)[:, None]
+        self.C = (a + b + c) / 3.0
+        nv = len(self.V)
+        E = np.sort(np.stack([self.F[:, [0, 1]], self.F[:, [1, 2]], self.F[:, [2, 0]]], 1).reshape(-1, 2), 1)
+        key = E[:, 0] * nv + E[:, 1]
+        o = np.argsort(key, kind="stable")
+        ks = key[o]
+        same = np.nonzero(ks[1:] == ks[:-1])[0]
+        self.fa, self.fb = o[same] // 3, o[same + 1] // 3
+        self.el = np.linalg.norm(self.C[self.fa] - self.C[self.fb], axis=1)
+        self.nf = len(self.F)
+
+    def nb_sum(self, X):
+        out = X.copy()
+        for d in range(X.shape[1]):
+            out[:, d] += np.bincount(self.fa, X[self.fb, d], self.nf) + np.bincount(self.fb, X[self.fa, d], self.nf)
+        return out
+
+    def smooth_normals(self, reach=RB_SMOOTH_MM):
+        # one pass reaches one ring: about reach^2 / ring^2 passes (a walk)
+        passes = int(min(max((reach / max(float(np.mean(self.el)), 1e-6)) ** 2, 2), 80))
+        Ns = self.N * self.A[:, None]
+        for _ in range(passes):
+            Ns = self.nb_sum(Ns)
+            Ns /= np.linalg.norm(Ns, axis=1)[:, None] + 1e-15
+        self.Ns = Ns
+        return Ns
+
+    def components(self, edge_mask):
+        L = np.arange(self.nf)
+        a, b = self.fa[edge_mask], self.fb[edge_mask]
+        while True:
+            la, lb = L[a], L[b]
+            ch = la != lb
+            if not ch.any():
+                return L
+            m = np.minimum(la[ch], lb[ch])
+            np.minimum.at(L, la[ch], m)
+            np.minimum.at(L, lb[ch], m)
+            while True:
+                L2 = L[L]
+                if (L2 == L).all():
+                    break
+                L = L2
+
+
+# --------------------------------------------------------------- 1. planes
+def rb_planes(M, tol=RB_PLANE_TOL, min_area=RB_MIN_PLANE):
+    """Regions of faces facing a world axis: label per face (-1: none), and
+    per region its axis normal and offset (area-weighted median)."""
+    dots = M.Ns @ RB_AX.T
+    ax = np.argmax(dots, 1)
+    on = dots[np.arange(M.nf), ax] > np.cos(np.radians(tol))
+    lab_ax = np.where(on, ax, -1)
+    L = M.components((lab_ax[M.fa] == lab_ax[M.fb]) & (lab_ax[M.fa] >= 0))
+    L[~on] = -1
+    ids, inv = np.unique(L, return_inverse=True)
+    area = np.bincount(inv, M.A)
+    keep = (area >= min_area) & (ids >= 0)
+    newid = np.full(len(ids), -1)
+    newid[keep] = np.arange(keep.sum())
+    lab = newid[inv]
+    planes = []
+    out = np.full(M.nf, -1)
+    for r in range(keep.sum()):
+        idx = np.nonzero(lab == r)[0]
+        n = RB_AX[int(np.argmax((M.Ns[idx] * M.A[idx, None]).sum(0) @ RB_AX.T))]
+        d = M.C[idx] @ n
+        # one region may hold several depths (steps joined by gentle slopes)
+        for off in _rb_depths(d, M.A[idx]):
+            on = np.abs(d - off) < RB_ON_PLANE
+            if M.A[idx[on]].sum() < min_area:
+                continue
+            k = len(planes)
+            out[idx[on]] = k
+            planes.append(dict(n=n, o=float(off), area=float(M.A[idx[on]].sum()),
+                               spread=float(np.percentile(np.abs(d[on] - off), 90))))
+    return out, planes
+
+
+def _rb_depths(d, w, bin_=0.1):
+    """The depths a region sits at: peaks of its area along its normal."""
+    lo = d.min()
+    h = np.bincount(((d - lo) / bin_).astype(int), w)
+    hs = np.convolve(h, np.ones(5) / 5.0, "same")
+    peaks = [i for i in range(len(hs)) if hs[i] > 0 and hs[i] >= hs[max(i - 6, 0):i + 7].max()]
+    peaks = [p for p in peaks if hs[p] > 0.15 * hs.max()]
+    res = []
+    for p in sorted(peaks, key=lambda p: -hs[p]):
+        c = lo + (p + 0.5) * bin_
+        if all(abs(c - q) > RB_SPLIT for q in res):
+            # the weighted median of the faces round the peak
+            near = np.abs(d - c) < RB_ON_PLANE
+            o = np.argsort(d[near])
+            cw = np.cumsum(w[near][o])
+            res.append(float(d[near][o][np.searchsorted(cw, cw[-1] / 2)]))
+    return res
+
+
+# ------------------------------------------------ growth and plane pairs
+def rb_grow(M, lab, reach=RB_GROW):
+    """Each face given to the nearest plane over the surface (within reach)."""
+    dist = np.where(lab >= 0, 0.0, np.inf)
+    owner = lab.copy()
+    for _ in range(400):
+        ch = False
+        for a, b in ((M.fa, M.fb), (M.fb, M.fa)):
+            cand = dist[a] + M.el
+            m = (owner[a] >= 0) & (cand < dist[b] - 1e-9) & (lab[b] < 0) & (cand < reach)
+            if not m.any():
+                continue
+            ch = True
+            o = np.lexsort((cand[m], b[m]))
+            bb, cc, oo = b[m][o], cand[m][o], owner[a][m][o]
+            first = np.r_[True, bb[1:] != bb[:-1]]
+            dist[bb[first]] = cc[first]
+            owner[bb[first]] = oo[first]
+        if not ch:
+            break
+    return owner, dist
+
+
+def rb_edges(M, lab, planes, owner, dist, hold_r=RB_HOLD_R):
+    """Where two grown planes meet at an angle: the edge line, its extent, and
+    the round's radius read on the scan (block 2 / block 3)."""
+    m = (owner[M.fa] >= 0) & (owner[M.fb] >= 0) & (owner[M.fa] != owner[M.fb])
+    ra = np.minimum(owner[M.fa][m], owner[M.fb][m])
+    rb = np.maximum(owner[M.fa][m], owner[M.fb][m])
+    P = (M.C[M.fa][m] + M.C[M.fb][m]) * 0.5
+    key = ra * 1000003 + rb
+    edges = []
+    c15 = np.cos(np.radians(15))
+    for k in np.unique(key):
+        s = key == k
+        if s.sum() < 6:
+            continue
+        a, b = int(k // 1000003), int(k % 1000003)
+        na, nb = planes[a]["n"], planes[b]["n"]
+        th = np.arccos(np.clip(na @ nb, -1, 1))
+        if th < np.radians(30) or th > np.radians(150):
+            continue
+        d = np.cross(na, nb)
+        d /= np.linalg.norm(d)
+        tt = P[s] @ d
+        pt = np.linalg.solve(np.array([na, nb, d]), [planes[a]["o"], planes[b]["o"], tt.mean()])
+        lo, hi = np.percentile(tt, 2), np.percentile(tt, 98)
+        if hi - lo < 1.0:
+            continue
+        # the round: points of the strip, its normal between the two planes'
+        g = ((owner == a) | (owner == b)) & (lab < 0)
+        t = M.C[g] @ d
+        sel = (t > lo) & (t < hi)
+        Cg, Ng = M.C[g][sel], M.Ns[g][sel]
+        sa, sb = Cg @ na - planes[a]["o"], Cg @ nb - planes[b]["o"]
+        curve = (Ng @ na < c15) & (Ng @ nb < c15) & (np.abs(Ng @ d) < 0.35) & (Ng @ na > -0.2) & (Ng @ nb > -0.2)
+        # a sharp edge (no round): the ridge sits on the line
+        ridge_off = float(np.median(np.linalg.norm(np.cross(P[s] - pt, d), axis=1)))
+        sharp = dict(a=a, b=b, d=d, p=pt, lo=float(lo), hi=float(hi), r=0.0,
+                     convex=bool(np.median(P[s] @ na - planes[a]["o"] + P[s] @ nb - planes[b]["o"]) < 0),
+                     angle=float(np.degrees(th)), kind="hold", n=int(s.sum()), fit=ridge_off, cover=0.0)
+        sharp_tol = max(0.5, 1.5 * float(np.mean(M.el)))
+        if curve.sum() < 10:
+            if ridge_off < sharp_tol:
+                edges.append(sharp)
+            continue
+        convex = bool(np.median(sa[curve] + sb[curve]) < 0)
+        sg = -1.0 if convex else 1.0
+        x, y = sg * sa[curve], sg * sb[curve]
+        ok = (x > 0.02) & (y > 0.02)
+        if ok.sum() < 10:
+            if ridge_off < sharp_tol:
+                edges.append(sharp)
+            continue
+        # a round of radius r tangent to both planes (90 degrees between them)
+        r = float(np.median((x + y)[ok] + np.sqrt(2 * x[ok] * y[ok])))
+        # is it a round? the points on its circle, spread over its quarter
+        xs, ys = x[ok], y[ok]
+        res = float(np.median(np.abs(np.hypot(xs - r, ys - r) - r)))
+        ph = np.degrees(np.arctan2(r - ys, r - xs))
+        cover = float(np.percentile(ph, 90) - np.percentile(ph, 10))
+        kind = "hold" if r < hold_r else ("form" if r <= RB_FORM_R_MAX else "unsure")
+        if kind == "form" and (res > max(0.08 * r, 0.4) or cover < 40.0):
+            kind = "unsure"
+        edges.append(dict(a=a, b=b, d=d, p=pt, lo=float(lo), hi=float(hi), r=r, convex=convex,
+                          angle=float(np.degrees(th)), kind=kind, n=int(s.sum()), fit=res, cover=cover))
+    return edges
+
+
+def rb_strip(e, segments=RB_SEGMENTS, planes=None):
+    """A form bevel as by Maya's Bevel: `segments` rows between its tangent
+    lines on the two planes (90 degrees between them). Rows of 3D points:
+    (segments + 1) x 2 (its two ends)."""
+    na, nb = planes[e["a"]]["n"], planes[e["b"]]["n"]
+    r = e["r"]
+    sg = -1.0 if e["convex"] else 1.0
+    c = e["p"] + sg * r * (na + nb)
+    ends = [e["p"] + e["d"] * (e["lo"] - e["p"] @ e["d"]), e["p"] + e["d"] * (e["hi"] - e["p"] @ e["d"])]
+    rows = []
+    for i in range(segments + 1):
+        ph = 0.5 * np.pi * i / segments
+        u = -sg * r * (np.cos(ph) * na + np.sin(ph) * nb)
+        rows.append([c + u + (q - e["p"]) for q in ends])
+    return np.array(rows)
+
+
+# ------------------------------------------------------------- outlines
+def _rb_loops(mask):
+    """The boundary loops of a raster mask (cell corners, counter-clockwise
+    round filled cells)."""
+    H, W = mask.shape
+    m = np.zeros((H + 2, W + 2), bool)
+    m[1:-1, 1:-1] = mask
+    nxt = {}
+    ys, xs = np.nonzero(m[1:-1, 1:-1] & ~m[:-2, 1:-1])          # filled, empty below (y-1)
+    for y, x in zip(ys, xs):
+        nxt.setdefault((x, y), []).append((x + 1, y))
+    ys, xs = np.nonzero(m[1:-1, 1:-1] & ~m[2:, 1:-1])           # empty above
+    for y, x in zip(ys, xs):
+        nxt.setdefault((x + 1, y + 1), []).append((x, y + 1))
+    ys, xs = np.nonzero(m[1:-1, 1:-1] & ~m[1:-1, :-2])          # empty left
+    for y, x in zip(ys, xs):
+        nxt.setdefault((x, y + 1), []).append((x, y))
+    ys, xs = np.nonzero(m[1:-1, 1:-1] & ~m[1:-1, 2:])           # empty right
+    for y, x in zip(ys, xs):
+        nxt.setdefault((x + 1, y), []).append((x + 1, y + 1))
+    loops = []
+    while nxt:
+        start = next(iter(nxt))
+        loop, cur, prev = [start], start, None
+        while True:
+            outs = nxt.get(cur)
+            if not outs:
+                break
+            if len(outs) > 1 and prev is not None:
+                # a pinch: turn the same way every time (keeps the loops simple)
+                dx, dy = cur[0] - prev[0], cur[1] - prev[1]
+                outs.sort(key=lambda q: (dx * (q[1] - cur[1]) - dy * (q[0] - cur[0])))
+            n = outs.pop(0)
+            if not outs:
+                del nxt[cur]
+            prev, cur = cur, n
+            if cur == start:
+                break
+            loop.append(cur)
+        if len(loop) >= 4:
+            loops.append(np.array(loop, float))
+    return loops
+
+
+def _rb_dp(P, tol):
+    """Douglas-Peucker on a closed loop."""
+    if len(P) < 4:
+        return P
+    # split at the two farthest points
+    i0 = 0
+    i1 = int(np.argmax(np.linalg.norm(P - P[0], axis=1)))
+
+    def rec(Q):
+        if len(Q) < 3:
+            return [Q[0]]
+        a, b = Q[0], Q[-1]
+        ab = b - a
+        L = np.linalg.norm(ab)
+        if L < 1e-12:
+            dd = np.linalg.norm(Q - a, axis=1)
+        else:
+            dd = np.abs(ab[0] * (Q[:, 1] - a[1]) - ab[1] * (Q[:, 0] - a[0])) / L
+        k = int(np.argmax(dd))
+        if dd[k] <= tol:
+            return [a]
+        return rec(Q[:k + 1]) + rec(Q[k:])
+    A = rec(np.vstack([P[i0:i1 + 1]]))
+    B = rec(np.vstack([P[i1:], P[:1]]))
+    return np.array(A + B)
+
+
+def _rb_straighten(P, tol_deg=6.0):
+    """Sides near the plane's axes laid on them (a scan's 'almost straight'
+    made straight): each side's direction snapped, then corners re-met."""
+    n = len(P)
+    if n < 3:
+        return P
+    lines = []
+    for i in range(n):
+        a, b = P[i], P[(i + 1) % n]
+        v = b - a
+        L = np.linalg.norm(v)
+        if L < 1e-9:
+            lines.append((a, np.array([1.0, 0.0])))
+            continue
+        v /= L
+        ang = np.degrees(np.arctan2(v[1], v[0]))
+        q = round(ang / 90.0) * 90.0
+        if abs(ang - q) < tol_deg:
+            v = np.array([np.cos(np.radians(q)), np.sin(np.radians(q))])
+            v[np.abs(v) < 1e-12] = 0
+        mid = (a + b) * 0.5
+        lines.append((mid, v))
+    out = []
+    for i in range(n):
+        (p0, v0), (p1, v1) = lines[i - 1], lines[i]
+        den = v0[0] * v1[1] - v0[1] * v1[0]
+        if abs(den) < 1e-6:
+            out.append(P[i])
+            continue
+        t = ((p1[0] - p0[0]) * v1[1] - (p1[1] - p0[1]) * v1[0]) / den
+        q = p0 + v0 * t
+        out.append(q if np.linalg.norm(q - P[i]) < 3.0 else P[i])
+    return np.array(out)
+
+
+def _rb_basis(n):
+    a = np.array([1.0, 0, 0]) if abs(n[0]) < 0.9 else np.array([0, 1.0, 0])
+    if abs(n[1]) > 0.9:
+        a = np.array([1.0, 0, 0])
+    u = a - n * (a @ n)
+    u /= np.linalg.norm(u)
+    return u, np.cross(n, u)
+
+
+def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY):
+    """Each plane's n-gon: its faces (and the strip up to the meeting line)
+    read on a raster in its own plane, cut at its edges: at the line itself
+    (holding bevel) or at the tangent line (form bevel). Loops in 3D (the
+    first is the outside)."""
+    out = []
+    for r, pl in enumerate(planes):
+        n, o = pl["n"], pl["o"]
+        u, v = _rb_basis(n)
+        m = (owner == r) & (np.abs(M.C @ n - o) < RB_ON_PLANE)
+        if not m.any():
+            out.append([])
+            continue
+        # the faces drawn on the raster (sampled finer than a cell)
+        fi = np.nonzero(m)[0]
+        T = M.V[M.F[fi]]
+        T2 = np.stack([T @ u, T @ v], -1)
+        mn = T2.reshape(-1, 2).min(0) - 3.0
+        mx = T2.reshape(-1, 2).max(0) + 3.0
+        W, H = (np.ceil((mx - mn) / cell).astype(int) + 1)
+        grid = np.zeros((H, W), bool)
+        side = np.max(np.linalg.norm(T2 - np.roll(T2, 1, axis=1), axis=2), axis=1)
+        ks = np.clip(np.ceil(side / (cell * 0.7)).astype(int), 1, 400)
+        for k in np.unique(ks):
+            sel = ks == k
+            ii, jj = np.meshgrid(np.arange(k + 1), np.arange(k + 1))
+            keep = ii + jj <= k
+            w1, w2 = ii[keep] / float(k), jj[keep] / float(k)
+            w0 = 1.0 - w1 - w2
+            Q = (T2[sel, 0, None, :] * w0[None, :, None] + T2[sel, 1, None, :] * w1[None, :, None]
+                 + T2[sel, 2, None, :] * w2[None, :, None]).reshape(-1, 2)
+            ij = ((Q - mn) / cell).astype(int)
+            grid[ij[:, 1], ij[:, 0]] = True
+        # close the scan's speckle
+        grid = _rb_close(grid, 3)
+        # each cell's 3D point on the plane
+        gx, gy = np.meshgrid(np.arange(W) * cell + mn[0] + cell / 2, np.arange(H) * cell + mn[1] + cell / 2)
+        P3 = (gx[..., None] * u + gy[..., None] * v + o * n)
+        mine = [e for e in edges if r in (e["a"], e["b"]) and e["kind"] in ("hold", "form")]
+        for e in mine:
+            other = e["b"] if e["a"] == r else e["a"]
+            nb, ob = planes[other]["n"], planes[other]["o"]
+            t = P3 @ e["d"]
+            band = (t > e["lo"] - 0.5) & (t < e["hi"] + 0.5)
+            sb = P3 @ nb - ob
+            cut = 0.0 if e["kind"] == "hold" else e["r"]
+            if e["convex"]:
+                ok = sb <= -cut
+                reach = (sb > -cut - 3.0)
+            else:
+                ok = sb >= cut
+                reach = (sb < cut + 3.0)
+            # grow up to the line within the band, then cut there
+            near = band & reach & ok & _rb_dilate(grid, int(3.0 / cell))
+            grid = np.where(band & ~ok, False, grid | near)
+        loops = []
+        for L in _rb_loops(grid):
+            Q = L * cell + mn
+            area = 0.5 * np.sum(Q[:, 0] * np.roll(Q[:, 1], -1) - np.roll(Q[:, 0], -1) * Q[:, 1])
+            if abs(area) < 2.0:
+                continue
+            Q = _rb_dp(Q, tol)
+            if len(Q) < 3:
+                continue
+            Q = _rb_straighten(Q)
+            loops.append((abs(area), area > 0, Q))
+        loops.sort(key=lambda t: -t[0])
+        res = []
+        for k, (ar, ccw, Q) in enumerate(loops):
+            # outer loops counter-clockwise; holes are inside the first
+            P3l = Q[:, :1] * u + Q[:, 1:] * v + o * n
+            res.append(dict(pts=P3l, hole=not ccw, area=ar, uv=Q))
+        out.append(res)
+    return out
+
+
+def _rb_dilate(g, k):
+    out = g.copy()
+    for _ in range(k):
+        o = out.copy()
+        o[1:] |= out[:-1]
+        o[:-1] |= out[1:]
+        o[:, 1:] |= out[:, :-1]
+        o[:, :-1] |= out[:, 1:]
+        out = o
+    return out
+
+
+def _rb_erode(g, k):
+    return ~_rb_dilate(~g, k)
+
+
+def _rb_close(g, k):
+    return _rb_erode(_rb_dilate(g, k), k)
+
+
+# ------------------------------------------------------------- in Maya
+REBUILD_GROUP = "Forme_Rebuild"
+REBUILD_PLANE_MAT = "Forme_RebuildPlane_MAT"
+REBUILD_BEVEL_MAT = "Forme_RebuildBevel_MAT"
+REBUILD_DATA = "formeHoldEdges"
+
+
+def rebuild_source():
+    """The mesh read: the selected one, else the scan (Import Scan's)."""
+    sel = cmds.ls(selection=True, long=True, dag=True, type="mesh", noIntermediate=True) or []
+    if not sel and cmds.objExists(SCAN_GROUP):
+        sel = [m for m in cmds.listRelatives(SCAN_GROUP, allDescendents=True, type="mesh", fullPath=True) or []
+               if not cmds.getAttr(m + ".intermediateObject")]
+    sel = [m for m in sel if not m.startswith("|" + REBUILD_GROUP)]
+    if not sel:
+        return None
+    return max(sel, key=lambda m: cmds.polyEvaluate(m, face=True))
+
+
+def _rb_arrays(shape):
+    """The mesh's points (world, mm) and triangles."""
+    sel = om.MSelectionList()
+    sel.add(shape)
+    fn = om.MFnMesh(sel.getDagPath(0))
+    V = _np3(fn.getPoints(om.MSpace.kWorld)) * MM
+    _, ids = fn.getTriangles()
+    F = np.fromiter(ids, dtype=np.int64, count=len(ids)).reshape(-1, 3)
+    return V, F
+
+
+def _rb_scene(p):
+    return (_ui(float(p[0]) / MM), _ui(float(p[1]) / MM), _ui(float(p[2]) / MM))
+
+
+def _rb_inside(pt, poly):
+    x, y = pt
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        (x0, y0), (x1, y1) = poly[i], poly[(i + 1) % n]
+        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
+            inside = not inside
+    return inside
+
+
+def rb_faces(loops):
+    """A plane's loops as faces: each outside loop with the holes inside it."""
+    outs = [lp for lp in loops if not lp["hole"]]
+    holes = [lp for lp in loops if lp["hole"]]
+    faces = [[o] for o in outs]
+    for h in holes:
+        for f in faces:
+            if _rb_inside(h["uv"][0], f[0]["uv"]):
+                f.append(h)
+                break
+    return faces
+
+
+def _rb_facet(face, name):
+    """One n-gon (with its holes) as a mesh."""
+    pts = [_rb_scene(p) for p in face[0]["pts"]]
+    for h in face[1:]:
+        pts += [()] + [_rb_scene(p) for p in h["pts"]]
+    return cmds.polyCreateFacet(point=pts, name=name, ch=False)[0]
+
+
+def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simplify=RB_SIMPLIFY,
+                 min_area=RB_MIN_PLANE, log=None):
+    """Reads the mesh (the scan by default) and builds its reconstruction:
+    the planes as n-gons (white), the holding bevels as green edges kept for
+    a bevel later (their lines are stored on the group), the form bevels as
+    strips of `segments` rows (blue). Returns counts and the time it took."""
+    import json
+    import time
+    say = log or (lambda *_: None)
+    shape = shape or rebuild_source()
+    if shape is None:
+        raise RuntimeError("Import the scan or select a mesh first")
+    if np is None:
+        raise RuntimeError("Needs numpy")
+    t0 = time.time()
+    say("Reading %s" % shape.split("|")[-1])
+    V, F = _rb_arrays(shape)
+    M = RbMesh(V, F)
+    M.smooth_normals()
+    say("Planes...")
+    lab, planes = rb_planes(M, tol, min_area)
+    owner, dist = rb_grow(M, lab)
+    say("Edges...")
+    edges = rb_edges(M, lab, planes, owner, dist, hold_r)
+    say("Outlines...")
+    outs = rb_outlines(M, planes, owner, edges, tol=simplify)
+    forms = [e for e in edges if e["kind"] == "form"]
+    holds = [e for e in edges if e["kind"] == "hold"]
+    strips = [rb_strip(e, segments, planes) for e in forms]
+    read = time.time() - t0
+    say("Building...")
+    cmds.undoInfo(openChunk=True, chunkName="Forme Rebuild")
+    try:
+        rebuild_clear()
+        top = cmds.group(empty=True, name=REBUILD_GROUP, world=True)
+        # 1. the planes: one n-gon each (its holes in it)
+        facets = []
+        for k, loops in enumerate(outs):
+            for face in rb_faces(loops):
+                try:
+                    facets.append(_rb_facet(face, "RebuildPlane%d_" % k))
+                except Exception as e:
+                    say("plane %d: %s" % (k, e))
+        n_faces = len(facets)
+        if len(facets) > 1:
+            planes_node = cmds.polyUnite(facets, name="Rebuild_Planes", ch=False, mergeUVSets=True)[0]
+        elif facets:
+            planes_node = cmds.rename(facets[0], "Rebuild_Planes")
+        else:
+            planes_node = None
+        if planes_node:
+            cmds.parent(planes_node, top)
+            cmds.sets(planes_node, edit=True,
+                      forceElement=_standard_material(REBUILD_PLANE_MAT, (0.86, 0.86, 0.84), 0.0))
+        # 2. the holding bevels: green edges, kept (lines in the group's data)
+        hold_grp = cmds.group(empty=True, name="Rebuild_HoldEdges", parent=top)
+        data = []
+        for e in holds:
+            p0 = e["p"] + e["d"] * (e["lo"] - e["p"] @ e["d"])
+            p1 = e["p"] + e["d"] * (e["hi"] - e["p"] @ e["d"])
+            a, b = _rb_scene(p0), _rb_scene(p1)
+            c = cmds.curve(degree=1, point=[a, b], name="HoldEdge#")
+            sh = cmds.listRelatives(c, shapes=True, fullPath=True)[0]
+            cmds.setAttr(sh + ".overrideEnabled", 1)
+            cmds.setAttr(sh + ".overrideRGBColors", 1)
+            cmds.setAttr(sh + ".overrideColorRGB", 0.25, 0.92, 0.35)
+            if cmds.attributeQuery("lineWidth", node=sh, exists=True):
+                cmds.setAttr(sh + ".lineWidth", 3.0)
+            cmds.parent(c, hold_grp)
+            data.append(dict(a=a, b=b, radius_mm=round(e["r"], 2), convex=e["convex"]))
+        cmds.addAttr(top, longName=REBUILD_DATA, dataType="string")
+        cmds.setAttr(top + "." + REBUILD_DATA, json.dumps(data), type="string")
+        # 3. the form bevels: strips of `segments` rows, as Maya's Bevel
+        if strips:
+            pts, counts, conn = om.MPointArray(), [], []
+            for e, S in zip(forms, strips):
+                out = planes[e["a"]]["n"] + planes[e["b"]]["n"]
+                q = np.cross(S[1][0] - S[0][0], S[0][1] - S[0][0])
+                flip = q @ out < 0
+                base = len(pts)
+                for row in S:
+                    for p in row:
+                        pts.append(om.MPoint(*[_internal(c) for c in _rb_scene(p)]))
+                for i in range(len(S) - 1):
+                    a, b, c, d = base + 2 * i, base + 2 * i + 2, base + 2 * i + 3, base + 2 * i + 1
+                    counts.append(4)
+                    conn += [a, d, c, b] if flip else [a, b, c, d]
+            tr = om.MFnMesh().create(pts, counts, conn)
+            node = cmds.rename(om.MFnDagNode(tr).fullPathName(), "Rebuild_FormBevels")
+            cmds.parent(node, top)
+            node = top + "|" + node.split("|")[-1]
+            cmds.sets(node, edit=True,
+                      forceElement=_standard_material(REBUILD_BEVEL_MAT, (0.22, 0.52, 1.0), 0.0))
+        cmds.select(clear=True)
+    finally:
+        cmds.undoInfo(closeChunk=True)
+    took = time.time() - t0
+    res = dict(planes=len(planes), faces=n_faces, hold=len(holds), form=len(forms),
+               unsure=sum(e["kind"] == "unsure" for e in edges), read_seconds=round(read, 1),
+               seconds=round(took, 1), triangles=int(len(F)))
+    say("%d planes (%d faces), %d holding edges, %d form bevels, in %.0f s"
+        % (res["planes"], res["faces"], res["hold"], res["form"], took))
+    return res
+
+
+def rebuild_clear():
+    if cmds.objExists(REBUILD_GROUP):
+        cmds.delete(REBUILD_GROUP)
+
+
+def rebuild_show(part, on):
+    node = {"planes": "Rebuild_Planes", "hold": "Rebuild_HoldEdges", "form": "Rebuild_FormBevels"}[part]
+    path = REBUILD_GROUP + "|" + node
+    if cmds.objExists(path):
+        _no_undo(cmds.setAttr, path + ".visibility", bool(on))
+
+
+# --------------------------------------------------------------------------
 # The window
 # --------------------------------------------------------------------------
 STYLE = """
@@ -2458,6 +3094,11 @@ QWidget#formePlace QCheckBox { color: #E4E7EB; font-size: 11px; spacing: 7px; }
 QWidget#formePlace QListWidget#library { background: #0F1114; color: #9AA1AB; border: 1px solid #2A2E35;
     border-radius: 8px; font-size: 10px; }
 QWidget#formePlace QListWidget#library::item:selected { background: #25292F; color: #F2F3F5; }
+QWidget#formePlace QTabWidget::pane { border: none; }
+QWidget#formePlace QTabBar::tab { background: #0F1114; color: #9AA1AB; border: 1px solid #2A2E35;
+    padding: 6px 14px; font-size: 10.5px; font-weight: 600; letter-spacing: 1px; margin-right: 4px;
+    border-radius: 6px; }
+QWidget#formePlace QTabBar::tab:selected { background: #F2F3F5; color: #0F1114; border: 1px solid #F2F3F5; }
 QWidget#formePlace QFrame#line { background: #2A2E35; max-height: 1px; min-height: 1px; }
 QWidget#formePlace QLabel#help { color: #9AA1AB; font-size: 10.5px; }
 """
@@ -2476,8 +3117,14 @@ class Window(QtWidgets.QWidget):
         self.tool.status.connect(self._status)
         self.tool.stopped.connect(self._stopped)
 
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 12)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(8)
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setObjectName("tabs")
+        place = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(place)
+        lay.setContentsMargins(0, 8, 0, 0)
         lay.setSpacing(8)
         head = QtWidgets.QHBoxLayout()
         logo = QtWidgets.QLabel("F")
@@ -2488,7 +3135,9 @@ class Window(QtWidgets.QWidget):
         head.addWidget(logo)
         head.addWidget(title)
         head.addStretch(1)
-        lay.addLayout(head)
+        outer.addLayout(head)
+        outer.addWidget(self.tabs)
+        self.tabs.addTab(place, "PLACE")
 
         self.buttons = {}
         row = QtWidgets.QHBoxLayout()
@@ -2640,6 +3289,82 @@ class Window(QtWidgets.QWidget):
         tips.setObjectName("help")
         lay.addWidget(tips)
         lay.addStretch(1)
+        self.tabs.addTab(self._rebuild_page(), "REBUILD")
+
+    # ---- the Rebuild tab
+    def _rebuild_page(self):
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.setSpacing(8)
+        info = QtWidgets.QLabel("Reads the scan (or the selected mesh) as it would be\n"
+                                "rebuilt by hand: planes laid on the world's planes\n"
+                                "(white n-gons), small holding bevels kept as green\n"
+                                "edges for a bevel at the end, form bevels rebuilt\n"
+                                "in blue as a bevel of 8 segments. A first try.")
+        info.setObjectName("help")
+        lay.addWidget(info)
+        form = QtWidgets.QGridLayout()
+        form.setVerticalSpacing(6)
+        self.rb_tol = self._spin(RB_PLANE_TOL, 1.0, 20.0, 0.5)
+        self.rb_hold = self._spin(RB_HOLD_R, 0.1, 20.0, 0.5)
+        self.rb_seg = QtWidgets.QSpinBox()
+        self.rb_seg.setRange(1, 32)
+        self.rb_seg.setValue(RB_SEGMENTS)
+        self.rb_simp = self._spin(RB_SIMPLIFY, 0.1, 5.0, 0.1)
+        self.rb_area = self._spin(RB_MIN_PLANE, 1.0, 10000.0, 5.0)
+        for r, (text, wd) in enumerate((("Plane: degrees from the world", self.rb_tol),
+                                        ("Holding bevel under (mm)", self.rb_hold),
+                                        ("Form bevel segments", self.rb_seg),
+                                        ("Outline tolerance (mm)", self.rb_simp),
+                                        ("Smallest plane (mm\u00b2)", self.rb_area))):
+            form.addWidget(QtWidgets.QLabel(text), r, 0)
+            form.addWidget(wd, r, 1)
+        lay.addLayout(form)
+        go = QtWidgets.QPushButton("REBUILD")
+        go.setObjectName("tool")
+        go.setToolTip("Read the scan (or the selected mesh) and build its planes, edges and bevels "
+                      "under Forme_Rebuild (one undo)")
+        go.clicked.connect(self._rebuild)
+        lay.addWidget(go)
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(6)
+        self.rb_show = {}
+        for part, label in (("planes", "Planes"), ("hold", "Green edges"), ("form", "Blue bevels")):
+            c = QtWidgets.QPushButton(label)
+            c.setObjectName("chip")
+            c.setCheckable(True)
+            c.setChecked(True)
+            c.toggled.connect(lambda on, p=part: rebuild_show(p, on))
+            self.rb_show[part] = c
+            row.addWidget(c)
+        clear = QtWidgets.QPushButton("Clear")
+        clear.setObjectName("chip")
+        clear.clicked.connect(lambda *_: rebuild_clear())
+        row.addWidget(clear)
+        lay.addLayout(row)
+        self.rb_status = QtWidgets.QLabel("")
+        self.rb_status.setObjectName("status")
+        self.rb_status.setWordWrap(True)
+        lay.addWidget(self.rb_status)
+        lay.addStretch(1)
+        return page
+
+    def _rebuild(self):
+        def say(text):
+            self.rb_status.setText(text)
+            QtWidgets.QApplication.processEvents()
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            rebuild_scan(tol=self.rb_tol.value(), hold_r=self.rb_hold.value(), segments=self.rb_seg.value(),
+                         simplify=self.rb_simp.value(), min_area=self.rb_area.value(), log=say)
+            for c in self.rb_show.values():
+                c.setChecked(True)
+        except Exception as e:
+            traceback.print_exc()
+            say("Rebuild failed: %s" % e)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
 
     def _line(self):
         f = QtWidgets.QFrame()
@@ -3365,6 +4090,87 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
                     cmds.refresh(force=True)
                     QtWidgets.QApplication.processEvents()
                 shot("9-gun")
+            # the gun rebuilt (planes, green edges, blue bevels)
+            for m in made_all:
+                if cmds.objExists(m):
+                    cmds.delete(m)
+            cmds.select(clear=True)
+            try:
+                got = rebuild_scan()
+                step("rebuild: the gun", got["planes"] > 20 and got["form"] > 3 and got["hold"] > 3, **got)
+                scan_set(ghost=True)
+                for yaw, name in ((35, "10-rebuild-gun"), (0, "10-rebuild-gun-side"), (215, "10-rebuild-gun-back")):
+                    bb = cmds.exactWorldBoundingBox(SCAN_GROUP)
+                    c3 = [(bb[i] + bb[i + 3]) * 0.5 for i in range(3)]
+                    size = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
+                    a = math.radians(yaw)
+                    cmds.xform("persp", worldSpace=True, translation=(c3[0] + size * 1.6 * math.sin(a),
+                                                                     c3[1] + size * 0.35,
+                                                                     c3[2] + size * 1.6 * math.cos(a)))
+                    cmds.viewLookAt("persp", pos=c3)
+                    for _ in range(3):
+                        cmds.refresh(force=True)
+                        QtWidgets.QApplication.processEvents()
+                    shot(name)
+                scan_set(shown=False)
+                cmds.refresh(force=True)
+                shot("10-rebuild-gun-alone")
+                scan_set(shown=True)
+            except Exception:
+                step("rebuild: the gun", False, error=traceback.format_exc())
+        cmds.select(clear=True)
+
+        # 9. Rebuild on a box made here (mm): 40 x 20 x 24, its 4 upright
+        # edges rounded 6 (form bevels), its top edges 1 (holding), its bottom
+        # sharp, cut dense as a scan
+        cmds.file(new=True, force=True)
+        box = cmds.polyCube(name="RbBox", w=4.0, h=2.0, d=2.4, ch=False)[0]
+        cmds.move(0, 1.0, 0, box)
+        cmds.makeIdentity(box, apply=True, translate=True)
+
+        def box_edges(test):
+            out = []
+            for i in range(cmds.polyEvaluate(box, edge=True)):
+                vs = [int(t) for t in cmds.polyInfo("%s.e[%d]" % (box, i), edgeToVertex=True)[0].split(":")[1].split()[:2]]
+                a_, b_ = (cmds.pointPosition("%s.vtx[%d]" % (box, v), world=True) for v in vs)
+                if test(a_, b_):
+                    out.append("%s.e[%d]" % (box, i))
+            return out
+        cmds.polyBevel3(box_edges(lambda a_, b_: abs(a_[1] - b_[1]) > 1e-6), offset=0.6, offsetAsFraction=False,
+                        segments=8, depth=1, chamfer=False, ch=False)
+        top = [f for f in range(cmds.polyEvaluate(box, face=True))
+               if all(abs(cmds.pointPosition("%s.vtx[%d]" % (box, v), world=True)[1] - 2.0) < 1e-6
+                      for v in [int(t) for t in cmds.polyInfo("%s.f[%d]" % (box, f), faceToVertex=True)[0].split(":")[1].split()])]
+        top_edges = cmds.ls(cmds.polyListComponentConversion(["%s.f[%d]" % (box, f) for f in top], toEdge=True,
+                                                             border=True), flatten=True)
+        cmds.polyBevel3(top_edges, offset=0.1, offsetAsFraction=False, segments=3, depth=1, chamfer=False, ch=False)
+        cmds.polyTriangulate(box, ch=False)
+        cmds.polySubdivideFacet(box, divisions=4, mode=1, ch=False)
+        cmds.select(box)
+        got = rebuild_scan()
+        data = json.loads(cmds.getAttr(REBUILD_GROUP + "." + REBUILD_DATA))
+        radii = sorted(round(d_["radius_mm"], 1) for d_ in data)
+        bev = REBUILD_GROUP + "|Rebuild_FormBevels"
+        step("rebuild: box (6 planes, 4 form bevels, 8 green edges)", got["planes"] == 6 and got["faces"] == 6
+             and got["form"] == 4 and got["hold"] == 8 and cmds.objExists(bev)
+             and cmds.polyEvaluate(bev, face=True) == 4 * RB_SEGMENTS, radii=radii, **got)
+        cmds.setAttr(box + ".visibility", 0)
+        cmds.viewFit("persp", REBUILD_GROUP, fitFactor=0.8)
+        cmds.refresh(force=True)
+        shot("11-rebuild-box")
+        cmds.setAttr(box + ".visibility", 1)
+        cmds.undo()
+        gone = not cmds.objExists(REBUILD_GROUP)
+        cmds.redo()
+        step("rebuild: one undo", gone and cmds.objExists(REBUILD_GROUP))
+        # an n-gon with a hole
+        sq = lambda c, h: [dict(pts=np.array([[c[0] - h, 0, c[1] - h], [c[0] + h, 0, c[1] - h], [c[0] + h, 0, c[1] + h],
+                                              [c[0] - h, 0, c[1] + h]]) * MM, hole=False, uv=None)]
+        face = sq((0, 0), 3.0) + [dict(sq((0, 0), 1.0)[0], hole=True)]
+        f = _rb_facet(face, "RbHoleTest")
+        step("rebuild: an n-gon with its hole", cmds.polyEvaluate(f, face=True) == 1
+             and cmds.polyEvaluate(f, vertex=True) == 8, faces=cmds.polyEvaluate(f, face=True),
+             vertices=cmds.polyEvaluate(f, vertex=True))
         cmds.select(clear=True)
     except Exception:
         log["ok"] = False
