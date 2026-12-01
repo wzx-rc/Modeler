@@ -1,3 +1,4 @@
 target/
 shots/docs/
 shots/replay/frames/
+__pycache__/

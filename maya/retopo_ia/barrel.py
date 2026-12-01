@@ -1,12 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Retopo by reading: the zone behind the front housing (x -0.4 to 28): the ribbed cover of the barrel, the side
-plate with its stem, the block under with its three grooves. Three closed pieces, all quads, that sit against
-each other and against the housing (front.py), as the parts of the real object would.
+"""Retopo by reading: the zone behind the front housing (x -3 to 28.3): the ribbed cover of the barrel, the side
+plate with its stem and its rivets, the block under with its three grooves. Closed pieces, all quads, that sit
+against each other and against the housing (front.py), as the parts of the real object would.
 
-Sizes read on the scan's sections, rounded, on the world's axes and the mirror plane z = 0.
+Sizes read on the scan's sections in the frame of its own mirror plane (front.FRAME), rounded. Hand rules:
+  - a groove that ends on a face ends in a round: its loops turn round the end (a half disc of 2 quads, a strip
+    of 4, a ring of 4 that joins the grid), they do not run off the piece;
+  - a hard edge gets a holding bevel of two rows; the rows go on through the faces, so no pole is made.
 """
 import math
-from front import _outward, _placed, write_obj
+import front
+from front import _outward, write_obj
+
+def _placed(V): return front._placed(V)
 
 def _mesh():
     V = []; idx = {}; F = []
@@ -21,76 +27,161 @@ def _arc(cy, cz, r, a0, a1, n):
     """Points of a round in the section (angle from +z toward +y), ends included."""
     return [(cy + r * math.sin(math.radians(a0 + (a1 - a0) * k / n)), cz + r * math.cos(math.radians(a0 + (a1 - a0) * k / n))) for k in range(n + 1)]
 
-def sweep(half, xs, inset):
-    """A closed piece: the profile `half` (its right side, top to bottom, as (y, z) with z > 0) and its mirror,
-    carried along the sections `xs`; inset(j, i, y) draws point i in at section j (ribs, grooves). The two ends
-    are closed by rungs from one side to the other."""
-    V, F, quad = _mesh(); n = len(half)
-    nrm = []
+def _normals(half):
+    out = []; n = len(half)
     for i in range(n):
         a, b = half[max(i - 1, 0)], half[min(i + 1, n - 1)]; ty, tz = b[0] - a[0], b[1] - a[1]; l = math.hypot(ty, tz) or 1.0
-        nrm.append((tz / l, -ty / l))
+        out.append((tz / l, -ty / l))
+    return out
+
+def sweep(half, xs, inset=lambda j, i, y: 0.0, bosses=None):
+    """A closed piece: the profile `half` (its right side, top to bottom, as (y, z) with z > 0) and its mirror,
+    carried along the sections `xs`; inset(j, i, y) draws point i in at section j. The two ends are closed by
+    rungs from one side to the other. bosses: {(i, j): (height, draw-in)} raises that face of each flat side as a
+    boss (four walls and a top)."""
+    V, F, quad = _mesh(); n = len(half); nrm = _normals(half)
     def P(i, j, side):
         y, z = half[i]; d = inset(j, i, y); ny, nz = nrm[i]
         return (xs[j], y - d * ny, side * (z - d * nz))
     for j in range(len(xs) - 1):
         for side in (1, -1):
-            for i in range(n - 1): quad(P(i, j, side), P(i + 1, j, side), P(i + 1, j + 1, side), P(i, j + 1, side))
+            for i in range(n - 1):
+                c4 = [P(i, j, side), P(i + 1, j, side), P(i + 1, j + 1, side), P(i, j + 1, side)]
+                if bosses and (i, j) in bosses:
+                    h, t = bosses[(i, j)]; m = [sum(p[k] for p in c4) / 4.0 for k in range(3)]
+                    up = [(p[0] + (m[0] - p[0]) * t, p[1] + (m[1] - p[1]) * t, p[2] + side * h) for p in c4]
+                    for k in range(4): quad(c4[k], c4[(k + 1) % 4], up[(k + 1) % 4], up[k])
+                    c4 = up
+                quad(*c4)
         quad(P(0, j, 1), P(0, j, -1), P(0, j + 1, -1), P(0, j + 1, 1))
         quad(P(n - 1, j, 1), P(n - 1, j, -1), P(n - 1, j + 1, -1), P(n - 1, j + 1, 1))
     for j in (0, len(xs) - 1):
         for i in range(n - 1): quad(P(i, j, 1), P(i + 1, j, 1), P(i + 1, j, -1), P(i, j, -1))
     return _placed(V), _outward(V, F)
 
+def ribbed(half, x0, x1, centres, offs, deps, i_d, i_b, depth_at=lambda i: 1.0):
+    """A closed piece of profile `half` (right side, top to bottom, (y, z)) from x0 to x1, with grooves across it at
+    `centres`. A groove's section: depth deps[k] at offs[k] from its centre (offs from its rim down to 0). The
+    grooves run over the rows on the i_d side of the profile and end between the rows i_d and i_b (neighbours) in a
+    round whose loops turn; past i_b only the columns of the rims and of the centres go on.
+    depth_at(i): the depth's factor at row i."""
+    V, F, quad = _mesh(); n = len(half); nrm = _normals(half); R = offs[0]
+    def P(i, x, d, side):
+        y, z = half[i]; ny, nz = nrm[i]; d *= depth_at(i)
+        return (x, y - d * ny, side * (z - d * nz))
+    fine = [(x0, 0.0)]; coarse = [x0]
+    for c in centres:
+        fine += [(c - o, d) for o, d in zip(offs, deps)] + [(c + o, d) for o, d in list(zip(offs, deps))[-2::-1]]
+        coarse += [c - R, c, c + R]
+    fine.append((x1, 0.0)); coarse.append(x1)
+    fine = [p for k, p in enumerate(fine) if k == 0 or abs(p[0] - fine[k - 1][0]) > 1e-6]
+    coarse = [(x, 0.0) for k, x in enumerate(coarse) if k == 0 or abs(x - coarse[k - 1]) > 1e-6]
+    top_fine = i_d < i_b
+    rows_f = list(range(0, i_d + 1)) if top_fine else list(range(i_d, n))
+    rows_c = list(range(i_b, n)) if top_fine else list(range(0, i_b + 1))
+    def grid(cols, rows):
+        for (xa, da), (xb, db) in zip(cols[:-1], cols[1:]):
+            for side in (1, -1):
+                for i in rows[:-1]: quad(P(i, xa, da, side), P(i + 1, xa, da, side), P(i + 1, xb, db, side), P(i, xb, db, side))
+            for i in (0, n - 1):
+                if i in rows: quad(P(i, xa, da, 1), P(i, xa, da, -1), P(i, xb, db, -1), P(i, xb, db, 1))
+    grid(fine, rows_f); grid(coarse, rows_c)
+    # -- between the two rows: plain faces, and the grooves' round ends
+    (yd, zd), (yb, zb) = half[i_d], half[i_b]; ny, nz = nrm[i_d]; sg = 1.0 if yb > yd else -1.0; f = depth_at(i_d)
+    def S(x, y, d, side):
+        t = (y - yd) / (yb - yd); return (x, y - d * f * ny, side * (zd + (zb - zd) * t - d * f * nz))
+    ends = set()
+    for c in centres: ends.add((round(c - R, 4), round(c, 4))); ends.add((round(c, 4), round(c + R, 4)))
+    for (xa, _), (xb, _) in zip(coarse[:-1], coarse[1:]):
+        if (round(xa, 4), round(xb, 4)) in ends: continue
+        for side in (1, -1): quad(S(xa, yd, 0, side), S(xa, yb, 0, side), S(xb, yb, 0, side), S(xb, yd, 0, side))
+    q = math.sqrt(0.5)
+    for c in centres:
+        for side in (1, -1):
+            def loop(r, d): return [S(c + r * u, yd + sg * r * w, d, side) for u, w in ((-1, 0), (-q, q), (0, 1), (q, q), (1, 0))]
+            L1 = loop(offs[2], deps[2]); L2 = loop(offs[1], deps[1]); C0 = S(c, yd, deps[3], side)
+            B = [S(c - R, yd, 0, side), S(c - R, yb, 0, side), S(c, yb, 0, side), S(c + R, yb, 0, side), S(c + R, yd, 0, side)]
+            quad(L1[0], L1[1], L1[2], C0); quad(C0, L1[2], L1[3], L1[4])
+            for k in range(4): quad(L1[k], L1[k + 1], L2[k + 1], L2[k]); quad(L2[k], L2[k + 1], B[k + 1], B[k])
+    for x in (x0, x1):
+        for i in range(n - 1): quad(P(i, x, 0, 1), P(i + 1, x, 0, 1), P(i + 1, x, 0, -1), P(i, x, 0, -1))
+    return _placed(V), _outward(V, F)
+
 def cover():
-    """The ribbed cover of the barrel: an upside-down U, 5 valleys and 4 ribs of 6 mm pitch."""
-    half = [(100.3, 4.3)] + _arc(94.3, 4.3, 6.0, 90, 0, 4)[1:] + [(92.0, 10.3), (89.5, 10.3), (88.0, 11.1), (84.7, 11.1)]
-    xs = [-0.4, 1.3]; deep = [1, 1]
-    for c in (3.8, 9.8, 15.8, 21.8):
-        xs += [c - 1.6, c - 0.8, c + 0.8, c + 1.6, c + 2.5, c + 3.5]; deep += [0.3, 0, 0, 0.3, 1, 1]
-    xs += [26.2, 27.0, 28.0]; deep += [0.3, 0, 0]
-    return sweep(half, xs, lambda j, i, y: 1.1 * deep[j] if y > 89.0 else 0.0)
+    """The ribbed cover of the barrel: an upside-down U whose sides lean, 5 round grooves of 6 mm pitch that pass
+    over the top and end on each side in a U, above a plain band."""
+    half = [(100.55, 2.7)] + _arc(95.1, 4.5, 5.25, 80, 0, 4) + [(92.7, 10.02), (90.3, 10.30), (88.3, 10.53), (86.0, 10.79), (85.45, 10.85)]
+    return ribbed(half, -3.0, 28.0, [0.8, 6.8, 12.8, 18.8, 24.8], [2.0, 1.4, 0.75, 0.0], [0.0, 0.33, 0.95, 1.2], 7, 8)
+
+UNDER_DEPTH = {7: 1.4, 8: 1.55, 9: 1.65, 10: 1.72, 11: 1.8, 12: 1.85, 13: 1.85, 14: 1.8, 15: 1.6, 16: 1.3}   # the grooves' depth by row
 
 def under():
-    """The block under the barrel: rounded underside, three grooves that go round it."""
-    half = [(72.5, 10.7), (71.5, 11.7), (67.5, 11.7), (65.0, 11.7), (62.2, 11.7)] + _arc(62.2, 3.7, 8.0, 0, -90, 6)[1:]
-    xs = [12.8, 13.5, 14.5, 15.5, 18.5, 19.5, 20.5, 21.5, 24.5, 25.5, 26.5, 27.5, 28.0]
-    deep = [0.4, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0]
-    return sweep(half, xs, lambda j, i, y: 1.4 * deep[j] if y < 66.0 else 0.0)
+    """The block under the barrel: a collar that slopes in from the plate's edge, a neck, a shoulder, leaning sides,
+    a rounded underside; three grooves with a flat floor that go round the underside and end on each side in an arch."""
+    half = [(73.35, 12.25), (72.8, 9.65), (71.35, 9.65), (71.25, 10.55), (70.95, 11.1), (70.4, 11.38), (67.4, 11.64), (65.6, 11.75), (63.6, 11.8),
+            (62.0, 11.7), (60.0, 11.2), (58.3, 10.4), (56.9, 9.3), (55.8, 7.9), (55.0, 6.4), (54.45, 4.6), (54.15, 2.2)]
+    return ribbed(half, 11.95, 28.3, [13.75, 19.65, 25.55], [1.8, 1.35, 0.75, 0.0], [0.0, 0.3, 1.5, 1.5], 7, 6,
+                  lambda i: UNDER_DEPTH.get(i, 1.5) / 1.5)
+
+# ---- the side plate and its stem ------------------------------------------------------------------------------------
+PLATE_Y = [54.4, 55.0, 56.0, 57.0, 58.0, 59.0, 60.0, 61.0, 62.5, 73.35, 73.75, 74.3, 76.3, 77.1, 83.6, 84.1, 84.45, 85.0, 85.45]
+PLATE_X = [-3.0, 6.15, 6.35, 6.75, 11.75, 12.2, 12.45, None, None, None, None, 28.3]   # (7 to 10: the panel line)
+STEM_Z = {54.4: 6.3, 55.0: 7.4, 56.0: 9.0, 57.0: 10.3, 58.0: 11.1, 59.0: 11.75, 60.0: 12.3, 61.0: 12.7}   # its rounded foot
+TOP_Z = {83.6: 12.47, 84.1: 12.3, 84.45: 12.0, 85.0: 11.25, 85.45: 10.85}   # the top edge: a round, a slope, a hollow to the cover
+JH, JG, JUP = 9, 10, 13          # the rows of the bottom edge, of its bevel's middle, the first row over the line's step
+EDGE, HALF_EDGE = 0.7, 0.23      # a holding bevel: the edge's row and the middle row, under the face
+LINE_X = (17.4, 18.3); LINE = (-0.9, -0.2, 0.2, 0.9); LINE_DEPTH = 0.75   # the panel line: over and under its step, its section
 
 def plate():
-    """The side plate and its stem: a T of 25.9 mm through, a panel line at x 17.75."""
-    V, F, quad = _mesh()
-    xs = [-0.4, 6.5, 12.8, 17.4, 17.75, 18.1, 28.0]; ys = [57.0, 73.5, 84.0, 84.7]
-    cells = set((i, j) for i in range(6) for j in (1, 2)) | {(1, 0)}
+    """The side plate and its stem: a T through the gun. Its top edge slopes to the cover, its other edges carry a
+    holding bevel whose rows go on through the faces; a panel line with a step (an S) cuts it."""
+    V, F, quad = _mesh(); X, Y = PLATE_X, PLATE_Y
+    def z(i, j):
+        y = Y[j]; v = TOP_Z.get(y, STEM_Z.get(y, 12.95 - 0.05 * max(y - 74.3, 0.0)))
+        if j < JH: v -= {1: EDGE, 2: HALF_EDGE, 5: HALF_EDGE, 6: EDGE}.get(i, 0.0)
+        elif j == JH: v -= HALF_EDGE if i in (2, 5) else 0.0 if i in (3, 4) else EDGE
+        elif j == JG: v -= 0.0 if i in (3, 4) else HALF_EDGE
+        if i in (8, 9) and j >= JH: v -= {16: 0.5, 17: 0.25, 18: 0.0}.get(j, LINE_DEPTH)
+        return v
     def P(i, j, side):
-        z = 12.95 - (0.35 if i == 4 else 0.0) - (0.7 if j == 3 else 0.0)     # (the top edge leans in: a chamfer of form)
-        return (xs[i], ys[j], side * z)
+        x = X[i] if X[i] is not None else LINE_X[0 if j >= JUP else 1] + LINE[i - 7]
+        return (x, Y[j], side * z(i, j))
+    cells = set((i, j) for i in range(len(X) - 1) for j in range(JH, len(Y) - 1)) | set((i, j) for i in range(1, 6) for j in range(JH))
     for (i, j) in cells:
         for side in (1, -1): quad(P(i, j, side), P(i + 1, j, side), P(i + 1, j + 1, side), P(i, j + 1, side))
         for (di, dj, a, b) in ((-1, 0, (i, j), (i, j + 1)), (1, 0, (i + 1, j), (i + 1, j + 1)), (0, -1, (i, j), (i + 1, j)), (0, 1, (i, j + 1), (i + 1, j + 1))):
             if (i + di, j + dj) not in cells: quad(P(a[0], a[1], 1), P(b[0], b[1], 1), P(b[0], b[1], -1), P(a[0], a[1], -1))
     return _placed(V), _outward(V, F)
 
+RIVET = (8.95, 66.0, 1.1)       # the stem's rivet: centre, radius
+
+def rivet(side=1):
+    """A rivet of the stem: a small dome of 8 sides, a piece of its own set in the face."""
+    V, F, quad = _mesh(); cx, cy, r = RIVET
+    def ring(rr, zz): return [(cx + rr * math.cos(math.radians(45 * k)), cy + rr * math.sin(math.radians(45 * k)), side * zz) for k in range(8)]
+    rings = [ring(r, 12.7), ring(r, 13.2), ring(0.72 * r, 13.48)]
+    for A, B in zip(rings[:-1], rings[1:]):
+        for k in range(8): quad(A[k], A[(k + 1) % 8], B[(k + 1) % 8], B[k])
+    for C, zz in ((rings[0], 12.7), (rings[-1], 13.55)):
+        m = (cx, cy, side * zz)
+        for k in range(0, 8, 2): quad(m, C[k], C[k + 1], C[(k + 2) % 8])
+    return _placed(V), _outward(V, F)
+
+PIECES = (('Retopo_Cover', cover), ('Retopo_Plate', plate), ('Retopo_Under', under),
+          ('Retopo_RivetL', lambda: rivet(1)), ('Retopo_RivetR', lambda: rivet(-1)))
+
 def build():
-    """The three pieces as one list of points and quads (pieces apart)."""
+    """Every piece as one list of points and quads (pieces apart)."""
     V, F = [], []
-    for piece in (cover, plate, under):
+    for _, piece in PIECES:
         v, f = piece(); o = len(V); V += v; F += [[i + o for i in q] for q in f]
     return V, F
 
 def build_in_maya(scale=0.1):
-    import maya.api.OpenMaya as om, maya.cmds as cmds
-    out = []
-    for name, piece in (('Retopo_Cover', cover), ('Retopo_Plate', plate), ('Retopo_Under', under)):
-        V, F = piece()
-        fn = om.MFnMesh(); fn.create(om.MPointArray([om.MPoint(p[0] * scale, p[1] * scale, p[2] * scale) for p in V]), [len(f) for f in F], [i for f in F for i in f])
-        tr = cmds.rename(om.MFnDagNode(fn.parent(0)).fullPathName(), name)
-        cmds.sets(tr, e=True, forceElement='initialShadingGroup'); cmds.polySoftEdge(tr, angle=30, ch=False); out.append(tr)
-    return out
+    return [front.to_maya(name, piece, scale) for name, piece in PIECES]
 
 if __name__ == '__main__':
     import sys
-    for name, piece in (('cover', cover), ('plate', plate), ('under', under)):
+    for name, piece in PIECES:
         V, F = piece(); print('%s: %d points, %d faces, all of 4 sides: %s' % (name, len(V), len(F), all(len(f) == 4 for f in F)))
     if len(sys.argv) > 1: V, F = build(); write_obj(sys.argv[1], V, F)

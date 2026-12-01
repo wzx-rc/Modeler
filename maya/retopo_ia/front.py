@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Retopo by reading: the front third of the gun (housing, two muzzles, 4 slots a side, sight, bottom plate).
 
-Every size here was read on the scan (sections and close views), then rounded and set on the world's axes and on
-the mirror plane z = 0. The mesh is built by hand rules, all quads:
+Every size here was read on the scan (sections and close views), then rounded and set on the axes of the scan's
+own mirror plane (FRAME below). The mesh is built by hand rules, all quads:
   - the housing: one rounded profile (46 points) carried along X, its rows placed where the slots need them;
   - each slot: a ring of 10 quads between the grid and its mouth, 10 for its wall, 6 for its floor;
   - the front face: two rings of 32 quads that turn round the muzzles and end on the profile;
@@ -12,12 +12,16 @@ Run alone (python3 front.py out.obj) or in Maya: import front; front.build_in_ma
 import math
 
 # ---- the reading (mm) -------------------------------------------------------------------------------------------
-R = 10.0                      # the profile's four rounds
-ZH = 13.0                     # half width
-Y_LOW, Y_TOP = 64.5, 93.4     # the centres' heights of the low and high rounds (bottom 54.5, top 103.4)
+R_LOW, R_TOP = 10.25, 9.6     # the profile's low and high rounds
+Z_LOW, Z_TOP = 13.25, 12.3    # half width at the low rounds and under the high ones: the sides lean in
+Y_LOW, Y_TOP = 64.75, 93.4    # the centres' heights of the low and high rounds (bottom 54.5, top 103.0)
+Y_SIDE = 66.45                # the leaning side starts here
 RIM = 2.5                     # the round of the front's rim, in 3 rows
-XS = [28.0, 33.0, 33.5, 34.0, 38.5, 42.5, 48.5, 53.0] + [53.0 + RIM * math.sin(math.radians(t)) for t in (30, 60, 90)]   # sections along X (33.5: the groove's bottom)
-INSET = {2: 0.4, 8: RIM * (1 - math.cos(math.radians(30))), 9: RIM * (1 - math.cos(math.radians(60))), 10: RIM}   # the profile drawn in at a section
+BACK = [(27.0, 1.0), (27.45, 0.74), (27.85, 0.29), (28.2, 0.08)]   # the back edge's round, an S: (x, share of the step)
+STEP, STEP_TOP = 1.55, 2.4    # the step down from the housing to what stands behind it: on the sides, on the top
+NB = len(BACK)
+XS = [x for x, _ in BACK] + [28.6, 33.0, 33.5, 34.0, 38.5, 42.5, 48.5, 53.0] + [53.0 + RIM * math.sin(math.radians(t)) for t in (30, 60, 90)]   # sections along X (33.5: the groove's bottom)
+INSET = {NB + 2: 0.4, NB + 8: RIM * (1 - math.cos(math.radians(30))), NB + 9: RIM * (1 - math.cos(math.radians(60))), NB + 10: RIM}   # the profile drawn in at a section
 SLOT_C = [70.3, 78.0, 85.7, 93.4]; SLOT_H = 1.9; SLOT_IN = 0.5; SLOT_DEPTH = 1.5
 MUZZLES = [(67.5, 1.0), (88.5, -1.0)]                           # centre height, which way its ring starts (from the middle row)
 MID = 78.0                    # the row between the two muzzles
@@ -26,21 +30,38 @@ LIP = 1.5                     # the round of the muzzles' lip, in 2 rows
 SIGHT_TOP, SIGHT_BACK = 108.0, 44.5
 PLATE_Y = 52.0; PLATE_X = (35.5, 47.0)   # its underside, shorter than its foot (leaning ends)
 R_BACK = 7.0                  # the back's two discs (a hidden cap)
-ZF = ZH - R
-ZMID = 0.3                    # the scan's own mirror plane stands near z = +0.3: every piece is built round 0, then moved there
+ZF = Z_TOP - R_TOP            # half width of the flat top
+TOP_ARC = (0, 22.5, 33.75, 45, 56.25, 67.5, 78.75, 90)
+
+# The scan's own mirror plane is not z = 0: it leans by about 1 degree round Y and 1.3 round X (fitted by mirroring
+# the scan onto itself). Every piece is built round z = 0, then carried onto the scan by this frame (rows of the
+# rotation, then the shift). PLACE = False keeps the pieces in their own frame.
+FRAME = ((0.999854, 0.000199, 0.017068), (0.000199, 0.999727, -0.023364), (-0.017068, 0.023364, 0.999581))
+SHIFT = (-0.0148, 0.0203, -0.8668)
+PLACE = True
 
 def _placed(V):
-    return [(x, y, z + ZMID) for (x, y, z) in V]
+    if not PLACE: return list(V)
+    return [tuple(FRAME[r][0] * p[0] + FRAME[r][1] * p[1] + FRAME[r][2] * p[2] + SHIFT[r] for r in range(3)) for p in V]
+
+def _side(y):
+    """Half width of the leaning side at height y."""
+    return Z_LOW + (Z_TOP - Z_LOW) * (min(max(y, Y_SIDE), Y_TOP) - Y_SIDE) / (Y_TOP - Y_SIDE)
 
 def _profile():
     """The right half of the profile, bottom to top: (y, z, ny, nz)."""
     out = []
     for a in (90, 78.75, 67.5, 56.25, 45, 33.75, 22.5, 0):
-        r = math.radians(a); out.append((Y_LOW - R * math.sin(r), ZF + R * math.cos(r), -math.sin(r), math.cos(r)))
-    for k in range(7): out.append((66.45 + 3.85 * k, ZH, 0.0, 1.0))
-    for a in (0, 22.5, 33.75, 45, 56.25, 67.5, 78.75, 90):
-        r = math.radians(a); out.append((Y_TOP + R * math.sin(r), ZF + R * math.cos(r), math.sin(r), math.cos(r)))
+        r = math.radians(a); out.append((Y_LOW - R_LOW * math.sin(r), Z_LOW - R_LOW + R_LOW * math.cos(r), -math.sin(r), math.cos(r)))
+    for k in range(7): out.append((Y_SIDE + 3.85 * k, _side(Y_SIDE + 3.85 * k), 0.0, 1.0))
+    for a in TOP_ARC:
+        r = math.radians(a); out.append((Y_TOP + R_TOP * math.sin(r), ZF + R_TOP * math.cos(r), math.sin(r), math.cos(r)))
     return out
+
+def _step(i, NP=46):
+    """The step behind the housing at the profile's point i: deeper over the top, where the cover stands lower."""
+    k = min(i % NP, NP - 1 - i % NP) - 15
+    return STEP + (STEP_TOP - STEP) * math.sin(math.radians(TOP_ARC[k])) if k >= 0 else STEP
 
 def build():
     """The mesh: (points, quads)."""
@@ -54,32 +75,32 @@ def build():
     def quad(a, b, c, d): F.append([vid(a), vid(b), vid(c), vid(d)])
     def P(i, x, depth=0.0):
         y, z, ny, nz = prof[i % NP]; return (x, y - depth * ny, z - depth * nz)
-    def PX(i, j): return P(i, XS[j], INSET.get(j, 0.0))
+    def PX(i, j): return P(i, XS[j], INSET.get(j, 0.0) + (BACK[j][1] * _step(i) if j < NB else 0.0))
     # -- the housing's grid, less what the slots, the sight and the plate take
     skip = set()
     slot_rows = [(8, 9, 10), (10, 11, 12), (12, 13, 14), (14, 15, 16)]
     for lo, c, hi in slot_rows:
-        for j in (4, 5, 6):
+        for j in (NB + 4, NB + 5, NB + 6):
             for i in (lo, c): skip.add((i, j)); skip.add((NP - 2 - i, j))
-    for j in (5, 6): skip.add((22, j))
+    for j in (NB + 5, NB + 6): skip.add((22, j))
     plate_i = [43, 44, 45, 0, 1]
-    for j in (3, 4, 5):
+    for j in (NB + 3, NB + 4, NB + 5):
         for i in plate_i: skip.add((i, j))
     for j in range(len(XS) - 1):
         for i in range(NP):
             if (i, j) not in skip: quad(PX(i, j), PX(i + 1, j), PX(i + 1, j + 1), PX(i, j + 1))
     # -- the slots: a place on the side by (x, way along the profile, depth)
     def S(x, s, depth, side):
-        if s <= Y_TOP: y, z = s, ZH - depth
+        if s <= Y_TOP: y, z = s, _side(s) - depth
         else:
-            a = (s - Y_TOP) / R; y = Y_TOP + (R - depth) * math.sin(a); z = ZF + (R - depth) * math.cos(a)
+            a = (s - Y_TOP) / R_TOP; y = Y_TOP + (R_TOP - depth) * math.sin(a); z = ZF + (R_TOP - depth) * math.cos(a)
         return (x, y, side * z)
     q = math.sqrt(0.5)
     for side in (1.0, -1.0):
         for k, (lo, c, hi) in enumerate(slot_rows):
             s_lo, s_c = half[lo][0], half[c][0]
-            s_hi = half[hi][0] if hi < 16 else Y_TOP + R * math.radians(22.5)
-            x0, xl, xr, x1 = XS[4], XS[5], XS[6], XS[7]
+            s_hi = half[hi][0] if hi < 16 else Y_TOP + R_TOP * math.radians(22.5)
+            x0, xl, xr, x1 = XS[NB + 4], XS[NB + 5], XS[NB + 6], XS[NB + 7]
             outer = [(x0, s_lo), (xl, s_lo), (xr, s_lo), (x1, s_lo), (x1, s_c), (x1, s_hi), (xr, s_hi), (xl, s_hi), (x0, s_hi), (x0, s_c)]
             def loop(h):
                 return [(xl - h * q, s_c - h * q), (xl, s_c - h), (xr, s_c - h), (xr + h * q, s_c - h * q), (xr + h, s_c),
@@ -95,7 +116,7 @@ def build():
             quad(fl, B[9], B[0], B[1]); quad(fl, B[7], B[8], B[9]); quad(fl, B[1], B[2], fr); quad(fl, fr, B[6], B[7])
             quad(fr, B[2], B[3], B[4]); quad(fr, B[4], B[5], B[6])
     # -- the sight: the top's two faces raised, its back leaning
-    xb, xm, xf = XS[5], XS[6], XS[7]; yt = Y_TOP + R
+    xb, xm, xf = XS[NB + 5], XS[NB + 6], XS[NB + 7]; yt = Y_TOP + R_TOP
     for z in (ZF, -ZF):
         quad((xb, yt, z), (xm, yt, z), (xm, SIGHT_TOP, z), (SIGHT_BACK, SIGHT_TOP, z))
         quad((xm, yt, z), (xf, yt, z), (xf, SIGHT_TOP, z), (xm, SIGHT_TOP, z))
@@ -105,17 +126,17 @@ def build():
     quad((xm, SIGHT_TOP, ZF), (xm, SIGHT_TOP, -ZF), (xf, SIGHT_TOP, -ZF), (xf, SIGHT_TOP, ZF))
     # -- the plate under: the bottom's faces lowered
     pi = [43, 44, 45, 46, 47, 48]                               # (46 = 0, 47 = 1, 48 = 2: the profile's points across the plate)
-    def low(i, j): p = PX(i, j); return (PLATE_X[0] if j == 3 else PLATE_X[1] if j == 6 else p[0], PLATE_Y, p[2])
-    for j in (3, 4, 5):
+    def low(i, j): p = PX(i, j); return (PLATE_X[0] if j == NB + 3 else PLATE_X[1] if j == NB + 6 else p[0], PLATE_Y, p[2])
+    for j in (NB + 3, NB + 4, NB + 5):
         for a, b in zip(pi[:-1], pi[1:]): quad(low(a, j), low(b, j), low(b, j + 1), low(a, j + 1))
         for i in (pi[0], pi[-1]): quad(PX(i, j), PX(i, j + 1), low(i, j + 1), low(i, j))
-    for j in (3, 6):
+    for j in (NB + 3, NB + 6):
         for a, b in zip(pi[:-1], pi[1:]): quad(PX(a, j), PX(b, j), low(b, j), low(a, j))
     # -- the front and the back: two rings of 32 round the muzzles, from the profile and the middle row
     mids = [10.5 * math.tan(math.radians(5.625 + 11.25 * k)) for k in range(4)]
-    def ring_border(x, upper, d=0.0):
-        row = list(range(11, 23)) if upper else list(range(11, -1, -1))
-        b = [(x, MID, z) for z in mids] + [P(i, x, d) for i in row] + [P(NP - 1 - i, x, d) for i in reversed(row)] + [(x, MID, -z) for z in reversed(mids)]
+    def ring_border(j, upper):
+        row = list(range(11, 23)) if upper else list(range(11, -1, -1)); x = XS[j]
+        b = [(x, MID, z) for z in mids] + [PX(i, j) for i in row] + [PX(NP - 1 - i, j) for i in reversed(row)] + [(x, MID, -z) for z in reversed(mids)]
         return b
     def circle(cy, way, r, x):
         return [(x, cy + way * r * math.cos(math.radians(5.625 + 11.25 * m)), r * math.sin(math.radians(5.625 + 11.25 * m))) for m in range(32)]
@@ -139,12 +160,12 @@ def build():
     xf = XS[-1]; xk = XS[0]
     for cy, way in MUZZLES:
         upper = way < 0
-        rings = [ring_border(xf, upper, RIM), circle(cy, way, R_OUT, xf), circle(cy, way, R_OUT, X_TIP - LIP),
+        rings = [ring_border(len(XS) - 1, upper), circle(cy, way, R_OUT, xf), circle(cy, way, R_OUT, X_TIP - LIP),
                  circle(cy, way, R_OUT - LIP * (1 - q), X_TIP - LIP * (1 - q)), circle(cy, way, R_OUT - LIP, X_TIP),
                  circle(cy, way, R_BORE + 0.5, X_TIP), circle(cy, way, R_BORE, X_TIP - 0.5), circle(cy, way, R_BORE, X_FLOOR)]
         for a, b in zip(rings[:-1], rings[1:]): band(a, b)
         disc(rings[-1])
-        k0 = circle(cy, way, R_BACK, xk); band(ring_border(xk, upper), k0); disc(k0)
+        k0 = circle(cy, way, R_BACK, xk); band(ring_border(0, upper), k0); disc(k0)
     return _placed(V), _outward(V, F)
 
 def _outward(V, F):
@@ -179,15 +200,24 @@ def write_obj(path, V, F):
         for p in V: f.write('v %.5f %.5f %.5f\n' % p)
         for q in F: f.write('f ' + ' '.join(str(i + 1) for i in q) + '\n')
 
-def build_in_maya(name='Retopo_Front', scale=0.1):
-    """The mesh made in the open Maya scene (Maya works in cm: scale 0.1)."""
+def to_maya(name, piece, scale=0.1):
+    """One piece made in the open Maya scene (Maya works in cm: scale 0.1). Its points stay in the piece's own
+    frame, symmetric round z = 0; its node carries the frame that lays it on the scan (zero it for a straight piece)."""
     import maya.api.OpenMaya as om, maya.cmds as cmds
-    V, F = build()
-    pts = om.MPointArray([om.MPoint(p[0] * scale, p[1] * scale, p[2] * scale) for p in V])
-    fn = om.MFnMesh(); fn.create(pts, [len(f) for f in F], [i for f in F for i in f])
+    global PLACE
+    keep = PLACE; PLACE = False
+    try: V, F = piece()
+    finally: PLACE = keep
+    fn = om.MFnMesh(); fn.create(om.MPointArray([om.MPoint(p[0] * scale, p[1] * scale, p[2] * scale) for p in V]), [len(f) for f in F], [i for f in F for i in f])
     tr = cmds.rename(om.MFnDagNode(fn.parent(0)).fullPathName(), name)
     cmds.sets(tr, e=True, forceElement='initialShadingGroup'); cmds.polySoftEdge(tr, angle=30, ch=False)
+    if keep:
+        m = [FRAME[c][r] for r in range(3) for c in range(3)]
+        cmds.xform(tr, matrix=m[0:3] + [0.0] + m[3:6] + [0.0] + m[6:9] + [0.0] + [SHIFT[0] * scale, SHIFT[1] * scale, SHIFT[2] * scale, 1.0])
     return tr
+
+def build_in_maya(name='Retopo_Front', scale=0.1):
+    return to_maya(name, build, scale)
 
 if __name__ == '__main__':
     import sys
