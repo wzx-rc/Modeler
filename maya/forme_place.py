@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.20"
+VERSION = "0.9.21"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -3911,6 +3911,29 @@ def _rb_regular(D, tol, snap=None, arcs=(), segments=RB_SEGMENTS, hold_r=RB_HOLD
     sides = _rb_merge_sides(sides)
     if len(sides) < 3:
         return None, []
+    # the end of a slot or of a tongue, between two sides that run alike and face each other: square to them
+    # when it is no longer than the way across (the scan's arch or slant; a real slanted end is longer)
+    seen = 0
+    while seen < len(sides) and len(sides) > 4:
+        a = sides[0]
+        for ln in ((1, 2) if a["c"] in (0, 2) else ()):
+            run, b = sides[1:1 + ln], sides[1 + ln]
+            across = abs(a["off"] - b["off"])
+            if (b["c"] != a["c"] or a["d"] @ b["d"] > 0 or not 0.8 < across < 4.0 or any(q["c"] in (0, 2) for q in run)
+                    or sum(q["L"] for q in run) > 1.3 * across):
+                continue
+            c = (a["c"] + 2) % 4
+            nrm, dv = np.array(_RB_NRM[c]), np.array(_RB_DIR[c])
+            pts = np.vstack([q["pts"] for q in run])
+            if dv @ (pts[-1] - pts[0]) < 0:
+                dv = -dv
+            v = pts @ nrm
+            off = float(np.percentile(v, 85.0 if np.median(v) > 0.5 * (v[0] + v[-1]) else 15.0))
+            sides[1:1 + ln] = [dict(c=c, n=nrm, d=dv, off=off, raw=off, L=across, pts=pts)]
+            seen = -1
+            break
+        seen += 1
+        sides = sides[1:] + sides[:1]
     if snap:
         for s in sides:
             cand = snap.get(s["c"]) if s["c"] in (0, 2) else None
@@ -4790,12 +4813,58 @@ def rb_label(M, planes, outs, S, lab, cyl, grow_d=1.0, grow_cos=0.64, say=None):
     say('  grown in %d rounds; on a surface %.1f%% of the area' % (it + 1, 100 * M.A[L >= 0].sum() / M.A.sum()))
     return L
 
+def rb_settle(M, L, S, grow_d=1.0, rounds=40, margin=1.2, steps=False, say=None):
+    """The border between two surfaces put where the faces turn from the one
+    to the other: a face on that border goes to the neighbour's surface when
+    it lies on it and fits it clearly better (how far it stands off, which
+    way it faces). The growing takes the faces first come, first served:
+    a low rib's back went to the plane it stands on. Planes and round
+    walls only (a bevel's round keeps what its two planes give it)."""
+    say = say or (lambda *_: None)
+    L = L.copy()
+    C, N = M.C, M.Ns
+    fa, fb = M.fa, M.fb
+    free = np.array([s.src == 'bevel' for s in S] + [True])
+    # (two planes that face the same way, a step apart: the outlines read for them said which is where)
+    Pn = np.array([s.n if s.kind == 'plane' else [0.0, 0.0, 0.0] for s in S] + [[0.0, 0.0, 0.0]])
+    alike = (Pn @ Pn.T > 0.95) & (not steps)
+
+    def score(q, si):
+        # how badly each face q fits its surface si (0: on it and facing its way), inf where it is not on it
+        out = np.full(len(q), np.inf)
+        for i in np.unique(si).tolist():
+            m = si == i
+            s = S[i]; f = q[m]
+            d = np.abs(s.dist(C[f])); c = np.einsum('ij,ij->i', s.normal(C[f]), N[f])
+            ok = d < (grow_d if s.kind == 'plane' else max(0.6, 0.08 * s.r))
+            if s.kind == 'cyl':
+                t = C[f] @ s.a
+                ok &= (t > s.lo - 0.5) & (t < s.hi + 0.5)
+            out[m] = np.where(ok, d / 0.5 + (1.0 - c) / 0.15, np.inf)
+        return out
+    total = 0
+    for it in range(rounds):
+        got = 0
+        for a, b in ((fa, fb), (fb, fa)):
+            m = (L[a] != L[b]) & ~free[L[a]] & ~free[L[b]] & ~alike[L[a], L[b]]
+            src, dst = L[a[m]], b[m]
+            # (a face with several neighbours across the border: the first one's surface)
+            dst, k = np.unique(dst, return_index=True); src = src[k]
+            new, old = score(dst, src), score(dst, L[dst])
+            go = new < old - margin
+            L[dst[go]] = src[go]; got += int(go.sum())
+        total += got
+        if not got: break
+    say('  borders settled in %d rounds: %d faces to the surface they fit better' % (it + 1, total))
+    return L
+
 def rb_thin(M, L, S, width=RB_THIN, least=1.0, say=None):
-    """The planes' regions without their thin tongues: what of a plane's
-    faces is narrower than `width` (mm, measured over the mesh) and more
-    than a corner's tip (`least`, mm2) goes back to no surface. A strip of
-    a plane grown along another's edge is no part of a hand-made plane; its
-    border would be two lines side by side. Returns the labels."""
+    """The regions without their thin tongues: what of a plane's faces (or
+    of a round part that is wider elsewhere) is narrower than `width` (mm,
+    measured over the mesh) and more than a corner's tip (`least`, mm2)
+    goes back to no surface. A strip of a plane grown along another's edge
+    is no part of a hand-made plane; its border would be two lines side by
+    side. Returns the labels."""
     say = say or (lambda *_: None)
     nf = len(M.F)
     twin = _rb_half_edges(M.F, len(M.V))[0]
@@ -4819,10 +4888,16 @@ def rb_thin(M, L, S, width=RB_THIN, least=1.0, say=None):
         return d
     # how deep each face lies in its region: from the faces at the region's border
     edge = ~same.all(1)
-    depth = spread(np.where(isp & edge, 0.0, np.inf), 2.0 * r)
-    core = isp & ~np.isfinite(depth) & ~edge | (isp & (depth >= r))
+    on = L >= 0
+    depth = spread(np.where(on & edge, 0.0, np.inf), 2.0 * r)
+    core = on & ~np.isfinite(depth) & ~edge | (on & (depth >= r))
     back = spread(np.where(core, 0.0, np.inf), r + 0.25)
-    thin = isp & ~np.isfinite(back)
+    thin = on & ~np.isfinite(back)
+    # (a round part that is thin all over, a ring, a small boss, is what it is: only the tongues of a wider one go)
+    whole = M.components(L[M.fa] == L[M.fb])
+    wide = np.zeros(int(whole.max()) + 1, bool)
+    wide[whole[core]] = True
+    thin &= isp | wide[whole]
     if not thin.any():
         return L
     # by pieces: a corner's tip is left
@@ -4831,7 +4906,7 @@ def rb_thin(M, L, S, width=RB_THIN, least=1.0, say=None):
     area = np.bincount(inv, M.A[thin])
     go = np.zeros(nf, bool)
     go[np.nonzero(thin)[0]] = area[inv] >= least
-    say('  %d thin tongues of planes (%.0f mm2) back to no surface' % (int((area >= least).sum()), float(M.A[go].sum())))
+    say('  %d thin tongues of surfaces (%.0f mm2) back to no surface' % (int((area >= least).sum()), float(M.A[go].sum())))
     L = L.copy()
     L[go] = -1
     return L
@@ -6728,6 +6803,7 @@ def rb_closed(M, planes, outs, walls, edges, lab, cyl, segments=RB_SEGMENTS, say
     left open (none when the scan itself is closed)."""
     S = rb_surfaces(planes, walls, edges, segments)
     L = rb_label(M, planes, outs, S, lab, cyl, say=say)
+    L = rb_settle(M, L, S, say=say)
     L = rb_thin(M, L, S, say=say)
     L, reg = rb_regions(M, L, say=say)
     res = rb_close(M, S, L, reg, guides=rb_guides(planes, outs), say=say)
