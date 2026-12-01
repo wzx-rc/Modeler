@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.5"
+VERSION = "0.9.6"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -3178,7 +3178,8 @@ def rb_explained(M, lab, cyl, planes, owner, edges):
 
 
 def rb_read(V, F, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simplify=RB_SIMPLIFY,
-            min_area=RB_MIN_PLANE, detail=RB_DETAIL, tilted=True, round_walls=True, symmetry=True, say=None):
+            min_area=RB_MIN_PLANE, detail=RB_DETAIL, tilted=True, round_walls=True, symmetry=True,
+            step_walls=True, say=None):
     """The whole reading of a scan (points in mm, triangles), with no Maya:
     1. the planes of the world; 2. the round walls along the world's axes and
     the planes facing any way, in what the first pass left; then the edges
@@ -3216,9 +3217,18 @@ def rb_read(V, F, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simp
     for S in strips:
         w = np.linalg.norm(S[1:, 0] - S[:-1, 0], axis=1)
         spread = max(spread, float((w.max() - w.min()) / max(w.mean(), 1e-9)))
-    ok = rb_explained(M, lab, cyl, planes, owner, edges)
+    holds = [e for e in edges if e["kind"] == "hold"]
+    for e in forms:
+        e["na"], e["nb"] = planes[e["a"]]["n"], planes[e["b"]]["n"]
+    say("Step walls...")
+    drawn = rb_cover(M, planes, outs, walls, forms)
+    steps = rb_steps(M, planes, outs, drawn, sym) if step_walls else []
+    # what the scan has that nothing drawn accounts for (the red)
+    # the top of a wall where the scan had a bevel: a holding edge too
+    rims = rims + [w["top"] for w in steps if w["bevel"] >= 0.25]
+    ok = rb_cover(M, planes, outs, walls, forms, steps) | rb_cover_holds(M, holds)
     return dict(M=M, lab=lab, planes=planes, first=first, cyl=cyl, walls=walls, owner=owner, edges=edges, sym=sym,
-                outs=outs, forms=forms, holds=[e for e in edges if e["kind"] == "hold"], strips=strips,
+                outs=outs, forms=forms, holds=holds, strips=strips, steps=steps,
                 rims=rims, spread=spread, ok=ok, explained=float(M.A[ok].sum() / M.A.sum()))
 
 
@@ -4172,13 +4182,7 @@ def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY, lab=None
             j = pl.get("mirror", -1)
             if j < 0 or j >= r:
                 continue
-            u, v = _rb_basis(pl["n"])
-            for lp in out[j]:
-                P3 = _rb_mirror(lp["pts"], sym["axis"], sym["s"])
-                Q = np.stack([P3 @ u, P3 @ v], 1)
-                if (_rb_area(Q) < 0) != lp["hole"]:
-                    P3, Q = P3[::-1], Q[::-1]
-                out[r].append(dict(pts=P3, hole=lp["hole"], area=lp["area"], uv=Q))
+            out[r].extend(_rb_twin_loops(out[j], pl, sym))
     return out
 
 
@@ -4217,6 +4221,297 @@ def _rb_erode(g, k):
 
 def _rb_close(g, k):
     return _rb_erode(_rb_dilate(g, k), k)
+
+
+# ------------------------------- 5. what is drawn of the scan, the step walls
+def _rb_in_loops(P, loops):
+    """Which 2D points lie in a plane's drawn faces (even-odd over its loops)."""
+    x, y = P[:, 0], P[:, 1]
+    inside = np.zeros(len(P), bool)
+    for lp in loops:
+        Q = lp["uv"]
+        for i in range(len(Q)):
+            (x0, y0), (x1, y1) = Q[i], Q[(i + 1) % len(Q)]
+            if y0 == y1:
+                continue
+            c = (y0 > y) != (y1 > y)
+            c[c] = x[c] < x0 + (y[c] - y0) * (x1 - x0) / (y1 - y0)
+            inside ^= c
+    return inside
+
+
+def rb_cover(M, planes, outs, walls=(), forms=(), steps=(), tol=0.6):
+    """Which faces of the scan lie on what was drawn, within tol and facing
+    the same way: a plane's n-gons, a round wall's tube, a form bevel's
+    strip, a step's wall. The rest is what the reconstruction leaves out."""
+    ok = np.zeros(M.nf, bool)
+    C, N = M.C, M.Ns
+    for pl, loops in zip(planes, outs):
+        if not loops:
+            continue
+        near = np.nonzero((np.abs(C @ pl["n"] - pl["o"]) < tol) & (N @ pl["n"] > 0.7))[0]
+        if len(near):
+            u, v = _rb_basis(pl["n"])
+            ok[near[_rb_in_loops(np.stack([C[near] @ u, C[near] @ v], 1), loops)]] = True
+    for c in walls:
+        a = np.eye(3)[c["axis"]]
+        u, v = _rb_basis(a)
+        x, y, t = C @ u - c["c"][0], C @ v - c["c"][1], C @ a
+        m = (np.abs(np.hypot(x, y) - c["r"]) < max(tol, 0.05 * c["r"])) & (t > c["lo"] - tol) & (t < c["hi"] + tol)
+        if not c["full"]:
+            m &= np.mod(np.arctan2(y, x) - c["a0"], 2 * np.pi) <= c["sides"] * 2 * np.pi / c["of"] + 0.05
+        ok |= m
+    for e in forms:
+        na, nb = e["na"], e["nb"]
+        cab = float(na @ nb)
+        sg = -1.0 if e["convex"] else 1.0
+        X = C - (e["p"] + sg * e["r"] / (1.0 + cab) * (na + nb))
+        t = C @ e["d"]
+        X = X - np.outer(X @ e["d"], e["d"])
+        rad = np.linalg.norm(X, axis=1)
+        mid = (na + nb) / np.linalg.norm(na + nb)
+        ok |= (np.abs(rad - e["r"]) < max(tol, 0.08 * e["r"])) & (t > e["lo"] - tol) & (t < e["hi"] + tol) & \
+            (-sg * (X @ mid) >= rad * (np.cos(0.5 * np.arccos(np.clip(cab, -1, 1))) - 0.05))
+    for w in steps:
+        n = planes[w["plane"]]["n"]
+        z = planes[w["plane"]]["o"] - C @ n
+        P = w["top"]
+        near = np.nonzero((z > -tol) & (z < w["depth"] + tol) & (np.abs(N @ n) < 0.7))[0]
+        for i in range(len(P) - 1):
+            d = P[i + 1] - P[i]
+            L = np.linalg.norm(d)
+            d = d / max(L, 1e-9)
+            X = C[near] - P[i]
+            t = X @ d
+            ok[near[(t > -tol) & (t < L + tol) & (np.abs(X @ np.cross(d, n)) < tol)]] = True
+    return ok
+
+
+def rb_cover_holds(M, holds, tol=0.6):
+    """The faces in a holding bevel's round: accounted for by its green edge."""
+    ok = np.zeros(M.nf, bool)
+    for e in holds:
+        X = M.C - e["p"]
+        t = M.C @ e["d"]
+        X = X - np.outer(X @ e["d"], e["d"])
+        ok |= (np.einsum("ij,ij->i", X, X) < max(1.0, 1.5 * e["r"] + tol) ** 2) & (t > e["lo"]) & (t < e["hi"])
+    return ok
+
+
+def _rb_twin_loops(loops, pl, sym):
+    """A plane's loops as its mirror's, mirrored point for point."""
+    u, v = _rb_basis(pl["n"])
+    res = []
+    for lp in loops:
+        P3 = _rb_mirror(lp["pts"], sym["axis"], sym["s"])
+        Q = np.stack([P3 @ u, P3 @ v], 1)
+        if (_rb_area(Q) < 0) != lp["hole"]:
+            P3, Q = P3[::-1], Q[::-1]
+        res.append(dict(pts=P3, hole=lp["hole"], area=lp["area"], uv=Q))
+    return res
+
+
+def _rb_push_sides(Q, off):
+    """The polygon with each side pushed out by its own amount (a loop runs
+    with its face on the left, so out is on the right). Two sides in line
+    pushed differently get a jog between them. Returns the new points and,
+    per side, the indices of its two ends in them."""
+    m = len(Q)
+    D = np.roll(Q, -1, axis=0) - Q
+    D = D / np.maximum(np.linalg.norm(D, axis=1), 1e-9)[:, None]
+    O = np.stack([D[:, 1], -D[:, 0]], 1)
+    pts, first, last = [], [0] * m, [0] * m
+    for i in range(m):
+        h = i - 1
+        a, b = Q[i] + O[h] * off[h], Q[i] + O[i] * off[i]
+        cr = D[h, 0] * D[i, 1] - D[h, 1] * D[i, 0]
+        if abs(cr) > 0.15:
+            # where the two pushed lines meet
+            t = ((b[0] - a[0]) * D[i, 1] - (b[1] - a[1]) * D[i, 0]) / cr
+            pts.append(a + D[h] * t)
+            last[h] = first[i] = len(pts) - 1
+        elif np.linalg.norm(a - b) < 0.05:
+            pts.append(0.5 * (a + b))
+            last[h] = first[i] = len(pts) - 1
+        else:
+            pts += [a, b]
+            last[h], first[i] = len(pts) - 2, len(pts) - 1
+    return np.array(pts), first, last
+
+
+def rb_steps(M, planes, outs, drawn, sym=None, reach=8.0, cell=0.5, tol=0.6, out_max=3.0, min_len=3.0):
+    """The walls of the steps. Out of a side of a plane's outline, where the
+    scan goes straight down to a plane facing the same way (and that plane
+    is there at its foot), a wall between the two: what joins a raised plate
+    to the face it stands on, a pocket's floor to its rim. Read on the scan,
+    not guessed from the outlines; a side that a drawn plane already closes
+    is left alone. The scan's wall stands a bevel's width out of the flat
+    face: the side is pushed out to it (the loops in `outs` are changed), so
+    the face and its wall share a sharp edge, kept green when the scan had a
+    bevel there. Per wall: its plane, the plane it lands on, the depth, the
+    bevel's width and its top points (a run of sides, each a quad down)."""
+    res = []
+    mir = [p.get("mirror", -1) for p in planes] if sym is not None else [-1] * len(planes)
+    for k, (pl, loops) in enumerate(zip(planes, outs)):
+        if not loops or (0 <= mir[k] < k):
+            continue
+        n = pl["n"]
+        u, v = _rb_basis(n)
+        below = sorted((pl["o"] - q["o"], j) for j, q in enumerate(planes)
+                       if j != k and outs[j] and float(q["n"] @ n) > 0.9995 and 0.3 < pl["o"] - q["o"] < reach)
+        if not below:
+            continue
+        z = pl["o"] - M.C @ n
+        zone = (z > -tol) & (z < reach + tol)
+        dot = M.Ns @ n
+        side = np.nonzero(zone & (np.abs(dot) < 0.45) & ~drawn)[0]
+        floor = np.nonzero(zone & (dot > 0.8))[0]
+        if len(side) < 8:
+            continue
+        Su, Sv, Sz = M.C[side] @ u, M.C[side] @ v, z[side]
+        Nu, Nv = M.Ns[side] @ u, M.Ns[side] @ v
+        Fu, Fv, Fz = M.C[floor] @ u, M.C[floor] @ v, z[floor]
+        nz = int(np.ceil(reach / cell))
+        changed = False
+        for lp in loops:
+            Q = lp["uv"]
+            m = len(Q)
+            if m < 3:
+                continue
+            D = np.roll(Q, -1, axis=0) - Q
+            Ls = np.linalg.norm(D, axis=1)
+            D = D / np.maximum(Ls, 1e-9)[:, None]
+            O = np.stack([D[:, 1], -D[:, 0]], 1)
+            land, off = [-1] * m, np.zeros(m)
+            for i in range(m):
+                L = float(Ls[i])
+                if L < 0.2:
+                    continue
+                a, d, o = Q[i], D[i], O[i]
+                s = (Su - a[0]) * o[0] + (Sv - a[1]) * o[1]
+                t = (Su - a[0]) * d[0] + (Sv - a[1]) * d[1]
+                face = (t > 0) & (t < L) & (s > -tol) & (s < out_max) & (Nu * o[0] + Nv * o[1] > 0.7)
+                deep = face & (Sz > 0.3)
+                if deep.sum() < 3:
+                    continue
+                # where the wall stands: the nearest crowd of faces out of the side
+                h, be = np.histogram(s[deep], bins=np.arange(-tol, out_max + 0.2, 0.2))
+                b = int(np.argmax(h >= 0.5 * h.max()))
+                s0 = float(np.median(s[deep & (np.abs(s - (be[b] + 0.1)) < 0.3)]))
+                s0 = 0.0 if abs(s0) < 0.25 else round(s0 / 0.05) * 0.05
+                sel = face & (np.abs(s - s0) < tol)
+                nt = max(int(round(L / cell)), 1)
+                H = np.zeros((nz, nt), bool)
+                H[np.clip((Sz[sel] / cell).astype(int), 0, nz - 1), np.minimum((t[sel] / L * nt).astype(int), nt - 1)] = True
+                row = H.mean(1)
+                fs = (Fu - a[0]) * o[0] + (Fv - a[1]) * o[1] - s0
+                ft = (Fu - a[0]) * d[0] + (Fv - a[1]) * d[1]
+                fsel = (fs > 0.2) & (fs < 3.0) & (ft > 0) & (ft < L)
+                for dz, j in reversed(below):
+                    # between the bevel at the top and the one at the foot, the wall is there
+                    skip = min(1.2, 0.3 * dz)
+                    r0, r1 = int(skip / cell), max(int(np.ceil((dz - skip) / cell)), int(skip / cell) + 1)
+                    if row[r0:r1].mean() < 0.6 or row[r0:r1].min() < 0.3:
+                        continue
+                    g = fsel & (np.abs(Fz - dz) < tol)
+                    if len(np.unique(np.minimum((ft[g] / L * nt).astype(int), nt - 1))) < 0.4 * nt:
+                        continue
+                    land[i], off[i] = j, s0
+                    break
+            # short sides (an arc's) follow their neighbours; a lone short wall is none
+            for i in range(m):
+                a, b = land[i - 1], land[(i + 1) % m]
+                if Ls[i] < 2.0 and a == b and land[i] != a and (a >= 0 or Ls[i - 1] > 2.0 or Ls[(i + 1) % m] > 2.0):
+                    land[i], off[i] = a, (off[i - 1] if a >= 0 else 0.0)
+            if sym is not None and mir[k] == k:
+                # a face across the mirror: its two halves alike
+                mid = Q + 0.5 * D * Ls[:, None]
+                P3 = _rb_mirror(mid[:, :1] * u + mid[:, 1:] * v + pl["o"] * n, sym["axis"], sym["s"])
+                tw = np.stack([P3 @ u, P3 @ v], 1)
+                for i in range(m):
+                    dd = np.linalg.norm(mid - tw[i], axis=1)
+                    i2 = int(np.argmin(dd))
+                    if i2 <= i or dd[i2] > 0.05:
+                        continue
+                    if land[i] < 0 or land[i2] < 0:
+                        q = i if land[i] >= 0 else i2
+                        land[i], land[i2], off[i], off[i2] = land[q], land[q], off[q], off[q]
+                    elif land[i] == land[i2]:
+                        off[i] = off[i2] = 0.5 * (off[i] + off[i2])
+            if all(j < 0 for j in land):
+                continue
+            # runs of sides landing on one plane
+            start = next((i for i in range(m) if land[i] != land[i - 1]), 0)
+            runs, i = [], 0
+            while i < m:
+                j = land[(start + i) % m]
+                e = i
+                while e < m and land[(start + e) % m] == j:
+                    e += 1
+                idx = [(start + q) % m for q in range(i, e)]
+                if j >= 0 and len(idx) < m and (Ls[idx].sum() < min_len or Ls[idx].max() < 2.0):
+                    # too short, or a piece of a round alone: none
+                    for q in idx:
+                        land[q], off[q] = -1, 0.0
+                elif j >= 0:
+                    short = [q for q in idx if Ls[q] < 2.0]
+                    if len(short) >= 3:
+                        off[short] = float(np.median(off[short]))
+                    runs.append((j, idx))
+                i = e
+            if not runs:
+                continue
+            Q2, first, last = _rb_push_sides(Q, off)
+            if np.any(off != 0.0):
+                a0, a1 = _rb_area(Q), _rb_area(Q2)
+                if (a0 < 0) != (a1 < 0) or abs(a1) > 1.5 * abs(a0) + 20.0 or abs(a1) < 0.5 * abs(a0) or not _rb_simple(Q2):
+                    # pushing would spoil the outline: the walls where it stays as drawn only
+                    for q in range(m):
+                        if off[q] != 0.0:
+                            land[q], off[q] = -1, 0.0
+                    runs = [(j, [q for q in idx if land[q] >= 0]) for j, idx in runs]
+                    runs = [(j, idx) for j, idx in runs if idx and all(b - a in (1, 1 - m) for a, b in zip(idx, idx[1:]))]
+                    Q2, first, last = _rb_push_sides(Q, off)
+                else:
+                    lp["uv"], lp["area"] = Q2, abs(a1)
+                    lp["pts"] = Q2[:, :1] * u + Q2[:, 1:] * v + pl["o"] * n
+                    changed = True
+            P3 = Q2[:, :1] * u + Q2[:, 1:] * v + pl["o"] * n
+            for j, idx in runs:
+                top = []
+                for q in idx:
+                    for w in (first[q], last[q]):
+                        if not top or w != top[-1]:
+                            top.append(w)
+                res.append(dict(plane=k, to=j, depth=float(pl["o"] - planes[j]["o"]), top=P3[top],
+                                bevel=float(np.max(off[idx])), closed=(len(idx) == m)))
+        if changed and sym is not None and mir[k] > k:
+            outs[mir[k]] = _rb_twin_loops(loops, planes[mir[k]], sym)
+    if sym is not None:
+        # a twin plane's walls: its mirror's, mirrored
+        for w in list(res):
+            j = mir[w["plane"]]
+            if j > w["plane"]:
+                # it lands on the twin of the plane the first lands on, else on the plane found at that depth
+                to = mir[w["to"]]
+                if to < 0:
+                    near = [(abs(planes[j]["o"] - q["o"] - w["depth"]), i) for i, q in enumerate(planes)
+                            if i != j and outs[i] and float(q["n"] @ planes[j]["n"]) > 0.9995]
+                    to = min(near)[1] if near and min(near)[0] < 0.6 else -1
+                depth = w["depth"] if to < 0 else float(planes[j]["o"] - planes[to]["o"])
+                res.append(dict(plane=j, to=to, depth=depth, closed=w["closed"], bevel=w["bevel"],
+                                top=_rb_mirror(w["top"], sym["axis"], sym["s"])[::-1]))
+    return res
+
+
+def rb_step_mesh(w, planes):
+    """A step's wall as quads: its points, its quads (facing out of the face above)."""
+    n = planes[w["plane"]]["n"]
+    P = np.asarray(w["top"])
+    k = len(P)
+    pts = np.vstack([P, P - n * w["depth"]])
+    quads = [[i, k + i, k + i + 1, i + 1] for i in range(k - 1)]
+    return pts, quads
 
 
 def rb_test_box(size=(40.0, 20.0, 24.0), r_side=6.0, r_cap=1.0, step=0.5):
@@ -4334,6 +4629,8 @@ REBUILD_PLANE_MAT = "Forme_RebuildPlane_MAT"
 REBUILD_BEVEL_MAT = "Forme_RebuildBevel_MAT"
 REBUILD_ROUND_MAT = "Forme_RebuildRound_MAT"
 REBUILD_DATA = "formeHoldEdges"
+REBUILD_SOURCE = "formeRebuildSource"
+REBUILD_RED_SET = "formeRebuildMissing"
 
 
 def rebuild_source():
@@ -4421,6 +4718,7 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
     got = rb_read(V, F, tol, hold_r, segments, simplify, min_area, detail, say=say)
     planes, edges, outs, walls = got["planes"], got["edges"], got["outs"], got["walls"]
     forms, holds, strips, rims, spread = got["forms"], got["holds"], got["strips"], got["rims"], got["spread"]
+    steps = got["steps"]
     read = time.time() - t0
     say("Building...")
     cmds.undoInfo(openChunk=True, chunkName="Forme Rebuild")
@@ -4513,6 +4811,31 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
             node = top + "|" + node.split("|")[-1]
             cmds.sets(node, edit=True,
                       forceElement=_standard_material(REBUILD_ROUND_MAT, (0.62, 0.45, 1.0), 0.0))
+        # 5. the walls of the steps: quads from a face's side down to the face below
+        if steps:
+            pts, counts, conn = om.MPointArray(), [], []
+            for w in steps:
+                P, quads = rb_step_mesh(w, planes)
+                base = len(pts)
+                for q in P:
+                    pts.append(om.MPoint(*[_internal(x) for x in _rb_scene(q)]))
+                for q in quads:
+                    counts.append(4)
+                    conn += [base + i for i in q]
+            tr = om.MFnMesh().create(pts, counts, conn)
+            node = cmds.rename(om.MFnDagNode(tr).fullPathName(), "Rebuild_Walls")
+            cmds.parent(node, top)
+            node = top + "|" + node.split("|")[-1]
+            cmds.sets(node, edit=True,
+                      forceElement=_standard_material(REBUILD_PLANE_MAT, (0.86, 0.86, 0.84), 0.0))
+        # 6. what is left out of the scan, kept on it as a colour set (shown on demand)
+        cmds.addAttr(top, longName=REBUILD_SOURCE, dataType="string")
+        cmds.setAttr(top + "." + REBUILD_SOURCE, shape, type="string")
+        red = False
+        try:
+            red = _rb_paint_missing(shape, F, got["ok"])
+        except Exception as e:
+            say("missing parts not painted: %s" % e)
         cmds.select(clear=True)
     finally:
         cmds.undoInfo(closeChunk=True)
@@ -4520,27 +4843,79 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
     res = dict(planes=len(planes), faces=n_faces, hold=len(holds), form=len(forms), rims=len(rims),
                unsure=sum(e["kind"] == "unsure" for e in edges), read_seconds=round(read, 1),
                tilted=sum(bool(p_.get("tilted")) for p_ in planes), cylinders=len(walls),
+               walls=len(steps), red=bool(red),
                explained=round(100.0 * got["explained"], 1),
                mirror=("XYZ"[got["sym"]["axis"]] if got["sym"] else ""),
                verts=sum(len(lp["uv"]) for loops in outs for lp in loops), spread=round(spread, 6),
                seconds=round(took, 1), triangles=int(len(F)))
-    say("%d planes (%d tilted), %d green edges, %d blue bevels, %d cylinders%s: %.0f%% of the scan, in %.0f s"
-        % (res["planes"], res["tilted"], res["hold"], res["form"], res["cylinders"],
+    say("%d planes (%d tilted), %d walls, %d green edges, %d blue bevels, %d cylinders%s: %.0f%% of the scan, in %.0f s"
+        % (res["planes"], res["tilted"], res["walls"], res["hold"], res["form"], res["cylinders"],
            (", mirror across " + res["mirror"]) if res["mirror"] else "", res["explained"], took))
     return res
 
 
+def _rb_paint_missing(shape, F, ok):
+    """Keeps on the read mesh, as a colour set, what the reconstruction leaves
+    out of it: red where most of what meets at a vertex is not drawn, white
+    elsewhere. Not shown until asked (rebuild_show("red", True))."""
+    sel = om.MSelectionList()
+    sel.add(shape)
+    fn = om.MFnMesh(sel.getDagPath(0))
+    nv = fn.numVertices
+    bad = np.bincount(F.ravel(), np.repeat(~ok, 3).astype(float), nv) > 0.5 * np.bincount(F.ravel(), minlength=nv)
+    if REBUILD_RED_SET not in (fn.getColorSetNames() or []):
+        fn.createColorSet(REBUILD_RED_SET, False)
+    fn.setCurrentColorSetName(REBUILD_RED_SET)
+    white, red = om.MColor((1.0, 1.0, 1.0, 1.0)), om.MColor((1.0, 0.16, 0.12, 1.0))
+    fn.setVertexColors(om.MColorArray([red if b else white for b in bad]), om.MIntArray(list(range(nv))))
+    return True
+
+
+def _rb_source():
+    """The mesh the reconstruction in the scene was read from (if still there)."""
+    a = REBUILD_GROUP + "." + REBUILD_SOURCE
+    if cmds.objExists(a):
+        shape = cmds.getAttr(a)
+        if shape and cmds.objExists(shape):
+            return shape
+    return None
+
+
+def _rb_show_missing(shape, on):
+    if on and REBUILD_RED_SET in (cmds.polyColorSet(shape, query=True, allColorSets=True) or []):
+        cmds.polyColorSet(shape, currentColorSet=True, colorSet=REBUILD_RED_SET)
+        if cmds.attributeQuery("materialBlend", node=shape, exists=True):
+            cmds.setAttr(shape + ".materialBlend", 3)      # multiply: the scan keeps its own look where white
+        cmds.setAttr(shape + ".displayColors", 1)
+    elif not on:
+        cmds.setAttr(shape + ".displayColors", 0)
+
+
 def rebuild_clear():
+    shape = _rb_source()
+    if shape:
+        try:
+            _no_undo(_rb_show_missing, shape, False)
+            if REBUILD_RED_SET in (cmds.polyColorSet(shape, query=True, allColorSets=True) or []):
+                _no_undo(cmds.polyColorSet, shape, delete=True, colorSet=REBUILD_RED_SET)
+        except Exception:
+            traceback.print_exc()
     if cmds.objExists(REBUILD_GROUP):
         cmds.delete(REBUILD_GROUP)
 
 
 def rebuild_show(part, on):
-    node = {"planes": "Rebuild_Planes", "hold": "Rebuild_HoldEdges", "form": "Rebuild_FormBevels",
-            "round": "Rebuild_Cylinders"}[part]
-    path = REBUILD_GROUP + "|" + node
-    if cmds.objExists(path):
-        _no_undo(cmds.setAttr, path + ".visibility", bool(on))
+    if part == "red":
+        shape = _rb_source()
+        if shape:
+            _no_undo(_rb_show_missing, shape, bool(on))
+        return
+    nodes = {"planes": ("Rebuild_Planes", "Rebuild_Walls"), "hold": ("Rebuild_HoldEdges",),
+             "form": ("Rebuild_FormBevels",), "round": ("Rebuild_Cylinders",)}[part]
+    for node in nodes:
+        path = REBUILD_GROUP + "|" + node
+        if cmds.objExists(path):
+            _no_undo(cmds.setAttr, path + ".visibility", bool(on))
 
 
 # --------------------------------------------------------------------------
@@ -4812,7 +5187,7 @@ class Window(QtWidgets.QWidget):
         row.setSpacing(6)
         self.rb_show = {}
         for part, label in (("planes", "Planes"), ("hold", "Green edges"), ("form", "Blue bevels"),
-                            ("round", "Cylinders")):
+                            ("round", "Cylinders"), ("red", "Missing")):
             if part == "round":
                 lay.addLayout(row)
                 row = QtWidgets.QHBoxLayout()
@@ -4820,7 +5195,9 @@ class Window(QtWidgets.QWidget):
             c = QtWidgets.QPushButton(label)
             c.setObjectName("chip")
             c.setCheckable(True)
-            c.setChecked(True)
+            c.setChecked(part != "red")
+            if part == "red":
+                c.setToolTip("Show in red, on the scan, what the reconstruction does not draw yet")
             c.toggled.connect(lambda on, p=part: rebuild_show(p, on))
             self.rb_show[part] = c
             row.addWidget(c)
@@ -4845,8 +5222,8 @@ class Window(QtWidgets.QWidget):
             rebuild_scan(tol=self.rb_tol.value(), hold_r=self.rb_hold.value(), segments=self.rb_seg.value(),
                          simplify=self.rb_simp.value(), min_area=self.rb_area.value(),
                          detail=self.rb_detail.value(), log=say)
-            for c in self.rb_show.values():
-                c.setChecked(True)
+            for part, c in self.rb_show.items():
+                c.setChecked(part != "red")
         except Exception as e:
             traceback.print_exc()
             say("Rebuild failed: %s" % e)
@@ -5664,10 +6041,24 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         step("rebuild: part (a plane at 45 degrees, a round boss)", got["planes"] == 8 and got["tilted"] == 1
              and got["cylinders"] == 1 and got["hold"] == 15 and got["form"] == 0 and cmds.objExists(tube)
              and cmds.polyEvaluate(tube, face=True) == 4 * RB_SEGMENTS and got["explained"] > 95.0, **got)
+        # what is left out, kept as a colour set on the part: shown on demand, gone with Clear
+        psh = cmds.listRelatives(part, shapes=True, fullPath=True)[0]
+        sets = cmds.polyColorSet(psh, query=True, allColorSets=True) or []
+        rebuild_show("red", True)
+        shown = bool(cmds.getAttr(psh + ".displayColors"))
+        cmds.refresh(force=True)
+        shot("13-rebuild-missing")
+        rebuild_show("red", False)
+        step("rebuild: what is missing, in red on the scan", got["red"] and REBUILD_RED_SET in sets and shown
+             and not cmds.getAttr(psh + ".displayColors"), sets=sets, shown=shown)
         _no_undo(cmds.setAttr, part + ".visibility", 0)
         cmds.viewFit("persp", REBUILD_GROUP, fitFactor=0.8)
         cmds.refresh(force=True)
         shot("12-rebuild-part")
+        rebuild_clear()
+        left = cmds.polyColorSet(psh, query=True, allColorSets=True) or []
+        step("rebuild: Clear takes the colour set away", REBUILD_RED_SET not in left
+             and not cmds.objExists(REBUILD_GROUP), sets=left)
         cmds.select(clear=True)
     except Exception:
         log["ok"] = False
