@@ -2927,6 +2927,7 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         step("library: [ ] and Shift", tool.angle == 15.0 and abs(s2 - 2.0) < 1e-6 and tool.scale == 1.0,
              angle=tool.angle, scale=s2)
         shot("5f-library-preview")
+        tool.turn(-15.0, view)
         boss = tool.place_here()
         again = tool.place_here()
         bb = cmds.exactWorldBoundingBox(boss) if boss else None
