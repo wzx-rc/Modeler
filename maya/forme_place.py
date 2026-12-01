@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.19"
+VERSION = "0.9.20"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -5880,6 +5880,14 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                         Y = S[so].proj(s.proj(Y))
                     if not (arc < 0.8 and float(np.ptp(t)) > 1.0) or float(np.median(np.linalg.norm(Y - Xr, axis=1))) > 1.0:
                         soft[idx[:-1]] = True
+                elif abs(float(S[so].a @ s.n)) < 0.2:
+                    # (a plane that runs along the wall's axis meets it on straight lines along that axis only: a
+                    # border that goes round the wall away from them, a rib standing out of the plane, is the plane's to draw)
+                    Y = Xr
+                    for _ in range(8):
+                        Y = S[so].proj(s.proj(Y))
+                    if float(np.median(np.linalg.norm(Y - Xr, axis=1))) > 0.6:
+                        soft[idx[:-1]] = True
         if len(undrawn): soft &= ~np.isin(ca, undrawn)
         if not soft.any(): continue
         g = guides.get(int(si)) if guides else None
@@ -6024,6 +6032,27 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                     X[i] = y; kd.append(i)
                 if closed and len(kd) < 3: kd = None
                 elif not closed: kd = [0] + kd + [len(ids) - 1]
+                rd = next((S[i] for i in (sa, sb) if i >= 0 and S[i].kind == 'cyl'), None)
+                if kd is not None and rd is not None:
+                    # along a round surface: a vertex on each drawn side where it crosses one of the surface's
+                    # steps, so that the round part still gets its bands (in a row on the plane's side: nothing to it)
+                    more = []
+                    for i0, i1 in zip(kd[:-1], kd[1:]):
+                        if i1 - i0 < 2: continue
+                        A, B = X[i0], X[i1]
+                        lam = np.linspace(0.0, 1.0, 65)
+                        stp = (np.unwrap(rd.param(A + np.outer(lam, B - A))[0]) - rd.phase) / rd.step
+                        d = np.diff(stp)
+                        if not ((d > 1e-9).all() or (d < -1e-9).all()): continue
+                        up = stp[-1] > stp[0]
+                        qs = np.arange(np.ceil(min(stp[0], stp[-1]) + 0.25), np.floor(max(stp[0], stp[-1]) - 0.25) + 1.0)
+                        ls = np.interp(qs, stp if up else stp[::-1], lam if up else lam[::-1])
+                        last = i0
+                        for l in (ls if up else ls[::-1]).tolist():
+                            i = max(int(round(i0 + l * (i1 - i0))), last + 1)
+                            if i >= i1: break
+                            X[i] = A + (B - A) * l; more.append(i); last = i
+                    kd = sorted(set(kd) | set(more))
                 if kd is not None:
                     hdrawn[kmin] = np.asarray(hs) if hrec[hs[0]] >= 0 and hsoft[hs[0]] else twin[np.asarray(hs)]
                     for i in kd: vdrawn.setdefault(ids[i], set()).add(kmin)
@@ -6137,6 +6166,17 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
                 if forced: k = sorted(set(k) | set(forced))
             if closed and len(k) < 4 and kd is None:
                 k = sorted(set(k) | {len(ids) // 3, 2 * len(ids) // 3})
+            # no whisker: where the border goes out and comes back along itself (its wobble, flattened onto the line
+            # two surfaces meet on), the vertex at the tip is not kept
+            k = list(k)
+            while len(k) > (4 if closed else 2):
+                P = X[k]
+                a, b = P[:-2] - P[1:-1], P[2:] - P[1:-1]
+                la, lb = np.linalg.norm(a, axis=1), np.linalg.norm(b, axis=1)
+                c = np.where(np.minimum(la, lb) > 1e-6, (a * b).sum(1) / np.maximum(la * lb, 1e-12), -1.0)
+                i = int(np.argmax(c))
+                if c[i] < 0.94: break
+                del k[i + 1]
             kk = np.array(k)
             mv = np.linalg.norm(X[kk] - V[np.array(ids)[kk]], axis=1) < far
             nfar[0] += int((~mv).sum())
