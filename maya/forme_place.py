@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9"
+VERSION = "0.9.1"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2882,6 +2882,57 @@ def _rb_close(g, k):
     return _rb_erode(_rb_dilate(g, k), k)
 
 
+def rb_test_box(size=(40.0, 20.0, 24.0), r_side=6.0, r_cap=1.0, step=0.5):
+    """A box (mm, base on the ground) as a scan would give it: its 4 upright
+    edges rounded r_side, its top and bottom edges r_cap; a closed mesh of
+    triangles about `step` apart. Vertices, triangles."""
+    hx, hy, hz = size[0] / 2.0, size[1] / 2.0, size[2] / 2.0
+    # a cube cut in a grid, its points pushed onto the rounded box
+    nx, ny, nz = (max(int(round(2 * h / step)), 2) for h in (hx, hy, hz))
+    pts, tris = [], []
+    def face(o, a, b, na, nb):
+        base = len(pts)
+        for j in range(nb + 1):
+            for i in range(na + 1):
+                pts.append(o + a * (i / float(na)) + b * (j / float(nb)))
+        for j in range(nb):
+            for i in range(na):
+                p = base + j * (na + 1) + i
+                q = p + na + 1
+                tris.extend([(p, p + 1, q + 1), (p, q + 1, q)])
+    X, Y, Z = np.eye(3)
+    c = np.array([-hx, -hy, -hz])
+    face(c, Y * 2 * hy, X * 2 * hx, ny, nx)                      # -Z
+    face(c + Z * 2 * hz, X * 2 * hx, Y * 2 * hy, nx, ny)         # +Z
+    face(c, Z * 2 * hz, Y * 2 * hy, nz, ny)                      # -X
+    face(c + X * 2 * hx, Y * 2 * hy, Z * 2 * hz, ny, nz)         # +X
+    face(c, X * 2 * hx, Z * 2 * hz, nx, nz)                      # -Y
+    face(c + Y * 2 * hy, Z * 2 * hz, X * 2 * hx, nz, nx)         # +Y
+    P = np.array(pts)
+    key = np.round(P / (step * 0.01)).astype(np.int64)
+    _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    inv = inv.reshape(-1)
+    P = P[first]
+    T = inv[np.array(tris)]
+    T = T[(T[:, 0] != T[:, 1]) & (T[:, 1] != T[:, 2]) & (T[:, 0] != T[:, 2])]
+
+    def sdf(p):
+        # the rounded rectangle (x, z), then its edge with the caps rounded
+        qx, qz = np.abs(p[:, 0]) - (hx - r_side), np.abs(p[:, 2]) - (hz - r_side)
+        d2 = np.hypot(np.maximum(qx, 0), np.maximum(qz, 0)) + np.minimum(np.maximum(qx, qz), 0) - r_side
+        dy = np.abs(p[:, 1]) - hy
+        a, b = d2 + r_cap, dy + r_cap
+        return np.hypot(np.maximum(a, 0), np.maximum(b, 0)) + np.minimum(np.maximum(a, b), 0) - r_cap
+    e = 1e-4
+    for _ in range(12):
+        d = sdf(P)
+        g = np.stack([(sdf(P + np.eye(3)[k] * e) - sdf(P - np.eye(3)[k] * e)) / (2 * e) for k in range(3)], 1)
+        g /= np.maximum(np.linalg.norm(g, axis=1), 1e-12)[:, None]
+        P = P - g * d[:, None]
+    P[:, 1] += hy
+    return P, T
+
+
 # ------------------------------------------------------------- in Maya
 REBUILD_GROUP = "Forme_Rebuild"
 REBUILD_PLANE_MAT = "Forme_RebuildPlane_MAT"
@@ -2940,12 +2991,17 @@ def rb_faces(loops):
     return faces
 
 
-def _rb_facet(face, name):
-    """One n-gon (with its holes) as a mesh."""
+def _rb_facet(face, name, normal=None):
+    """One n-gon (with its holes) as a mesh, facing `normal`."""
     pts = [_rb_scene(p) for p in face[0]["pts"]]
     for h in face[1:]:
         pts += [()] + [_rb_scene(p) for p in h["pts"]]
-    return cmds.polyCreateFacet(point=pts, name=name, ch=False)[0]
+    node = cmds.polyCreateFacet(point=pts, name=name, ch=False)[0]
+    if normal is not None:
+        got = [float(v) for v in cmds.polyInfo(node + ".f[0]", faceNormals=True)[0].split(":")[1].split()]
+        if np.dot(got, normal) < 0:
+            cmds.polyNormal(node, normalMode=0, userNormalMode=0, ch=False)
+    return node
 
 
 def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simplify=RB_SIMPLIFY,
@@ -2988,7 +3044,7 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
         for k, loops in enumerate(outs):
             for face in rb_faces(loops):
                 try:
-                    facets.append(_rb_facet(face, "RebuildPlane%d_" % k))
+                    facets.append(_rb_facet(face, "RebuildPlane%d_" % k, planes[k]["n"]))
                 except Exception as e:
                     say("plane %d: %s" % (k, e))
         n_faces = len(facets)
@@ -4090,31 +4146,32 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
                     cmds.refresh(force=True)
                     QtWidgets.QApplication.processEvents()
                 shot("9-gun")
-            # the gun rebuilt (planes, green edges, blue bevels)
-            for m in made_all:
-                if cmds.objExists(m):
-                    cmds.delete(m)
+            # the gun rebuilt (planes, green edges, blue bevels), alone in a new scene
+            cmds.file(new=True, force=True)
+            import_scan(scan_obj)
             cmds.select(clear=True)
             try:
                 got = rebuild_scan()
                 step("rebuild: the gun", got["planes"] > 20 and got["form"] > 3 and got["hold"] > 3, **got)
-                scan_set(ghost=True)
-                for yaw, name in ((35, "10-rebuild-gun"), (0, "10-rebuild-gun-side"), (215, "10-rebuild-gun-back")):
-                    bb = cmds.exactWorldBoundingBox(SCAN_GROUP)
-                    c3 = [(bb[i] + bb[i + 3]) * 0.5 for i in range(3)]
-                    size = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
-                    a = math.radians(yaw)
-                    cmds.xform("persp", worldSpace=True, translation=(c3[0] + size * 1.6 * math.sin(a),
-                                                                     c3[1] + size * 0.35,
-                                                                     c3[2] + size * 1.6 * math.cos(a)))
+                bb = cmds.exactWorldBoundingBox(SCAN_GROUP)
+                c3 = [(bb[i] + bb[i + 3]) * 0.5 for i in range(3)]
+                size = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
+                for yaw, pitch, name in ((35, 0.3, "10-rebuild-gun"), (0, 0.1, "10-rebuild-gun-side"),
+                                         (215, 0.3, "10-rebuild-gun-back")):
+                    a_ = math.radians(yaw)
+                    cmds.xform("persp", worldSpace=True, translation=(c3[0] + size * 1.5 * math.sin(a_),
+                                                                     c3[1] + size * pitch,
+                                                                     c3[2] + size * 1.5 * math.cos(a_)))
                     cmds.viewLookAt("persp", pos=c3)
-                    for _ in range(3):
-                        cmds.refresh(force=True)
-                        QtWidgets.QApplication.processEvents()
-                    shot(name)
-                scan_set(shown=False)
-                cmds.refresh(force=True)
-                shot("10-rebuild-gun-alone")
+                    for ghost, tail in ((True, ""), (None, "-alone")):
+                        if ghost:
+                            scan_set(shown=True, ghost=True)
+                        else:
+                            scan_set(shown=False)
+                        for _ in range(3):
+                            cmds.refresh(force=True)
+                            QtWidgets.QApplication.processEvents()
+                        shot(name + tail)
                 scan_set(shown=True)
             except Exception:
                 step("rebuild: the gun", False, error=traceback.format_exc())
@@ -4124,28 +4181,11 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         # edges rounded 6 (form bevels), its top edges 1 (holding), its bottom
         # sharp, cut dense as a scan
         cmds.file(new=True, force=True)
-        box = cmds.polyCube(name="RbBox", w=4.0, h=2.0, d=2.4, ch=False)[0]
-        cmds.move(0, 1.0, 0, box)
-        cmds.makeIdentity(box, apply=True, translate=True)
-
-        def box_edges(test):
-            out = []
-            for i in range(cmds.polyEvaluate(box, edge=True)):
-                vs = [int(t) for t in cmds.polyInfo("%s.e[%d]" % (box, i), edgeToVertex=True)[0].split(":")[1].split()[:2]]
-                a_, b_ = (cmds.pointPosition("%s.vtx[%d]" % (box, v), world=True) for v in vs)
-                if test(a_, b_):
-                    out.append("%s.e[%d]" % (box, i))
-            return out
-        cmds.polyBevel3(box_edges(lambda a_, b_: abs(a_[1] - b_[1]) > 1e-6), offset=0.6, offsetAsFraction=False,
-                        segments=8, depth=1, chamfer=False, ch=False)
-        top = [f for f in range(cmds.polyEvaluate(box, face=True))
-               if all(abs(cmds.pointPosition("%s.vtx[%d]" % (box, v), world=True)[1] - 2.0) < 1e-6
-                      for v in [int(t) for t in cmds.polyInfo("%s.f[%d]" % (box, f), faceToVertex=True)[0].split(":")[1].split()])]
-        top_edges = cmds.ls(cmds.polyListComponentConversion(["%s.f[%d]" % (box, f) for f in top], toEdge=True,
-                                                             border=True), flatten=True)
-        cmds.polyBevel3(top_edges, offset=0.1, offsetAsFraction=False, segments=3, depth=1, chamfer=False, ch=False)
-        cmds.polyTriangulate(box, ch=False)
-        cmds.polySubdivideFacet(box, divisions=4, mode=1, ch=False)
+        bV, bF = rb_test_box()
+        pts = om.MPointArray([om.MPoint(*[float(c) / MM for c in p]) for p in bV])
+        tr = om.MFnMesh().create(pts, [3] * len(bF), [int(i) for i in bF.reshape(-1)])
+        box = cmds.rename(om.MFnDagNode(tr).fullPathName(), "RbBox")
+        cmds.sets(box, edit=True, forceElement="initialShadingGroup")
         cmds.select(box)
         got = rebuild_scan()
         data = json.loads(cmds.getAttr(REBUILD_GROUP + "." + REBUILD_DATA))
@@ -4153,12 +4193,13 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         bev = REBUILD_GROUP + "|Rebuild_FormBevels"
         step("rebuild: box (6 planes, 4 form bevels, 8 green edges)", got["planes"] == 6 and got["faces"] == 6
              and got["form"] == 4 and got["hold"] == 8 and cmds.objExists(bev)
-             and cmds.polyEvaluate(bev, face=True) == 4 * RB_SEGMENTS, radii=radii, **got)
-        cmds.setAttr(box + ".visibility", 0)
+             and cmds.polyEvaluate(bev, face=True) == 4 * RB_SEGMENTS
+             and len(radii) == 8 and all(0.5 < r_ < 2.0 for r_ in radii), radii=radii, **got)
+        _no_undo(cmds.setAttr, box + ".visibility", 0)
         cmds.viewFit("persp", REBUILD_GROUP, fitFactor=0.8)
         cmds.refresh(force=True)
         shot("11-rebuild-box")
-        cmds.setAttr(box + ".visibility", 1)
+        _no_undo(cmds.setAttr, box + ".visibility", 1)
         cmds.undo()
         gone = not cmds.objExists(REBUILD_GROUP)
         cmds.redo()
