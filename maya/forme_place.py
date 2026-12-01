@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.10"
+VERSION = "0.9.11"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2843,24 +2843,28 @@ def rb_cyls(M, lab, planes, min_area=RB_MIN_PLANE, rmax=RB_CYL_MAX, sides=4 * RB
         if cm.sum() < 100:
             continue
         # each face's bend in the section: how its normal turns along the surface
+        # (all of it on the candidates alone, numbered among themselves)
+        cand = np.nonzero(cm)[0]
+        nc = len(cand)
+        loc = np.full(M.nf, -1, np.int64)
+        loc[cand] = np.arange(nc)
         e = cm[M.fa] & cm[M.fb]
-        fa, fb = M.fa[e], M.fb[e]
-        Pu, Pv = M.C @ u, M.C @ v
-        th = np.arctan2(M.Ns @ v, M.Ns @ u)
+        fa, fb = loc[M.fa[e]], loc[M.fb[e]]
+        Pu, Pv = M.C[cand] @ u, M.C[cand] @ v
+        th = np.arctan2(M.Ns[cand] @ v, M.Ns[cand] @ u)
         dth = (th[fb] - th[fa] + np.pi) % (2 * np.pi) - np.pi
         tm = th[fa] + 0.5 * dth
         ds = (Pu[fb] - Pu[fa]) * -np.sin(tm) + (Pv[fb] - Pv[fa]) * np.cos(tm)
-        num = np.bincount(fa, dth * ds, M.nf) + np.bincount(fb, dth * ds, M.nf)
-        den = np.bincount(fa, ds * ds, M.nf) + np.bincount(fb, ds * ds, M.nf)
+        num = np.bincount(fa, dth * ds, nc) + np.bincount(fb, dth * ds, nc)
+        den = np.bincount(fa, ds * ds, nc) + np.bincount(fb, ds * ds, nc)
         for _ in range(6):
-            num = num + np.bincount(fa, num[fb], M.nf) + np.bincount(fb, num[fa], M.nf)
-            den = den + np.bincount(fa, den[fb], M.nf) + np.bincount(fb, den[fa], M.nf)
+            num = num + np.bincount(fa, num[fb], nc) + np.bincount(fb, num[fa], nc)
+            den = den + np.bincount(fa, den[fb], nc) + np.bincount(fb, den[fa], nc)
             top = max(float(den.max()), 1e-30)
             num, den = num / top, den / top
-        cand = np.nonzero(cm)[0]
-        k = num[cand] / np.maximum(den[cand], 1e-30)
-        P = np.stack([Pu[cand], Pv[cand]], 1)
-        N2 = np.stack([np.cos(th[cand]), np.sin(th[cand])], 1)
+        k = num / np.maximum(den, 1e-30)
+        P = np.stack([Pu, Pv], 1)
+        N2 = np.stack([np.cos(th), np.sin(th)], 1)
         T = M.C[cand, ai]
         W = M.A[cand].copy()
         mn = P.min(0) - 1.0
@@ -4722,13 +4726,15 @@ def _rb_cross_pairs(Q):
         out += [(i, int(x)) for x in j[(s1 * s2 < 0) & (s3 * s4 < 0)]]
     return out
 
-def _rb_decimate(P, T, pinned, err=0.12, rounds=80):
+def _rb_decimate(P, T, pinned, err=0.12, rounds=80, ref=None):
     """A triangle mesh made light: edges collapsed, one end onto the other,
     while the surface stays within err (mm, on average) of the planes of the
     triangles it stands for (quadrics). Many edges a round, none touching
-    another; a collapse that would turn a triangle over is left. The pinned
-    points (the borders) never move nor go. Returns the triangles left
-    (indices in P)."""
+    another; a collapse that would turn a triangle over is left. With `ref`
+    (per point, where the surface should look), a triangle that looks the
+    other way is a fold: no collapse may make one, nor leave as many as it
+    found. The pinned points (the borders) never move nor go. Returns the
+    triangles left (indices in P)."""
     n = len(P)
     a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
     nn = np.cross(b - a, c - a)
@@ -4762,6 +4768,10 @@ def _rb_decimate(P, T, pinned, err=0.12, rounds=80):
             cj[np.isin(i * n + j, blocked)] = np.inf
         # where all is flat the costs are all nothing: the short edges first, then by lot
         cost = np.minimum(ci, cj) + 1e-9 * np.einsum("ij,ij->i", P[i] - P[j], P[i] - P[j]) + 1e-12 * rnd.rand(len(E))
+        n0 = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+        bad0 = np.zeros(len(T), bool)
+        if ref is not None:
+            bad0 = np.einsum("ij,ij->i", n0, ref[T[:, 0]] + ref[T[:, 1]] + ref[T[:, 2]]) < 0
         ok = cost < lim
         if not ok.any():
             break
@@ -4786,12 +4796,17 @@ def _rb_decimate(P, T, pinned, err=0.12, rounds=80):
         m[gone] = stay
         T2 = m[T]
         live = (T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0])
-        n0 = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
         n1 = np.cross(P[T2[:, 1]] - P[T2[:, 0]], P[T2[:, 2]] - P[T2[:, 0]])
-        flip = live & (np.einsum("ij,ij->i", n0, n1) < 0.2 * np.linalg.norm(n0, axis=1) * np.linalg.norm(n1, axis=1))
-        if flip.any():
-            badv = np.zeros(n, bool)
-            badv[T[flip].ravel()] = True
+        flip = live & ~bad0 & (np.einsum("ij,ij->i", n0, n1) < 0.2 * np.linalg.norm(n0, axis=1) * np.linalg.norm(n1, axis=1))
+        badv = np.zeros(n, bool)
+        badv[T[flip].ravel()] = True
+        if ref is not None:
+            # around a point that goes: no fold made, and where there were some, fewer
+            bad1 = live & (np.einsum("ij,ij->i", n1, ref[T2[:, 0]] + ref[T2[:, 1]] + ref[T2[:, 2]]) < 0)
+            was = np.bincount(T[bad0].ravel(), minlength=n)
+            now = np.bincount(T[bad1].ravel(), minlength=n)
+            badv |= (now > 0) & (now >= was)
+        if badv[gone].any():
             keep = ~badv[gone]
             blocked = np.concatenate([blocked, gone[~keep] * n + stay[~keep]])
             stay, gone = stay[keep], gone[keep]
@@ -4906,7 +4921,9 @@ def _rb_light(V, T, pos, rep, deg, surf, way, size, err, base, levels, loops):
     breaks the sheet (two sides of a thin part brought together, an edge
     with three faces), the vertices there are left as the scan has them and
     it is done again. What is left of triangles is then made light. Returns
-    the quads, the triangles and the points made (numbered from `base`)."""
+    the quads, the triangles, the points made (numbered from `base`) and the
+    share of the region left folded (triangles that look away from the
+    surface)."""
     nv = len(V)
     T, mids = _rb_split_chords(V, T, deg, base)
     nmid = len(mids)
@@ -4919,6 +4936,9 @@ def _rb_light(V, T, pos, rep, deg, surf, way, size, err, base, levels, loops):
                    if nmid else V[vo[inn]])
     mloc = np.where(old, rep[vo], vid)
     loose = np.zeros(int(inn.sum()), bool)
+    # where each of the scan's triangles looks
+    Pv = np.where(old[:, None], V[vo], mids[np.clip(vid - base, 0, max(nmid - 1, 0))] if nmid else V[vo])
+    N0 = np.cross(Pv[li[:, 1]] - Pv[li[:, 0]], Pv[li[:, 2]] - Pv[li[:, 0]])
     bv = np.unique(rep[vo[old & ~inn]])
     lv = None
     if way == "grid" and len(Pin):
@@ -4968,11 +4988,13 @@ def _rb_light(V, T, pos, rep, deg, surf, way, size, err, base, levels, loops):
             target[tight] = base + nmid + inv
         mloc[inn] = target
         T2 = mloc[li]
-        T2 = T2[(T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0])]
+        rows = np.nonzero((T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0]))[0]
+        T2 = T2[rows]
         if len(T2):
             srt = np.sort(T2, 1)
             _, first, cnt = np.unique(srt, axis=0, return_index=True, return_counts=True)
-            T2 = T2[first[cnt % 2 == 1]]
+            first = first[cnt % 2 == 1]
+            T2, rows = T2[first], rows[first]
         bad = _rb_sheet_bad((), T2, loops)
         if not len(bad) or not tight.any():
             break
@@ -5029,8 +5051,216 @@ def _rb_light(V, T, pos, rep, deg, surf, way, size, err, base, levels, loops):
         pinned = oldi & (deg[io] > 0)
         if grid is not None:
             pinned |= np.isin(ids, grid[1])
-        T2 = ids[_rb_decimate(Pl, loc, pinned, err)]
-    return quads, T2, pts
+        # where the sheet should look, per point: its surface's way, or the scan's own triangles'
+        if surf is not None:
+            ref = surf.normal(Pl)
+        else:
+            Nv = np.zeros((len(vid), 3))
+            for d in range(3):
+                Nv[:, d] = np.bincount(li.ravel(), np.repeat(N0[:, d], 3), len(vid))
+            tg, tinv = np.unique(mloc, return_inverse=True)
+            Nt = np.stack([np.bincount(tinv, Nv[:, d], len(tg)) for d in range(3)], 1)
+            at = np.minimum(np.searchsorted(tg, ids), len(tg) - 1)
+            ref = np.where((tg[at] == ids)[:, None], Nt[at], 0.0)
+        T2 = ids[_rb_decimate(Pl, loc, pinned, err, ref=ref)]
+    # the share of the region whose triangles look away from its surface (folds)
+    share = 0.0
+    if surf is not None and len(T2):
+        Pn = pos[np.minimum(T2, nv - 1)]
+        if len(pts):
+            Pn = np.where((T2 < nv)[..., None], Pn, pts[np.clip(T2 - base, 0, len(pts) - 1)])
+        nn = np.cross(Pn[:, 1] - Pn[:, 0], Pn[:, 2] - Pn[:, 0])
+        ln = np.linalg.norm(nn, axis=1)
+        away = np.einsum("ij,ij->i", nn, surf.normal(Pn.mean(1))) < 0.3 * ln
+        share = float(ln[away].sum() / max(float(np.linalg.norm(N0, axis=1).sum()), 1e-12))
+    return quads, T2, pts, share
+
+
+def _rb_ears(P, eps=0.05):
+    """A simple polygon (its corners in 2D, counter-clockwise) cut into
+    triangles, ear by ear; the ear whose new side is the shortest goes
+    first, a length along the second axis counting for little (eps): on a
+    round surface unrolled, the sides made run along it, from one ring to
+    the other. Returns the triangles (corner indices), or None when no ear
+    is found (the polygon crosses itself)."""
+    idx = list(range(len(P)))
+    out = []
+    while len(idx) > 3:
+        m = len(idx)
+        I = np.array(idx)
+        A, B, C = P[np.roll(I, 1)], P[I], P[np.roll(I, -1)]
+        cr = (B[:, 0] - A[:, 0]) * (C[:, 1] - B[:, 1]) - (B[:, 1] - A[:, 1]) * (C[:, 0] - B[:, 0])
+        d = (C[:, 0] - A[:, 0]) ** 2 + (eps * (C[:, 1] - A[:, 1])) ** 2
+        best = None
+        for k in np.argsort(d).tolist():
+            if cr[k] <= 1e-10:
+                continue
+            a, b, c = A[k], B[k], C[k]
+            Q = P[I]
+            d1 = (b[0] - a[0]) * (Q[:, 1] - a[1]) - (b[1] - a[1]) * (Q[:, 0] - a[0])
+            d2 = (c[0] - b[0]) * (Q[:, 1] - b[1]) - (c[1] - b[1]) * (Q[:, 0] - b[0])
+            d3 = (a[0] - c[0]) * (Q[:, 1] - c[1]) - (a[1] - c[1]) * (Q[:, 0] - c[0])
+            ins = (d1 > -1e-9) & (d2 > -1e-9) & (d3 > -1e-9)
+            # (a corner standing exactly at one of the ear's three is no obstacle)
+            for e in (a, b, c):
+                ins &= (np.abs(Q[:, 0] - e[0]) > 1e-9) | (np.abs(Q[:, 1] - e[1]) > 1e-9)
+            if not ins.any():
+                best = k
+                break
+        if best is None:
+            return None
+        out.append((idx[best - 1], idx[best], idx[(best + 1) % m]))
+        del idx[best]
+    out.append(tuple(idx))
+    return out
+
+
+def _rb_cuts(a, b, P, Q):
+    """Whether the segment a-b properly crosses one of the segments P[i]-Q[i]."""
+    d = b - a
+    s1 = d[0] * (P[:, 1] - a[1]) - d[1] * (P[:, 0] - a[0])
+    s2 = d[0] * (Q[:, 1] - a[1]) - d[1] * (Q[:, 0] - a[0])
+    e = Q - P
+    s3 = e[:, 0] * (a[1] - P[:, 1]) - e[:, 1] * (a[0] - P[:, 0])
+    s4 = e[:, 0] * (b[1] - P[:, 1]) - e[:, 1] * (b[0] - P[:, 0])
+    return bool(np.any((s1 * s2 < -1e-12) & (s3 * s4 < -1e-12)))
+
+
+def _rb_round_mesh(surf, loops, pos, sag=0.8):
+    """A round region's faces from its border alone. The surface is unrolled
+    (the way round, the way along); the region there is a polygon (with
+    holes; a band that goes all the way round is opened along one line from
+    ring to ring), cut into triangles whose sides run along the surface;
+    two triangles between the same two lines along it make a quad. Nothing
+    is gathered, so nothing folds. Returns the quads and the triangles
+    (vertex ids), or None when the border does not make a clean polygon
+    there, or a side would pass too far (sag, mm) from the surface."""
+    per = 2.0 * np.pi * surf.r
+    L = []
+    for q in loops:
+        q = np.asarray(q, np.int64)
+        if len(q) < 3:
+            return None
+        th, t = surf.param(pos[q])
+        dth = (np.diff(np.r_[th, th[:1]]) + np.pi) % (2 * np.pi) - np.pi
+        un = th[0] + np.r_[0.0, np.cumsum(dth[:-1])]
+        sx = surf.sign * surf.r * un
+        turn = int(np.round(surf.sign * dth.sum() / (2 * np.pi)))
+        L.append((q, np.stack([sx, t], 1), turn))
+    flat = [l for l in L if l[2] == 0]
+    up = [l for l in L if l[2] == 1]
+    down = [l for l in L if l[2] == -1]
+    if len(flat) + len(up) + len(down) != len(L):
+        return None
+
+    def area(C):
+        return 0.5 * float(np.sum(C[:, 0] * np.roll(C[:, 1], -1) - np.roll(C[:, 0], -1) * C[:, 1]))
+
+    if not up and not down:
+        ar = [area(c) for _, c, _ in flat]
+        o = int(np.argmax(ar))
+        if ar[o] <= 1e-6:
+            return None
+        ids, C = flat[o][0], flat[o][1]
+        holes = [flat[k] for k in range(len(flat)) if k != o]
+        if any(area(c) > 0 for _, c, _ in holes):
+            return None
+    elif len(up) == 1 and len(down) == 1:
+        (qa, ca, _), (qb, cb, _) = up[0], down[0]
+        # opened along the shortest line from the one ring to the other
+        best = None
+        for i in range(len(qa)):
+            ds = (cb[:, 0] - ca[i, 0] + 0.5 * per) % per - 0.5 * per
+            j = int(np.argmin(np.abs(ds) + 0.05 * np.abs(cb[:, 1] - ca[i, 1])))
+            cost = abs(ds[j]) + 0.05 * abs(cb[j, 1] - ca[i, 1])
+            if best is None or cost < best[0]:
+                best = (cost, i, j, ds[j])
+        _, i, j, ds = best
+        qa, ca = np.roll(qa, -i), np.roll(ca, -i, axis=0)
+        ca = ca + [0.0, 0.0]
+        qb, cb = np.roll(qb, -j), np.roll(cb, -j, axis=0)
+        cb = cb + [ca[0, 0] + ds - cb[0, 0], 0.0]
+        ids = np.concatenate([qa, qa[:1], qb[:1], qb[1:], qb[:1]])
+        C = np.vstack([ca, ca[:1] + [per, 0.0], cb[:1] + [per, 0.0], cb[1:] + [per, 0.0], cb[:1]])
+        if area(C) <= 1e-6:
+            return None
+        holes = flat
+    else:
+        return None
+    # each hole joined to the polygon by a line that crosses nothing
+    lo, hi = C[:, 0].min(), C[:, 0].max()
+    todo = []
+    for qh, ch, _ in holes:
+        k = np.round((0.5 * (lo + hi) - ch[:, 0].mean()) / per)
+        todo.append((qh, ch + [k * per, 0.0]))
+    todo.sort(key=lambda h: -h[1][:, 0].max())
+    for n_, (qh, ch) in enumerate(todo):
+        P1 = [C] + [h[1] for h in todo[n_:]]
+        A = np.vstack(P1)
+        B = np.vstack([np.roll(c, -1, axis=0) for c in P1])
+        ih = int(np.argmax(ch[:, 0]))
+        done = False
+        for io in np.argsort(np.linalg.norm(C - ch[ih], axis=1)).tolist()[:24]:
+            if not _rb_cuts(ch[ih], C[io], A, B):
+                ids = np.concatenate([ids[:io + 1], np.roll(qh, -ih), qh[ih:ih + 1], ids[io:]])
+                C = np.vstack([C[:io + 1], np.roll(ch, -ih, axis=0), ch[ih:ih + 1], C[io:]])
+                done = True
+                break
+        if not done:
+            return None
+    # (one step round counts as the whole way along: the new sides go from ring to ring first)
+    tri = _rb_ears(C / [max(abs(surf.step) * surf.r, 1e-6), max(float(np.ptp(C[:, 1])), 1e-6)])
+    if tri is None:
+        return None
+    tri = np.array(tri, np.int64)
+    T = ids[tri]
+    ok = (T[:, 0] != T[:, 1]) & (T[:, 1] != T[:, 2]) & (T[:, 2] != T[:, 0])
+    # (a triangle with no area between three corners in a row is nothing; with a vertex twice, the border is wrong)
+    flat3 = np.abs((C[tri[:, 1], 0] - C[tri[:, 0], 0]) * (C[tri[:, 2], 1] - C[tri[:, 0], 1])
+                   - (C[tri[:, 1], 1] - C[tri[:, 0], 1]) * (C[tri[:, 2], 0] - C[tri[:, 0], 0])) < 1e-9
+    if (~ok & ~flat3).any():
+        return None
+    tri, T = tri[ok], T[ok]
+    if not len(T):
+        return None
+    # no side cutting far through the surface (measured from where its two ends stand)
+    E = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    off = surf.dist(pos)
+    if float(np.abs(surf.dist(0.5 * (pos[E[:, 0]] + pos[E[:, 1]])) - 0.5 * (off[E[:, 0]] + off[E[:, 1]])).max()) > sag:
+        return None
+    # two triangles between the same two lines along the surface: a quad
+    tol = max(0.05, 0.25 * abs(surf.step) * surf.r)
+    at = {}
+    for n_, (a, b, c) in enumerate(T.tolist()):
+        at[(a, b)] = (n_, 0)
+        at[(b, c)] = (n_, 1)
+        at[(c, a)] = (n_, 2)
+    used = np.zeros(len(T), bool)
+    quads = []
+    for n_ in range(len(T)):
+        if used[n_]:
+            continue
+        for k in range(3):
+            a, b, c = (int(T[n_, (k + d) % 3]) for d in range(3))
+            other = at.get((b, a))
+            if other is None or used[other[0]] or other[0] == n_:
+                continue
+            m_, k2 = other
+            d_ = int(T[m_, (k2 + 2) % 3])
+            if len({a, b, c, d_}) < 4:
+                continue
+            Ca, Cb, Cc = (C[tri[n_, (k + d) % 3]] for d in range(3))
+            Cd = C[tri[m_, (k2 + 2) % 3]] + (Ca - C[tri[m_, (k2 + 1) % 3]])
+            Q = np.array([Ca, Cd, Cb, Cc])
+            side = np.abs(np.roll(Q[:, 0], -1) - Q[:, 0])
+            along = (side[0] < tol and side[2] < tol) or (side[1] < tol and side[3] < tol)
+            e = np.roll(Q, -1, axis=0) - Q
+            turn = e[:, 0] * np.roll(e[:, 1], -1) - e[:, 1] * np.roll(e[:, 0], -1)
+            if along and (turn > 1e-9).all():
+                quads.append([a, d_, b, c])
+                used[n_] = used[m_] = True
+                break
+    return quads, T[~used]
 
 
 def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, far=2.0, say=None):
@@ -5163,31 +5393,58 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
             k = None
             cy = [(i, o) for i, o in ((sa, sb), (sb, sa)) if i >= 0 and S[i].kind == 'cyl']
             if cy:
+                # (between two round surfaces: the one the border goes further round, in its steps)
+                if len(cy) > 1:
+                    cy.sort(key=lambda c: -float(np.ptp(np.unwrap(S[c[0]].param(X)[0]))) / abs(S[c[0]].step))
                 s, so = S[cy[0][0]], cy[0][1]
                 th, t = s.param(X)
                 th = np.unwrap(th)
                 arc, run = float(np.ptp(th)) * s.r, float(np.ptp(t))
-                if run < 0.8 and arc > 1.2 * s.step * s.r:
-                    # a ring: its vertices at the surface's steps
-                    k0 = int(np.ceil((th.min() - s.phase) / s.step - 1e-6)); k1 = int(np.floor((th.max() - s.phase) / s.step + 1e-6))
+                ring = run < 0.8
+                if arc > 1.2 * s.step * s.r:
+                    # a border that goes round (a ring when it keeps its level): its vertices at the surface's steps
                     lev = float(np.median(t))
-                    k = {0, len(ids) - 1}
-                    sgn = 1.0 if th[-1] >= th[0] else -1.0
-                    thm = np.maximum.accumulate(sgn * th)       # the angle, never turning back along the chain
-                    for q in (range(k0, k1 + 1) if sgn > 0 else range(k1, k0 - 1, -1)):
-                        a = s.phase + q * s.step
-                        if not closed and min(abs(a - th[0]), abs(a - th[-1])) * s.r < 0.3: continue      # the ends stand there already
-                        i = int(min(np.searchsorted(thm, sgn * a), len(ids) - 1))
-                        if i > 0 and abs(thm[i - 1] - sgn * a) < abs(thm[i] - sgn * a): i -= 1
-                        if i in k: continue
-                        if (i == 0 or i == len(ids) - 1) and not closed: continue
-                        y = s.point(np.array([a]), np.array([t[i] if so >= 0 else lev]))
-                        if so >= 0:
-                            for _ in range(4):
-                                y = S[so].proj(y); y = s.point(np.array([a]), s.param(y)[1])
-                        X[i] = y[0]; k.add(i)
+                    n = len(ids)
+                    k = {0, n - 1}
+                    stp = (th - s.phase) / s.step                # the way round, in steps
+                    # the stretches where the border goes one way round (a border may go round, along, and back)
+                    cuts, way, ext = [0], 0, 0
+                    for i in range(1, n):
+                        if way == 0:
+                            if abs(stp[i] - stp[cuts[-1]]) > 1.0:
+                                way, ext = (1 if stp[i] > stp[cuts[-1]] else -1), i
+                        elif (stp[i] - stp[ext]) * way > 0:
+                            ext = i
+                        elif (stp[ext] - stp[i]) * way > 1.0:
+                            cuts.append(ext); way, ext = -way, i
+                    cuts.append(n - 1)
+                    for c0, c1 in zip(cuts[:-1], cuts[1:]):
+                        if c1 - c0 < 2: continue
+                        sgn = 1.0 if stp[c1] >= stp[c0] else -1.0
+                        thm = np.maximum.accumulate(sgn * stp[c0:c1 + 1])       # never turning back along the stretch
+                        q0 = int(np.ceil(min(stp[c0], stp[c1]) - 1e-6)); q1 = int(np.floor(max(stp[c0], stp[c1]) + 1e-6))
+                        for q in (range(q0, q1 + 1) if sgn > 0 else range(q1, q0 - 1, -1)):
+                            i = int(min(np.searchsorted(thm, sgn * q), c1 - c0))
+                            if i > 0 and abs(thm[i - 1] - sgn * q) < abs(thm[i] - sgn * q): i -= 1
+                            i += c0
+                            if i in k or abs(stp[i] - q) > 0.75: continue      # (no vertex of the scan near this step, here)
+                            a = s.phase + q * s.step
+                            y = s.point(np.array([a]), np.array([t[i] if (so >= 0 or not ring) else lev]))
+                            if so >= 0:
+                                for _ in range(4):
+                                    y = S[so].proj(y); y = s.point(np.array([a]), s.param(y)[1])
+                            if not closed and min(np.linalg.norm(y[0] - X[0]), np.linalg.norm(y[0] - X[-1])) < 0.3: continue      # the ends stand there already
+                            X[i] = y[0]; k.add(i)
                     k = sorted(k)
-                    rings.setdefault(int(cy[0][0]), []).append(lev)
+                    if ring:
+                        rings.setdefault(int(cy[0][0]), []).append(lev)
+                    else:
+                        # between two steps, the vertices that the border's shape still needs
+                        more = []
+                        for i0, i1 in zip(k[:-1], k[1:]):
+                            if i1 - i0 > 2:
+                                more += [i0 + j for j in _rb_dp3(X[i0:i1 + 1], 2.0 * tol)[1:-1]]
+                        k = sorted(set(k) | set(more))
                 elif arc < 0.8 and run > 1.0 and not closed:
                     k = [0, len(ids) - 1]
             if k is None:
@@ -5269,6 +5526,7 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
         if not undone: break
     order_f = np.argsort(reg, kind='stable'); rs = np.searchsorted(reg[order_f], np.arange(nreg + 1))
     fails = 0
+    drawn = 0
     fell = []                                 # the planes that could not be one polygon, with their loops
     for r in range(nreg):
         si = rsurf[r]
@@ -5317,15 +5575,25 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
         # sheet hung on the region's border (an edge with three faces, a fold), a safer way
         fr = order_f[rs[r]:rs[r + 1]]
         T = F[fr]
-        ways = [("grid", 0.0)] if si >= 0 and S[si].kind == "cyl" else []
-        ways += [("cells", cell)]
+        if si >= 0 and S[si].kind == "cyl":
+            # a round part: its faces from its border alone, when the border makes a clean polygon round it
+            made = _rb_round_mesh(S[si], lp, pos)
+            if made is not None and _rb_sheet(made[0], made[1], lp):
+                for q in made[0]:
+                    polys.append((si, [q]))
+                nquads += len(made[0])
+                if len(made[1]):
+                    tris.append((si, made[1]))
+                drawn += 1
+                continue
+            retried[0] += 1
+        ways = [("cells", cell)]
         for wi, (way, size) in enumerate(ways):
-            quads, T2, pts = _rb_light(V, T, pos, rep, deg, S[si] if si >= 0 else None, way, size, err,
-                                       nv + nextra, rings.get(int(si), ()), lp)
+            quads, T2, pts, folded = _rb_light(V, T, pos, rep, deg, S[si] if si >= 0 else None, way, size, err,
+                                               nv + nextra, rings.get(int(si), ()), lp)
             clean = _rb_sheet(quads, T2, lp)
             if clean:
                 break
-        retried[0] += int(wi > 0)
         retried[1] += int(not clean)
         if len(pts):
             extra.append(pts)
@@ -5347,7 +5615,7 @@ def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, f
     if crumbs:
         say('  %d flat pieces left alone by that, taken away' % crumbs)
     say('  planes: %d loops cut where they touched themselves; fell back: %d sides crossing, %d loops wrong way' % tuple(why))
-    say('  %d round parts not on their grid; %d light meshes still not clean' % tuple(retried))
+    say('  %d round parts drawn from their border, %d not; %d light meshes still not clean' % (drawn, retried[0], retried[1]))
     say('  %d polygons (%d quads on rounds), %d light meshes with %d triangles; %d planes fell back' % (len(polys), nquads, len(tris), sum(len(t) for _, t in tris), fails))
     # only the points that a face uses
     used = np.zeros(len(X), bool)
