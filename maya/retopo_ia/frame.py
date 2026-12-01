@@ -215,9 +215,13 @@ def floor(): return _strip(FLOOR)
 def _rivet(spec, side):
     c, n, r = spec; return dome((c[0], c[1], side * c[2]), (n[0], n[1], side * n[2]), r)
 
-PIECES = (('Retopo_FrameSide', side), ('Retopo_GripBack', grip_back), ('Retopo_GripFront', grip_front), ('Retopo_Tail', tail),
-          ('Retopo_Guard', guard), ('Retopo_Trigger', trigger), ('Retopo_Foot', foot), ('Retopo_FootFloor', floor),
-          ('Retopo_ButtonL', lambda: button(1)), ('Retopo_ButtonR', lambda: button(-1)), ('Retopo_FrameRivetL', lambda: _rivet(SIDE_RIVET, 1)), ('Retopo_FrameRivetR', lambda: _rivet(SIDE_RIVET, -1)))
+# the scan's grip leans to one side (the middle of its two sides, read on the scan): the pieces of the grip are laid on it
+GRIP_LEAN = front.lean(0.964, -0.0089, -0.0150)
+PIECES = tuple((name, front.local(piece, GRIP_LEAN)) for name, piece in (
+    ('Retopo_FrameSide', side), ('Retopo_GripBack', grip_back), ('Retopo_GripFront', grip_front), ('Retopo_Tail', tail), ('Retopo_Foot', foot),
+    ('Retopo_FootFloor', floor), ('Retopo_ButtonL', lambda: button(1)), ('Retopo_ButtonR', lambda: button(-1)),
+    ('Retopo_FrameRivetL', lambda: _rivet(SIDE_RIVET, 1)), ('Retopo_FrameRivetR', lambda: _rivet(SIDE_RIVET, -1)))) + \
+    (('Retopo_Guard', guard), ('Retopo_Trigger', trigger))
 
 def build():
     V, F = [], []

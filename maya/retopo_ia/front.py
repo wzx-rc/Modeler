@@ -53,6 +53,23 @@ def _placed(V):
     if not PLACE: return list(V)
     return [tuple(FRAME[r][0] * p[0] + FRAME[r][1] * p[1] + FRAME[r][2] * p[2] + SHIFT[r] for r in range(3)) for p in V]
 
+def lean(dz, per_x, per_y):
+    """The scan is not straight: its grip and its rear end lean to one side of the gun's mirror plane. A frame that
+    carries the plane z = 0 onto z = dz + per_x * x + per_y * y (read on the scan as the middle of its two sides)."""
+    cx, cy = math.sqrt(1 - per_x ** 2), math.sqrt(1 - per_y ** 2)                  # a small turn round Y, then round X
+    return ((cx, 0.0, -per_x), (-per_y * per_x, cy, -per_y * cx), (cy * per_x, per_y, cy * cx)), (0.0, 0.0, dz)
+
+def local(piece, frame):
+    """The piece laid by its own frame inside the gun's (its points stay symmetric: in Maya the frame goes on the node)."""
+    rows, shift = frame
+    def made():
+        global PLACE
+        keep = PLACE; PLACE = False
+        try: V, F = piece()
+        finally: PLACE = keep
+        return _placed([tuple(rows[r][0] * p[0] + rows[r][1] * p[1] + rows[r][2] * p[2] + shift[r] for r in range(3)) for p in V]), F
+    made.plain = piece; made.frame = frame; return made
+
 def _side(y):
     """Half width of the leaning side at height y."""
     return Z_LOW + (Z_TOP - Z_LOW) * (min(max(y, Y_SIDE), Y_TOP) - Y_SIDE) / (Y_TOP - Y_SIDE)
@@ -268,14 +285,19 @@ def to_maya(name, piece, scale=0.1):
     import maya.api.OpenMaya as om, maya.cmds as cmds
     global PLACE
     keep = PLACE; PLACE = False
-    try: V, F = piece()
+    try: V, F = getattr(piece, 'plain', piece)()
     finally: PLACE = keep
     fn = om.MFnMesh(); fn.create(om.MPointArray([om.MPoint(p[0] * scale, p[1] * scale, p[2] * scale) for p in V]), [len(f) for f in F], [i for f in F for i in f])
     tr = cmds.rename(om.MFnDagNode(fn.parent(0)).fullPathName(), name)
     cmds.sets(tr, e=True, forceElement='initialShadingGroup'); cmds.polySoftEdge(tr, angle=30, ch=False)
+    R, T = FRAME, SHIFT
+    if hasattr(piece, 'frame'):                             # the piece's own frame first, then the gun's
+        (r, t) = piece.frame
+        R = tuple(tuple(sum(FRAME[i][k] * r[k][j] for k in range(3)) for j in range(3)) for i in range(3))
+        T = tuple(sum(FRAME[i][k] * t[k] for k in range(3)) + SHIFT[i] for i in range(3))
     if keep:
-        m = [FRAME[c][r] for r in range(3) for c in range(3)]
-        cmds.xform(tr, matrix=m[0:3] + [0.0] + m[3:6] + [0.0] + m[6:9] + [0.0] + [SHIFT[0] * scale, SHIFT[1] * scale, SHIFT[2] * scale, 1.0])
+        m = [R[c][r] for r in range(3) for c in range(3)]
+        cmds.xform(tr, matrix=m[0:3] + [0.0] + m[3:6] + [0.0] + m[6:9] + [0.0] + [T[0] * scale, T[1] * scale, T[2] * scale, 1.0])
     return tr
 
 def build_in_maya(scale=0.1):

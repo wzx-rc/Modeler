@@ -72,8 +72,12 @@ def _rivet(name, side):
     c, n, r = RIVETS[name]
     return lambda: dome((c[0], c[1], side * c[2]), (n[0], n[1], side * n[2]), r)
 
-PIECES = (('Retopo_RearPlate', plate), ('Retopo_RearCore', core), ('Retopo_Cap', cap), ('Retopo_CapPad', cap_pad), ('Retopo_Upper', upper), ('Retopo_Neck', neck)) + \
-         tuple(('Retopo_Rivet%s%s' % (k, 'L' if s > 0 else 'R'), _rivet(k, s)) for k in ('Plate', 'CapA', 'CapB', 'Upper') for s in (1, -1))
+# the scan's rear end leans a little to one side (the middle of its two sides: 0.4 mm at the plate's foot, 0.15 at the
+# rear sight): the pieces are laid on it
+REAR_LEAN = front.lean(1.158, 0.0, -0.011)
+PIECES = tuple((name, front.local(piece, REAR_LEAN)) for name, piece in (
+    (('Retopo_RearPlate', plate), ('Retopo_RearCore', core), ('Retopo_Cap', cap), ('Retopo_CapPad', cap_pad), ('Retopo_Upper', upper), ('Retopo_Neck', neck)) +
+    tuple(('Retopo_Rivet%s%s' % (k, 'L' if s > 0 else 'R'), _rivet(k, s)) for k in ('Plate', 'CapA', 'CapB', 'Upper') for s in (1, -1))))
 
 def build():
     V, F = [], []
