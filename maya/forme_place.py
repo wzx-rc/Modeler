@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.6.2"
+VERSION = "0.7"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -797,12 +797,22 @@ class Placer(QtCore.QObject):
         self.centred = False      # a Cube on the scan's middle plane (both ways)
         self.fit = None           # its half depth read on the scan
         self.slot_w = 0.0         # a Slot's width
+        self.sample = None        # the Library's sample being placed: (name, source)
+        self.preview = None       # its copy under the pointer (out of the undo queue)
+        self._skip = set()        # meshes rays go through (the preview's)
+        self.angle = 0.0          # its turn round the face's normal (degrees)
+        self.scale = 1.0
+        self._spot = None         # (point, normal, x axis) where it would go
+        self._hold = None         # Ctrl / Shift held: (x, angle, scale) when it began
+        self._drop = False        # armed by a press on a tile: its release on a face places it
+        self._last_place = None
         self.outline = []         # its outline while its height is set
         self._preview_fn = None
 
     # ---- on / off
     def start(self, kind):
         self.cancel()
+        self.end_place()
         self._gen += 1
         self.kind = kind
         self.refresh_meshes()
@@ -822,6 +832,7 @@ class Placer(QtCore.QObject):
 
     def stop(self):
         self.cancel()
+        self.end_place()
         self.kind = None
         if self._filtering:
             QtWidgets.QApplication.instance().removeEventFilter(self)
@@ -841,6 +852,98 @@ class Placer(QtCore.QObject):
         self._callbacks = []
         self._meshes = []
         self.stopped.emit()
+
+    # ---- the Library's Place tool
+    def arm(self, name, src, drop=False):
+        """Arms placing a sample (a click on its tile)."""
+        self.start("place")
+        self.sample = (name, src)
+        self.angle, self.scale, self._hold, self._spot = 0.0, 1.0, None, None
+        self._drop = drop
+        self.preview = _load_sample(src)
+        _no_undo(cmds.setAttr, self.preview + ".overrideEnabled", 1)
+        _no_undo(cmds.setAttr, self.preview + ".overrideDisplayType", 2)
+        _no_undo(cmds.setAttr, self.preview + ".visibility", 0)
+        self._skip = set(cmds.listRelatives(self.preview, allDescendents=True, type="mesh", fullPath=True) or [])
+        self.status.emit(name + " \u00b7 click on a face \u00b7 [ ] 15\u00b0 \u00b7 Ctrl turn \u00b7 Shift scale "
+                         "\u00b7 Esc: done")
+
+    def end_place(self):
+        if self.preview and cmds.objExists(self.preview):
+            _no_undo(cmds.delete, self.preview)
+        self.preview, self.sample, self._skip, self._spot, self._hold = None, None, set(), None, None
+        self._drop = False
+
+    def _place_matrix(self):
+        p, n, x = self._spot
+        a = math.radians(self.angle)
+        z0 = (x ^ n).normal()
+        xr = (x * math.cos(a) + z0 * math.sin(a)).normal()
+        z = (xr ^ n).normal()
+        k = self.scale
+        return [xr.x * k, xr.y * k, xr.z * k, 0, n.x * k, n.y * k, n.z * k, 0, z.x * k, z.y * k, z.z * k, 0,
+                _ui(p.x), _ui(p.y), _ui(p.z), 1]
+
+    def place_hover(self, view, x, y, ctrl=False, shift=False):
+        if self.preview is None:
+            return
+        if (ctrl or shift) and self._spot is not None:
+            # held: the spot stays, the pointer turns (Ctrl) or scales (Shift) it
+            if self._hold is None or self._hold[3] != (ctrl, shift):
+                self._hold = (x, self.angle, self.scale, (ctrl, shift))
+            dx = (x - self._hold[0]) / view.scale
+            if ctrl:
+                self.angle = self._hold[1] + dx * 0.5
+            else:
+                s = self._hold[2] * 2.0 ** (dx / 250.0)
+                if self.grid > 0:
+                    s = round(s / 0.05) * 0.05
+                self.scale = min(max(s, 0.05), 20.0)
+        else:
+            self._hold = None
+            pl = self.detect(view, x, y)
+            p, kind = self.snap(view, x, y, pl, False)
+            if p is None:
+                return
+            self._spot = (p, om.MVector(pl.n), om.MVector(pl.ax))
+            self._spot_kind = kind
+            self._spot_plane = pl
+        self._show_preview(view)
+
+    def _show_preview(self, view):
+        m = self._place_matrix()
+        _no_undo(cmds.xform, self.preview, worldSpace=True, matrix=m)
+        _no_undo(cmds.setAttr, self.preview + ".visibility", 1)
+        p = self._spot[0]
+        txt = "%s \u00b7 %d\u00b0 \u00b7 \u00d7%.2f" % (self.sample[0], round(self.angle) % 360, self.scale)
+        self._draw(view, getattr(self, "_spot_plane", None), p, getattr(self, "_spot_kind", None), txt)
+        cmds.refresh(currentView=True)
+
+    def turn(self, deg, view=None):
+        self.angle += deg
+        if self._spot is not None and view is not None:
+            self._show_preview(view)
+
+    def place_here(self):
+        """A copy of the sample where the preview is, in one undo step."""
+        if self.preview is None or self._spot is None:
+            return None
+        m = tuple(round(v, 6) for v in self._place_matrix())
+        if m == self._last_place:
+            return None
+        self._last_place = m
+        cmds.undoInfo(openChunk=True, chunkName="Forme Library")
+        try:
+            dup = cmds.duplicate(self.preview, returnRootsOnly=True)[0]
+            cmds.setAttr(dup + ".overrideEnabled", 0)
+            safe = "".join(ch for ch in self.sample[0] if ch.isalnum()) or "Sample"
+            dup = cmds.rename(dup, safe + "#")
+            cmds.select(dup, replace=True)
+        finally:
+            cmds.undoInfo(closeChunk=True)
+        self.refresh_meshes()
+        self.status.emit("Placed " + dup + " \u00b7 click again, Esc: done")
+        return dup
 
     def _scene_changed(self, *_):
         # MFnMesh kept over an undo can point at a mesh that is gone (Maya
@@ -877,7 +980,7 @@ class Placer(QtCore.QObject):
         src, vec = om.MFloatPoint(ro.x, ro.y, ro.z), om.MFloatVector(rd.x, rd.y, rd.z)
         best = None
         for path, fn, handle in self._meshes:
-            if not (handle.isValid() and handle.isAlive()):
+            if not (handle.isValid() and handle.isAlive()) or path in self._skip:
                 continue
             if (only is not None and path not in only) or (skip is not None and path in skip):
                 continue
@@ -1587,11 +1690,73 @@ class Placer(QtCore.QObject):
                 pass
             return False
 
+    def _handle_place(self, obj, ev):
+        E = QtCore.QEvent
+        t = ev.type()
+        if t == E.KeyPress:
+            k = ev.key()
+            if k == QtCore.Qt.Key_Escape:
+                self.stop()
+                return True
+            if k in (QtCore.Qt.Key_BracketLeft, QtCore.Qt.Key_BracketRight):
+                self.turn(-15.0 if k == QtCore.Qt.Key_BracketLeft else 15.0, view_under_pointer())
+                return True
+            return False
+        if t not in (E.MouseMove, E.MouseButtonPress, E.MouseButtonRelease, E.MouseButtonDblClick):
+            return False
+        if not isinstance(obj, QtWidgets.QWidget):
+            return False
+        mods = ev.modifiers()
+        if t == E.MouseButtonPress and mods & QtCore.Qt.AltModifier:
+            self._nav = True
+        if self._nav:
+            if t == E.MouseButtonRelease and ev.buttons() == QtCore.Qt.NoButton:
+                self._nav = False
+            return False
+        if self._swallow and t in (E.MouseButtonRelease, E.MouseButtonDblClick):
+            if t == E.MouseButtonRelease:
+                self._swallow = False
+            return True
+        view = view_under_pointer()
+        over = view is not None and (obj is view.widget or view.widget.isAncestorOf(obj))
+        if self._drop and view is not None:
+            # a tile dragged: its release over a face places it there, once
+            x, y = view.port(view.widget.mapFromGlobal(QtGui.QCursor.pos()))
+            if t == E.MouseMove:
+                self.place_hover(view, x, y)
+                return False
+            if t == E.MouseButtonRelease:
+                self._drop = False
+                self.place_hover(view, x, y)
+                self.place_here()
+                self.done()
+                return False
+        if t == E.MouseButtonRelease:
+            self._drop = False
+        if not over:
+            return False
+        x, y = view.port(view.widget.mapFromGlobal(QtGui.QCursor.pos()))
+        ctrl, shift = bool(mods & QtCore.Qt.ControlModifier), bool(mods & QtCore.Qt.ShiftModifier)
+        if t == E.MouseMove:
+            self.place_hover(view, x, y, ctrl, shift)
+            return False
+        if t in (E.MouseButtonPress, E.MouseButtonDblClick):
+            self._swallow = True
+            if ev.button() == QtCore.Qt.LeftButton:
+                if t == E.MouseButtonPress:
+                    self.place_here()
+            else:
+                self.stop()
+            return True
+        return False
+
     def _handle(self, obj, ev):
         E = QtCore.QEvent
         t = ev.type()
         if self.kind is None:
             return False
+        if self.kind == "place":
+            return self._handle_place(obj, ev)
         if t == E.KeyPress:
             if ev.key() == QtCore.Qt.Key_Escape:
                 if self.stage:
@@ -1882,6 +2047,235 @@ def orange_shader(nodes=None):
 
 
 # --------------------------------------------------------------------------
+# The Library, as Forme's (library.rs): samples (a bolt, a rivet, a vent, a
+# boss, and the selections saved) placed with clicks on the faces. A sample
+# is kept in a frame of its own: its base's middle at the origin, +Y its up.
+# Placing: its up along the face's normal, a point of interest (a hole's or
+# a face's centre, a middle) catches it, [ ] turn it by 15 degrees, Ctrl held
+# turns it freely, Shift held scales it, Esc or a right click ends; a tile
+# dragged onto a face places it there.
+# --------------------------------------------------------------------------
+PREVIEW = "FormePlace_preview"
+THUMB = 84
+
+
+def library_dir():
+    d = os.path.join(cmds.internalVar(userAppDir=True), "forme_library")
+    if not os.path.isdir(d):
+        os.makedirs(d)
+    return d
+
+
+def _mm(v):
+    """Millimetres to the scene's unit."""
+    return _ui(v / MM)
+
+
+def _top_face(node):
+    sel = om.MSelectionList()
+    sel.add(node)
+    fn = om.MFnMesh(sel.getDagPath(0).extendToShape())
+    best = max(range(fn.numPolygons), key=lambda f: fn.getPolygonNormal(f, om.MSpace.kWorld).y)
+    return "%s.f[%d]" % (node, best)
+
+
+def _build_socket_bolt():
+    head = cmds.polyCylinder(r=_mm(5), h=_mm(4), sa=24, sh=1, sc=0, ch=False)[0]
+    cmds.move(0, _mm(2), 0, head)
+    top = _top_face(head)
+    cmds.polyExtrudeFacet(top, offset=_mm(2.2), ch=False)
+    cmds.polyExtrudeFacet(top, localTranslateZ=-_mm(2.5), ch=False)
+    return [head]
+
+
+def _build_rivet():
+    r = cmds.polySphere(r=_mm(4), sa=24, sh=12, ch=False)[0]
+    cmds.scale(1, 0.45, 1, r)
+    return [r]
+
+
+def _build_vent():
+    out = []
+    for k in (-1, 0, 1):
+        line = slot_outline(om.MPoint(0, 0, _internal(_mm(7 * k))), om.MVector(1, 0, 0), om.MVector(0, 0, -1),
+                            _internal(_mm(20)), _internal(_mm(4)), 8)
+        f = cmds.polyCreateFacet(point=[(_ui(p.x), _ui(p.y), _ui(p.z)) for p in line], ch=False)[0]
+        ny = float(cmds.polyInfo(f + ".f[0]", faceNormals=True)[0].split()[3])
+        if ny < 0:
+            cmds.polyNormal(f, normalMode=0, userNormalMode=0, ch=False)
+        cmds.polyExtrudeFacet(f + ".f[0]", localTranslateZ=_mm(2), ch=False)
+        cmds.polyCloseBorder(f, ch=False)
+        out.append(f)
+    return out
+
+
+def _build_boss():
+    a = cmds.polyCylinder(r=_mm(6), h=_mm(3), sa=38, sh=1, sc=0, ch=False)[0]
+    cmds.move(0, _mm(1.5), 0, a)
+    b = cmds.polyCylinder(r=_mm(3.5), h=_mm(3), sa=38, sh=1, sc=0, ch=False)[0]
+    cmds.move(0, _mm(4.5), 0, b)
+    return [a, b]
+
+
+BUILTIN = [("Socket bolt", _build_socket_bolt), ("Rivet", _build_rivet), ("Vent", _build_vent),
+           ("Boss", _build_boss)]
+
+
+def library_samples():
+    """(name, builder or .ma path): those that come with the tool, then the
+    saved ones by name."""
+    out = list(BUILTIN)
+    d = library_dir()
+    own = sorted((f for f in os.listdir(d) if f.lower().endswith(".ma")), key=lambda f: f.lower())
+    out += [(os.path.splitext(f)[0], os.path.join(d, f)) for f in own]
+    return out
+
+
+def _sample_tris(group, limit=20000):
+    """The triangles of the meshes under a group (world points)."""
+    tris = []
+    for shape in cmds.listRelatives(group, allDescendents=True, type="mesh", fullPath=True) or []:
+        if cmds.getAttr(shape + ".intermediateObject"):
+            continue
+        sel = om.MSelectionList()
+        sel.add(shape)
+        fn = om.MFnMesh(sel.getDagPath(0))
+        pts = fn.getPoints(om.MSpace.kWorld)
+        _, ids = fn.getTriangles()
+        for i in range(0, len(ids) - 2, 3):
+            tris.append((pts[ids[i]], pts[ids[i + 1]], pts[ids[i + 2]]))
+            if len(tris) >= limit:
+                return tris
+    return tris
+
+
+def render_thumb(tris, size=THUMB):
+    """A sample drawn shaded from three quarters above (Forme's tiles)."""
+    img = QtGui.QImage(size, size, QtGui.QImage.Format_ARGB32_Premultiplied)
+    img.fill(QtCore.Qt.transparent)
+    if not tris:
+        return QtGui.QPixmap.fromImage(img)
+    cy, sy = math.cos(math.radians(-35)), math.sin(math.radians(-35))
+    cp, sp = math.cos(math.radians(28)), math.sin(math.radians(28))
+
+    def view(p):
+        x, y, z = p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy
+        return x, y * cp - z * sp, y * sp + z * cp
+    light = om.MVector(0.35, 0.85, 0.4).normal()
+    flat = []
+    for a, b, c in tris:
+        nrm = om.MVector(b - a) ^ om.MVector(c - a)
+        if nrm.length() < 1e-12:
+            continue
+        nrm.normalize()
+        va, vb, vc = view(a), view(b), view(c)
+        # the side facing the eye only (the eye looks down -z in view space)
+        if (vb[0] - va[0]) * (vc[1] - va[1]) - (vb[1] - va[1]) * (vc[0] - va[0]) <= 0:
+            continue
+        flat.append(((va[2] + vb[2] + vc[2]) / 3.0, (va, vb, vc), max(nrm * light, 0.0)))
+    if not flat:
+        return QtGui.QPixmap.fromImage(img)
+    xs = [q[0] for f in flat for q in f[1]]
+    ys = [q[1] for f in flat for q in f[1]]
+    span = max(max(xs) - min(xs), max(ys) - min(ys), 1e-9)
+    k = size * 0.8 / span
+    ox, oy = (max(xs) + min(xs)) * 0.5, (max(ys) + min(ys)) * 0.5
+    p = QtGui.QPainter(img)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    p.setPen(QtCore.Qt.NoPen)
+    for _, pts, lit in sorted(flat, key=lambda f: f[0]):
+        g = int(70 + 175 * (0.25 + 0.75 * lit))
+        p.setBrush(QtGui.QColor(g, g + 2, min(g + 6, 255)))
+        poly = QtGui.QPolygonF([QtCore.QPointF(size * 0.5 + (q[0] - ox) * k, size * 0.5 - (q[1] - oy) * k)
+                                for q in pts])
+        p.drawPolygon(poly)
+    p.end()
+    return QtGui.QPixmap.fromImage(img)
+
+
+def _load_sample(src):
+    """The sample made in the scene, under a group at the origin (out of the
+    undo queue); its group."""
+    def make():
+        before = set(cmds.ls(assemblies=True, long=True))
+        if callable(src):
+            tops = src()
+        else:
+            cmds.file(src, i=True, type="mayaAscii", ignoreVersion=True, defaultNamespace=True,
+                      preserveReferences=False)
+            tops = [n for n in cmds.ls(assemblies=True, long=True) if n not in before]
+        grp = cmds.group(tops, name=PREVIEW, world=True) if tops else cmds.group(empty=True, name=PREVIEW)
+        cmds.xform(grp, pivots=(0, 0, 0), worldSpace=True)
+        return grp
+    return _no_undo(make)
+
+
+def sample_thumb(name, src):
+    """Its tile's picture (made once, kept as a .png beside it)."""
+    d = library_dir()
+    png = os.path.join(d, ("_builtin%s_" % VERSION if callable(src) else "") + name + ".png")
+    if os.path.exists(png):
+        pm = QtGui.QPixmap(png)
+        if not pm.isNull():
+            return pm
+    try:
+        grp = _load_sample(src)
+    except Exception:
+        return QtGui.QPixmap()
+    try:
+        pm = render_thumb(_sample_tris(grp))
+    finally:
+        _no_undo(cmds.delete, grp)
+    pm.save(png)
+    return pm
+
+
+def save_sample(name, nodes=None):
+    """The selected objects saved as a sample: their base's middle at the
+    origin (the box's centre, at its bottom), world +Y its up."""
+    nodes = nodes or cmds.ls(selection=True, long=True, transforms=True)
+    nodes = [n for n in nodes if cmds.listRelatives(n, allDescendents=True, type="mesh")]
+    if not nodes:
+        raise RuntimeError("Select the objects to save first")
+    safe = "".join(ch for ch in name if ch.isalnum() or ch in " _-").strip() or "Sample"
+    path = os.path.join(library_dir(), safe + ".ma")
+    bb = cmds.exactWorldBoundingBox(nodes)
+    piv = ((bb[0] + bb[3]) * 0.5, bb[1], (bb[2] + bb[5]) * 0.5)
+    keep = cmds.ls(selection=True, long=True)
+
+    def make():
+        dup = cmds.duplicate(nodes, returnRootsOnly=True, upstreamNodes=False)
+        grp = cmds.group(dup, name="FormeSample", world=True)
+        cmds.xform(grp, worldSpace=True, translation=(-piv[0], -piv[1], -piv[2]))
+        cmds.makeIdentity(grp, apply=True, translate=True)
+        kids = cmds.listRelatives(grp, children=True, fullPath=True) or []
+        tops = cmds.parent(kids, world=True) if kids else []
+        cmds.delete(grp)
+        cmds.select(tops, replace=True)
+        cmds.file(path, exportSelected=True, type="mayaAscii", force=True, preserveReferences=False,
+                  constructionHistory=False, channels=False, constraints=False, expressions=False,
+                  shader=True)
+        tris = []
+        for t in tops:
+            tris += _sample_tris(t)
+        cmds.delete(tops)
+        return tris
+    tris = _no_undo(make)
+    if keep:
+        cmds.select(keep, replace=True)
+    else:
+        cmds.select(clear=True)
+    render_thumb(tris).save(os.path.splitext(path)[0] + ".png")
+    return path
+
+
+def delete_sample(path):
+    for p in (path, os.path.splitext(path)[0] + ".png"):
+        if os.path.exists(p):
+            os.remove(p)
+
+
+# --------------------------------------------------------------------------
 # The window
 # --------------------------------------------------------------------------
 STYLE = """
@@ -1907,6 +2301,9 @@ QWidget#formePlace QPushButton#orange:hover { background: #FF8A3D; }
 QWidget#formePlace QDoubleSpinBox, QWidget#formePlace QSpinBox { background: #0F1114; color: #F2F3F5;
     border: 1px solid #2A2E35; border-radius: 6px; padding: 3px 6px; min-width: 64px; }
 QWidget#formePlace QCheckBox { color: #E4E7EB; font-size: 11px; spacing: 7px; }
+QWidget#formePlace QListWidget#library { background: #0F1114; color: #9AA1AB; border: 1px solid #2A2E35;
+    border-radius: 8px; font-size: 10px; }
+QWidget#formePlace QListWidget#library::item:selected { background: #25292F; color: #F2F3F5; }
 QWidget#formePlace QFrame#line { background: #2A2E35; max-height: 1px; min-height: 1px; }
 QWidget#formePlace QLabel#help { color: #9AA1AB; font-size: 10.5px; }
 """
@@ -2021,6 +2418,37 @@ class Window(QtWidgets.QWidget):
         orange.clicked.connect(self._orange)
         lay.addWidget(orange)
         self._scan_ui()
+
+        # the Library (Forme's): tiles, a click arms placing, a drag drops it
+        lay.addWidget(self._line())
+        lrow = QtWidgets.QHBoxLayout()
+        self.lib_btn = QtWidgets.QPushButton("LIBRARY")
+        self.lib_btn.setObjectName("tool")
+        self.lib_btn.setCheckable(True)
+        self.lib_btn.setToolTip("Samples (a bolt, a rivet, a vent, a boss) placed with clicks on the faces")
+        self.lib_btn.toggled.connect(self._library_toggle)
+        lrow.addWidget(self.lib_btn)
+        self.lib_save = QtWidgets.QPushButton("Save selection")
+        self.lib_save.setObjectName("chip")
+        self.lib_save.setToolTip("Save the selected objects as a new sample")
+        self.lib_save.clicked.connect(self._library_save)
+        lrow.addWidget(self.lib_save)
+        lay.addLayout(lrow)
+        self.lib = QtWidgets.QListWidget()
+        self.lib.setObjectName("library")
+        self.lib.setViewMode(QtWidgets.QListView.IconMode)
+        self.lib.setIconSize(QtCore.QSize(THUMB, THUMB))
+        self.lib.setGridSize(QtCore.QSize(THUMB + 16, THUMB + 26))
+        self.lib.setMovement(QtWidgets.QListView.Static)
+        self.lib.setResizeMode(QtWidgets.QListView.Adjust)
+        self.lib.setDragEnabled(False)
+        self.lib.setMinimumHeight((THUMB + 26) * 2 + 8)
+        self.lib.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.lib.customContextMenuRequested.connect(self._library_menu)
+        self.lib.itemPressed.connect(self._library_pressed)
+        self.lib.hide()
+        self.lib_save.hide()
+        lay.addWidget(self.lib)
         lay.addWidget(self._line())
         tips = QtWidgets.QLabel("Drag the base, release, move for the height, click.\n"
                                 "Cube with a scan: drawn facing the view, its depth\n"
@@ -2064,6 +2492,64 @@ class Window(QtWidgets.QWidget):
 
     def _status(self, text):
         self.status.setText(text)
+
+    def _library_toggle(self, on):
+        self.lib.setVisible(on)
+        self.lib_save.setVisible(on)
+        if on:
+            self._library_fill()
+        self.adjustSize()
+
+    def _library_fill(self):
+        self.lib.clear()
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            for name, src in library_samples():
+                it = QtWidgets.QListWidgetItem(QtGui.QIcon(sample_thumb(name, src)), name)
+                it.setData(QtCore.Qt.UserRole, src if not callable(src) else "builtin:" + name)
+                it.setToolTip(name if callable(src) else name + " \u00b7 right click: delete")
+                self.lib.addItem(it)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+
+    def _library_source(self, it):
+        v = it.data(QtCore.Qt.UserRole)
+        if isinstance(v, str) and v.startswith("builtin:"):
+            return dict(BUILTIN).get(v[8:])
+        return v
+
+    def _library_pressed(self, it):
+        if QtWidgets.QApplication.mouseButtons() != QtCore.Qt.LeftButton:
+            return
+        for b in self.buttons.values():
+            b.setChecked(False)
+        self._settings()
+        try:
+            self.tool.arm(it.text(), self._library_source(it), drop=True)
+        except Exception as e:
+            self._status("Sample failed: %s" % e)
+
+    def _library_menu(self, pos):
+        it = self.lib.itemAt(pos)
+        src = self._library_source(it) if it else None
+        if not it or callable(src) or not src:
+            return
+        menu = QtWidgets.QMenu(self)
+        act = menu.addAction("Delete " + it.text())
+        if menu.exec_(self.lib.mapToGlobal(pos)) is act:
+            delete_sample(src)
+            self._library_fill()
+
+    def _library_save(self):
+        name, ok = QtWidgets.QInputDialog.getText(self, "Save selection", "Sample name:", text="Sample")
+        if not ok:
+            return
+        try:
+            save_sample(name)
+            self._status("Saved " + name)
+        except Exception as e:
+            self._status(str(e))
+        self._library_fill()
 
     def _scan_ui(self):
         st = scan_state()
@@ -2139,6 +2625,8 @@ def show(tool=None):
     _window.show()
     if tool in ("cube", "cylinder", "slot", "plane"):
         _window._pick(tool, True)
+    elif tool == "library":
+        _window.lib_btn.setChecked(True)
     return _window
 
 
@@ -2155,6 +2643,8 @@ BUTTONS = [
      "cylinder"),
     ("Slot", "forme_slot", "Forme Place: Slot (drag end to end, then its width, then its height)", "slot"),
     ("Plane", "forme_plane", "Forme Place: Plane on a face or the grid (drag it)", "plane"),
+    ("Library", "forme_library", "Forme Place: Library (click a sample, then click on faces; [ ] turn, "
+     "Ctrl turn, Shift scale, Esc done)", "library"),
 ]
 
 
@@ -2402,6 +2892,63 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         step("plane on the ground", near(bb, want) and plane[0].startswith("Plane"), bbox=bb, made=plane)
         cmds.select(clear=True)
         shot("5d-slot-plane")
+
+        # 4d. the Library: the tiles, a Boss placed on the +Z face (its up
+        # along the normal, caught at the face's centre), [ ] and Shift, the
+        # same place refused, undo, Esc; a selection saved as a sample
+        w.lib_btn.setChecked(True)
+        QtWidgets.QApplication.processEvents()
+        names = [w.lib.item(i).text() for i in range(w.lib.count())]
+        thumbs = [not w.lib.item(i).icon().isNull() for i in range(w.lib.count())]
+        step("library tiles", names[:4] == [b[0] for b in BUILTIN] and all(thumbs), names=names)
+        shot("5e-library")
+        sizes = {}
+        for name, build in BUILTIN:
+            g = _load_sample(build)
+            sizes[name] = [round(v, 3) for v in cmds.exactWorldBoundingBox(g)]
+            _no_undo(cmds.delete, g)
+        step("library samples built", near(sizes["Vent"], [-1.0, 0.0, -0.9, 1.0, 0.2, 0.9], 0.01)
+             and near(sizes["Boss"], [-0.6, 0.0, -0.6, 0.6, 0.6, 0.6], 0.01)
+             and abs(sizes["Socket bolt"][4] - 0.4) < 1e-3 and abs(sizes["Socket bolt"][1]) < 1e-3, sizes=sizes)
+        tool.arm("Boss", dict(BUILTIN)["Boss"])
+        x0, y0 = at(P(0.05, 0.05, 3))
+        tool.place_hover(view, x0, y0)
+        p0 = tool._spot[0] if tool._spot else None
+        m = cmds.xform(tool.preview, q=True, worldSpace=True, matrix=True)
+        step("library: up along the face, caught at its centre", p0 is not None and p0.distanceTo(P(0, 0, 3)) < 1e-4
+             and abs(m[6] - 1) < 1e-6 and cmds.getAttr(tool.preview + ".visibility"),
+             spot=[p0.x, p0.y, p0.z] if p0 else None, kind=getattr(tool, "_spot_kind", None))
+        tool.turn(15.0, view)
+        tool.place_hover(view, x0, y0, shift=True)
+        tool.place_hover(view, x0 + 250 * view.scale, y0, shift=True)
+        s2 = tool.scale
+        tool.place_hover(view, x0, y0, shift=True)
+        tool.place_hover(view, x0, y0)
+        step("library: [ ] and Shift", tool.angle == 15.0 and abs(s2 - 2.0) < 1e-6 and tool.scale == 1.0,
+             angle=tool.angle, scale=s2)
+        shot("5f-library-preview")
+        boss = tool.place_here()
+        again = tool.place_here()
+        bb = cmds.exactWorldBoundingBox(boss) if boss else None
+        want = [-0.6, -0.6, 3, 0.6, 0.6, 3.6]
+        step("library: placed, the same place refused", near(bb, want, 0.01) and again is None
+             and boss.startswith("Boss"), bbox=bb, expected=want, made=boss)
+        cmds.undo()
+        gone = not cmds.objExists(boss)
+        cmds.redo()
+        step("library: undo and redo", gone and cmds.objExists(boss))
+        tool.stop()
+        step("library: Esc ends", tool.kind is None and not cmds.objExists(PREVIEW))
+        path = save_sample("Selftest boss", [boss])
+        own = [n for n, src in library_samples() if n == "Selftest boss"]
+        g = _load_sample(path)
+        bb = cmds.exactWorldBoundingBox(g)
+        _no_undo(cmds.delete, g)
+        delete_sample(path)
+        step("library: save selection, load, delete", own == ["Selftest boss"] and near(bb, [-0.6, 0, -0.3, 0.6, 1.2, 0.3], 0.01)
+             and not os.path.exists(path), bbox=bb)
+        w.lib_btn.setChecked(False)
+        cmds.select(clear=True)
 
         # 5. synthetic scans (dense meshes), mm: a button of two steps (Ø 20
         # x 1.2, then Ø 14 up to 3.5) and a hole (Ø 10 x 4), on the ground
@@ -3119,5 +3666,79 @@ ICONS = {
         'RASZuy0FFmuxtpi6JhKNOfUNTWitjwX57M/Onj157OqGULixJ5N9da0r1j4nil+Z0DTnshl8v0DgB+YGDZhzBo7jKjcSJRZPoLXj'
         'CfYlLze6q6+vb/x65+HmobzSQLl06besU/tjhX3c2LAVpK66LkwbORH1iQj/8MPg5XMn/3l64viXukbhFrl8PWOL16yZJ3lZopTM'
         '2aYqZexHp069dwEo2n2DBvBKIROt83N14N8Q5bb7/w/qOd3fRRYcyAAAAABJRU5ErkJggg=='
+    ),
+    'forme_library.png': (
+        'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAEXElEQVR4nL2X22tcVRTGv7X3PieTOZdkoAlIQEup8VaqtDYJTaKW'
+        'iDFNtYIGWtSiLz4J/gP1SXypIKJCL3hBFBVC0wf1RRARhWAmwcaYxr9A6kPizGQuOTNn7+XDXMxkziSTZuIH+2HOfGevtdfa+3fY'
+        'hLIEADM4OH4wu5F6qVjceIwNdwMMMBH2ImIGCETIKsv+1Y15XySTPy5XY9LU1JScnp7WRx4efDWfy14qFjcOaB2CmfcUNyITSCVh'
+        'Wx3ZWNx7a2Vp7hIASQDw0NGhC7lc+rN8LgMAmkjsbdVNxGXJuOMh7jgXV5YW3qbjw0/evXr7r6V8Lu0SCQYg9yP4JhljtIm7vkgk'
+        'eodEYT31SlgKfAD/R3AAEESCSkEgCvns66pYLD6hdchEItItpQRt2YfMDK31HfkAgIiE1iGXwuJJBYMuZiYADX0nIqTTaRSLxbrn'
+        'lmXB9/3aRm3Vt3V6sPEUCI0pViYtFAp45swkBgdOgISorWp5+RZmZm7Asm0IIZDP58u+wYG6pDb7okVGgRtXLqVEOp3BmckJfPXl'
+        '5wCAIAjAzIjFYgAAz/Nw7aOPoaTE0+NP1Xxb5Xkerly9hkQiEdWO6MYTEYJgAyMjwwCA+x44gonJszh3/mXc1XcP1tb+wdjYKbAx'
+        '2AgCjIwMg5nxyLETOHioH/f2P4hDh+/H6uoaxsZORe6DqlSzP4gIWmsEQYC+vj5cn/4ajuPg7HPPI7OegdGm7AOhVCqBiJBKpZBK'
+        'rcOyFcJSCcYYlEqlpsG3TaAqZobnukgkugEAXd1dYBNNSaUULEvBUgpgbjgVUYo+e5XAUkrYto255DwmTj+L8y9ewDfffgfXdSFV'
+        'GRkMhm1bMMbAGIMwDBGGYe233XQDVpJuFtyybSwu/g4hBG79sYh0Og1mxvvvvYuengNIJucBItiWhZs3y775uVlorUFEMIbR29uD'
+        'ZHIeQjRdZ3QCWmt0+T6uz9yA73sYHR2BFOUVG2Pw281FXL5yFa7jQAhR56uKQDWf7/tNNyId7j+azGZTjzKzQURLcrkcjDH1LxHB'
+        'cZy6HrfqqxYZADmuf7t5bSoTCCFhmP8bhiGEqCtrq74obXsMC4UCTk+Mb0u4Kgl38u0qgSgSblWbSBh9DDeTcDvC7TsJWyHcvpMQ'
+        'aJ1wd0LCpgkwNxKOCA2EiyJhlG9XCVRJuBPh2kNCQsOXJYqEVW0mXLtIOJ/Npo43I2Emk2l4WQgB3/fretyqr1pkAOS43t8KRHki'
+        '4mYXkUQiEfl8a7BWffUSBaUsa1YIOaq1NlG7dvsJdu8DAGY2SimhlFoQjud8qmy7WKmA2enlNoiZDVt2jDpc97JYmP3pz3jcvxh3'
+        'PGmMJmbWKPeo7YOZtTHadHa6KtYZ/3Ap+csPAoBcWZp7J+54bzquHyplSZTvCG0fUikZd3wZd/wPzr2w8AaA2iVUADDHBh4fyhey'
+        'r5WC4CQzd7W18CSylm0txDqcTxYXfv6+khT+BUvczYUyYyD6AAAAAElFTkSuQmCC'
+    ),
+    'forme_library_150.png': (
+        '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'
+    ),
+    'forme_library_200.png': (
+        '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'
+        'RU5ErkJggg=='
     ),
 }
