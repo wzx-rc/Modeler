@@ -46,7 +46,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2651,7 +2651,75 @@ def rb_edges(M, lab, planes, owner, dist, hold_r=RB_HOLD_R):
             kind = "unsure"
         edges.append(dict(a=a, b=b, d=d, p=pt, lo=float(lo), hi=float(hi), r=r, convex=convex,
                           angle=float(np.degrees(th)), kind=kind, n=int(s.sum()), fit=res, cover=cover))
+    _rb_ends(M, lab, planes, edges)
+    _rb_trim_holds(planes, edges)
     return edges
+
+
+def _rb_trim_holds(planes, edges):
+    """A holding edge between a plane A and a cap q stops where A turns into a
+    form bevel (A, B) that ends on q: at that bevel's tangent line."""
+    for h in edges:
+        if h["kind"] != "hold":
+            continue
+        for f in edges:
+            if f["kind"] != "form" or not set(f.get("caps", {}).values()) & {h["a"], h["b"]}:
+                continue
+            A = ({h["a"], h["b"]} & {f["a"], f["b"]})
+            if len(A) != 1:
+                continue
+            A = A.pop()
+            B = f["b"] if f["a"] == A else f["a"]
+            nb, ob = planes[B]["n"], planes[B]["o"]
+            c = float(h["d"] @ nb)
+            if abs(c) < 0.5:
+                continue
+            lim = -f["r"] if f["convex"] else f["r"]
+            # the line's point where it reaches the tangent line on A
+            t = h["p"] @ h["d"] + (lim + ob - h["p"] @ nb) / c
+            if (c > 0) == f["convex"]:
+                h["hi"] = min(h["hi"], t)
+            else:
+                h["lo"] = max(h["lo"], t)
+
+
+def rb_rims(edges, strips):
+    """Where a form bevel meets a cap plane: its end row, a holding edge too
+    (the rim round a rounded corner). Polylines."""
+    out = []
+    forms = [e for e in edges if e["kind"] == "form"]
+    for e, S in zip(forms, strips):
+        for side, j in (("lo", 0), ("hi", 1)):
+            if side in e.get("caps", {}):
+                out.append(np.array([row[j] for row in S]))
+    return out
+
+
+def _rb_ends(M, lab, planes, edges):
+    """An edge runs to the planes across its ends (a box's upright round runs
+    from its bottom to its top), when such a plane is there, near its end."""
+    for e in edges:
+        reach = e["r"] + 8.0
+        e["caps"] = {}
+        for side in ("lo", "hi"):
+            best = None
+            for q, pl in enumerate(planes):
+                c = float(pl["n"] @ e["d"])
+                if abs(c) < 0.95 or q in (e["a"], e["b"]):
+                    continue
+                t = pl["o"] * c
+                gap = (t - e["hi"]) if side == "hi" else (e["lo"] - t)
+                if gap < -1.0 or gap > reach:
+                    continue
+                end = e["p"] + e["d"] * (t - e["p"] @ e["d"])
+                Cq = M.C[lab == q]
+                if len(Cq) == 0 or np.min(np.linalg.norm(Cq - end, axis=1)) > e["r"] + 4.0:
+                    continue
+                if best is None or abs(gap) < abs(best[0]):
+                    best = (gap, t, q)
+            if best is not None:
+                e[side] = float(best[1])
+                e["caps"][side] = best[2]
 
 
 def rb_strip(e, segments=RB_SEGMENTS, planes=None):
@@ -2825,6 +2893,8 @@ def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY):
         gx, gy = np.meshgrid(np.arange(W) * cell + mn[0] + cell / 2, np.arange(H) * cell + mn[1] + cell / 2)
         P3 = (gx[..., None] * u + gy[..., None] * v + o * n)
         mine = [e for e in edges if r in (e["a"], e["b"]) and e["kind"] in ("hold", "form")]
+        grown = _rb_dilate(grid, int(3.0 / cell))
+        adds, cuts = [], []
         for e in mine:
             other = e["b"] if e["a"] == r else e["a"]
             nb, ob = planes[other]["n"], planes[other]["o"]
@@ -2838,9 +2908,23 @@ def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY):
             else:
                 ok = sb >= cut
                 reach = (sb < cut + 3.0)
-            # grow up to the line within the band, then cut there
-            near = band & reach & ok & _rb_dilate(grid, int(3.0 / cell))
-            grid = np.where(band & ~ok, False, grid | near)
+            # grow up to the line within the band; cut there once all have grown
+            adds.append(band & reach & ok & grown)
+            cuts.append(band & ~ok)
+        for e in edges:
+            if e["kind"] != "form" or r not in e.get("caps", {}).values():
+                continue
+            na, nb = planes[e["a"]]["n"], planes[e["b"]]["n"]
+            sg = -1.0 if e["convex"] else 1.0
+            x = sg * (P3 @ na - planes[e["a"]]["o"])
+            y = sg * (P3 @ nb - planes[e["b"]]["o"])
+            rr = e["r"]
+            # beyond the round's arc, in the corner square: not this plane's
+            cuts.append((x < rr) & (y < rr) & (np.hypot(x - rr, y - rr) > rr) & (x > -1.0) & (y > -1.0))
+        for m_ in adds:
+            grid |= m_
+        for m_ in cuts:
+            grid &= ~m_
         loops = []
         for L in _rb_loops(grid):
             Q = L * cell + mn
@@ -3033,6 +3117,7 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
     forms = [e for e in edges if e["kind"] == "form"]
     holds = [e for e in edges if e["kind"] == "hold"]
     strips = [rb_strip(e, segments, planes) for e in forms]
+    rims = rb_rims(edges, strips)
     read = time.time() - t0
     say("Building...")
     cmds.undoInfo(openChunk=True, chunkName="Forme Rebuild")
@@ -3074,6 +3159,17 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
                 cmds.setAttr(sh + ".lineWidth", 3.0)
             cmds.parent(c, hold_grp)
             data.append(dict(a=a, b=b, radius_mm=round(e["r"], 2), convex=e["convex"]))
+        for R in rims:
+            # a form bevel's rim on its cap: a holding edge too, round the corner
+            c = cmds.curve(degree=1, point=[_rb_scene(p) for p in R], name="HoldRim#")
+            sh = cmds.listRelatives(c, shapes=True, fullPath=True)[0]
+            cmds.setAttr(sh + ".overrideEnabled", 1)
+            cmds.setAttr(sh + ".overrideRGBColors", 1)
+            cmds.setAttr(sh + ".overrideColorRGB", 0.25, 0.92, 0.35)
+            if cmds.attributeQuery("lineWidth", node=sh, exists=True):
+                cmds.setAttr(sh + ".lineWidth", 3.0)
+            cmds.parent(c, hold_grp)
+            data.append(dict(points=[_rb_scene(p) for p in R], radius_mm=None, rim=True))
         cmds.addAttr(top, longName=REBUILD_DATA, dataType="string")
         cmds.setAttr(top + "." + REBUILD_DATA, json.dumps(data), type="string")
         # 3. the form bevels: strips of `segments` rows, as Maya's Bevel
@@ -3101,7 +3197,7 @@ def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEG
     finally:
         cmds.undoInfo(closeChunk=True)
     took = time.time() - t0
-    res = dict(planes=len(planes), faces=n_faces, hold=len(holds), form=len(forms),
+    res = dict(planes=len(planes), faces=n_faces, hold=len(holds), form=len(forms), rims=len(rims),
                unsure=sum(e["kind"] == "unsure" for e in edges), read_seconds=round(read, 1),
                seconds=round(took, 1), triangles=int(len(F)))
     say("%d planes (%d faces), %d holding edges, %d form bevels, in %.0f s"
@@ -4189,10 +4285,10 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         cmds.select(box)
         got = rebuild_scan()
         data = json.loads(cmds.getAttr(REBUILD_GROUP + "." + REBUILD_DATA))
-        radii = sorted(round(d_["radius_mm"], 1) for d_ in data)
+        radii = sorted(round(d_["radius_mm"], 1) for d_ in data if not d_.get("rim"))
         bev = REBUILD_GROUP + "|Rebuild_FormBevels"
         step("rebuild: box (6 planes, 4 form bevels, 8 green edges)", got["planes"] == 6 and got["faces"] == 6
-             and got["form"] == 4 and got["hold"] == 8 and cmds.objExists(bev)
+             and got["form"] == 4 and got["hold"] == 8 and got["rims"] == 8 and cmds.objExists(bev)
              and cmds.polyEvaluate(bev, face=True) == 4 * RB_SEGMENTS
              and len(radii) == 8 and all(0.5 < r_ < 2.0 for r_ in radii), radii=radii, **got)
         _no_undo(cmds.setAttr, box + ".visibility", 0)
