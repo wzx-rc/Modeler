@@ -166,7 +166,7 @@ def panel(corners, edges, mids, fill, bridge=(), z_at=None):
     four stations (counted round the outline, mids included) that are the corners of the face's grid; opposite
     sides must hold as many stations. bridge: (from station, to station) where the last line goes across the gun
     to the other side (a face that shows from above or behind); elsewhere the last line is an open border.
-    z_at: {(station, line): half width} to set single points."""
+    z_at: {(station, line): half width, or a whole point (x, y, z)} to set single points."""
     n = len(corners); L = len(edges[0]); val = lambda z, x, y: z(x, y) if callable(z) else z
     loops = [_offset(corners, [edges[i][l][0] for i in range(n)]) for l in range(L)]
     st = []                                           # stations: [points of the L lines]
@@ -177,7 +177,7 @@ def panel(corners, edges, mids, fill, bridge=(), z_at=None):
             for l in range(L):
                 a, b = loops[l][i], loops[l][(i + 1) % n]; x, y = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t; row.append((x, y, val(edges[i][l][1], x, y)))
             st.append(row)
-    for (k, l), z in (z_at or {}).items(): st[k][l] = (st[k][l][0], st[k][l][1], z)
+    for (k, l), z in (z_at or {}).items(): st[k][l] = tuple(z) if isinstance(z, (tuple, list)) else (st[k][l][0], st[k][l][1], z)
     N = len(st); Q = []
     for k in range(N):
         for l in range(L - 1): Q.append([st[k][l], st[(k + 1) % N][l], st[(k + 1) % N][l + 1], st[k][l + 1]])
