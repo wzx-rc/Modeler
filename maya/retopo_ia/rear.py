@@ -26,7 +26,7 @@ def plate():
 CAP = [(-53.35, 75.8), (-43.3, 86.76), (-49.5, 92.6), (-57.75, 85.45), (-59.5, 82.6), (-59.95, 79.0), (-59.6, 75.8)]
 CAP_GROOVE = [(0.7, 7.5), (0.45, 7.4), (0.2, 7.0), (0.0, 6.3), (0.0, 5.3)]         # toward the plate
 CAP_SOFT = [(1.4, 7.5), (0.9, 7.35), (0.4, 7.0), (0.0, 6.5), (0.0, 2.2)]          # its upper front edge
-CAP_TOP = [(4.6, 7.5), (2.6, 6.45), (0.9, 5.3), (0.05, 4.4), (0.0, 2.2)]         # the facet to the top-back face
+CAP_TOP = [(3.8, 7.15), (2.6, 6.45), (0.9, 5.3), (0.05, 4.4), (0.0, 2.2)]         # the facet to the top-back face
 CAP_REAR = [(3.8, 7.5), (2.6, 7.2), (1.0, 6.0), (0.0, 4.7), (0.0, 2.2)]           # the facet to the rear face (as wide: the crest turns evenly)
 CAP_LOW = [(0.9, 7.5), (0.55, 7.4), (0.25, 7.1), (0.0, 6.6), (0.0, 5.6)]          # its underside
 
@@ -80,12 +80,13 @@ def blade():
 BLOCK = [(-50.0, 63.0), (-52.0, 63.5), (-53.2, 63.75), (-53.6, 64.05), (-54.3, 65.0), (-55.63, 67.0), (-56.8, 69.0), (-57.7, 71.0), (-58.15, 72.3),
          (-58.22, 73.0), (-58.1, 73.7), (-57.6, 74.3), (-57.2, 74.9), (-57.0, 76.5)]          # its outline seen from the side: under it, its back, up to under the cap
 BLOCK_Z = [(0.0, 0.0), (1.8, 0.0), (3.0, 0.0), (3.45, 0.12), (3.7, 0.45), (3.7, 2.6)]         # across: (half width, how far in from the outline): a small round, the flank
+BLOCK_IN = (-52.0, 71.0)
 
 def block():
     """Open in front (in the core), above (in the cap) and where its flanks are behind the hoses."""
-    def P(i, j, side):
-        a, b = BLOCK[max(j - 1, 0)], BLOCK[min(j + 1, len(BLOCK) - 1)]; l = math.hypot(b[0] - a[0], b[1] - a[1]); z, d = BLOCK_Z[i]
-        return (BLOCK[j][0] + d * (b[1] - a[1]) / l, BLOCK[j][1] - d * (b[0] - a[0]) / l, side * z)
+    def P(i, j, side):                              # (drawn in toward one point inside, so that the flank does not fold where the outline turns)
+        (x, y), (z, d) = BLOCK[j], BLOCK_Z[i]; l = math.hypot(BLOCK_IN[0] - x, BLOCK_IN[1] - y)
+        return (x + d * (BLOCK_IN[0] - x) / l, y + d * (BLOCK_IN[1] - y) / l, side * z)
     return loft(P, len(BLOCK_Z), len(BLOCK), ends=(False, False), across=(False, False))
 
 # ---- the neck from the cap to the upper piece: a round bar, a collar at the upper piece ------------------------------------

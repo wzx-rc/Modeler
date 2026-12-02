@@ -31,7 +31,8 @@ def sweep(half, xs, inset=lambda j, i, y: 0.0, bosses=None, drop=lambda j, i: 0.
     """A piece: the profile `half` (its right side, top to bottom, as (y, z) with z > 0) and its mirror,
     carried along the sections `xs`; inset(j, i, y) draws point i in at section j, drop(j, i) lowers it. The two
     ends are closed by rungs from one side to the other, the top and the bottom by faces across the gun; ends and
-    across tell which of them are made (the others stay open: hidden in a neighbour).
+    across tell which of them are made (the others stay open: hidden in a neighbour); an end 'side' is a wall on each
+    side only, not through the gun (the profile's first and last point are then inside the neighbour).
     bosses: {(i, j): (height, draw-in)} raises that face of each flat side as a boss (four walls and a top)."""
     V, F, quad = _mesh(); n = len(half); nrm = _normals(half)
     def P(i, j, side):
@@ -50,6 +51,10 @@ def sweep(half, xs, inset=lambda j, i, y: 0.0, bosses=None, drop=lambda j, i: 0.
         if across[0]: quad(P(0, j, 1), P(0, j, -1), P(0, j + 1, -1), P(0, j + 1, 1))
         if across[1]: quad(P(n - 1, j, 1), P(n - 1, j, -1), P(n - 1, j + 1, -1), P(n - 1, j + 1, 1))
     for j, made in zip((0, len(xs) - 1), ends):
+        if made == 'side':                                  # a wall on each side only: rungs across the profile (an even count)
+            for side in (1, -1):
+                for i in range(n // 2 - 1): quad(P(i, j, side), P(i + 1, j, side), P(n - 2 - i, j, side), P(n - 1 - i, j, side))
+            continue
         for i in range(n - 1):
             if made: quad(P(i, j, 1), P(i + 1, j, 1), P(i + 1, j, -1), P(i, j, -1))
     return _placed(V), _outward(V, F, parts=2)
@@ -291,7 +296,7 @@ EDGE, HALF_EDGE = 0.7, 0.23      # a holding bevel: the edge's row and the middl
 LINE_X = (17.4, 18.3); LINE = (-0.9, -0.2, 0.2, 0.9); LINE_DEPTH = 0.75   # the panel line: over and under its step, its section
 
 # ---- inside the window left of the stem ---------------------------------------------------------------------------
-CORE_X = [-4.0, -1.7, -1.1, -0.5, 0.3, 1.1, 1.75, 2.4, 3.0, 3.6, 4.5, 5.25, 5.7, 6.0, 6.3]
+CORE_X = [-4.0, -1.7, -1.1, -0.5, 0.3, 1.1, 1.75, 2.4, 3.0, 3.6, 4.5, 5.25, 5.7, 6.0, 6.7]
 CORE_RIB = [5.1, 5.1, 5.35, 6.0, 6.25, 6.18, 5.79, 4.95, 5.7, 6.05, 6.17, 6.36, 6.8, 7.9, 9.5]   # two upright ribs, a fillet to the stem
 CORE_Y = [63.5, 67.0, 70.4, 71.25, 71.75, 72.05, 72.35, 72.8, 73.25, 73.6]
 CORE_TOP = {71.25: 6.28, 71.75: 7.34, 72.05: 7.7, 72.35: 8.2, 72.8: 9.9, 73.25: 11.4, 73.6: 12.4}   # the ribs fade, a lip, the slope under the plate
@@ -314,7 +319,7 @@ def rail():
     edges; its underside is the roof of the trigger guard's opening and turns down into the stem at the front."""
     half = [(64.3, 6.9), (64.15, 7.45), (63.7, 7.8), (60.5, 7.88), (60.0, 7.78), (59.6, 7.4), (59.4, 6.8)]
     down = [0.0, 0.0, 0.35, 1.0, 2.2]
-    return sweep(half, [-3.0, 4.4, 5.2, 5.75, 6.3], drop=lambda j, i: down[j] if i >= 3 else 0.0, ends=(False, False))
+    return sweep(half, [-2.6, 4.4, 5.2, 5.75, 6.3], drop=lambda j, i: down[j] if i >= 3 else 0.0, ends=(False, False))
 
 RIVET = ((8.95, 66.0, 12.95), (0.0, 0.0, 1.0), 1.1)       # the stem's rivet: its middle on the face, the face's normal, its radius
 

@@ -19,6 +19,9 @@ TOP = [(102.15, 2.0), (101.95, 4.5), (101.5, 7.4), (101.2, 8.35), (98.95, 10.9)]
 SIDE = [(97.95, 11.42), (95.5, 11.79), (86.05, 12.30), (83.6, 12.47), (77.1, 12.81), (76.3, 12.85), (74.3, 12.95),
         (73.75, 12.72), (73.35, 12.25), (72.8, 10.0)]
 BACK_X = [-18.3, -18.1, -17.7]; BACK_IN = [0.7, 0.23, 0.0]        # the back edge and its holding bevel
+# At the back the bottom edge stands higher than at the plate and is a wide chamfer down to the slide's band (read at
+# x -17 to -9: 12.6 at y 74.15, 11.95 at 73.85, 10.8 at 73.4); the rows of SIDE from 74.3 down, at the back's columns.
+BACK_LOW = [(74.5, 12.93), (74.15, 12.6), (73.85, 11.95), (73.3, 10.1)]
 # The edge round that follows the outline over the cover: under the hood, down the block's front, along the plate's
 # top. Five lines, from the crest (on the flat side) to the foot (on the cover), as distances from the foot line.
 EDGE_OFF = [1.85, 1.35, 1.0, 0.45, 0.0]
@@ -28,7 +31,8 @@ DROP_HOOD = [0.0, 0.16, 0.45, 1.7, 1.9]         # how far each line lies under t
 DROP_TURN = [0.0, 0.24, 0.87, 1.54, 1.8]        # in the turn under the hood,
 DROP_PLATE = [0.0, 0.13, 0.4, 1.1, 1.48]        # over the plate and in the turn there
 HOOD_X = [-1.5, -1.0, -0.7]                     # the hood's front edge, a round: drawn in by row of TOP, then by line
-HOOD_FRONT = [(0.03, 0.05, 0.35), (0.05, 0.30, 0.75), (0.10, 0.55, 1.20), (0.10, 0.63, 1.38), (0.15, 0.85, 1.70)]
+HOOD_FRONT = [(0.03, 0.05, 0.35), (0.05, 0.30, 0.75), (0.10, 0.55, 1.20), (0.10, 0.63, 1.38), (0.15, 0.85, 1.25)]
+HOOD_AT = {(2, 4): (98.25, 9.3)}               # where the top's round meets the side, the edge's deepest line is set by hand (along the normal it would cross the row under it)
 HOOD_EDGE = [(0.37, 0.98, 2.07), (0.64, 1.14, 1.95), (0.85, 1.27, 1.92), (1.45, 1.79, 2.23), (1.87, 2.23, 2.6)]
 
 PLATE_COLS = [X_FOOT - EDGE_OFF[0], X_FOOT + CORNER_R] + PLATE_X[1:]      # the crest's column, the fan's rung, then the plate's
@@ -55,14 +59,17 @@ def body():
     panel line (an S, with a step), where the plate's front part begins."""
     Q = []; quad = lambda *p: Q.append(list(p))
     prof = TOP + SIDE; nrm = _normals(prof); nt = len(TOP); xc = X_FOOT - EDGE_OFF[0]; cols = BACK_X + [xc]
+    profb = prof[:-len(BACK_LOW)] + BACK_LOW; nrmb = _normals(profb)        # the section at the back's columns
     def side(y):                                   # the flat side's half width at a height
         for (ya, za), (yb, zb) in zip(SIDE[:-1], SIDE[1:]):
             if yb <= y <= ya: return za + (zb - za) * (ya - y) / (ya - yb)
     def G(c, r):                                   # the block's grid: column (back edge ... crest), row of the section
-        (y, z), (ny, nz) = prof[r], nrm[r]; d = BACK_IN[c] if c < 3 else 0.0
+        (y, z), (ny, nz) = (profb[r], nrmb[r]) if c < 3 else (prof[r], nrm[r]); d = BACK_IN[c] if c < 3 else 0.0
+        if c < 3 and r > len(prof) - len(BACK_LOW): ny, nz = 0.0, 1.0      # (down the chamfer the back's bevel is drawn straight in: along the normals its rows would cross)
         return (cols[c], y - d * ny, z - d * nz)
     def H(c, r):                                   # the hood's columns over the side (rows of TOP, then the crest's row)
         (y, z), (ny, nz) = prof[r], nrm[r]
+        if (c, r) in HOOD_AT: return (HOOD_X[c],) + HOOD_AT[c, r]
         if r < nt: d = HOOD_FRONT[r][c]; return (HOOD_X[c], y - d * ny, z - d * nz)
         return S(HOOD_X[c], y, HOOD_EDGE[0][c])
     def S(x, y, drop): return (x, y, side(y) - drop)
@@ -81,16 +88,17 @@ def body():
         for k in range(4): quad(S(HOOD_X[c], ys2[k], HOOD_EDGE[k][c]), S(HOOD_X[c + 1], ys2[k], HOOD_EDGE[k][c + 1]),
                                 S(HOOD_X[c + 1], ys2[k + 1], HOOD_EDGE[k + 1][c + 1]), S(HOOD_X[c], ys2[k + 1], HOOD_EDGE[k + 1][c]))
     B2 = [S(cx, ys2[k], HOOD_EDGE[k][0]) for k in range(5)]; M2 = [S(cx - R[k] * q, cy2 + R[k] * q, DROP_TURN[k]) for k in range(5)]
+    M2[0] = G(3, nt)                                  # (the crest's line keeps the corner of the flat: no hollow quad there)
     A2 = [S(xs[k], cy2, DROP_HOOD[k]) for k in range(5)]; A1 = [S(xs[k], cy1, DROP_PLATE[k]) for k in range(5)]
     M1 = [S(cx - R[k] * q, cy1 - R[k] * q, DROP_PLATE[k]) for k in range(5)]
     # -- the plate and its stem (the fan's last rung is its first column over the crest's row)
     X, Y, P = PLATE_COLS, PLATE_Y, _plate; JC = len(Y) - len(EDGE_OFF)       # (its last five rows are the edge round's lines)
     B1 = [P(1, JC + k) for k in range(5)]
+    M1[0] = P(0, JC)
     for k in range(4):
         quad(B2[k], B2[k + 1], M2[k + 1], M2[k]); quad(M2[k], M2[k + 1], A2[k + 1], A2[k])       # the turn under the hood
         quad(A2[k], A2[k + 1], A1[k + 1], A1[k])                                                 # down the block's front
         quad(A1[k], A1[k + 1], M1[k + 1], M1[k]); quad(M1[k], M1[k + 1], B1[k + 1], B1[k])       # the turn to the plate
-    quad(G(3, nt), B2[0], M2[0], A2[0]); quad(A1[0], M1[0], B1[0], P(0, JC))                     # the two kites
     cells = set((i, j) for i in range(LINE_COL) for j in range(JH, len(Y) - 1) if i > 0 or j < JC) | set((i, j) for i in range(2, 7) for j in range(JH))
     for (i, j) in cells: quad(P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1))
     # (walls through the gun only where they show: the top's middle and the back; the rest of the outline is hidden)
@@ -187,26 +195,26 @@ def button_square():
     """The square button of the front block: a boss of 6.45 by 5.8, 2.4 high, corners of radius 1.55, round edges."""
     half = [(81.6, 12.0), (81.6, 14.45), (81.35, 14.92), (80.85, 15.13), (76.55, 15.13), (76.05, 14.92), (75.8, 14.45), (75.8, 12.0)]
     return _rounded_bar(half, [-16.35, -16.14, -15.575, -14.8, -11.45, -10.675, -10.11, -9.9],
-                        [1.55, 0.775, 0.21, 0.0, 0.0, 0.21, 0.775, 1.55], [0.7, 0.4, 0.12, 0.0, 0.0, 0.12, 0.4, 0.7])
+                        [1.55, 0.775, 0.21, 0.0, 0.0, 0.21, 0.775, 1.55], [0.7, 0.4, 0.12, 0.0, 0.0, 0.12, 0.4, 0.7], ends=('side', 'side'))
 
 # ---- the slide under the block ----------------------------------------------------------------------------------------
 def slide_base():
     """The band the slide runs on: flat, 10.2 from the middle, from under the block down to the rail."""
-    edge = [0.5, 0.17, 0.0, 0.0, 0.17, 0.5]
+    edge = [0.3, 0.1, 0.0, 0.0, 0.1, 0.3]              # (less than its small round's radius, or the end's rows cross)
     return sweep([(73.3, 10.2), (63.3, 10.2), (62.95, 9.95), (62.7, 9.4), (62.6, 8.0)], [-20.1, -19.9, -19.5, -2.75, -2.35, -2.15],
                  inset=lambda j, i, y: edge[j], across=(False, False))
 
 def slide_pad():
     """The long pad of the slide: a flat face with round edges; its front end is a round nose (half an ellipse)."""
-    half = [(72.45, 10.0), (72.25, 11.6), (72.0, 12.5), (71.5, 13.0), (70.7, 13.27), (66.2, 13.27), (65.75, 13.1), (65.45, 12.6), (65.3, 11.6), (65.15, 10.0)]
-    return _rounded_bar(half, [-16.6, -11.5, -6.5, -5.9, -5.3, -4.8, -4.4], [0.0, 0.0, 0.0, 0.13, 0.55, 1.25, 2.05], [0.0, 0.0, 0.0, 0.0, 0.08, 0.3, 0.7])
+    half = [(72.45, 10.0), (72.25, 11.6), (72.0, 12.5), (71.5, 13.0), (70.7, 13.27), (66.3, 13.27), (65.7, 12.9), (65.4, 12.4), (65.3, 11.6), (65.15, 10.0)]
+    return _rounded_bar(half, [-16.6, -11.5, -6.5, -5.9, -5.3, -4.8, -4.4], [0.0, 0.0, 0.0, 0.13, 0.55, 1.25, 2.05], [0.0, 0.0, 0.0, 0.0, 0.08, 0.3, 0.7], ends=(False, 'side'))
 
 def slide_handle():
     """The handle of the slide, behind the pad: a bar whose face is rounded from top to bottom, ends with a bevel."""
-    half = [(73.4, 10.0), (73.0, 11.75), (72.4, 13.0), (71.4, 14.0), (70.3, 14.55), (69.0, 14.79), (67.6, 14.6), (66.5, 14.08),
+    half = [(73.4, 10.0), (73.0, 11.75), (72.4, 13.0), (71.4, 14.0), (70.3, 14.55), (69.5, 14.72), (68.5, 14.74), (67.6, 14.6), (66.5, 14.08),
             (65.6, 13.25), (65.0, 12.1), (64.6, 10.0)]
     edge = [0.7, 0.23, 0.0, 0.0, 0.23, 0.7]
-    return sweep(half, [-21.15, -20.95, -20.55, -16.7, -16.3, -16.1], inset=lambda j, i, y: edge[j], across=(False, False))
+    return sweep(half, [-21.15, -20.95, -20.55, -16.7, -16.3, -16.1], inset=lambda j, i, y: edge[j], ends=('side', 'side'), across=(False, False))
 
 # ---- rivets: the middle on the face, the face's normal, the radius ---------------------------------------------------------
 RIVET_BLOCK = ((-15.0, 96.35, 11.66), (0.0, 0.15, 0.99), 1.45)
