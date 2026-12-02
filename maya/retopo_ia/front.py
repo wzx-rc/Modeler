@@ -18,21 +18,36 @@ R_LOW, R_TOP = 10.25, 9.6     # the profile's low and high rounds
 Z_LOW, Z_TOP = 13.25, 12.3    # half width at the low rounds and under the high ones: the sides lean in
 Y_LOW, Y_TOP = 64.75, 93.4    # the centres' heights of the low and high rounds (bottom 54.5, top 103.0)
 Y_SIDE = 66.45                # the leaning side starts here
-RIM = 2.5                     # the round of the front's rim, in 3 rows
+RIM = 1.8                     # the round of the front's rim, in 3 rows
+X_RIM = 55.5 - RIM            # where it starts (the front face is at 55.5)
 BACK = [(27.0, 1.0), (27.45, 0.74), (27.85, 0.29), (28.2, 0.08)]   # the back edge's round, an S: (x, share of the step)
 STEP, STEP_TOP = 1.55, 2.4    # the step down from the housing to what stands behind it: on the sides, on the top
 NB = len(BACK)
-XS = [x for x, _ in BACK] + [28.6, 33.0, 33.5, 34.0, 38.5, 42.5, 48.5, 53.0] + [53.0 + RIM * math.sin(math.radians(t)) for t in (30, 60, 90)]   # sections along X (33.5: the groove's bottom)
-INSET = {NB + 2: 0.4, NB + 8: RIM * (1 - math.cos(math.radians(30))), NB + 9: RIM * (1 - math.cos(math.radians(60))), NB + 10: RIM}   # the profile drawn in at a section
+XS = [x for x, _ in BACK] + [28.6, 32.5, 33.5, 34.6, 38.5, 42.5, 48.5, X_RIM] + [X_RIM + RIM * math.sin(math.radians(t)) for t in (30, 60, 90)]   # sections along X (33.5: the groove's bottom)
+INSET = {NB + 8: RIM * (1 - math.cos(math.radians(30))), NB + 9: RIM * (1 - math.cos(math.radians(60))), NB + 10: RIM}   # the profile drawn in at a section: the rim's round
+# The profile is not the same all along: how far each of its points is drawn in (mm along its normal, out if negative),
+# from the bottom's middle to the top's middle (8 on the low round, 7 up the side, 8 on the high round)
+FLANGE = [-0.75, -0.3, -0.22, -0.12, 0.0, 0.0, 0.0, -0.17] + [-0.2, -0.19, 0.1, 0.0, 0.0, 0.1, 0.2] + [0.28, 0.12, 0.15, 0.2, 0.26, 0.4, 0.5, 0.5]    # the flange behind the groove
+BASE = [0.1, 0.12, 0.2, 0.3, 0.5, 0.32, 0.2, 0.08] + [0.0] * 7 + [0.0, 0.08, 0.1, 0.12, 0.15, 0.15, 0.1, -0.1]                                  # the housing itself
+GROOVE = [0.4, 0.9, 1.0, 1.05, 0.9, 0.85, 0.9, 0.85] + [0.84, 0.72, 0.8, 0.9, 0.95, 0.9, 0.85] + [1.1, 1.3, 1.4, 1.4, 1.35, 1.5, 1.6, 1.35]         # the groove's depth under the housing
+TAPER = [0.5, 0.5, 0.5, 0.48, 0.38, 0.38, 0.42, 0.3] + [0.25, 0.2, 0.18, 0.18, 0.18, 0.2, 0.25] + [0.5, 1.07, 1.12, 1.17, 1.17, 1.2, 0.85, 0.75]      # more at x = 53: the corners close in towards the muzzles
+def _taper(x): return (min(max(x - 35.0, 0.0), X_RIM - 35.0) / 18.0) ** 1.7
+def _in(k, j):
+    """How far the profile's point k (0 .. 22, the same on both sides) is drawn in at the section j."""
+    if j <= NB + 1: return FLANGE[k]
+    if j == NB + 2: return BASE[k] + GROOVE[k]
+    return BASE[k] + TAPER[k] * _taper(XS[j])
+POCKET = (29.6, 34.2, 74.55, 79.0, (30.7, 32.0, 32.6, 33.0), (75.0, 78.0), 9.6)     # the pocket behind the groove: its mouth (x, x, y, y), its floor (4 x, 2 y, half width)
 SLOT_C = [70.3, 78.0, 85.7, 93.4]; SLOT_H = 1.9; SLOT_IN = 0.5; SLOT_DEPTH = 1.5
-MUZZLES = [(67.5, 1.0), (88.5, -1.0)]                           # centre height, which way its ring starts (from the middle row)
+MUZZLES = [(67.65, 1.0, 9.1), (88.65, -1.0, 9.3)]               # centre height, which way its ring starts (from the middle row), its radius
 MID = 78.0                    # the row between the two muzzles
-R_OUT, R_BORE, X_TIP, X_FLOOR = 9.5, 4.5, 59.5, 53.0
-LIP = 1.5                     # the round of the muzzles' lip, in 2 rows
+R_BORE, X_FLOOR = 4.75, 52.9
+LIP = [(0.0, 57.6), (-0.2, 58.2), (-0.7, 58.7), (-1.3, 59.08), (-2.05, 59.38)]     # the muzzles' lip, a wide round: (radius less the muzzle's, x)
+LIP_IN = [(5.6, 59.38), (5.1, 59.15), (4.75, 58.7)]                               # its round into the bore: (radius, x)
 MUZZLE_IN = 51.5              # the muzzles' tubes start here, inside the housing
 # the sight: its section across (y, half width) from the top's middle to its foot (the last point is in the housing),
 # and, section by section along X, how far the top comes down (a leaning back, a steep front, both end in the housing)
-SIGHT = [(108.0, 0.0), (108.0, 1.7), (107.9, 2.4), (107.55, 2.8), (107.0, 2.95), (103.6, 3.05), (102.3, 3.1)]
+SIGHT = [(108.0, 0.0), (108.0, 1.7), (107.9, 2.4), (107.55, 2.8), (107.0, 2.95), (103.6, 3.05), (101.6, 3.1)]
 SIGHT_X = [(40.4, 5.8), (43.2, 0.75), (43.8, 0.15), (44.5, -0.1), (51.8, 0.15), (52.3, 0.4), (52.65, 1.0), (53.9, 5.8)]
 # the bottom plate: a rail on a wider base. Section across (half width, level: 0 rail ... 1 base, lower by);
 # then (x, the rail's underside, the base's underside); where they pass the housing's underside the piece is hidden
@@ -101,18 +116,27 @@ def housing():
     def quad(a, b, c, d): F.append([vid(a), vid(b), vid(c), vid(d)])
     def P(i, x, depth=0.0):
         y, z, ny, nz = prof[i % NP]; return (x, y - depth * ny, z - depth * nz)
-    def PX(i, j): return P(i, XS[j], INSET.get(j, 0.0) + (BACK[j][1] * _step(i) if j < NB else 0.0))
+    def PX(i, j): return P(i, XS[j], INSET.get(j, 0.0) + _in(min(i % NP, NP - 1 - i % NP), j) + (BACK[j][1] * _step(i) if j < NB else 0.0))
     # -- the housing's grid, less what the slots, the sight and the plate take
     skip = set()
     slot_rows = [(8, 9, 10), (10, 11, 12), (12, 13, 14), (14, 15, 16)]
     for lo, c, hi in slot_rows:
         for j in (NB + 4, NB + 5, NB + 6):
             for i in (lo, c): skip.add((i, j)); skip.add((NP - 2 - i, j))
+    for i in (10, 11):
+        for j in (NB, NB + 1, NB + 2): skip.add((i, j)); skip.add((NP - 2 - i, j))             # the pocket's place
     for j in range(len(XS) - 1):
         for i in range(NP):
             if (i, j) not in skip: quad(PX(i, j), PX(i + 1, j), PX(i + 1, j + 1), PX(i, j + 1))
     # -- the slots: a place on the side by (x, way along the profile, depth)
+    ss = [half[k][0] for k in range(8, 16)] + [Y_TOP + R_TOP * math.radians(22.5)]                       # the way along the profile of its points 8 .. 16
+    def drawn(x, s):
+        """How far the surface is drawn in at (x, way along the profile): between the sections, between the points."""
+        j = max(m for m in range(len(XS) - 1) if XS[m] <= x + 1e-9); t = (x - XS[j]) / (XS[j + 1] - XS[j])
+        k = max(m for m in range(8) if ss[m] <= s + 1e-9); u = (s - ss[k]) / (ss[k + 1] - ss[k])
+        return sum(w * v * (INSET.get(jj, 0.0) + _in(8 + kk, jj)) for jj, w in ((j, 1 - t), (j + 1, t)) for kk, v in ((k, 1 - u), (k + 1, u)))
     def S(x, s, depth, side):
+        depth = depth + drawn(x, s)
         if s <= Y_TOP: y, z = s, _side(s) - depth
         else:
             a = (s - Y_TOP) / R_TOP; y = Y_TOP + (R_TOP - depth) * math.sin(a); z = ZF + (R_TOP - depth) * math.cos(a)
@@ -137,6 +161,18 @@ def housing():
             # floor: B0 low-left, B1 low xl, B2 low xr, B3 low-right, B4 right, B5 up-right, B6 up xr, B7 up xl, B8 up-left, B9 left
             quad(fl, B[9], B[0], B[1]); quad(fl, B[7], B[8], B[9]); quad(fl, B[1], B[2], fr); quad(fl, fr, B[6], B[7])
             quad(fr, B[2], B[3], B[4]); quad(fr, B[4], B[5], B[6])
+    # -- the pocket behind the groove, on each side: its mouth is tied to the grid's points round it, leaning walls, a flat floor
+    px0, px1, py0, py1, fx, fy, fz = POCKET; ym = (py0 + py1) / 2; fm = (fy[0] + fy[1]) / 2
+    for side in (1.0, -1.0):
+        ix = lambda i: i if side > 0 else NP - 1 - i
+        O = [PX(ix(10), NB), PX(ix(10), NB + 1), PX(ix(10), NB + 2), PX(ix(10), NB + 3), PX(ix(11), NB + 3), PX(ix(12), NB + 3), PX(ix(12), NB + 2), PX(ix(12), NB + 1),
+             PX(ix(12), NB), PX(ix(11), NB)]
+        M = [S(x, y, 0.0, side) for x, y in ((px0, py0), (XS[NB + 1], py0), (XS[NB + 2], py0), (px1, py0), (px1, ym), (px1, py1), (XS[NB + 2], py1), (XS[NB + 1], py1), (px0, py1), (px0, ym))]
+        B = [(x, y, side * fz) for x, y in ((fx[0], fy[0]), (fx[1], fy[0]), (fx[2], fy[0]), (fx[3], fy[0]), (fx[3], fm), (fx[3], fy[1]), (fx[2], fy[1]), (fx[1], fy[1]), (fx[0], fy[1]), (fx[0], fm))]
+        for m in range(10):
+            n = (m + 1) % 10; quad(O[m], O[n], M[n], M[m]); quad(M[m], M[n], B[n], B[m])
+        fl, fr = (fx[1], fm, side * fz), (fx[2], fm, side * fz)
+        quad(fl, B[9], B[0], B[1]); quad(fl, B[7], B[8], B[9]); quad(fl, B[1], B[2], fr); quad(fl, fr, B[6], B[7]); quad(fr, B[2], B[3], B[4]); quad(fr, B[4], B[5], B[6])
     # -- the front: a plain face, a grid whose corners are the middles of the profile's four rounds
     jf = len(XS) - 1; bot = [PX(i, jf) for i in [41, 42, 43, 44, 45, 0, 1, 2, 3, 4]]; top = [PX(i, jf) for i in [27, 26, 25, 24, 23, 22, 21, 20, 19, 18]]
     left = [PX(i, jf) for i in range(41, 26, -1)]; right = [PX(i, jf) for i in range(4, 19)]
@@ -196,10 +232,9 @@ def dome(c, n, r, seg=4):
 
 def muzzle(k):
     """A muzzle: a tube set into the housing's front face (open inside it), a round lip, the bore and its floor."""
-    V, F, quad = _mesh(); cy, way = MUZZLES[k]; q = math.sqrt(0.5)
+    V, F, quad = _mesh(); cy, way, R = MUZZLES[k]
     def circle(r, x): return [(x, cy + way * r * math.cos(math.radians(5.625 + 11.25 * m)), r * math.sin(math.radians(5.625 + 11.25 * m))) for m in range(32)]
-    rings = [circle(R_OUT, MUZZLE_IN), circle(R_OUT, X_TIP - LIP), circle(R_OUT - LIP * (1 - q), X_TIP - LIP * (1 - q)), circle(R_OUT - LIP, X_TIP),
-             circle(R_BORE + 0.5, X_TIP), circle(R_BORE, X_TIP - 0.5), circle(R_BORE, X_FLOOR)]
+    rings = [circle(R, MUZZLE_IN)] + [circle(R + dr, x) for dr, x in LIP] + [circle(r, x) for r, x in LIP_IN] + [circle(R_BORE, X_FLOOR)]
     for A, B in zip(rings[:-1], rings[1:]):
         for m in range(32): quad(A[m], A[(m + 1) % 32], B[(m + 1) % 32], B[m])
     C = rings[-1]; c = lambda m: C[(28 + m) % 32]
