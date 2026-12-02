@@ -94,7 +94,8 @@ def body():
     cells = set((i, j) for i in range(LINE_COL) for j in range(JH, len(Y) - 1) if i > 0 or j < JC) | set((i, j) for i in range(2, 7) for j in range(JH))
     for (i, j) in cells: quad(P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1))
     # (walls through the gun only where they show: the top's middle and the back; the rest of the outline is hidden)
-    return shell(Q, wall=lambda a, b: max(a[2], b[2]) < 2.6 or max(a[0], b[0]) < BACK_X[0] + 0.01)
+    # (and the stem's back edge: the front of the trigger's opening, then the wall of the pocket behind the stem)
+    return shell(Q, wall=lambda a, b: max(a[2], b[2]) < 2.6 or max(a[0], b[0]) < BACK_X[0] + 0.01 or (abs(a[0] - X[2]) < 0.01 and abs(b[0] - X[2]) < 0.01 and max(a[1], b[1]) <= Y[JH] + 0.01))
 
 def plate_front():
     """The plate's front part, from the panel line to the housing: a piece of its own, which begins in the line's

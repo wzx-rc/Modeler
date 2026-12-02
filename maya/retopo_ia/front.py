@@ -21,6 +21,7 @@ Y_SIDE = 66.45                # the leaning side starts here
 RIM = 1.8                     # the round of the front's rim, in 3 rows
 X_RIM = 55.5 - RIM            # where it starts (the front face is at 55.5)
 BACK = [(27.0, 1.0), (27.45, 0.74), (27.85, 0.29), (28.2, 0.08)]   # the back edge's round, an S: (x, share of the step)
+BACK_LOW = [1.4] * 10 + [0.8] + [0.0] * 12      # under the plate's level the back edge stands further forward: by profile point
 STEP, STEP_TOP = 1.55, 2.4    # the step down from the housing to what stands behind it: on the sides, on the top
 NB = len(BACK)
 XS = [x for x, _ in BACK] + [28.6, 32.5, 33.5, 34.6, 38.5, 42.5, 48.5, X_RIM] + [X_RIM + RIM * math.sin(math.radians(t)) for t in (30, 60, 90)]   # sections along X (33.5: the groove's bottom)
@@ -116,7 +117,7 @@ def housing():
     def quad(a, b, c, d): F.append([vid(a), vid(b), vid(c), vid(d)])
     def P(i, x, depth=0.0):
         y, z, ny, nz = prof[i % NP]; return (x, y - depth * ny, z - depth * nz)
-    def PX(i, j): return P(i, XS[j], INSET.get(j, 0.0) + _in(min(i % NP, NP - 1 - i % NP), j) + (BACK[j][1] * _step(i) if j < NB else 0.0))
+    def PX(i, j): return P(i, XS[j] + (BACK_LOW[min(i % NP, NP - 1 - i % NP)] if j <= NB else 0.0), INSET.get(j, 0.0) + _in(min(i % NP, NP - 1 - i % NP), j) + (BACK[j][1] * _step(i) if j < NB else 0.0))
     # -- the housing's grid, less what the slots, the sight and the plate take
     skip = set()
     slot_rows = [(8, 9, 10), (10, 11, 12), (12, 13, 14), (14, 15, 16)]
