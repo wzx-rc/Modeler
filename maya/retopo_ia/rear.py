@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Retopo by reading: the rear of the gun (x -60.5 to -27): the rear plate, the tilted cap with its pad, the upper
+"""Retopo by reading: the rear of the gun (x -60.5 to -27): the rear plate, the block under the cap, the tilted cap with its pad, the upper
 piece with the rear sight and its tongue on the back block's slope, the neck between them. Pieces apart, all quads,
 open where they are hidden (they go into each other); the same on both sides of the gun.
 
@@ -30,7 +30,7 @@ CAP_REAR = [(3.8, 7.5), (2.6, 7.2), (1.0, 6.0), (0.0, 4.7), (0.0, 2.2)]         
 CAP_LOW = [(0.9, 7.5), (0.55, 7.4), (0.25, 7.1), (0.0, 6.6), (0.0, 5.6)]          # its underside
 
 def cap():
-    return panel(CAP, [CAP_GROOVE, CAP_SOFT, CAP_TOP, CAP_REAR, CAP_REAR, CAP_REAR, CAP_LOW], [1, 2, 0, 0, 0, 0, 0], (0, 2, 5, 7), bridge=[(2, 9)])
+    return panel(CAP, [CAP_GROOVE, CAP_SOFT, CAP_TOP, CAP_REAR, CAP_REAR, CAP_REAR, CAP_LOW], [1, 2, 0, 0, 0, 0, 0], (0, 2, 5, 7), bridge=[(2, 0)])       # (its underside closed too: it shows behind the block)
 
 # the pad on the top-back face: along u (from the face's back end toward its front), h out of the face
 PAD_O, PAD_U, PAD_H = (-58.6, 84.9), (0.781, 0.625), (-0.625, 0.781)
@@ -60,6 +60,18 @@ def upper():
         return (x, min(y, s - 2.7) if 7 <= i and y > s - 2.7 else y, side * z)
     return loft(P, len(UP_Z), len(UP_X), ends=(True, False), across=(True, False))
 
+# ---- the block under the cap, between the two hoses: a back face that leans, a flat underside, a round to under the cap ------
+BLOCK = [(-50.0, 63.0), (-52.0, 63.5), (-53.2, 63.75), (-53.6, 64.05), (-54.3, 65.0), (-55.63, 67.0), (-56.8, 69.0), (-57.7, 71.0), (-58.15, 72.3),
+         (-58.22, 73.0), (-58.1, 73.7), (-57.6, 74.3), (-57.2, 74.9), (-57.0, 76.5)]          # its outline seen from the side: under it, its back, up to under the cap
+BLOCK_Z = [(0.0, 0.0), (1.8, 0.0), (3.0, 0.0), (3.45, 0.12), (3.7, 0.45), (3.7, 2.6)]         # across: (half width, how far in from the outline): a small round, the flank
+
+def block():
+    """Open in front (in the core), above (in the cap) and where its flanks are behind the hoses."""
+    def P(i, j, side):
+        a, b = BLOCK[max(j - 1, 0)], BLOCK[min(j + 1, len(BLOCK) - 1)]; l = math.hypot(b[0] - a[0], b[1] - a[1]); z, d = BLOCK_Z[i]
+        return (BLOCK[j][0] + d * (b[1] - a[1]) / l, BLOCK[j][1] - d * (b[0] - a[0]) / l, side * z)
+    return loft(P, len(BLOCK_Z), len(BLOCK), ends=(False, False), across=(False, False))
+
 # ---- the neck from the cap to the upper piece: a round bar, a collar at the upper piece ------------------------------------
 def neck():
     return tube([((-49.5, 89.9, 0.0), 2.45), ((-43.8, 91.0, 0.0), 2.45), ((-43.7, 91.05, 0.0), 3.3), ((-43.4, 91.1, 0.0), 3.6), ((-41.7, 91.2, 0.0), 3.6)], n=16)
@@ -76,7 +88,7 @@ def _rivet(name, side):
 # rear sight): the pieces are laid on it
 REAR_LEAN = front.lean(1.158, 0.0, -0.011)
 PIECES = tuple((name, front.local(piece, REAR_LEAN)) for name, piece in (
-    (('Retopo_RearPlate', plate), ('Retopo_RearCore', core), ('Retopo_Cap', cap), ('Retopo_CapPad', cap_pad), ('Retopo_Upper', upper), ('Retopo_Neck', neck)) +
+    (('Retopo_RearPlate', plate), ('Retopo_RearCore', core), ('Retopo_RearBlock', block), ('Retopo_Cap', cap), ('Retopo_CapPad', cap_pad), ('Retopo_Upper', upper), ('Retopo_Neck', neck)) +
     tuple(('Retopo_Rivet%s%s' % (k, 'L' if s > 0 else 'R'), _rivet(k, s)) for k in ('Plate', 'CapA', 'CapB', 'Upper') for s in (1, -1))))
 
 def build():
