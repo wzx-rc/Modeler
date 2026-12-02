@@ -26,7 +26,7 @@ def plate():
 CAP = [(-53.35, 75.8), (-43.3, 86.76), (-49.5, 92.6), (-57.75, 85.45), (-59.5, 82.6), (-59.95, 79.0), (-59.6, 75.8)]
 CAP_GROOVE = [(0.7, 7.5), (0.45, 7.4), (0.2, 7.0), (0.0, 6.3), (0.0, 5.3)]         # toward the plate
 CAP_SOFT = [(1.4, 7.5), (0.9, 7.35), (0.4, 7.0), (0.0, 6.5), (0.0, 2.2)]          # its upper front edge
-CAP_TOP = [(3.8, 7.5), (2.0, 6.5), (0.6, 5.3), (0.05, 4.5), (0.0, 2.2)]          # the facet to the top-back face
+CAP_TOP = [(4.6, 7.5), (2.6, 6.45), (0.9, 5.3), (0.05, 4.4), (0.0, 2.2)]         # the facet to the top-back face
 CAP_REAR = [(3.8, 7.5), (2.6, 7.2), (1.0, 6.0), (0.0, 4.7), (0.0, 2.2)]           # the facet to the rear face (as wide: the crest turns evenly)
 CAP_LOW = [(0.9, 7.5), (0.55, 7.4), (0.25, 7.1), (0.0, 6.6), (0.0, 5.6)]          # its underside
 
@@ -41,7 +41,7 @@ PAD_ZS = [(3.2, 2.7), (3.1, 0.6), (2.6, 0.0)]                                   
 def cap_pad():
     nz = len(PAD_ZS)
     def P(a, b):
-        u, du = PAD_US[a]; k = b if b < nz else 2 * nz - 1 - b; z, dz = PAD_ZS[k]; h = 1.95 + 0.06 * u - max(du, dz)
+        u, du = PAD_US[a]; k = b if b < nz else 2 * nz - 1 - b; z, dz = PAD_ZS[k]; h = 1.85 + 0.06 * u - max(du, dz)
         return (PAD_O[0] + u * PAD_U[0] + h * PAD_H[0], PAD_O[1] + u * PAD_U[1] + h * PAD_H[1], z if b >= nz else -z)
     return sheet(P, len(PAD_US) - 1, 2 * nz - 1)
 
