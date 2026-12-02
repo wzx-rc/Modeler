@@ -30,15 +30,21 @@ class Loop:
             prev = (s, px)
         return None
 
-def wall(loop, cols, rows, slots=(), side=1, rim=0.0165, depth=0.025, closed=False):
+def wall(loop, cols, rows, slots=(), side=1, rim=0.0165, depth=0.025, closed=False, rect=None, top=None):
     """cols: arc lengths; rows: (y, inset); slots: (k0, k1, i0, s_left, s_right, y_centre).
-    Returns mesh and grid G[i][k] (vertex ids)."""
+    top = (fn(s), y_from): a height added to the rows above y_from, growing to fn(s) at the last row (a wall whose
+    top edge is not level). Returns mesh and grid G[i][k] (vertex ids)."""
+    y0, y1 = rows[0][0], rows[-1][0]
     def P(s, y, d):
-        x, z = loop.at(s); nx, nz = loop.inward(s, side); return (x + nx * d, y, z + nz * d)
-    return grid_sheet(P, cols, rows, slots, rim, depth, closed)
+        x, z = loop.at(s); nx, nz = loop.inward(s, side)
+        if top is not None and y > top[1]: y += top[0](s) * (y - top[1]) / (y1 - top[1])
+        return (x + nx * d, y, z + nz * d)
+    return grid_sheet(P, cols, rows, slots, rim, depth, closed, rect=rect)
 
-def grid_sheet(P, cols, rows, slots=(), rim=0.0165, depth=0.025, closed=False, keep=None):
-    """Same on any surface P(s, y, depth); keep(i, k) tells which cells exist (all by default)."""
+def grid_sheet(P, cols, rows, slots=(), rim=0.0165, depth=0.025, closed=False, keep=None, rect=None):
+    """Same on any surface P(s, y, depth); keep(i, k) tells which cells exist (all by default).
+    rect = (corner radius, [(inset, depth), ...]): the slots are rounded rectangles (s_left to s_right, half height
+    rim) with a soft lip, each loop pulled in by its inset and pushed down by its depth; else stadiums."""
     m = Mesh()
     G = [[m.v(P(s, y, d)) for s in cols] for y, d in rows]
     skip = set()
@@ -62,7 +68,16 @@ def grid_sheet(P, cols, rows, slots=(), rim=0.0165, depth=0.025, closed=False, k
             pts += [P(cols[k], yc + R, d) for k in range(k1 - 1, k0, -1)]
             pts += [end(sl, 120), end(sl, 160), end(sl, 200)]
             return [m.v(p) for p in pts]
-        loops = [rimpts(rim, 0.0), rimpts(rim * 0.93, 0.0025), rimpts(rim * 0.88, depth * 0.85), rimpts(rim * 0.8, depth)]
+        def rectpts(ins, d):
+            a, b = min(sl, sr) + ins, max(sl, sr) - ins; h = rim - ins; c = max(rect[0] - ins * 0.6, rect[0] * 0.3); q = c * 0.2929
+            cl = lambda s: min(max(s, a + c), b - c)
+            pts = [P(a + q, yc - h + q, d)] + [P(cl(cols[k]), yc - h, d) for k in range(k0 + 1, k1)]
+            pts += [P(b - q, yc - h + q, d), P(b, yc - h / 3, d), P(b, yc + h / 3, d), P(b - q, yc + h - q, d)]
+            pts += [P(cl(cols[k]), yc + h, d) for k in range(k1 - 1, k0, -1)]
+            pts += [P(a + q, yc + h - q, d), P(a, yc + h / 3, d), P(a, yc - h / 3, d)]
+            return [m.v(p) for p in pts]
+        if rect is not None: loops = [rectpts(i, d) for i, d in rect[1]]
+        else: loops = [rimpts(rim, 0.0), rimpts(rim * 0.93, 0.0025), rimpts(rim * 0.88, depth * 0.85), rimpts(rim * 0.8, depth)]
         n = len(ring)
         for j in range(n): m.q(ring[j], ring[(j + 1) % n], loops[0][(j + 1) % n], loops[0][j])
         for A, B in zip(loops, loops[1:]):

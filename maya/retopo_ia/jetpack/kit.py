@@ -157,3 +157,56 @@ def patch(m, ring, y, iters=60):
             P[i] = [sum(P[j][0] for j in nb[i]) / len(nb[i]), sum(P[j][1] for j in nb[i]) / len(nb[i])]
     ids = [fixed[i] if i in fixed else m.v((P[i][0], y, P[i][1])) for i in range(len(P))]
     for a, b, c, d in quads: m.q(ids[a], ids[b], ids[c], ids[d])
+
+def slab(us, vs, to3d, r=0.006, depth=0.03, keep=None, corner=0.2929, flip=False, wrap=False):
+    """A plate with soft edges from a grid: flat top over the kept cells of the grid (us x vs), the outlines found
+    by themselves, a quarter round of radius r all round them, then a side going down by depth (open at the bottom,
+    hidden). The grid is the flat part: the outline is r outside it. Every convex corner of an outline is cut by
+    moving its point toward the inside along both edges (corner = 0.2929: round, 0.5: chamfer), over the length of
+    the grid cells at that corner, so the corner radius is the size of the cells set there.
+    wrap: the grid closes on itself along u (the last u is the first one again: a band round a cylinder).
+    to3d(u, v, w): w = 0 on the top face, -depth at the bottom of the side."""
+    m = Mesh(); nu, nv = len(us), len(vs); per = us[-1] - us[0]
+    key = (lambda i, j: (i % (nu - 1), j)) if wrap else (lambda i, j: (i, j))
+    cells = [(i, j) for j in range(nv - 1) for i in range(nu - 1) if keep is None or keep(i, j)]
+    P = {}
+    for i, j in cells:
+        for a in ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)): P.setdefault(key(*a), [us[key(*a)[0]], vs[a[1]]])
+    def delta(a, b):
+        du = P[b][0] - P[a][0]
+        if wrap and abs(du) > per / 2: du -= math.copysign(per, du)
+        return (du, P[b][1] - P[a][1])
+    edges = set()
+    for i, j in cells:
+        c = [key(*a) for a in ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1))]
+        for a, b in zip(c, c[1:] + c[:1]): edges.add((a, b))
+    nxt = {a: b for (a, b) in edges if (b, a) not in edges}
+    rings = []
+    while nxt:
+        start = min(nxt); ring = [start]
+        while nxt[ring[-1]] != start: ring.append(nxt[ring[-1]])
+        for a in ring: del nxt[a]
+        rings.append(ring)
+    moved = {}
+    for ring in rings:                                             # cut the convex corners
+        n = len(ring)
+        for j, b in enumerate(ring):
+            d1 = delta(ring[j - 1], b); d2 = delta(b, ring[(j + 1) % n])
+            if d1[0] * d2[1] - d1[1] * d2[0] > 1e-12: moved[b] = (P[b][0] + (d2[0] - d1[0]) * corner, P[b][1] + (d2[1] - d1[1]) * corner)
+    for b, p in moved.items(): P[b] = list(p)
+    ids = {a: m.v(to3d(p[0], p[1], 0.0)) for a, p in P.items()}
+    for i, j in cells: m.q(ids[key(i, j)], ids[key(i + 1, j)], ids[key(i + 1, j + 1)], ids[key(i, j + 1)])
+    for ring in rings:
+        n = len(ring); pts = [P[a] for a in ring]; N = []
+        for j in range(n):
+            d1 = delta(ring[j - 1], ring[j]); d2 = delta(ring[j], ring[(j + 1) % n])
+            n1 = _norm((d1[1], -d1[0], 0)); n2 = _norm((d2[1], -d2[0], 0))
+            s = _norm((n1[0] + n2[0], n1[1] + n2[1], 0)); cosh = max(s[0] * n1[0] + s[1] * n1[1], 0.6)
+            N.append((s[0] / cosh, s[1] / cosh))
+        prev = [ids[a] for a in ring]
+        for off, w in [(r * math.sin(math.radians(a)), -r * (1 - math.cos(math.radians(a)))) for a in (30, 60, 90)] + [(r, -depth)]:
+            cur = [m.v(to3d(p[0] + nn[0] * off, p[1] + nn[1] * off, w)) for p, nn in zip(pts, N)]
+            for j in range(n): m.q(prev[(j + 1) % n], prev[j], cur[j], cur[(j + 1) % n])
+            prev = cur
+    if flip: m.F = [tuple(reversed(f)) for f in m.F]
+    return m

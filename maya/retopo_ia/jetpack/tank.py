@@ -1,60 +1,68 @@
 # -*- coding: utf-8 -*-
-"""The tank (tank side, +z): body and dome in one mesh (axis x 0, z 0.05, r 0.14; dome r 0.125 from y 0.68 to a
-flat top at y 0.755), two collars (r 0.163) with a tab each at the front, a rivet on the bottom collar, two ribs
-over the dome, the bottom cap. Read on sections x = 0, 0.06, 0.10 and the front views."""
+"""The tank (tank side, +z), read on the scan: body and dome in one mesh (axis x 0, z 0.05, r 0.144; dome from
+y 0.68 to a flat top at y 0.750). Two collars (r 0.171): each is one mesh with its tab, a trapezoid that goes
+on from the collar face (down from the top collar, up from the bottom one), soft edges all round. A rivet on the
+bottom collar. Two wide straps over the dome (|x| 0.025 to 0.066, 0.015 proud). Under the bottom collar: the crown
+with its notches (r 0.136), the round plug (r 0.092) and the core seen through the notches."""
 import math
-from kit import Mesh, revolve, extrude, tube, section_round
+from kit import Mesh, revolve, tube, section_round, slab
 
 AX = (0.0, 0.05)
 N = 32
+RC = 0.171
 
 def body():
-    prof = [(0.130, 0.120), (0.140, 0.140), (0.140, 0.200), (0.140, 0.300), (0.140, 0.400), (0.140, 0.500),
-            (0.140, 0.600), (0.128, 0.660), (0.125, 0.690), (0.123, 0.712), (0.117, 0.730), (0.106, 0.744),
-            (0.088, 0.752), (0.065, 0.756)]
+    prof = [(0.134, 0.120), (0.144, 0.140), (0.144, 0.200), (0.144, 0.300), (0.144, 0.400), (0.144, 0.500),
+            (0.144, 0.600), (0.144, 0.672), (0.143, 0.690), (0.139, 0.708), (0.130, 0.724), (0.116, 0.737),
+            (0.096, 0.746), (0.070, 0.750)]
     m = revolve(prof, AX, N, cap_top=True); return m.V, m.F
 
-def collar(y0, y1, r=0.163, rin=0.138):
-    def f():
-        e = 0.006
-        prof = [(rin, y0), (r - e, y0), (r - 0.0018, y0 + 0.0018), (r, y0 + e), (r, (y0 + y1) / 2), (r, y1 - e),
-                (r - 0.0018, y1 - 0.0018), (r - e, y1), (rin, y1)]
-        m = revolve(prof, AX, N); return m.V, m.F
-    return f
+def _band(r, vs, keep, edge, depth, n, corner=0.35, shift=0.0):
+    """A band round the tank axis: u = arc length from the front (+z) toward +x, v = height.
+    shift = 0.5 puts a cell (not a grid line) on the mirror plane, so that every other cell stays symmetric."""
+    us = [2 * math.pi * r * ((k - shift) / n - 0.5) for k in range(n + 1)]
+    to3d = lambda u, v, w: (AX[0] + (r + w) * math.sin(u / r), v, AX[1] + (r + w) * math.cos(u / r))
+    m = slab(us, vs, to3d, edge, depth, keep, corner, wrap=True); return m.V, m.F
 
-def tab(y0, y1, w=0.045):
-    """A tab on the tank front, flush with the collar face (z of the collar at x 0), its other end in the collar."""
-    def f():
-        z0, z1 = AX[1] + 0.128, AX[1] + 0.161
-        loop = [(-w, y0), (w, y0), (w, y1), (-w, y1)]
-        loop = [(-w, y0 + 0.006), (-w + 0.006, y0), (w - 0.006, y0), (w, y0 + 0.006), (w, y1 - 0.006), (w - 0.006, y1),
-                (-w + 0.006, y1), (-w, y1 - 0.006)]
-        st = [(z0, 0.0), (z1 - 0.004, 0.0), (z1 - 0.0012, 0.0015), (z1, 0.005)]
-        m = extrude(loop, st, lambda u, v, t: (u, v, t), caps=(False, True)); return m.V, m.F
-    return f
+NCOL = 40                                             # 9 deg a column: the tab is 4 columns wide at the collar
+def collar_top():
+    e = 0.006; vs = [0.535 + e, 0.566, 0.595 + e, 0.6335, 0.672 - e]
+    tab = lambda i: NCOL // 2 - 2 <= i < NCOL // 2 + 2
+    return _band(RC, vs, lambda i, j: j >= 2 or tab(i), e, 0.034, NCOL)
+
+def collar_bottom():
+    e = 0.006; vs = [0.137 + e, 0.195, 0.252 - e, 0.265, 0.292 - e]
+    tab = lambda i: NCOL // 2 - 2 <= i < NCOL // 2 + 2
+    return _band(RC, vs, lambda i, j: j < 2 or tab(i), e, 0.034, NCOL)
 
 def rivet():
-    prof = [(0.013, 0.0), (0.012, 0.004), (0.009, 0.008), (0.0045, 0.0105), (0.001, 0.011)]
+    prof = [(0.014, 0.0), (0.013, 0.005), (0.010, 0.0095), (0.005, 0.012)]
     # a half dome on the bottom collar front, axis along z
-    m = revolve([(r, h) for r, h in prof[:-1]], (0.0, 0.0), 16, cap_top=True)
-    V = [(x, 0.198 + z, AX[1] + 0.160 + y) for x, y, z in m.V]          # local y (height) -> world z
+    m = revolve(prof, (0.0, 0.0), 16, cap_top=True)
+    V = [(x, 0.198 + z, AX[1] + RC - 0.002 + y) for x, y, z in m.V]          # local y (height) -> world z
     return V, [tuple(reversed(q)) for q in m.F]
 
-def rib(x):
+def strap(x):
     def f():
-        sec = section_round(0.016, 8, 1.25, 0.9, sq=0.3)
-        zf = AX[1] + math.sqrt(0.123 ** 2 - x * x)
-        path = [(x, 0.690, zf + 0.004), (x, 0.722, zf - 0.002), (x, 0.748, zf - 0.030), (x, 0.760, zf - 0.075),
-                (x, 0.762, -0.020), (x, 0.762, -0.075)]
-        m = tube(path, sec, up=(1, 0, 0), ends=('dome', 'open'), dome=0.008); return m.V, m.F
+        sec = section_round(1.0, 12, 0.014, 0.0205, sq=0.35)       # (side, up) = (thickness, width along x)
+        path = [(x, 0.655, 0.178), (x, 0.690, 0.178), (x, 0.716, 0.176), (x, 0.740, 0.161), (x, 0.753, 0.130),
+                (x, 0.755, 0.085), (x, 0.755, 0.030), (x, 0.752, -0.030)]
+        m = tube(path, sec, up=(1, 0, 0)); return m.V, m.F
     return f
 
-def bottom():
-    prof = [(0.140, 0.140), (0.130, 0.130), (0.128, 0.100), (0.124, 0.080), (0.115, 0.066), (0.100, 0.055),
-            (0.080, 0.048)]
-    m = revolve(prof[::-1], AX, N, cap_bottom=True)
-    return m.V, m.F
+def crown():
+    """The ring under the bottom collar: 12 notches cut up from its bottom edge."""
+    n = 24; e = 0.004; vs = [0.068 + e, 0.094, 0.130 - e]
+    return _band(0.136, vs, lambda i, j: j >= 1 or i % 2 == 0, e, 0.026, n, corner=0.15, shift=0.5)
 
-PIECES = (('Retopo_Tank', body), ('Retopo_CollarTop', collar(0.583, 0.680)), ('Retopo_CollarBottom', collar(0.140, 0.250)),
-          ('Retopo_TabTop', tab(0.530, 0.600, 0.058)), ('Retopo_TabBottom', tab(0.232, 0.292, 0.058)), ('Retopo_Rivet', rivet),
-          ('Retopo_RibL', rib(0.065)), ('Retopo_RibR', rib(-0.065)), ('Retopo_TankBottom', bottom))
+def core():
+    prof = [(0.116, 0.050), (0.116, 0.090), (0.116, 0.132)]
+    m = revolve(prof, AX, 24); return m.V, m.F
+
+def plug():
+    prof = [(0.060, 0.019), (0.078, 0.023), (0.088, 0.032), (0.092, 0.045), (0.092, 0.075)]
+    m = revolve(prof, AX, 24, cap_bottom=True); return m.V, m.F
+
+PIECES = (('Retopo_Tank', body), ('Retopo_CollarTop', collar_top), ('Retopo_CollarBottom', collar_bottom),
+          ('Retopo_Rivet', rivet), ('Retopo_StrapL', strap(0.0455)), ('Retopo_StrapR', strap(-0.0455)),
+          ('Retopo_Crown', crown), ('Retopo_TankCore', core), ('Retopo_Plug', plug))

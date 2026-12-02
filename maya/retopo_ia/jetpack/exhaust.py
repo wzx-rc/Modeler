@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""The two exhausts: three round tiers, one mesh each (the ledges carry the surface from one tier to the next),
+"""The two exhausts: three round tiers with round shoulders, one mesh each (the ledges carry the surface from one
+tier to the next),
 holes read on the scan and set on their logical grid (Analyse IA, 2 Dec 2026):
   - bottom tier, tank side: 3-2-3 quincunx; the third hole of the bottom row (inner side) is missing on both
     exhausts of the scan: added;
@@ -15,19 +16,19 @@ AXIS = (0.265, -0.0625)
 NC = 32
 # profile (r, y) bottom to top; 'h' rows are hole rows
 LOW = [(0.1245, 0.600), (0.1240, 0.6275), (0.1228, 0.650), (0.1222, 0.6725), (0.1215, 0.695), (0.1210, 0.7175),
-       (0.1207, 0.740), (0.1206, 0.7625), (0.1205, 0.7760)]
-LEDGE1 = [(0.1196, 0.7840), (0.1168, 0.7880), (0.1125, 0.7892), (0.1000, 0.7892), (0.0975, 0.7905)]
-MID = [(0.0965, 0.7950), (0.0948, 0.8075), (0.0927, 0.8225), (0.0898, 0.845), (0.0874, 0.8675), (0.0866, 0.8820),
-       (0.0862, 0.8910)]
-LEDGE2 = [(0.0854, 0.8975), (0.0832, 0.9012), (0.0790, 0.9024), (0.0665, 0.9024), (0.0634, 0.9036)]
-TOP = [(0.0620, 0.9075), (0.0617, 0.9200), (0.0610, 0.9450), (0.0603, 0.9700), (0.0596, 0.9840), (0.0588, 0.9910),
-       (0.0565, 0.9965), (0.0525, 0.9990), (0.0460, 0.9996)]
+       (0.1207, 0.740), (0.1206, 0.7625), (0.1205, 0.7735)]
+LEDGE1 = [(0.1192, 0.7800), (0.1160, 0.7855), (0.1110, 0.7885), (0.1050, 0.7895), (0.0985, 0.7900)]
+MID = [(0.0965, 0.7950), (0.0948, 0.8075), (0.0927, 0.8225), (0.0898, 0.845), (0.0874, 0.8675), (0.0866, 0.8800),
+       (0.0862, 0.8880)]
+LEDGE2 = [(0.0850, 0.8945), (0.0822, 0.8995), (0.0778, 0.9020), (0.0700, 0.9028), (0.0640, 0.9032)]
+TOP = [(0.0620, 0.9075), (0.0617, 0.9200), (0.0610, 0.9450), (0.0603, 0.9650), (0.0598, 0.9770), (0.0588, 0.9860),
+       (0.0560, 0.9935), (0.0510, 0.9980), (0.0440, 0.9996)]
 PROFILE = LOW + LEDGE1 + MID + LEDGE2 + TOP
 ROW = {round(y, 4): i for i, (r, y) in enumerate(PROFILE)}
 HOLES_LOW = [(0.740, a) for a in (45, 90, 135, -45, -90)] + [(0.695, a) for a in (67.5, 112.5, -67.5, -112.5)] + \
             [(0.650, a) for a in (45, 90, 135, -45, -90)]
 HOLES_MID = [(0.845, a) for a in (45, 90, 135, -45, -90, -135)]
-RIM_LOW, RIM_MID, DEPTH = 0.0152, 0.0142, 0.0140
+RIM_LOW, RIM_MID, DEPTH = 0.0175, 0.0165, 0.0140       # the photo: about 0.0175; the scan closes them a little
 
 def _surf(i, a):
     """Point of row i (may be fractional) at angle a (deg) and the inward radial direction."""

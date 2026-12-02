@@ -1,45 +1,82 @@
 # -*- coding: utf-8 -*-
-"""On each outer side: the module (plate A x 0.40 to 0.445, z -0.125 to 0, y 0.215 to 0.555; plate B on it,
-x 0.445 to 0.477, z -0.115 to -0.010, y 0.300 to 0.490) and the hose that runs up past it to the exhaust (round
-tip against the exhaust, passes behind plate A, goes down into the U pipe). Under each nacelle a round boss; under the body the U pipe, one tube
-from the bottom of one nacelle, down, across under the tank and the T block, up into the other nacelle.
-Read on sections y 0.05 to 0.65, z -0.10 to 0.05 and x 0.45 to 0.47."""
+"""On each outer side, three plates one on the other, read on the scan (x > 0.40):
+  A, z -0.130 to 0.009, y 0.265 to 0.548, up to x 0.444, corners cut;
+  B, z -0.120 to 0.006, y 0.300 to 0.530, up to x 0.452, corners round;
+  C, the raised L, z -0.116 to -0.009, y 0.322 to 0.483 with the top back corner taken out (z < -0.084 above
+  y 0.424), up to x 0.476.
+The hose runs up the side under the plates: above them it ends in a pointed tip against the exhaust, under them it
+turns in under the nacelle, into the skirt.
+Under the body: the cross pipe (r 0.063, between x -0.175 and 0.175) and on each side the elbow (r 0.043) that
+comes down out of the skirt and turns into it; two rivets on the front of the cross pipe."""
 import math
-from kit import Mesh, extrude, tube, section_round, mirror
+from kit import Mesh, tube, section_round, mirror, slab, revolve
 
-def _rbox(z0, z1, y0, y1, x0, x1, r=0.008):
-    """Rounded box: section (z, y) rounded rectangle carried along x from x0 (open, hidden) to x1 (closed face)."""
-    c = r * 0.29
-    loop = [(z0 + r, y0), (z1 - r, y0), (z1 - c, y0 + c), (z1, y0 + r), (z1, y1 - r), (z1 - c, y1 - c), (z1 - r, y1),
-            (z0 + r, y1), (z0 + c, y1 - c), (z0, y1 - r), (z0, y0 + r), (z0 + c, y0 + c)]
-    st = [(x0, 0.0), (x1 - 0.006, 0.0), (x1 - 0.0018, 0.0018), (x1, 0.006)]
-    m = extrude(loop, st, lambda u, v, t: (t, v, u), caps=(False, True))
-    return m.V, [tuple(reversed(q)) for q in m.F]                  # (z, y, x) frame is left-handed
+def _side(x_top, zs, ys, r, depth, keep=None, corner=0.2929):
+    m = slab(zs, ys, lambda u, v, w: (x_top + w, v, u), r, depth, keep, corner, flip=True); return m.V, m.F
 
-def plate_a(): return _rbox(-0.125, 0.0, 0.215, 0.555, 0.395, 0.445)
-def plate_b(): return _rbox(-0.115, -0.010, 0.300, 0.490, 0.440, 0.477, r=0.007)
+def plate_a():
+    r = 0.006; c = 0.016
+    zs = [-0.130 + r, -0.130 + r + c, -0.085, -0.040, 0.009 - r - c, 0.009 - r]
+    ys = [0.265 + r, 0.265 + r + c, 0.340, 0.4065, 0.473, 0.548 - r - c, 0.548 - r]
+    return _side(0.444, zs, ys, r, 0.050, corner=0.5)
 
-def hose():
-    sec = section_round(0.018, 12)
-    path = [(0.400, 0.715, -0.062), (0.408, 0.680, -0.062), (0.413, 0.620, -0.062), (0.414, 0.555, -0.062),
-            (0.414, 0.400, -0.062), (0.414, 0.215, -0.062), (0.414, 0.170, -0.060), (0.400, 0.128, -0.045),
-            (0.360, 0.108, -0.032), (0.300, 0.100, -0.026)]
-    m = tube(path, sec, up=(1, 0, 0), ends=('dome', 'open'), dome=0.022); return m.V, m.F
+def plate_b():
+    r = 0.0035; c = 0.010
+    zs = [-0.120 + r, -0.120 + r + c, -0.080, -0.035, 0.006 - r - c, 0.006 - r]
+    ys = [0.300 + r, 0.300 + r + c, 0.360, 0.415, 0.470, 0.530 - r - c, 0.530 - r]
+    return _side(0.452, zs, ys, r, 0.012)
 
-def u_pipe():
-    sec = section_round(0.040, 16)
-    half = [(0.250, 0.175, -0.045), (0.250, 0.135, -0.040), (0.244, 0.100, -0.030), (0.226, 0.068, -0.018),
-            (0.192, 0.047, -0.010), (0.145, 0.038, -0.006), (0.070, 0.038, -0.006)]
-    path = half + [(0.0, 0.038, -0.006)] + [(-x, y, z) for x, y, z in half[::-1]]
+def plate_c():
+    r = 0.006; c = 0.009
+    zs = [-0.116 + r, -0.116 + r + c, -0.084 + r - c, -0.084 + r, -0.084 + r + c, -0.045, -0.009 - r - c, -0.009 - r]
+    ys = [0.322 + r, 0.322 + r + c, 0.370, 0.424 - r - c, 0.424 - r, 0.424 - r + c, 0.483 - r - c, 0.483 - r]
+    keep = lambda i, j: not (i < 3 and j >= 4)
+    return _side(0.476, zs, ys, r, 0.028, keep)
+
+def hose_top():
+    sec = section_round(1.0, 12, 0.0225, 0.022)
+    path = [(0.412, 0.500, -0.052), (0.412, 0.560, -0.052), (0.412, 0.615, -0.052), (0.409, 0.645, -0.053),
+            (0.403, 0.668, -0.054)]
+    m = tube(path, sec, up=(1, 0, 0), ends=('open', 'dome'), dome=0.045); return m.V, m.F
+
+def hose_bottom():
+    sec = section_round(0.0275, 12)
+    path = [(0.414, 0.320, -0.057), (0.414, 0.262, -0.057), (0.414, 0.232, -0.058), (0.409, 0.208, -0.061),
+            (0.396, 0.188, -0.066), (0.376, 0.174, -0.071), (0.350, 0.168, -0.074)]
+    m = tube(path, sec, up=(1, 0, 0)); return m.V, m.F
+
+PZ, PY, RP, RX = -0.008, 0.066, 0.063, 0.043
+def cross_pipe():
+    """The wide cross pipe under the tank, its ends closing in round the elbows."""
+    prof = [(RX - 0.004, 0.186), (RP - 0.014, 0.184), (RP - 0.004, 0.178), (RP, 0.166), (RP, 0.110), (RP, 0.055), (RP, 0.0)]
+    m = Mesh(); n = 24; rings = []
+    full = [(r, -x) for r, x in prof] + [(r, x) for r, x in prof[::-1][1:]]
+    for r, x in full:
+        rings.append([m.v((x, PY + r * math.cos(2 * math.pi * k / n), PZ + r * math.sin(2 * math.pi * k / n))) for k in range(n)])
+    for A, B in zip(rings, rings[1:]):
+        for k in range(n): m.q(A[k], A[(k + 1) % n], B[(k + 1) % n], B[k])
+    return m.V, m.F
+
+def elbow():
+    sec = section_round(RX, 16)
+    cx, cy = 0.205, 0.117
+    arc = [(cx + RX * math.cos(math.radians(a)), cy + RX * math.sin(math.radians(a)), 0.0 + PZ * (-a / 90.0)) for a in (0, -22.5, -45, -67.5, -90)]
+    arc = [(x, y - (0.117 - 0.043 - PY) * (-a / 90.0), z) for (x, y, z), a in zip(arc, (0, -22.5, -45, -67.5, -90))]
+    path = [(cx + RX, 0.200, 0.0), (cx + RX, 0.150, 0.0)] + arc + [(0.150, PY, PZ)]
     m = tube(path, sec, up=(0, 0, 1)); return m.V, m.F
 
-def boss():
-    """The round boss under each nacelle the U pipe comes out of (r 0.075, y 0.14 up into the nacelle)."""
-    from kit import revolve
-    prof = [(0.066, 0.140), (0.0715, 0.1415), (0.075, 0.146), (0.075, 0.175), (0.075, 0.225)]
-    m = revolve(prof, (0.250, -0.045), 24, cap_bottom=True); return m.V, m.F
+def pipe_rivet(x):
+    def f():
+        prof = [(0.014, 0.0), (0.013, 0.005), (0.010, 0.0095), (0.005, 0.012)]
+        m = revolve(prof, (0.0, 0.0), 16, cap_top=True)
+        V = [(x + u, PY + 0.004 + w, PZ + RP - 0.002 + h) for u, h, w in m.V]        # local height -> world z
+        return V, [tuple(reversed(q)) for q in m.F]
+    return f
 
-PIECES = (('Retopo_BossL', boss), ('Retopo_BossR', lambda: mirror(boss())),
-          ('Retopo_SidePlateAL', plate_a), ('Retopo_SidePlateAR', lambda: mirror(plate_a())),
+PIECES = (('Retopo_SidePlateAL', plate_a), ('Retopo_SidePlateAR', lambda: mirror(plate_a())),
           ('Retopo_SidePlateBL', plate_b), ('Retopo_SidePlateBR', lambda: mirror(plate_b())),
-          ('Retopo_HoseL', hose), ('Retopo_HoseR', lambda: mirror(hose())), ('Retopo_UPipe', u_pipe))
+          ('Retopo_SidePlateCL', plate_c), ('Retopo_SidePlateCR', lambda: mirror(plate_c())),
+          ('Retopo_HoseTopL', hose_top), ('Retopo_HoseTopR', lambda: mirror(hose_top())),
+          ('Retopo_HoseBottomL', hose_bottom), ('Retopo_HoseBottomR', lambda: mirror(hose_bottom())),
+          ('Retopo_ElbowL', elbow), ('Retopo_ElbowR', lambda: mirror(elbow())),
+          ('Retopo_CrossPipe', cross_pipe), ('Retopo_PipeRivetL', pipe_rivet(0.105)), ('Retopo_PipeRivetR', pipe_rivet(-0.105)))
