@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """Behind the tank dome, between the exhausts, read on sections x = 0.033, 0.066, 0.098, 0.135:
   - the top block: its back face stands at z -0.112 up to y 0.69, then leans forward to the top (y 0.758);
-  - the handle: an arch that widens toward its feet (feet at x +-0.108, bar at y 0.842), rounded square section;
+  - the handle: straight bar and straight legs that open toward the feet, square section;
   - the four tubes: standing elbows, up from the plate top then forward into the block (x +-0.0285 and +-0.0855,
     r 0.027, back at z -0.213, top at y 0.668)."""
-from kit import Mesh, extrude, tube, section_round
+from kit import Mesh, extrude, tube, section_round, section_rect
 
 # block section (z, y): up the back face, round the top, down the front (in the dome), along the bottom
 BOX = [(-0.097, 0.706), (-0.087, 0.722), (-0.080, 0.738), (-0.072, 0.752), (-0.055, 0.758), (-0.020, 0.758),
@@ -19,9 +19,11 @@ def box():
     return m.V, m.F
 
 def handle():
-    sec = section_round(1.0, 12, 0.021, 0.030, sq=0.35)          # 0.042 in the plane of the arch, 0.060 deep
-    z = -0.055
-    half = [(0.108, 0.735), (0.101, 0.778), (0.090, 0.814), (0.069, 0.837), (0.030, 0.842)]
+    """Three straight runs, two sharp corners, square section (read: bar y 0.810 to 0.856, z -0.085 to -0.026, flat
+    faces; legs at 33 deg from the vertical, outer corners at x +-0.084, feet toward the exhausts)."""
+    sec = section_rect(0.022, 0.0295, 0.006)                     # 0.044 in the plane of the handle, 0.059 deep
+    z = -0.0555
+    half = [(0.139, 0.734), (0.117, 0.767), (0.0953, 0.800), (0.0735, 0.833), (0.025, 0.833)]   # collinear but for the corner
     path = [(-x, y, z) for x, y in half] + [(x, y, z) for x, y in half[::-1]]
     m = tube(path, sec, up=(0, 0, 1)); return m.V, m.F
 

@@ -25,21 +25,22 @@ def _band(r, vs, keep, edge, depth, n, corner=0.35, shift=0.0):
     m = slab(us, vs, to3d, edge, depth, keep, corner, wrap=True); return m.V, m.F
 
 NCOL = 40                                             # 9 deg a column: the tab is 4 columns wide at the collar
+TAB = lambda i: NCOL // 2 - 2 <= i < NCOL // 2 + 2
 def collar_top():
-    e = 0.006; vs = [0.535 + e, 0.566, 0.595 + e, 0.6335, 0.672 - e]
-    tab = lambda i: NCOL // 2 - 2 <= i < NCOL // 2 + 2
-    return _band(RC, vs, lambda i, j: j >= 2 or tab(i), e, 0.034, NCOL)
+    """Read: the tab is 0.050 wide (half) at the collar and narrows to its end at y 0.540: its sides slope all the
+    way (one row of cells, the corner cut from the collar edge to the next column)."""
+    e = 0.006; vs = [0.538 + e, 0.595 + e, 0.6335, 0.672 - e]
+    return _band(RC, vs, lambda i, j: j >= 1 or TAB(i), e, 0.034, NCOL, corner=0.5)
 
 def collar_bottom():
-    e = 0.006; vs = [0.137 + e, 0.195, 0.252 - e, 0.265, 0.292 - e]
-    tab = lambda i: NCOL // 2 - 2 <= i < NCOL // 2 + 2
-    return _band(RC, vs, lambda i, j: j < 2 or tab(i), e, 0.034, NCOL)
+    e = 0.006; vs = [0.137 + e, 0.195, 0.252 - e, 0.290 - e]
+    return _band(RC, vs, lambda i, j: j < 2 or TAB(i), e, 0.034, NCOL, corner=0.5)
 
 def rivet():
-    prof = [(0.014, 0.0), (0.013, 0.005), (0.010, 0.0095), (0.005, 0.012)]
-    # a half dome on the bottom collar front, axis along z
+    """Half sphere on the bottom collar front (read: r 0.017, 0.013 proud; Romain: bigger), axis along z."""
+    prof = [(0.0195, 0.0), (0.0182, 0.0062), (0.0143, 0.0115), (0.0078, 0.0146)]
     m = revolve(prof, (0.0, 0.0), 16, cap_top=True)
-    V = [(x, 0.198 + z, AX[1] + RC - 0.002 + y) for x, y, z in m.V]          # local y (height) -> world z
+    V = [(x, 0.207 + z, AX[1] + RC - 0.002 + y) for x, y, z in m.V]          # local y (height) -> world z
     return V, [tuple(reversed(q)) for q in m.F]
 
 def strap(x):

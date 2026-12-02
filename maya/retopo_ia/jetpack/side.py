@@ -6,7 +6,7 @@
   y 0.424), up to x 0.476.
 The hose runs up the side under the plates: above them it ends in a pointed tip against the exhaust, under them it
 turns in under the nacelle, into the skirt.
-Under the body: the cross pipe (r 0.063, between x -0.175 and 0.175) and on each side the elbow (r 0.043) that
+Under the body: the cross pipe (a rounded square, 0.132 across, between x -0.186 and 0.186) and on each side the elbow (r 0.043) that
 comes down out of the skirt and turns into it; two rivets on the front of the cross pipe."""
 import math
 from kit import Mesh, tube, section_round, mirror, slab, revolve
@@ -45,14 +45,16 @@ def hose_bottom():
             (0.396, 0.188, -0.066), (0.376, 0.174, -0.071), (0.350, 0.168, -0.074)]
     m = tube(path, sec, up=(1, 0, 0)); return m.V, m.F
 
-PZ, PY, RP, RX = -0.008, 0.066, 0.063, 0.043
+PZ, PY, RP, RX = -0.010, 0.065, 0.066, 0.043
+SQ = 0.6                                              # the cross pipe is a rounded square (read: flat front, y 0 to 0.13)
+def _sq(c): return math.copysign(abs(c) ** SQ, c)
 def cross_pipe():
     """The wide cross pipe under the tank, its ends closing in round the elbows."""
     prof = [(RX - 0.004, 0.186), (RP - 0.014, 0.184), (RP - 0.004, 0.178), (RP, 0.166), (RP, 0.110), (RP, 0.055), (RP, 0.0)]
     m = Mesh(); n = 24; rings = []
     full = [(r, -x) for r, x in prof] + [(r, x) for r, x in prof[::-1][1:]]
     for r, x in full:
-        rings.append([m.v((x, PY + r * math.cos(2 * math.pi * k / n), PZ + r * math.sin(2 * math.pi * k / n))) for k in range(n)])
+        rings.append([m.v((x, PY + r * _sq(math.cos(2 * math.pi * k / n)), PZ + r * _sq(math.sin(2 * math.pi * k / n)))) for k in range(n)])
     for A, B in zip(rings, rings[1:]):
         for k in range(n): m.q(A[k], A[(k + 1) % n], B[(k + 1) % n], B[k])
     return m.V, m.F
@@ -67,9 +69,9 @@ def elbow():
 
 def pipe_rivet(x):
     def f():
-        prof = [(0.014, 0.0), (0.013, 0.005), (0.010, 0.0095), (0.005, 0.012)]
+        prof = [(0.0180, 0.0), (0.0168, 0.0057), (0.0132, 0.0106), (0.0072, 0.0135)]
         m = revolve(prof, (0.0, 0.0), 16, cap_top=True)
-        V = [(x + u, PY + 0.004 + w, PZ + RP - 0.002 + h) for u, h, w in m.V]        # local height -> world z
+        V = [(x + u, 0.048 + w, 0.0527 + h) for u, h, w in m.V]        # on the flat front, local height -> world z
         return V, [tuple(reversed(q)) for q in m.F]
     return f
 

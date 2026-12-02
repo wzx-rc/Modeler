@@ -117,6 +117,14 @@ def section_round(r, n=12, sx=1.0, sy=1.0, sq=0.0):
         out.append((r * sx * c, r * sy * s))
     return out
 
+def section_rect(hx, hy, r):
+    """Square section with small cut corners: 12 points, CCW from the bottom of the +x side."""
+    q = r * 0.2929; out = []
+    for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1)):
+        c = [(sx * hx, sy * (hy - r)), (sx * (hx - q), sy * (hy - q)), (sx * (hx - r), sy * hy)]
+        out += c if sx * sy > 0 else c[::-1]
+    return out[-1:] + out[:-1]
+
 def revolve(profile, centre, n=32, cap_top=False, cap_bottom=False, a0=0.0):
     """Profile [(r, y)] bottom to top turned round a vertical axis at centre (x, z); n columns (multiple of 4 when
     a cap closes an end with a disc grid). Faces out (profile going up on the outside)."""
