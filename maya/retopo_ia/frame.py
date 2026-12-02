@@ -23,16 +23,20 @@ def _lerp(a, b, t): return tuple(a[k] + (b[k] - a[k]) * t for k in range(len(a))
 
 # ---- the frame's side face: one face from the grip's band up to the slide, a little fuller down the grip; an L groove ----
 # the foot of its edge (the middle of the wall), going up: at the back (then round under its arm), at the front
-SIDE_BACK = [(-43.6, 19.6), (-43.0, 23.1), (-40.8, 24.9), (-39.5, 28.3), (-38.0, 33.4), (-36.5, 38.0), (-35.6, 40.3), (-34.2, 42.7), (-32.3, 43.8),
+SIDE_BACK = [(-43.6, 19.6), (-40.8, 24.9), (-39.5, 28.3), (-39.0, 29.8), (-38.0, 33.4), (-36.3, 38.6), (-35.85, 39.6), (-34.2, 42.7), (-32.3, 43.8),
              (-30.9, 44.6), (-30.2, 45.2), (-29.8, 46.0), (-29.5, 47.6), (-29.2, 49.5), (-29.0, 51.1), (-29.8, 54.6), (-30.5, 56.0), (-31.7, 57.2),
              (-33.0, 58.4), (-35.0, 59.1), (-37.4, 59.4), (-39.6, 59.6), (-40.2, 61.0), (-40.2, 62.0), (-39.9, 63.0)]
-SIDE_FRONT = [(-29.0, 19.2), (-31.6, 22.4), (-31.9, 24.1), (-30.6, 28.4), (-29.0, 33.6), (-27.6, 38.2), (-27.0, 40.2), (-25.9, 41.4), (-22.0, 41.9),
+SIDE_FRONT = [(-29.0, 19.2), (-31.9, 24.1), (-31.25, 26.2), (-30.8, 27.7), (-29.0, 33.6), (-27.6, 38.2), (-27.0, 40.2), (-25.9, 41.4), (-22.0, 41.9),
               (-17.9, 42.4), (-15.3, 42.2), (-14.3, 43.8), (-14.2, 46.2), (-16.4, 49.2), (-16.8, 51.1), (-16.6, 54.6), (-15.6, 56.7), (-14.2, 58.1),
               (-12.6, 59.0), (-8.0, 59.3), (-2.6, 59.35)]                      # (the last three: along the bar over the trigger)
 SIDE_IN = [0.9] * 10 + [1.1] + [1.4] * 7 + [1.0, 0.9, 0.9]                     # the crest's distance from the foot, at the front
 EDGE = [(0.25, 0.06), (0.5, 0.25), (0.8, 0.7), (1.05, 1.4), (1.1, 2.4)]        # the edge: a small round, a leaning wall (out, under the face)
 EDGE_WIDE = [(0.6, 0.2), (1.1, 0.6), (1.5, 1.2), (1.85, 2.8), (2.1, 4.3)]      # round the trigger: a wide round, a deep wall
 COLS = (0.15, 0.35, 0.58, 0.80)                                                # the columns between the two edges
+LEG_COLS = (0.10, 0.34, 0.55, 0.78)                                            # down the grip: the third column is the panel line's width
+PANEL_LINE = [(0.2, 0.06), (0.45, 0.3), (0.55, 0.4)]                           # the panel line round the band's rear pad: under it (rows 2-3), up its front, over it (rows 5-6)
+PAD_TOP = {(1, 5): (-34.8, 38.0), (2, 5): (-33.75, 37.45), (3, 5): (-32.1, 37.0), (4, 5): (-30.0, 37.6),      # the line's turn over the pad, out to the rear edge
+           (1, 6): (-34.45, 39.3), (2, 6): (-33.4, 38.9), (3, 6): (-32.05, 38.35), (4, 6): (-29.9, 39.3)}
 # the L groove: its two crests going up (the upright part), row by row from the pocket's top
 GROOVE = {15: ((-27.3, 54.7), (-24.9, 54.7)), 16: ((-27.45, 56.0), (-25.45, 56.2)), 17: ((-27.9, 57.3), (-26.1, 58.1)), 18: ((-28.8, 58.9), (-27.2, 60.1)),
           19: ((-30.25, 60.05), (-28.95, 61.55)), 20: ((-31.7, 61.3), (-30.3, 62.7)), 21: ((-33.3, 62.9), (-32.1, 64.2))}
@@ -63,7 +67,8 @@ def side():
         if j in POCKET: N[1, j], N[2, j], N[3, j], N[4, j] = POCKET[j]
         elif j in GROOVE: N[1, j], N[2, j] = GROOVE[j]; N[3, j] = _lerp(N[2, j], N[5, j], 0.4); N[4, j] = _lerp(N[2, j], N[5, j], 0.75)
         else:
-            for i, t in enumerate(COLS): N[i + 1, j] = _lerp(N[0, j], N[5, j], t)
+            for i, t in enumerate(LEG_COLS if j <= 6 else COLS): N[i + 1, j] = _lerp(N[0, j], N[5, j], t)
+    N.update(PAD_TOP)
     N[1, 0], N[2, 0], N[3, 0], N[4, 0] = SIDE_FOOT[0]; N[4, -1], N[5, -1] = SIDE_FOOT[1]; N[4, -2], N[5, -2] = SIDE_FOOT[2]
     N[-1, 18], N[-2, 18], N[-3, 18], N[-3, 19], N[-3, 20], N[-3, 21] = back[19:25]
     for j in (19, 20, 21):
@@ -75,12 +80,14 @@ def side():
     for j, (y, xs) in TOP.items():
         for i, x in zip(range(-3, 5), xs):
             if x is not None: N[i, j] = (x, y)
-    N = {k: (p[0], p[1], _side_z(*p)) for k, p in N.items()}
+    N = {k: (p[0], p[1], _side_z(*p) + (0.06 if k[0] <= 2 and 3 <= k[1] <= 5 else 0.0)) for k, p in N.items()}      # (the pad stands a little proud)
     cells = [(i, j) for i in range(5) for j in range(18)] + [(4, -1), (4, -2)] + [(i, j) for i in range(-3, 4) for j in (18, 19, 20, 21)] + [(4, 18), (4, 19), (5, 18), (5, 19), (6, 18), (6, 19)] + \
             [(i, j) for i in range(4) for j in (22, 23)]
     groove = [(1, 14), (2, 14), (3, 14)] + [(1, j) for j in range(15, 21)]
     deep = {(1, 21): 0.3, (2, 21): 0.3, (1, 20): 0.65, (2, 20): 0.65, (1, 19): 0.9, (2, 19): 0.9}
-    for k in ((1, 14), (2, 14), (3, 14), (4, 14), (2, 15), (3, 15), (4, 15)): deep[k] = 1.25
+    for k in ((1, 14), (2, 14), (3, 14), (4, 14), (2, 15), (3, 15), (4, 15), (1, 2), (1, 3), (2, 2)): deep[k] = 1.25
+    deep.update({(3, 2): 0.9, (3, 3): 0.9, (2, 4): 0.65, (3, 4): 0.65, (2, 5): 0.75, (3, 5): 0.75, (2, 6): 0.85, (3, 6): 0.85, (1, 5): 1.1, (1, 6): 1.1})
+    line = [(1, 2), (2, 2), (2, 3), (2, 4), (2, 5), (1, 5)]
     def bare(a, b):
         (i0, j0), (i1, j1) = a, b
         if j0 == j1 == 0 and max(i0, i1) <= 1 or j0 == j1 == -2 or j0 == j1 == 24: return True     # in the magazine's foot, under the back block
@@ -90,14 +97,14 @@ def side():
         return False
     def band(a, b): return EDGE_WIDE if a[0] == b[0] == 5 and 10 <= min(a[1], b[1]) <= 17 else EDGE
     under = lambda a, b: a[1] == b[1] == 18 and min(a[0], b[0]) >= 5        # the bar's underside shows through the trigger guard
-    return grid(N, cells, band, sunk=[(groove, GROOVE_IN)], bare=bare, bridge=under, depth=lambda k: deep.get(k, 1.0))
+    return grid(N, cells, band, sunk=[(groove, GROOVE_IN), (line, PANEL_LINE)], bare=bare, bridge=under, depth=lambda k: deep.get(k, 1.0))
 
 # ---- the grip under the side face: two strips read section by section, from the outline (seen from the side, where the
 # two sides of the gun meet) to under the side face's edge. Rows: the outline, the round at four heights, the crest, the foot ----
 GRIP_BACK = [       # the back strap, going up to under the tail
     [(-50.65, 19.80, 0.00), (-50.15, 19.78, 3.62), (-49.05, 19.73, 5.64), (-47.65, 19.67, 7.44), (-45.95, 19.60, 8.53), (-44.35, 19.53, 8.97), (-43.25, 19.49, 8.87)],
-    [(-50.25, 21.20, 0.00), (-49.85, 21.18, 3.17), (-49.05, 21.15, 4.93), (-47.45, 21.08, 6.52), (-45.75, 21.01, 6.97), (-44.05, 20.93, 7.88), (-42.95, 20.88, 7.78)],
-    [(-48.60, 22.42, 0.00), (-47.95, 22.37, 3.14), (-47.05, 22.30, 4.89), (-45.66, 22.19, 6.51), (-44.80, 22.12, 7.26), (-43.95, 22.06, 7.84), (-42.85, 21.97, 7.74)],
+    [(-50.25, 21.20, 0.00), (-49.85, 21.18, 3.17), (-49.05, 21.15, 4.93), (-47.45, 21.08, 6.52), (-45.75, 21.01, 6.97), (-44.05, 20.93, 7.88), (-42.40, 20.88, 7.78)],
+    [(-48.60, 22.42, 0.00), (-47.95, 22.37, 3.14), (-47.05, 22.30, 4.89), (-45.66, 22.19, 6.51), (-44.80, 22.12, 7.26), (-43.95, 22.06, 7.84), (-41.80, 21.97, 7.74)],
     [(-46.65, 25.30, 0.00), (-46.05, 25.31, 2.79), (-45.05, 25.33, 4.64), (-43.85, 25.35, 6.09), (-42.85, 25.36, 6.97), (-41.35, 25.39, 7.28), (-40.25, 25.41, 7.18)],
     [(-45.90, 29.21, 0.00), (-45.15, 29.19, 2.92), (-44.05, 29.15, 4.79), (-42.55, 29.10, 6.37), (-41.65, 29.07, 7.32), (-40.05, 29.02, 7.48), (-38.95, 28.99, 7.38)],
     [(-44.60, 34.21, 0.00), (-43.75, 34.18, 2.87), (-42.65, 34.15, 4.72), (-41.35, 34.11, 6.27), (-40.05, 34.07, 7.24), (-38.55, 34.02, 7.52), (-37.45, 33.99, 7.42)],
