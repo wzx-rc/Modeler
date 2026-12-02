@@ -4,7 +4,7 @@ guard, the trigger). Pieces are open shells that go into each other; the reading
 import math
 import front
 from front import _outward, _mesh, write_obj, sheet, dome, borders
-from barrel import _placed, loft, tube, grid, shell
+from barrel import _placed, loft, grid, shell
 
 def _mitre(line, d, right):
     """The line (seen from the side, going its way) moved by d (a number or one per point) to its right or left."""
@@ -46,8 +46,12 @@ GROOVE_IN = [(0.3, 0.15), (0.6, 0.5), (0.8, 0.75)]
 ARM = {19: [(-37.6, 61.2), (-35.6, 61.0), (-33.4, 60.5)], 20: [(-37.8, 62.1), (-36.2, 62.0), (-34.3, 61.7)], 21: [(-38.0, 63.2), (-36.8, 63.3), (-35.3, 63.2)]}
 TOP = {22: (67.4, [-37.0, -36.3, -35.5, -34.3, -32.5, -30.5, -26.0, -21.3]), 23: (71.2, [None, None, None, -34.2, -32.5, -30.5, -26.0, -21.3]),
        24: (73.2, [None, None, None, -34.2, -32.5, -30.5, -26.0, -21.3])}
-SIDE_FOOT = [[(-40.2, 18.4), (-38.6, 19.8), (-35.6, 20.6), (-32.9, 19.1)], [(-32.1, 17.0), (-26.72, 15.81)], [(-32.3, 14.2), (-27.17, 13.33)]]   # round the button's hollow, down to the foot (its front end stands straight on the foot: the band goes on round the front on the front strip)
+SIDE_FOOT = [[(-40.2, 18.4), (-39.07, 20.39), (-35.54, 21.40), (-32.24, 19.61)], [(-31.19, 17.13), (-26.72, 15.81)], [(-31.9, 13.93), (-27.17, 13.33)]]   # round the button, 4.9 from its middle: an open border under the rim of the button's seat; down to the foot (its front end stands straight on the foot: the band goes on round the front on the front strip)
 SIDE_RIVET = ((-19.55, 45.5, 8.5), (0.0, 0.0, 1.0), 1.25)
+# under the back strap's pad the side face goes on to the rear as the collar over the foot, rounding off with the grip: its
+# corner under the pad, then a cell whose rear end lies on the back strip, just over it (no wall there: the same surface
+# goes on round the rear on the strip, read on the scan up to here). (column, row): (x, y, half width); row 0 is in the foot
+SIDE_COLLAR = {(1, 0): (-40.2, 18.4, 8.85), (0, 0): (-41.2, 19.15, 8.75), (0, 1): (-40.2, 24.45, 8.92), (-1, 0): (-42.2, 19.6, 8.62), (-1, 1): (-40.95, 23.3, 8.77)}
 
 def _side_z(x, y):
     """The face's half width: 8.45 under the slide, fuller down the grip's band."""
@@ -71,6 +75,7 @@ def side():
     N.update(PAD_TOP)
     N[1, 0], N[2, 0], N[3, 0], N[4, 0] = SIDE_FOOT[0]; N[4, -1], N[5, -1] = SIDE_FOOT[1]; N[4, -2], N[5, -2] = SIDE_FOOT[2]
     N[-1, 18], N[-2, 18], N[-3, 18], N[-3, 19], N[-3, 20], N[-3, 21] = back[19:25]
+    for k, p in SIDE_COLLAR.items(): N[k] = p[:2]
     for j in (19, 20, 21):
         N[-2, j], N[-1, j], N[0, j] = ARM[j]; N[1, j], N[2, j] = GROOVE[j]
     N[6, 18], N[7, 18] = fore[19], fore[20]
@@ -81,7 +86,8 @@ def side():
         for i, x in zip(range(-3, 5), xs):
             if x is not None: N[i, j] = (x, y)
     N = {k: (p[0], p[1], _side_z(*p) + (0.06 if k[0] <= 2 and 3 <= k[1] <= 5 else 0.0)) for k, p in N.items()}      # (the pad stands a little proud)
-    cells = [(i, j) for i in range(5) for j in range(18)] + [(4, -1), (4, -2)] + [(i, j) for i in range(-3, 4) for j in (18, 19, 20, 21)] + [(4, 18), (4, 19), (5, 18), (5, 19), (6, 18), (6, 19)] + \
+    N.update({k: (N[k][0], N[k][1], p[2]) for k, p in SIDE_COLLAR.items()})
+    cells = [(i, j) for i in range(5) for j in range(18)] + [(4, -1), (4, -2), (-1, 0)] + [(i, j) for i in range(-3, 4) for j in (18, 19, 20, 21)] + [(4, 18), (4, 19), (5, 18), (5, 19), (6, 18), (6, 19)] + \
             [(i, j) for i in range(4) for j in (22, 23)]
     groove = [(1, 14), (2, 14), (3, 14)] + [(1, j) for j in range(15, 21)]
     deep = {(1, 21): 0.3, (2, 21): 0.3, (1, 20): 0.65, (2, 20): 0.65, (1, 19): 0.9, (2, 19): 0.9}
@@ -90,7 +96,9 @@ def side():
     line = [(1, 2), (2, 2), (2, 3), (2, 4), (2, 5), (1, 5)]
     def bare(a, b):
         (i0, j0), (i1, j1) = a, b
-        if j0 == j1 == 0 and max(i0, i1) <= 1 or j0 == j1 == -2 or j0 == j1 == 24: return True     # in the magazine's foot, under the back block
+        if j0 == j1 == 0 and max(i0, i1) <= 4 or j0 == j1 == -2 or j0 == j1 == 24: return True     # in the magazine's foot and under the rim of the button's seat, under the back block
+        if i0 == i1 == 4 and max(j0, j1) <= 0: return True                  # the lobe's rear end, under the seat's rim too
+        if i0 == i1 == -1 and max(j0, j1) <= 1: return True                 # the collar's rear end lies on the back strip
         if i0 == i1 == 5 and max(j0, j1) <= -1: return True                 # the lobe's front end lies in the band that goes on round the front (the front strip)
         if i0 == i1 == 4 and min(j0, j1) >= 20: return True                  # under the slide's handle
         if j0 == j1 == 20 and min(i0, i1) >= 4 or i0 == i1 == 7: return True     # under the slide, in the rail
@@ -103,13 +111,13 @@ def side():
 # ---- the grip under the side face: two strips read section by section, from the outline (seen from the side, where the
 # two sides of the gun meet) to under the side face's edge. Rows: the outline, the round at four heights, the crest, the foot ----
 GRIP_BACK = [       # the back strap, going up to under the tail
-    [(-48.66, 21.24, 0.00), (-48.24, 21.12, 3.13), (-47.21, 20.70, 5.17), (-45.89, 20.09, 6.86), (-44.76, 19.56, 7.65), (-43.16, 19.51, 7.81), (-42.06, 19.48, 7.71)],
-    [(-48.51, 22.24, 0.00), (-48.07, 22.12, 3.18), (-47.03, 21.69, 5.26), (-45.70, 21.08, 6.96), (-44.52, 20.53, 7.79), (-42.92, 20.48, 7.95), (-41.82, 20.45, 7.85)],
-    [(-48.05, 23.27, 0.00), (-47.55, 23.28, 3.12), (-46.48, 23.06, 5.17), (-45.08, 22.69, 6.85), (-43.95, 22.35, 7.78), (-42.35, 22.30, 7.94), (-41.25, 22.27, 7.84)],
-    [(-47.44, 24.26, 0.00), (-46.73, 24.35, 2.95), (-45.57, 24.31, 4.80), (-44.21, 24.22, 6.50), (-43.23, 24.11, 7.42), (-41.63, 24.06, 7.58), (-40.53, 24.03, 7.48)],
-    [(-46.45, 24.90, 0.00), (-45.91, 24.81, 2.71), (-44.88, 24.75, 4.42), (-43.53, 24.70, 6.04), (-42.71, 24.79, 6.78), (-41.11, 24.74, 6.94), (-40.01, 24.71, 6.84)],
-    [(-46.60, 25.89, 0.00), (-46.10, 25.75, 2.88), (-45.07, 25.58, 4.73), (-43.64, 25.44, 6.34), (-42.68, 25.56, 7.20), (-41.08, 25.51, 7.36), (-39.98, 25.48, 7.26)],
-    [(-46.28, 27.38, 0.00), (-45.74, 27.32, 2.92), (-44.70, 27.22, 4.83), (-43.21, 27.11, 6.41), (-42.29, 27.16, 7.42), (-40.69, 27.11, 7.58), (-39.59, 27.08, 7.48)],
+    [(-48.66, 21.24, 0.00), (-48.24, 21.12, 3.13), (-47.21, 20.70, 5.17), (-45.89, 20.09, 6.86), (-44.76, 19.56, 7.65), (-43.17, 19.00, 8.32), (-42.02, 18.77, 8.33)],
+    [(-48.51, 22.24, 0.00), (-48.07, 22.12, 3.18), (-47.03, 21.69, 5.26), (-45.70, 21.08, 6.96), (-44.52, 20.53, 7.79), (-42.88, 19.96, 8.47), (-41.71, 19.72, 8.48)],
+    [(-48.05, 23.27, 0.00), (-47.55, 23.28, 3.12), (-46.48, 23.06, 5.17), (-45.08, 22.69, 6.85), (-43.93, 22.42, 7.78), (-42.24, 22.01, 8.52), (-41.10, 21.62, 8.72)],
+    [(-47.44, 24.26, 0.00), (-46.73, 24.35, 2.95), (-45.57, 24.31, 4.80), (-44.21, 24.22, 6.50), (-43.13, 24.25, 7.30), (-41.60, 24.07, 8.33), (-40.50, 23.53, 8.77)],
+    [(-46.45, 24.90, 0.00), (-45.91, 24.81, 2.71), (-44.88, 24.75, 4.42), (-43.53, 24.70, 6.04), (-42.68, 24.91, 6.80), (-41.37, 24.79, 7.80), (-40.27, 24.76, 7.70)],
+    [(-46.60, 25.89, 0.00), (-46.10, 25.75, 2.88), (-45.07, 25.58, 4.73), (-43.64, 25.44, 6.34), (-42.66, 25.69, 7.25), (-41.07, 25.71, 7.44), (-39.97, 25.68, 7.34)],
+    [(-46.28, 27.38, 0.00), (-45.74, 27.32, 2.92), (-44.70, 27.22, 4.83), (-43.21, 27.11, 6.41), (-42.26, 27.23, 7.41), (-40.62, 27.20, 7.67), (-39.52, 27.17, 7.57)],
     [(-45.90, 29.21, 0.00), (-45.15, 29.19, 2.92), (-44.05, 29.15, 4.79), (-42.55, 29.10, 6.37), (-41.65, 29.07, 7.32), (-40.05, 29.02, 7.48), (-38.95, 28.99, 7.38)],
     [(-44.60, 34.21, 0.00), (-43.75, 34.18, 2.87), (-42.65, 34.15, 4.72), (-41.35, 34.11, 6.27), (-40.05, 34.07, 7.24), (-38.55, 34.02, 7.52), (-37.45, 33.99, 7.42)],
     [(-43.10, 38.00, 0.00), (-42.40, 38.00, 2.68), (-41.30, 38.00, 4.70), (-39.90, 38.00, 6.16), (-38.70, 38.00, 7.07), (-37.25, 38.00, 7.37), (-36.15, 38.00, 7.27)],
@@ -230,14 +238,29 @@ FOOT_BELT = [   # the foot as a belt: stations from the rear's middle round to t
     [(-23.32, 12.01, 2.30), (-22.74, 11.51, 2.30), (-21.92, 10.70, 2.30), (-21.24, 9.77, 2.30), (-21.23, 8.64, 2.30), (-21.52, 7.56, 2.30), (-21.76, 6.47, 2.30), (-22.06, 5.39, 2.30), (-22.58, 4.74, 2.30), (-23.38, 4.46, 2.30), (-24.23, 4.52, 2.30), (-25.06, 4.49, 2.30), (-25.87, 4.42, 2.30)],
     [(-23.13, 11.79, 0.00), (-22.55, 11.30, 0.00), (-21.79, 10.55, 0.00), (-21.20, 9.68, 0.00), (-21.20, 8.63, 0.00), (-21.49, 7.50, 0.00), (-21.76, 6.36, 0.00), (-22.07, 5.23, 0.00), (-22.52, 4.64, 0.00), (-23.24, 4.40, 0.00), (-24.00, 4.43, 0.00), (-24.74, 4.34, 0.00), (-25.55, 4.27, 0.00)],
 ]
-BUTTON = ((-36.05, 16.53), [(8.6, 3.9), (8.62, 3.0), (9.6, 2.85), (9.95, 2.6), (10.1, 2.2)])      # its middle; (half width, radius): the hollow's floor, the button
+# the button and its seat, one round piece laid in the side face and in the foot: a moat round the button whose rim
+# stands 0.08 over the faces about it (the side face above, the foot below, the lobe ahead) and then dives under them.
+# Read on the scan in polar round the button's middle (ia/seatread.py): 16 columns from 11.25 degrees, a half width per row
+BUTTON = ((-36.05, 16.53), [(3.0, 9.05), (2.8, 9.48), (2.6, 9.75), (2.3, 9.98), (1.95, 10.08)])      # its middle; the button's (radius, half width)
+SEAT_R = (5.35, 4.95, 4.5, 4.15, 3.75, 3.35)       # hidden under the faces, the rim (2), the moat's wall (2), its bottom
+SEAT = [[8.30, 8.90, 8.90, 8.86, 8.67, 8.54], [8.58, 9.18, 9.18, 8.95, 8.76, 8.59], [8.58, 9.18, 9.18, 9.00, 8.80, 8.67], [8.58, 9.18, 9.18, 9.01, 8.81, 8.69], [8.58, 9.18, 9.18, 8.98, 8.77, 8.65], [8.58, 9.18, 9.18, 8.93, 8.73, 8.58], [8.47, 9.07, 9.07, 8.58, 8.48, 8.43], [9.01, 9.61, 9.61, 9.47, 9.17, 8.85], [9.01, 9.61, 9.61, 9.41, 9.11, 8.81], [9.00, 9.60, 9.60, 9.37, 9.07, 8.79], [9.00, 9.60, 9.60, 9.42, 9.07, 8.80], [9.00, 9.60, 9.60, 9.36, 8.99, 8.76], [9.01, 9.61, 9.61, 9.39, 9.02, 8.75], [9.03, 9.63, 9.63, 9.38, 9.03, 8.74], [9.00, 9.60, 9.60, 9.36, 9.06, 8.76], [8.08, 8.68, 8.68, 8.21, 8.11, 8.06]]
 
 def foot():
-    return loft(lambda i, j, side: (FOOT_BELT[j][i][0], FOOT_BELT[j][i][1], side * FOOT_BELT[j][i][2]), len(FOOT_BELT[0]), len(FOOT_BELT), ends=(False, False), across=(False, False))
+    (bx, by), _ = BUTTON
+    def P(i, j, side):
+        x, y, z = FOOT_BELT[j][i]; r = math.hypot(x - bx, y - by)                  # (under the button's seat the top edge's fall is sunk: the seat gives the moat)
+        return (x, y, side * (z - 0.45 if r < 4.5 else z - 0.06 if r < 4.95 else z))
+    return loft(P, len(FOOT_BELT[0]), len(FOOT_BELT), ends=(False, False), across=(False, False))
 
 def button(side):
-    (x, y), rings = BUTTON
-    return tube([((x, y, side * z), r) for z, r in rings], n=16, caps=(False, True))
+    (x, y), rings = BUTTON; V, F, quad = _mesh(); n = len(SEAT); g = n // 4
+    def ring(r, zs): return [(x + r * math.cos(math.radians(11.25 + 360.0 * k / n)), y + r * math.sin(math.radians(11.25 + 360.0 * k / n)), side * zs[k]) for k in range(n)]
+    R = [ring(r, [SEAT[k][i] for k in range(n)]) for i, r in enumerate(SEAT_R)] + [ring(r, [z] * n) for r, z in rings]
+    for A, B in zip(R[:-1], R[1:]):
+        for a in range(n): quad(A[a], A[(a + 1) % n], B[(a + 1) % n], B[a])
+    c = R[-1]
+    for q4 in front._coons([c[a] for a in range(g + 1)], [c[(3 * g - a) % n] for a in range(g + 1)], [c[(n - a) % n] for a in range(g + 1)], [c[g + a] for a in range(g + 1)]): quad(*q4)
+    return _placed(V), _outward(V, F)
 
 # the floor plate under the foot, a rounded box (read by ia/platebelt.py): a ring of stations round its wall, then the underside's grid inside it
 FLOOR_RING = [   # the floor plate as a rounded box: stations round its wall from the rear's middle to the front's middle; rows: inside the foot, the wall's top, its foot, the low edge's round (2), 1 mm in on the underside
