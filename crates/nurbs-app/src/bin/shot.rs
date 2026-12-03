@@ -1751,6 +1751,10 @@ fn main() {
     let want = |name: &str| only.is_empty() || only.iter().any(|o| name.starts_with(o.as_str()));
     let mut h = Harness::new(&out);
 
+    if only.iter().any(|o| o == "beau") {
+        beau(&mut h);
+        return;
+    }
     if want("multi") {
         multi(&mut h);
     }
@@ -12916,5 +12920,113 @@ fn pgun_end(h: &mut Harness, log: PLog) {
     eprintln!("PGUN {} gestures, {} with a problem", log.n, log.problems);
     if let Ok(path) = std::env::var("FORME_SAVE") {
         std::fs::write(&path, serde_json::to_string(&h.st.doc).unwrap_or_default()).ok();
+    }
+}
+
+/// Clean shots for a summary of the app (Romain 3 déc.: "quelques belles
+/// captures… juste de l'application"): nothing picked, the help folded, no
+/// toast, in each tab.
+fn beau_clean(h: &mut Harness) {
+    h.st.settings.help = false;
+    h.st.toast = None;
+    h.st.renaming = false;
+    h.steps(4);
+}
+
+fn beau(h: &mut Harness) {
+    use egui::Key;
+    use forme_core::{CombineMode, NodeSpec, PrimKind as SdfPrim, Shape};
+    use nurbs_kernel::mesh::{MeshKind, SdfModel};
+    let only = |n: &str| std::env::var("BEAU").map(|v| v.split(',').any(|x| x == n)).unwrap_or(true);
+    // 1. SDF: a big ball and a middle one blended, a hole in the big one
+    if only("sdf") {
+        let mut d = Doc::default();
+        let big_c = Vec3::new(0.0, 24.0, 0.0);
+        let lamp = d.add_mesh(MeshKind::Sdf, &[], vec![], DVec3::ZERO, DQuat::IDENTITY, "Boules");
+        {
+            let f = d.feature_mut(lamp).unwrap();
+            f.origin = DVec3::ZERO;
+            f.material = 1;
+            let mut model = SdfModel::new();
+            let sc = &mut model.scene;
+            let root = sc.root;
+            let mut ball = Shape::new(SdfPrim::Sphere);
+            ball.size = Vec3::splat(24.0);
+            sc.add(root, NodeSpec::shape("Ball", ball).at(big_c));
+            let mut mid = Shape::new(SdfPrim::Sphere);
+            mid.size = Vec3::splat(14.0);
+            sc.add(root, NodeSpec::shape("Ball 2", mid).at(Vec3::new(36.0, 14.0, 12.0)).mode(CombineMode::Add).blend(7.0));
+            let mut hole = Shape::new(SdfPrim::Cylinder);
+            hole.size = Vec3::new(9.0, 10.0, 0.0);
+            sc.add(root, NodeSpec::shape("Hole", hole).at(Vec3::new(-2.0, 46.0, -2.0)).mode(CombineMode::Carve).blend(3.0));
+            f.mesh.as_mut().unwrap().make_mut().sdf = Some(model);
+        }
+        nurbs_app::materials::set_look(&mut d, 1, [0.62, 0.84, 0.68], 0.55, 0.0);
+        h.reset(d, "Boules");
+        h.key(Key::F4);
+        h.st.sdf_settle();
+        h.steps(3);
+        h.settle();
+        h.st.camera.target = Vec3::new(17.0, 20.0, 5.0);
+        h.st.camera.yaw = std::env::var("BEAU_YAW").ok().and_then(|v| v.parse().ok()).unwrap_or(0.55);
+        h.st.camera.pitch = std::env::var("BEAU_PITCH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.55);
+        h.st.camera.dist = std::env::var("BEAU_DIST").ok().and_then(|v| v.parse().ok()).unwrap_or(265.0);
+        h.steps(4);
+        h.st.selection.clear();
+        beau_clean(h);
+        h.shot("beau/sdf-1-boules");
+        // the object picked: its shapes in the window
+        h.st.settings.light = true;
+        h.steps(4);
+        h.shot("beau/sdf-3-boules-clair");
+        h.st.settings.light = false;
+    }
+    // 2. the three other tabs on one scene (Forme part, sculpted clay, Poly)
+    if only("multi") {
+        multi(h);
+        h.st.selection.clear();
+        h.st.frame_all();
+        h.settle();
+        h.st.set_workspace(nurbs_app::workspace::Workspace::Sculpt);
+        h.st.select_tool();
+        h.st.camera.dist *= 0.82;
+        h.steps(3);
+        beau_clean(h);
+        h.shot("beau/sculpt-1-scene");
+        h.st.set_workspace(nurbs_app::workspace::Workspace::Poly);
+        h.steps(3);
+        beau_clean(h);
+        h.shot("beau/poly-0-scene");
+        h.st.set_workspace(nurbs_app::workspace::Workspace::Forme);
+        h.steps(3);
+        beau_clean(h);
+        h.shot("beau/forme-0-scene");
+    }
+    // 3. Forme (NURBS): the pistol modelled by keys and pointer
+    if only("gun") {
+        gun(h);
+        h.st.selection.clear();
+        gun_cam(h, 0.65, 0.3, 300.0, Vec3::new(10.0, 45.0, 0.0));
+        beau_clean(h);
+        h.shot("beau/forme-1-gun");
+        gun_cam(h, 0.65 + std::f32::consts::PI, 0.25, 300.0, Vec3::new(10.0, 45.0, 0.0));
+        beau_clean(h);
+        h.shot("beau/forme-2-gun-arriere");
+    }
+    // 4. Poly: the pistol box-modelled
+    if only("pgun") {
+        pgun(h);
+        h.key(Key::F3);
+        h.st.selection.clear();
+        h.st.poly_sel = None;
+        pgun_cam(h, Vec3::new(25.0, -5.0, 0.0), 0.45, 0.3, 200.0);
+        beau_clean(h);
+        h.shot("beau/poly-1-gun");
+        h.hold(Modifiers::ALT);
+        h.key(Key::S);
+        h.hold(Modifiers::NONE);
+        h.steps(3);
+        beau_clean(h);
+        h.shot("beau/poly-2-gun-lisse");
     }
 }
