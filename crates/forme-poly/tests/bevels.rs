@@ -131,3 +131,56 @@ fn cube_corner_grids() {
         }
     }
 }
+
+/// Two holes side by side, `gap` apart, through a block; their top rims.
+fn two_holes(gap: f64, r: f64, sides: usize) -> (Mesh, Vec<(u32, u32)>) {
+    let mut m = cube(60.0, 20.0, 30.0);
+    let c = r + gap / 2.0;
+    for x in [-c, c] {
+        let mut h = cylinder(r, 40.0, sides);
+        h.translate(DVec3::new(x, -10.0, 0.0));
+        m = boolean(&m, &h, Op::Sub).unwrap().mesh;
+    }
+    let rim: Vec<(u32, u32)> = m
+        .edges()
+        .into_iter()
+        .filter(|&(a, b)| {
+            [a, b].iter().all(|&v| {
+                let p = m.pos[v as usize];
+                (p.y - 20.0).abs() < 1e-9 && ((p.x.abs() - c).powi(2) + p.z * p.z).sqrt() < r + 1e-6
+            })
+        })
+        .collect();
+    assert_eq!(rim.len(), 2 * sides);
+    (m, rim)
+}
+
+#[test]
+fn rims_that_meet_merge() {
+    // the two rims' bevels are wider than the gap between the holes: they
+    // must meet in a ridge at the full width, not be narrowed
+    let w = 2.0;
+    for gap in [0.5, 1.0, 2.0, 3.0, 3.9, 4.5, 8.0] {
+        for (seg, chamfer) in [(1, true), (3, false), (4, false)] {
+            let (m, rim) = two_holes(gap, 5.0, 24);
+            let v0 = m.volume();
+            let o = bevel(&m, &rim, BevelOptions { width: w, segments: seg, chamfer }).unwrap();
+            ok(&o.mesh, &format!("gap {gap} seg {seg}"));
+            assert_eq!(o.left_sharp, 0, "gap {gap} seg {seg}: edges left sharp");
+            assert!(!o.clamped && (o.width - w).abs() < 1e-9, "gap {gap} seg {seg}: narrowed to {}", o.width);
+            assert!(o.mesh.volume() < v0 - 20.0, "gap {gap} seg {seg}: {} of {v0}", o.mesh.volume());
+            if seg == 1 && gap < 2.0 * w {
+                // the ridge between them: on the middle plane, where the
+                // two mitre lines cross
+                let want = 20.0 - w + gap / 2.0 * (std::f64::consts::PI / 24.0).cos();
+                let top = o.mesh.pos.iter().filter(|p| p.x.abs() < 1e-6 && p.z.abs() < 1e-6).map(|p| p.y).fold(f64::MIN, f64::max);
+                assert!((top - want).abs() < 1e-6, "gap {gap}: ridge at {top}, wanted {want}");
+            }
+            // every new face listed is there, and the old faces kept their ids
+            assert!(!o.new_faces.is_empty());
+            for id in &o.new_faces {
+                assert!(o.mesh.faces.iter().any(|f| f.id == *id));
+            }
+        }
+    }
+}

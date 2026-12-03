@@ -194,6 +194,9 @@ fn bevels_after_booleans() {
                     clamped += 1;
                 }
                 sharp += e2.left_sharp;
+                if std::env::var("FORME_BATTERY_LIST").is_ok() {
+                    eprintln!("CASE {tag}: sharp {} made {:?} {:.0} ms", e2.left_sharp, e2.bevel_made, e2.ms);
+                }
                 let m = &e2.mesh;
                 let rep = check(m);
                 let vol = m.volume();
@@ -270,7 +273,7 @@ fn battery_probe() {
     }
     let r = forme_poly::bevel::bevel(&part, &edges, BevelOptions { width: w, segments: seg, chamfer: false }).unwrap();
     let m = &r.mesh;
-    eprintln!("{} width {} clamped {}", check(m), r.width, r.clamped);
+    eprintln!("{} width {} clamped {} left sharp {} of {}", check(m), r.width, r.clamped, r.left_sharp, edges.len());
     let mut cnt: std::collections::HashMap<(u32, u32), u32> = Default::default();
     for f in &m.faces {
         for l in &f.loops {

@@ -183,8 +183,25 @@ pub fn faces_of_triangles(pos: &[DVec3], tris: &[[u32; 3]]) -> Vec<Vec<Vec<u32>>
                 prev = cur;
                 cur = next;
             }
-            if lp.len() >= 3 {
-                loops.push(lp);
+            // a ring through one point twice (two pieces of the face that
+            // touch there) is two rings
+            let mut stack: Vec<u32> = Vec::with_capacity(lp.len());
+            let mut place: HashMap<u32, usize> = HashMap::new();
+            for v in lp {
+                if let Some(&i) = place.get(&v) {
+                    let sub: Vec<u32> = stack.drain(i..).collect();
+                    for x in &sub {
+                        place.remove(x);
+                    }
+                    if sub.len() >= 3 {
+                        loops.push(sub);
+                    }
+                }
+                place.insert(v, stack.len());
+                stack.push(v);
+            }
+            if stack.len() >= 3 {
+                loops.push(stack);
             }
         }
     }
@@ -259,6 +276,32 @@ pub fn boolean_keep(a: &Mesh, b: &Mesh, op: Op) -> Result<Mesh, String> {
     };
     let mut m = from_manifold(&r, &src);
     m.next_id = a.next_id.max(b.next_id).max(m.faces.iter().map(|f| f.id + 1).max().unwrap_or(1));
+    let size = m.bounds().map(|(l, h)| (h - l).length()).unwrap_or(1.0);
+    m.dissolve_collinear(1e-9 * size.max(1.0));
+    Ok(m)
+}
+
+/// a − b₁ − b₂ …, in one go: every mesh's faces keep their ids (the
+/// caller gives the tools ids of their own). The tools may overlap each
+/// other and reach out of the part.
+pub fn subtract_all(a: &Mesh, tools: &[Mesh]) -> Result<Mesh, String> {
+    let mut r = to_manifold(a, 0).map_err(|e| format!("the part is {e}"))?;
+    let mut bases = Vec::with_capacity(tools.len());
+    let mut base = a.faces.len();
+    for t in tools {
+        let mt = to_manifold(t, base).map_err(|e| format!("a tool is {e}"))?;
+        r = r.difference(&mt);
+        r.status().map_err(|e| format!("boolean failed ({e:?})"))?;
+        bases.push(base);
+        base += t.faces.len();
+    }
+    let src = |k: usize| -> (u32, u16) {
+        let i = bases.partition_point(|&b| b <= k);
+        let f = if i == 0 { &a.faces[k.min(a.faces.len() - 1)] } else { &tools[i - 1].faces[(k - bases[i - 1]).min(tools[i - 1].faces.len() - 1)] };
+        (f.id, f.mat)
+    };
+    let mut m = from_manifold(&r, &src);
+    m.next_id = tools.iter().map(|t| t.next_id).fold(a.next_id, u32::max).max(m.faces.iter().map(|f| f.id + 1).max().unwrap_or(1));
     let size = m.bounds().map(|(l, h)| (h - l).length()).unwrap_or(1.0);
     m.dissolve_collinear(1e-9 * size.max(1.0));
     Ok(m)

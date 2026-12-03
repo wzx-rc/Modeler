@@ -16,7 +16,7 @@
 //! with several segments its middle is filled round a centre put on the
 //! round: quads when the count is even, else triangles).
 
-use crate::mesh::{ekey, Corner, Face, Mesh};
+use crate::mesh::{check, ekey, Corner, Face, Mesh, Topo};
 use glam::DVec3;
 use std::collections::{HashMap, HashSet};
 
@@ -205,6 +205,37 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
     if sel.is_empty() {
         return Err("those edges meet where the part touches itself".into());
     }
+    // the first go, at the width asked
+    let pass = bevel_pass(m, &sel, opt, seg, &HashMap::new())?;
+    let bad = faults(m, &pass, &pinched);
+    if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+        eprintln!("bevel go: {} faults, {}", bad.len(), crate::mesh::check(&pass.mesh));
+    }
+    // bevels that run into something (each other, a hole, the part's
+    // side), or held back at the point between two holes that cross: cut
+    // off the part as solids, so they merge where they meet
+    if (!bad.is_empty() || pass.clamped) && std::env::var("FORME_BEVEL_NO_MERGE").is_err() {
+        if let Some(mut out) = bevel_merged(m, &sel, opt, seg, &pinched, &bad, &pass.widths) {
+            out.left_sharp += n0 - sel.len();
+            return Ok(out);
+        }
+    }
+    if bad.is_empty() {
+        let mut out = pass.mesh;
+        out.compact();
+        return Ok(BevelOut { mesh: out, width: pass.width, clamped: pass.clamped, new_faces: pass.new_faces, left_sharp: n0 - sel.len() });
+    }
+    let mut out = bevel_checked(m, sel.clone(), opt, seg, &pinched)?;
+    out.left_sharp += n0 - sel.len();
+    Ok(out)
+}
+
+/// The bevel made in one piece, narrowed where it fails: each go is
+/// checked; the points where it went wrong get half their width and it
+/// goes again; a point that still fails very thin has its edges left
+/// sharp (`left_sharp`, counted from `sel`).
+fn bevel_checked(m: &Mesh, mut sel: HashSet<(u32, u32)>, opt: BevelOptions, seg: usize, pinched: &HashSet<u32>) -> Result<BevelOut, String> {
+    let n0 = sel.len();
     let mut limit: HashMap<u32, f64> = HashMap::new();
     let mut halved: HashMap<u32, u32> = HashMap::new();
     let mut last_err = String::new();
@@ -213,7 +244,7 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
             Ok(p) => p,
             Err(e) => return Err(e),
         };
-        let bad = faults(m, &pass, &pinched);
+        let bad = faults(m, &pass, pinched);
         if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
             eprintln!("bevel go: {} faults, {}", bad.len(), crate::mesh::check(&pass.mesh));
         }
@@ -240,6 +271,447 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
         }
     }
     Err(format!("the bevel would cross itself ({last_err})"))
+}
+
+/// Which way an edge turns: out (a cube's), in (a pocket's floor), or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    Convex,
+    Concave,
+    Flat,
+}
+
+/// The selection cut into runs: edges end to end through points where
+/// exactly two of them meet and turn the same way (a hole's rim is one
+/// run; three edges at a corner are three).
+struct Runs {
+    runs: Vec<(Vec<(u32, u32)>, Turn)>,
+    /// The points a run goes through (two of its edges joined there).
+    joints: HashSet<u32>,
+    /// The points where two edges that would join meet in a sharp corner
+    /// of material (the point left between two holes that cross).
+    cusps: HashSet<u32>,
+}
+
+fn runs_of(m: &Mesh, sel: &HashSet<(u32, u32)>) -> Runs {
+    let topo = m.topo();
+    let mut edges: Vec<(u32, u32)> = sel.iter().copied().collect();
+    edges.sort_unstable();
+    let turn: Vec<Turn> = edges
+        .iter()
+        .map(|&(a, b)| {
+            let (Some(c), Some(d)) = (topo.half.get(&(a, b)), topo.half.get(&(b, a))) else { return Turn::Flat };
+            let (n1, n2) = (m.face_normal(c.face as usize), m.face_normal(d.face as usize));
+            let e = (m.pos[b as usize] - m.pos[a as usize]).normalize_or_zero();
+            let s = n1.cross(n2).dot(e);
+            if s > 1e-6 {
+                Turn::Convex
+            } else if s < -1e-6 {
+                Turn::Concave
+            } else {
+                Turn::Flat
+            }
+        })
+        .collect();
+    let mut at: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, &(a, b)) in edges.iter().enumerate() {
+        at.entry(a).or_default().push(i);
+        at.entry(b).or_default().push(i);
+    }
+    let mut parent: Vec<usize> = (0..edges.len()).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    // a sharp corner of material in a face the two edges share (where two
+    // holes cross, the point left between their rims): a run ends there,
+    // each side cut on its own (the two cuts make the mitre anyway)
+    let sharp = |v: u32, e0: (u32, u32), e1: (u32, u32)| -> bool {
+        let other = |e: (u32, u32)| if e.0 == v { e.1 } else { e.0 };
+        let (u0, u1) = (other(e0), other(e1));
+        for (p, n) in [(u0, u1), (u1, u0)] {
+            let Some(c) = topo.half.get(&(p, v)) else { continue };
+            let l = &m.faces[c.face as usize].loops[c.lp as usize];
+            if l[(c.i as usize + 2) % l.len()] != n {
+                continue;
+            }
+            let (din, dout) = ((m.pos[v as usize] - m.pos[p as usize]).normalize_or_zero(), (m.pos[n as usize] - m.pos[v as usize]).normalize_or_zero());
+            let left = din.cross(dout).dot(m.face_normal(c.face as usize));
+            // turning left (material inside the turn) by more than 30°
+            if left > 0.0 && din.dot(dout) < 0.866 {
+                return true;
+            }
+        }
+        false
+    };
+    let (mut joints, mut cusps) = (HashSet::new(), HashSet::new());
+    let mut verts: Vec<u32> = at.keys().copied().collect();
+    verts.sort_unstable();
+    for v in verts {
+        let list = &at[&v];
+        if list.len() == 2 && turn[list[0]] == turn[list[1]] {
+            if sharp(v, edges[list[0]], edges[list[1]]) {
+                cusps.insert(v);
+                continue;
+            }
+            joints.insert(v);
+            let (x, y) = (root(&mut parent, list[0]), root(&mut parent, list[1]));
+            if x != y {
+                parent[x] = y;
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..edges.len() {
+        let r = root(&mut parent, i);
+        groups.entry(r).or_default().push(i);
+    }
+    let mut keys: Vec<usize> = groups.keys().copied().collect();
+    keys.sort_unstable();
+    let runs = keys.into_iter().map(|k| (groups[&k].iter().map(|&i| edges[i]).collect(), turn[k])).collect();
+    Runs { runs, joints, cusps }
+}
+
+/// The bevel where a plain go fails or is held back: the convex runs that
+/// go wrong (two holes' rims closer than the width, a rim next to the
+/// part's side, the point left between two holes that cross) are not
+/// bevelled on the mesh at all. Each becomes a cutter: the solid its bevel
+/// takes away, made straight from its edges (`prism_of`), and all are
+/// subtracted from the part in one boolean. Where two overlap, the bevels
+/// meet in a ridge instead of being narrowed. The other edges are bevelled
+/// in one piece as before. None when nothing can be done that way, or the
+/// result is not a clean closed solid.
+fn bevel_merged(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize, pinched: &HashSet<u32>, bad: &HashSet<u32>, widths: &HashMap<u32, f64>) -> Option<BevelOut> {
+    let dbg = std::env::var("FORME_BEVEL_DEBUG").is_ok();
+    let Runs { runs, joints, cusps } = runs_of(m, sel);
+    // a cusp the plain go had to narrow
+    let tight = |v: u32| cusps.contains(&v) && widths.get(&v).is_some_and(|&x| x < opt.width * 0.999);
+    let cand: Vec<bool> = runs
+        .iter()
+        .map(|(run, turn)| *turn == Turn::Convex && run.iter().any(|&(a, b)| bad.contains(&a) || bad.contains(&b) || tight(a) || tight(b)))
+        .collect();
+    if !cand.iter().any(|&c| c) {
+        return None;
+    }
+    let topo = m.topo();
+    let mut around: Vec<Vec<u32>> = vec![Vec::new(); m.pos.len()];
+    for (fi, f) in m.faces.iter().enumerate() {
+        for v in f.corners() {
+            around[v as usize].push(fi as u32);
+        }
+    }
+    let id0 = m.next_id.max(1);
+    let mut tools: Vec<Mesh> = Vec::new();
+    let mut rest: HashSet<(u32, u32)> = HashSet::new();
+    let mut cut = 0usize;
+    for ((run, _), &c) in runs.iter().zip(&cand) {
+        if c {
+            if let Some(p) = prism_of(m, &topo, &around, run, &joints, opt, seg, id0) {
+                tools.push(p);
+                cut += run.len();
+                continue;
+            }
+            if dbg {
+                eprintln!("  run of {}: no cutter", run.len());
+            }
+        }
+        rest.extend(run.iter().copied());
+    }
+    if tools.is_empty() {
+        return None;
+    }
+    let before = check(m);
+    // the others in one piece
+    let (mut part, mut new_faces, mut sharp, mut clamped, mut width) = (m.clone(), Vec::new(), 0usize, false, opt.width);
+    if !rest.is_empty() {
+        match bevel_checked(m, rest.clone(), opt, seg, pinched) {
+            Ok(o) => {
+                part = o.mesh;
+                new_faces = o.new_faces;
+                sharp = o.left_sharp;
+                clamped = o.clamped;
+                width = o.width;
+            }
+            Err(_) => sharp = rest.len(),
+        }
+    }
+    // the cutters' faces: ids of their own
+    let mut next = part.next_id.max(id0);
+    for t in &mut tools {
+        let span = t.next_id.max(id0) - id0;
+        for f in &mut t.faces {
+            if f.id >= id0 {
+                f.id = f.id - id0 + next;
+                new_faces.push(f.id);
+            }
+        }
+        next += span;
+        t.next_id = next;
+    }
+    if dbg {
+        eprintln!("bevel merged: {} cutters ({cut} edges), {} edges in one piece", tools.len(), rest.len());
+    }
+    let mut out = match crate::boolean::subtract_all(&part, &tools) {
+        Ok(o) => o,
+        Err(e) => {
+            if dbg {
+                eprintln!("bevel merged: {e}");
+            }
+            return None;
+        }
+    };
+    crate::boolean::join_same_id(&mut out);
+    out.next_id = out.next_id.max(next);
+    let after = check(&out);
+    let (v0, v1) = (part.volume(), out.volume());
+    if after.open > 0 || after.bad > 0 || after.zero > 0 || after.degenerate > before.degenerate || !(v1 > 0.0) || v1 > v0 * (1.0 + 1e-9) {
+        if dbg {
+            eprintln!("bevel merged: refused, {after}, volume {v0:.3} to {v1:.3}");
+            for f in &out.faces {
+                for l in &f.loops {
+                    let mut seen = HashSet::new();
+                    for &v in l {
+                        if !seen.insert(v) {
+                            eprintln!("  face {} ({} loops, this one {} points) through {:.4} twice", f.id, f.loops.len(), l.len(), out.pos[v as usize]);
+                        }
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    // nothing crossing in what comes out (a bent face cut and put back
+    // together may cross its neighbour)
+    let size = out.bounds().map(|(a, b)| (b - a).length()).unwrap_or(1.0).max(1e-9);
+    let mut tris: Vec<([u32; 3], bool)> = Vec::new();
+    for f in 0..out.faces.len() {
+        for t in crate::tess::triangulate(&out, f) {
+            tris.push((t, true));
+        }
+    }
+    let crossing = crossing_pairs(&out, &tris, size);
+    if !crossing.is_empty() {
+        if dbg {
+            eprintln!("bevel merged: refused, {} triangle pairs cross", crossing.len());
+            for &(i, j) in crossing.iter().take(4) {
+                let p = |t: &[u32; 3]| t.map(|v| format!("{:.4}", out.pos[v as usize]));
+                eprintln!("  {:?} x {:?}", p(&tris[i].0), p(&tris[j].0));
+            }
+        }
+        return None;
+    }
+    let made: HashSet<u32> = out.faces.iter().map(|f| f.id).collect();
+    new_faces.retain(|id| made.contains(id));
+    Some(BevelOut { mesh: out, width, clamped, new_faces, left_sharp: sharp })
+}
+
+/// How far outside the part a cutter's section starts, in widths: its
+/// faces then cross the part's two faces at an angle and touch them only
+/// along the bevel's two border lines (faces lying on the part's own
+/// would be left to rounding).
+const APEX: f64 = 0.05;
+
+/// What a run's bevel takes away, as a closed solid made from the run's
+/// edges alone (no point slides along a neighbouring edge, so nothing
+/// short nearby holds it back). Its section square to an edge: a point a
+/// little outside the part, the bevel's border in one face, the profile
+/// (a chamfer's line or the round's arc), its border in the other face.
+/// Between two edges of the run the sections meet on the plane halving
+/// their turn (a mitre). At an end of the run: where the edge would run
+/// on into material (a boss's edge down onto a plate, a rim stopped by a
+/// wall) the solid stops flat at the point; else it runs on past the
+/// point, far enough to leave the part through the faces there. Faces
+/// with ids from `id0`; a flat end lying on a face of the part takes that
+/// face's id, so what it leaves is one face with it. None when the run
+/// is not a simple chain or the solid would fold.
+#[allow(clippy::too_many_arguments)]
+fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], joints: &HashSet<u32>, opt: BevelOptions, seg: usize, id0: u32) -> Option<Mesh> {
+    let w = opt.width;
+    let n = run.len();
+    let mut adj: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &(a, b) in run {
+        adj.entry(a).or_default().push(b);
+        adj.entry(b).or_default().push(a);
+    }
+    if adj.values().any(|l| l.len() > 2) {
+        return None;
+    }
+    let mut vs: Vec<u32> = adj.keys().copied().collect();
+    vs.sort_unstable();
+    // from an end (a point the run is not joined through), else round
+    let start = vs.iter().copied().find(|v| !joints.contains(v)).unwrap_or(vs[0]);
+    let closed = joints.contains(&start);
+    let mut used: HashSet<(u32, u32)> = HashSet::new();
+    let mut pts = vec![start];
+    let mut cur = start;
+    loop {
+        let Some(&nx) = adj[&cur].iter().find(|&&u| !used.contains(&ekey(cur, u))) else { break };
+        used.insert(ekey(cur, nx));
+        cur = nx;
+        if closed && cur == start {
+            break;
+        }
+        pts.push(cur);
+        if !joints.contains(&cur) {
+            break;
+        }
+    }
+    let np = pts.len();
+    if used.len() != n || (closed && n < 3) || (!closed && np != n + 1) {
+        return None;
+    }
+    struct Edge {
+        t: DVec3,
+        /// The section, from the edge's line.
+        s: Vec<DVec3>,
+        f1: u32,
+        f2: u32,
+    }
+    let mut es: Vec<Edge> = Vec::with_capacity(n);
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[(i + 1) % np]);
+        let (c1, c2) = (topo.half.get(&(a, b))?, topo.half.get(&(b, a))?);
+        let (n1, n2) = (m.face_normal(c1.face as usize), m.face_normal(c2.face as usize));
+        let t = (m.pos[b as usize] - m.pos[a as usize]).try_normalize()?;
+        // into each face from the edge
+        let (ina, inb) = (n1.cross(t).try_normalize()?, t.cross(n2).try_normalize()?);
+        let up = (n1 + n2).try_normalize().or_else(|| (-(ina + inb)).try_normalize())?;
+        let up = (up - t * up.dot(t)).try_normalize()?;
+        let mut s = vec![up * (APEX * w)];
+        // a chamfer: one flat face (rows of it would lie in one plane, and
+        // the points between them in a line on the solid's ends)
+        s.extend(profile_points(ina * w, inb * w, DVec3::ZERO, if opt.chamfer { 1 } else { seg }, opt.chamfer));
+        es.push(Edge { t, s, f1: c1.face, f2: c2.face });
+    }
+    let k = es[0].s.len();
+    // a section pushed along its edge onto a plane through the point
+    let slide = |e: &Edge, mh: DVec3| -> Option<Vec<DVec3>> {
+        let den = e.t.dot(mh);
+        (den > 0.1).then(|| e.s.iter().map(|&x| x - e.t * (x.dot(mh) / den)).collect())
+    };
+    let mut sec: Vec<Vec<DVec3>> = Vec::with_capacity(np);
+    let mut flush: [Option<(u32, u16)>; 2] = [None, None];
+    for j in 0..np {
+        let p = m.pos[pts[j] as usize];
+        let (ea, eb) = if closed { (Some((j + n - 1) % n), Some(j)) } else { ((j > 0).then(|| j - 1), (j < n).then_some(j)) };
+        match (ea, eb) {
+            (Some(a), Some(b)) => {
+                let mh = es[a].t + es[b].t;
+                if mh.length() < 0.2 {
+                    return None;
+                }
+                let mh = mh.normalize();
+                let (xa, xb) = (slide(&es[a], mh)?, slide(&es[b], mh)?);
+                sec.push((0..k).map(|i| p + (xa[i] + xb[i]) * 0.5).collect());
+            }
+            (None, None) => return None,
+            (a, b) => {
+                let (e, out, end) = match (a, b) {
+                    (Some(a), _) => (&es[a], es[a].t, 1),
+                    (_, Some(b)) => (&es[b], -es[b].t, 0),
+                    _ => unreachable!(),
+                };
+                let mut d: f64 = 0.02 * w;
+                let mut into = false;
+                let mut fs = around[pts[j] as usize].clone();
+                fs.sort_unstable();
+                fs.dedup();
+                for f in fs {
+                    if f == e.f1 || f == e.f2 {
+                        continue;
+                    }
+                    let nc = m.face_normal(f as usize);
+                    let c = out.dot(nc);
+                    if c < -0.05 {
+                        into = true;
+                        if c < -0.9999 {
+                            flush[end] = Some((m.faces[f as usize].id, m.faces[f as usize].mat));
+                        }
+                    } else if c > 0.05 {
+                        for x in &e.s {
+                            d = d.max(-x.dot(nc) / c + 0.02 * w);
+                        }
+                    }
+                }
+                if into {
+                    // stopped flat inside the part, the cut would leave a
+                    // step there (and a spike between two such ends): only
+                    // against a face square to the edge
+                    if flush[end].is_none() && std::env::var("FORME_BEVEL_STEP_ENDS").is_err() {
+                        return None;
+                    }
+                    d = 0.0;
+                } else {
+                    flush[end] = None;
+                    d = d.min(4.0 * w);
+                }
+                sec.push(e.s.iter().map(|&x| p + x + out * d).collect());
+            }
+        }
+    }
+    // every line of the solid runs on the way its edge does
+    for i in 0..n {
+        let (s0, s1) = (&sec[i], &sec[(i + 1) % np]);
+        if (0..k).any(|q| (s1[q] - s0[q]).dot(es[i].t) <= 1e-6 * w) {
+            return None;
+        }
+    }
+    let mut mesh = Mesh { pos: sec.iter().flatten().copied().collect(), faces: Vec::new(), next_id: id0 };
+    let at = |j: usize, q: usize| (j * k + q) as u32;
+    for i in 0..n {
+        let j1 = (i + 1) % np;
+        let mat = m.faces[es[i].f1 as usize].mat;
+        for q in 0..k {
+            let q1 = (q + 1) % k;
+            let lp = vec![at(i, q), at(i, q1), at(j1, q1), at(j1, q)];
+            // flat, or two triangles (a face not flat would come back from
+            // the boolean cut along other lines than it went in with)
+            let [a, b, c, d] = [lp[0], lp[1], lp[2], lp[3]].map(|v| mesh.pos[v as usize]);
+            let nq = (b - a).cross(c - a);
+            let span = (c - a).length().max((d - b).length());
+            if nq.length() > 1e-18 && ((d - a).dot(nq.normalize())).abs() > 1e-9 * span.max(1.0) {
+                mesh.add_face(vec![vec![lp[0], lp[1], lp[2]]], mat);
+                mesh.add_face(vec![vec![lp[0], lp[2], lp[3]]], mat);
+            } else {
+                mesh.add_face(vec![lp], mat);
+            }
+        }
+    }
+    if !closed {
+        let caps = [((0..k).rev().map(|q| at(0, q)).collect::<Vec<u32>>(), es[0].f1), ((0..k).map(|q| at(n, q)).collect::<Vec<u32>>(), es[n - 1].f1)];
+        for (end, (lp, f1)) in caps.into_iter().enumerate() {
+            match flush[end] {
+                Some((id, mat)) => mesh.faces.push(Face { loops: vec![lp], id, mat }),
+                None => {
+                    mesh.add_face(vec![lp], m.faces[f1 as usize].mat);
+                }
+            }
+        }
+    }
+    if mesh.volume() < 0.0 {
+        for f in &mut mesh.faces {
+            for l in &mut f.loops {
+                l.reverse();
+            }
+        }
+    }
+    if !check(&mesh).closed() || !(mesh.volume() > 0.0) {
+        return None;
+    }
+    let size = mesh.bounds().map(|(a, b)| (b - a).length()).unwrap_or(1.0).max(1e-9);
+    let mut tris: Vec<([u32; 3], bool)> = Vec::new();
+    for f in 0..mesh.faces.len() {
+        for t in crate::tess::triangulate(&mesh, f) {
+            tris.push((t, true));
+        }
+    }
+    if !crossing_pairs(&mesh, &tris, size).is_empty() {
+        return None;
+    }
+    Some(mesh)
 }
 
 fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize, limit: &HashMap<u32, f64>) -> Result<Pass, String> {
@@ -469,7 +941,7 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
             }
         }
     }
-    born.resize(out.pos.len(), u32::MAX);
+    born.resize(out.pos.len(), last_v);
     // the faces, their corners replaced
     for (fi, f) in m.faces.iter().enumerate() {
         let mut loops = Vec::new();
@@ -757,11 +1229,13 @@ fn end_profile(v: DVec3, dir: DVec3, l: DVec3, r: DVec3, seg: usize, chamfer: bo
 /// Points where the surface touches itself.
 fn pinch_points(m: &Mesh) -> HashSet<u32> {
     let mut out = HashSet::new();
+    // a face through a point twice: in one ring, its outline and a hole's
+    // ring touching there, or two pieces of one face (one id) touching
+    let mut seen: HashSet<(u32, u32)> = HashSet::new();
     for f in &m.faces {
         for l in &f.loops {
-            let mut seen = HashSet::new();
             for &v in l {
-                if !seen.insert(v) {
+                if !seen.insert((f.id, v)) {
                     out.insert(v);
                 }
             }

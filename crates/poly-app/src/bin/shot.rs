@@ -564,12 +564,75 @@ fn scenario_select(h: &mut H) {
     h.shot("cutter-moved", "a hole's cutter moved: both bevels made again round it");
 }
 
+/// Bevels that run into each other (Romain, 3 Dec., 11 h 58: "comment
+/// gérer 2 bevels de 2 trous qui se rejoignent et se confondent ?"): three
+/// holes closer to each other than the bevel is wide.
+fn scenario_meet(h: &mut H) {
+    let mut s = Scene::default();
+    let base = s.add("Block", mesh::cube(70.0, 20.0, 44.0));
+    let a = s.add("Cylinder", moved(mesh::cylinder(6.0, 40.0, 32), DVec3::new(-6.75, -10.0, -3.0)));
+    let b = s.add("Cylinder", moved(mesh::cylinder(6.0, 40.0, 32), DVec3::new(6.75, -10.0, -3.0)));
+    let c = s.add("Cylinder", moved(mesh::cylinder(4.0, 40.0, 24), DVec3::new(0.0, -10.0, 7.5)));
+    h.reset(s);
+    h.st.sel_objs = vec![base, a, b, c];
+    h.st.boolean(Op::Sub);
+    h.st.sel_objs = vec![base];
+    h.st.active = Some(base);
+    h.st.camera.target = glam::Vec3::new(0.0, 18.0, 0.0);
+    h.st.camera.dist = 62.0;
+    h.st.camera.yaw = 0.35;
+    h.st.camera.pitch = 0.85;
+    h.steps(2);
+    h.key(egui::Key::Num2);
+    h.hold(Modifiers::SHIFT);
+    h.key(egui::Key::H);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    h.shot("meet-sel", "three holes 1.5 and 2.5 mm apart, their rims picked (Shift + H)");
+    h.key(egui::Key::B);
+    h.steps(2);
+    // as it was: each bevel narrowed where it met the next one
+    std::env::set_var("FORME_BEVEL_NO_MERGE", "1");
+    h.st.set_bevel(base, 3.0, 1, true);
+    h.st.sel_edges.clear();
+    h.steps(2);
+    h.shot("meet-before", "before: a 3 mm chamfer, narrowed between the holes (or left sharp)");
+    std::env::remove_var("FORME_BEVEL_NO_MERGE");
+    h.st.set_bevel(base, 3.0, 1, true);
+    h.steps(2);
+    h.shot("meet-chamfer", "now: the same 3 mm chamfer, full width, the three meeting in ridges");
+    h.st.set_bevel(base, 3.0, 4, false);
+    h.steps(2);
+    h.shot("meet-round", "3 mm round in 4 segments");
+    h.st.camera.target = glam::Vec3::new(0.0, 19.0, 1.0);
+    h.st.camera.dist = 24.0;
+    h.st.camera.yaw = 0.2;
+    h.st.camera.pitch = 0.7;
+    h.steps(2);
+    h.shot("meet-close", "close: where the three rounds meet");
+    // a cutter moved against the other: they cross, the bevels follow
+    if let Some(o) = h.st.scene.get_mut(b) {
+        o.base.translate(DVec3::new(-2.5, 0.0, 0.0));
+    }
+    h.st.changed();
+    h.st.set_bevel(base, 3.0, 4, false);
+    h.steps(2);
+    h.shot("meet-crossing", "a hole moved into the other (they cross): the bevels made again");
+    h.st.camera.target = glam::Vec3::new(0.0, 18.0, 0.0);
+    h.st.camera.dist = 62.0;
+    h.st.camera.yaw = 0.35;
+    h.st.camera.pitch = 0.85;
+    h.st.set_bevel(base, 5.0, 3, false);
+    h.steps(2);
+    h.shot("meet-wide", "5 mm: wider than the holes are apart everywhere");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = args.get(1).cloned().unwrap_or("shots/poly".into());
     let only = args.get(2).cloned().unwrap_or_default();
     let mut h = H::new(&out);
-    let all: [(&str, fn(&mut H)); 7] = [("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
+    let all: [(&str, fn(&mut H)); 8] = [("meet", scenario_meet), ("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
     for (name, f) in all {
         if name.starts_with(&only) {
             eprintln!("== {name}");
