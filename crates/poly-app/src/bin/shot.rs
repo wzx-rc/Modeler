@@ -10,7 +10,7 @@ use forme_poly::Op;
 use glam::DVec3;
 use poly_app::draw::Drawer;
 use poly_app::scene::Scene;
-use poly_app::state::{Mode, Tool};
+use poly_app::state::{Mode, Prim, Tool};
 use poly_app::AppState;
 use std::fmt::Write as _;
 
@@ -106,6 +106,19 @@ impl H {
             self.pending.push(Event::Key { key: k, physical_key: Some(k), pressed, repeat: false, modifiers: self.mods });
             self.step();
         }
+    }
+
+    /// A key as a keyboard layout sends it: what it types, where it is.
+    fn key_as(&mut self, typed: egui::Key, place: egui::Key) {
+        for pressed in [true, false] {
+            self.pending.push(Event::Key { key: typed, physical_key: Some(place), pressed, repeat: false, modifiers: self.mods });
+            self.step();
+        }
+    }
+
+    fn say(&mut self, line: String) {
+        eprintln!("     {line}");
+        let _ = writeln!(self.log, "     {line}");
     }
 
     fn click(&mut self, p: Pos2) {
@@ -245,7 +258,7 @@ fn scenario_booleans(h: &mut H) {
     let p0 = pos2(900.0, 500.0);
     h.drag(PointerButton::Middle, p0, p0 + egui::vec2(160.0, -60.0), 12, false);
     h.steps(2);
-    h.shot("bevel-middle", "middle drag right and up: wider, more segments (live)");
+    h.shot("bevel-middle", "middle drag right: wider (live)");
     h.button(p0 + egui::vec2(160.0, -60.0), PointerButton::Middle, false);
     // the cutter moved again: the bevel finds its edges by their faces' ids
     h.key(egui::Key::Num4);
@@ -359,7 +372,7 @@ fn scenario_cut(h: &mut H) {
     h.key(egui::Key::Enter);
     h.steps(2);
     h.shot("cut-loop", "Ctrl + click on an upright edge: an edge loop round the block");
-    // a rectangle over the top: its 4 edges; B, the middle button for 5 segments
+    // a rectangle over the top: its 4 edges; B, the middle button for the width
     h.key(egui::Key::Num2);
     let a = h.scr(DVec3::new(-34.0, 30.0, 0.0)) + egui::vec2(-30.0, -150.0);
     let b = h.scr(DVec3::new(34.0, 30.0, 0.0)) + egui::vec2(30.0, 40.0);
@@ -372,7 +385,7 @@ fn scenario_cut(h: &mut H) {
     h.key(egui::Key::B);
     let p0 = pos2(900.0, 500.0);
     h.drag(PointerButton::Middle, p0, p0 + egui::vec2(60.0, -40.0), 8, true);
-    h.shot("top-bevel", &format!("its {picked} edges picked, B, middle drag up: 5 segments"));
+    h.shot("top-bevel", &format!("its {picked} edges picked, B, middle drag right: wider"));
 }
 
 fn scenario_bevel(h: &mut H) {
@@ -682,12 +695,191 @@ fn scenario_cubes(h: &mut H) {
     }
 }
 
+/// The basics Romain listed on 3 Dec.: the camera, the keys as an AZERTY
+/// keyboard sends them, Maya's nearest vertex, the gizmos (plane squares,
+/// rings, cubes), the bevel's middle button (width, Shift: segments), the
+/// primitives placed on faces. Real pointer and key events only.
+fn scenario_basics(h: &mut H) {
+    use egui::Key;
+    let mut s = Scene::default();
+    let cube = s.add("Cube", mesh::cube(20.0, 20.0, 20.0));
+    h.reset(s);
+    // the camera: Alt + left drag of 200 points
+    let yaw0 = h.st.camera.yaw;
+    h.hold(Modifiers::ALT);
+    h.drag(PointerButton::Primary, pos2(900.0, 450.0), pos2(1100.0, 450.0), 10, true);
+    h.hold(Modifiers::NONE);
+    let turned = (h.st.camera.yaw - yaw0).to_degrees();
+    h.say(format!("Alt + drag of 200 points: the view turned {turned:.0}°"));
+    assert!(turned.abs() > 60.0, "the orbit is slow again");
+    h.st.camera.yaw = 0.7;
+    h.st.camera.pitch = 0.5;
+    h.st.frame_all();
+    h.steps(2);
+    // Vertex mode: the pointer in the middle of the top face, towards a corner
+    h.st.sel_objs = vec![cube];
+    h.key(Key::Num1);
+    let top = h.scr(DVec3::new(3.0, 20.0, 2.0));
+    h.move_to(top);
+    h.steps(2);
+    h.shot("vertex-near", "Vertex mode, the pointer on the top face far from any point: the nearest corner is ringed");
+    h.click(top);
+    h.say(format!("clicked on the face: {} point picked", h.st.sel_verts.len()));
+    assert_eq!(h.st.sel_verts.len(), 1);
+    // W as AZERTY sends it (typed W, at QWERTY's Z place): the move gizmo
+    h.key_as(Key::W, Key::Z);
+    assert_eq!(h.st.tool, Tool::Move);
+    h.move_to(pos2(300.0, 700.0));
+    h.shot("move-gizmo", "W: the move gizmo on the point, its three plane squares");
+    let planes = h.st.gizmo_planes().expect("planes");
+    let mid = |q: &[glam::Vec2; 4]| { let c = (q[0] + q[1] + q[2] + q[3]) / 4.0; pos2(c.x, c.y) };
+    // the square square to Y: the point slides on the top face's plane
+    let a = mid(&planes[1]);
+    h.move_to(a);
+    h.shot("plane-hover", "the pointer on the square square to Y: it lights");
+    h.drag(PointerButton::Primary, a, a + egui::vec2(-70.0, 30.0), 8, false);
+    h.shot("plane-drag", "dragged: the point moves in X and Z only");
+    h.button(a + egui::vec2(-70.0, 30.0), PointerButton::Primary, false);
+    let m = h.mesh(cube);
+    let moved_y = m.pos.iter().filter(|p| (p.y - 20.0).abs() > 1e-9 && p.y > 1.0).count();
+    h.say(format!("after the plane drag: {} points off the top's height", moved_y));
+    assert_eq!(moved_y, 0);
+    // Ctrl + Z as AZERTY sends it (typed Z, at QWERTY's W place)
+    let n = h.st.undo.len();
+    h.hold(Modifiers::CTRL);
+    h.key_as(Key::Z, Key::W);
+    h.hold(Modifiers::NONE);
+    h.say(format!("Ctrl + Z (AZERTY): {} undo steps → {}, tool {:?}", n, h.st.undo.len(), h.st.tool));
+    assert_eq!(h.st.undo.len() + 1, n);
+    assert_eq!(h.st.tool, Tool::Move);
+    // Object mode, E: the rings; one dragged
+    h.key(Key::Num4);
+    h.st.sel_objs = vec![cube];
+    h.st.active = Some(cube);
+    h.key(Key::E);
+    assert_eq!(h.st.tool, Tool::Rotate);
+    h.steps(2);
+    let ring = h.st.gizmo_ring(1);
+    let g = ring[ring.len() / 8];
+    let g = pos2(g.x, g.y);
+    h.move_to(g);
+    h.shot("rotate-gizmo", "E: three rings, the one under the pointer lit");
+    h.drag(PointerButton::Primary, g, g + egui::vec2(60.0, 10.0), 8, false);
+    h.shot("rotate-drag", "the Y ring dragged: the cube turns by 15° steps");
+    h.button(g + egui::vec2(60.0, 10.0), PointerButton::Primary, false);
+    // R: the cubes; the Y one dragged up
+    h.key(Key::R);
+    assert_eq!(h.st.tool, Tool::Scale);
+    h.steps(2);
+    let (c, ends) = h.st.gizmo_axes().expect("gizmo");
+    let e = pos2(ends[1].x, ends[1].y);
+    h.drag(PointerButton::Primary, e, e + egui::vec2(0.0, -40.0), 8, false);
+    h.shot("scale-drag", "R: the Y cube dragged up, the cube grows along Y only");
+    h.button(e + egui::vec2(0.0, -40.0), PointerButton::Primary, false);
+    let _ = c;
+    let (lo, hi) = h.mesh(cube).bounds().unwrap();
+    h.say(format!("after rotate and scale: the cube is {:.1} × {:.1} × {:.1}", hi.x - lo.x, hi.y - lo.y, hi.z - lo.z));
+    // undo both, Q
+    h.hold(Modifiers::CTRL);
+    h.key_as(Key::Z, Key::W);
+    h.key_as(Key::Z, Key::W);
+    h.hold(Modifiers::NONE);
+    h.key_as(Key::Q, Key::A);
+    assert_eq!(h.st.tool, Tool::Select);
+    // the bevel: B, the middle button alone its width, with Shift its segments
+    h.key(Key::B);
+    let (w0, s0) = h.st.last_value().unwrap();
+    let p0 = pos2(900.0, 600.0);
+    h.drag(PointerButton::Middle, p0, p0 + egui::vec2(120.0, -80.0), 10, true);
+    let (w1, s1) = h.st.last_value().unwrap();
+    h.say(format!("middle drag (120 right, 80 up): width {w0} → {w1}, segments {s0} → {s1}"));
+    assert!(w1 > w0 && s1 == s0);
+    h.shot("bevel-width", "B then a middle drag: the width alone");
+    h.hold(Modifiers::SHIFT);
+    h.drag(PointerButton::Middle, p0, p0 + egui::vec2(80.0, 60.0), 10, true);
+    h.hold(Modifiers::NONE);
+    let (w2, s2) = h.st.last_value().unwrap();
+    h.say(format!("Shift + middle drag (80 right): width {w1} → {w2}, segments {s1} → {s2}"));
+    assert!(w2 == w1 && s2 > s1);
+    h.shot("bevel-segments", "Shift held: the segments alone");
+    // Shift let go on the way: the width again, from where it is
+    h.hold(Modifiers::SHIFT);
+    h.drag(PointerButton::Middle, p0, p0 + egui::vec2(-48.0, 0.0), 6, false);
+    h.hold(Modifiers::NONE);
+    h.move_to(p0 + egui::vec2(-48.0, 0.0));
+    h.move_to(p0 + egui::vec2(-90.0, 0.0));
+    h.button(p0 + egui::vec2(-90.0, 0.0), PointerButton::Middle, false);
+    let (w3, s3) = h.st.last_value().unwrap();
+    h.say(format!("Shift + drag left then Shift let go: width {w2} → {w3}, segments {s2} → {s3}"));
+    assert!(s3 < s2 && w3 < w2);
+    // a cylinder: its chip clicked, it follows the pointer on the cube's
+    // faces and the ground, a click puts it
+    h.st.sel_objs.clear();
+    h.st.arm_create(Prim::Cylinder);
+    let side = h.scr(DVec3::new(10.0, 9.0, 3.0));
+    h.move_to(side);
+    h.steps(2);
+    h.shot("place-side", "Cylinder armed: on the cube's side under the pointer, standing along the face's normal");
+    let topc = h.scr(DVec3::new(0.5, 20.0, 0.5));
+    h.move_to(topc);
+    h.steps(2);
+    h.shot("place-top", "near the top face's middle: caught on it");
+    let ground = pos2(1250.0, 700.0);
+    h.move_to(ground);
+    h.steps(2);
+    h.shot("place-ground", "off the part: on the ground, whole millimetres");
+    h.move_to(topc);
+    h.click(topc);
+    h.say(format!("clicked: {} objects, tool {:?}, picked {:?}", h.st.scene.objects.len(), h.st.tool, h.st.sel_objs));
+    assert_eq!(h.st.scene.objects.len(), 2);
+    assert_eq!(h.st.tool, Tool::Select);
+    h.shot("placed", "a click: the cylinder is put there and picked");
+    // Esc while one follows: nothing stays
+    h.st.arm_create(Prim::Sphere);
+    h.move_to(ground);
+    h.key(Key::Escape);
+    assert_eq!(h.st.scene.objects.len(), 2);
+    // a double-click on a chip: at the world's centre
+    h.st.create_at_origin(Prim::Sphere);
+    h.hold(Modifiers::CTRL);
+    h.key_as(Key::Z, Key::W);
+    h.key_as(Key::Z, Key::W);
+    h.hold(Modifiers::NONE);
+    h.say(format!("two Ctrl + Z: {} object left", h.st.scene.objects.len()));
+    assert_eq!(h.st.scene.objects.len(), 1);
+}
+
+/// FORME_DOC: a saved scene (.fpoly) as it opens, then close on the point
+/// FORME_AT = "x,y,z" (FORME_DIST mm away, FORME_YAW / FORME_PITCH).
+fn scenario_doc(h: &mut H) {
+    let Ok(path) = std::env::var("FORME_DOC") else { return };
+    let sc: Scene = serde_json::from_slice(&std::fs::read(&path).expect("FORME_DOC")).expect("a scene");
+    h.reset(sc);
+    h.shot("doc", "the scene as saved");
+    let num = |k: &str, d: f32| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
+    if let Ok(at) = std::env::var("FORME_AT") {
+        let v: Vec<f32> = at.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if v.len() == 3 {
+            h.st.camera.target = glam::Vec3::new(v[0], v[1], v[2]);
+            h.st.camera.dist = num("FORME_DIST", 30.0);
+            h.st.camera.yaw = num("FORME_YAW", 0.78);
+            h.st.camera.pitch = num("FORME_PITCH", 0.6);
+            h.steps(2);
+            h.shot("doc-close", "close on the point asked");
+            h.st.mode = Mode::Edge;
+            h.st.active = h.st.scene.objects.first().map(|o| o.id);
+            h.steps(2);
+            h.shot("doc-wire", "the same with its edges");
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = args.get(1).cloned().unwrap_or("shots/poly".into());
     let only = args.get(2).cloned().unwrap_or_default();
     let mut h = H::new(&out);
-    let all: [(&str, fn(&mut H)); 9] = [("cubes", scenario_cubes), ("meet", scenario_meet), ("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
+    let all: [(&str, fn(&mut H)); 11] = [("doc", scenario_doc), ("basics", scenario_basics), ("cubes", scenario_cubes), ("meet", scenario_meet), ("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
     for (name, f) in all {
         if name.starts_with(&only) {
             eprintln!("== {name}");

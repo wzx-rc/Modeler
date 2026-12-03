@@ -223,3 +223,100 @@ fn boxes_in_stages() {
         assert!((o.mesh.volume() - v0).abs() < 0.02 * v0, "seg {seg}: {} against {v0}", o.mesh.volume());
     }
 }
+
+/// The edges between two faces of these ids.
+fn edges_between(m: &Mesh, pairs: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let t = m.topo();
+    m.edges()
+        .into_iter()
+        .filter(|&(a, b)| match m.edge_faces(&t, a, b) {
+            (Some(f), Some(g)) => {
+                let (x, y) = (m.faces[f].id, m.faces[g].id);
+                pairs.iter().any(|&(p, q)| (p, q) == (x, y) || (p, q) == (y, x))
+            }
+            _ => false,
+        })
+        .collect()
+}
+
+/// The sharpest turn (degrees) between two of these faces across an edge.
+fn sharpest(m: &Mesh, ids: &[u32]) -> f64 {
+    let t = m.topo();
+    let set: std::collections::HashSet<u32> = ids.iter().copied().collect();
+    let mut worst: f64 = 0.0;
+    for (a, b) in m.edges() {
+        if let (Some(f), Some(g)) = m.edge_faces(&t, a, b) {
+            if set.contains(&m.faces[f].id) && set.contains(&m.faces[g].id) {
+                worst = worst.max(m.face_normal(f).dot(m.face_normal(g)).clamp(-1.0, 1.0).acos().to_degrees());
+            }
+        }
+    }
+    worst
+}
+
+/// Romain's simple case of 3 dec.: a cube, one edge chamfered wide, then
+/// the three edges meeting at the chamfer's end rounded. One turns 45°,
+/// two 90°: no one sphere holds the three rounds, the corner put on one
+/// stood out as a bump. It must stay inside the three faces and turn
+/// evenly, whatever the segments.
+#[test]
+fn corner_of_unequal_rounds() {
+    let mut c = cube(20.0, 20.0, 20.0);
+    c.translate(DVec3::new(7.5, 5.5, 0.0));
+    let top = c.faces.iter().find(|f| c.loop_normal(&f.loops[0]).y > 0.5).unwrap().id;
+    let px = c.faces.iter().find(|f| c.loop_normal(&f.loops[0]).x > 0.5).unwrap().id;
+    let pz = c.faces.iter().find(|f| c.loop_normal(&f.loops[0]).z > 0.5).unwrap().id;
+    let first = bevel(&c, &edges_between(&c, &[(top, px)]), BevelOptions { width: 8.14, segments: 1, chamfer: false }).unwrap();
+    let m = first.mesh;
+    let ch = first.new_faces[0];
+    for seg in 2..=8 {
+        let e = edges_between(&m, &[(top, pz), (top, ch), (pz, ch)]);
+        assert_eq!(e.len(), 3);
+        let o = bevel(&m, &e, BevelOptions { width: 3.1, segments: seg, chamfer: false }).unwrap();
+        ok(&o.mesh, &format!("unequal corner, {seg} segments"));
+        assert!(!o.clamped && o.left_sharp == 0);
+        // inside the three faces it rounds
+        let v = DVec3::new(17.5 - 8.14, 25.5, 10.0);
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let normals = [DVec3::Y, DVec3::Z, DVec3::new(s, s, 0.0)];
+        let corner: Vec<u32> = o.new_faces.iter().copied().filter(|id| o.corners.contains_key(id)).collect();
+        assert!(!corner.is_empty());
+        for f in o.mesh.faces_of(&corner) {
+            for i in o.mesh.faces[f].corners() {
+                let p = o.mesh.pos[i as usize];
+                let out = normals.iter().map(|n| (p - v).dot(*n)).fold(f64::MIN, f64::max);
+                assert!(out < 1e-9, "{seg} segments: a corner point {out} mm outside the faces");
+            }
+        }
+        // and no crease: the widest round turns 90° in `seg` rows
+        let turn = sharpest(&o.mesh, &o.new_faces);
+        eprintln!("{seg} segments: sharpest turn {turn:.1}° (a row: {:.1}°)", 90.0 / seg as f64);
+        assert!(turn < 1.35 * 90.0 / seg as f64 + 2.0, "{seg} segments: a crease of {turn:.1}°");
+    }
+}
+
+/// Three equal rounds at a cube's corner: the sphere's eighth, exactly.
+#[test]
+fn cube_corner_is_a_sphere() {
+    let c = cube(20.0, 20.0, 20.0);
+    for seg in 2..=7 {
+        let o = bevel(&c, &all_edges(&c), BevelOptions { width: 3.0, segments: seg, chamfer: false }).unwrap();
+        ok(&o.mesh, &format!("cube, {seg} segments"));
+        let corner: Vec<u32> = o.new_faces.iter().copied().filter(|id| o.corners.contains_key(id)).collect();
+        let (lo, hi) = o.mesh.bounds().unwrap();
+        for f in o.mesh.faces_of(&corner) {
+            for i in o.mesh.faces[f].corners() {
+                let p = o.mesh.pos[i as usize];
+                // its sphere's centre: 3 mm inside the three faces nearest
+                let cen = DVec3::new(
+                    if p.x - lo.x < hi.x - p.x { lo.x + 3.0 } else { hi.x - 3.0 },
+                    if p.y - lo.y < hi.y - p.y { lo.y + 3.0 } else { hi.y - 3.0 },
+                    if p.z - lo.z < hi.z - p.z { lo.z + 3.0 } else { hi.z - 3.0 },
+                );
+                assert!(((p - cen).length() - 3.0).abs() < 1e-9, "{seg} segments: {} off the sphere", (p - cen).length() - 3.0);
+            }
+        }
+        let turn = sharpest(&o.mesh, &o.new_faces);
+        assert!(turn < 1.35 * 90.0 / seg as f64 + 2.0, "{seg} segments: a crease of {turn:.1}°");
+    }
+}

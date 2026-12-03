@@ -106,7 +106,15 @@ impl Scene {
 
     /// Every object evaluated (tools first, as their users need them).
     pub fn evaluate(&self) -> HashMap<u32, Eval> {
+        self.evaluate_after(None)
+    }
+
+    /// The same, an object that did not change since `prev` (nor any of
+    /// its tools) keeping what it gave then: a drag evaluates what it
+    /// moves, not the whole scene.
+    pub fn evaluate_after(&self, prev: Option<(&Scene, &HashMap<u32, Eval>)>) -> HashMap<u32, Eval> {
         let mut out: HashMap<u32, Eval> = HashMap::new();
+        let mut kept: HashSet<u32> = HashSet::new();
         let mut guard = 0;
         while out.len() < self.objects.len() && guard < self.objects.len() + 2 {
             guard += 1;
@@ -118,6 +126,14 @@ impl Scene {
                 let ready = o.bools.iter().all(|b| out.contains_key(&b.tool) || self.get(b.tool).is_none() || b.tool == o.id);
                 if !ready && guard <= self.objects.len() {
                     continue;
+                }
+                if let Some((ps, pe)) = prev {
+                    let same = ps.get(o.id).is_some_and(|po| po == o) && o.bools.iter().all(|b| kept.contains(&b.tool) || (self.get(b.tool).is_none() && ps.get(b.tool).is_none()));
+                    if let (true, Some(e)) = (same, pe.get(&o.id)) {
+                        out.insert(o.id, e.clone());
+                        kept.insert(o.id);
+                        continue;
+                    }
                 }
                 let e = self.eval_one(o, &out);
                 out.insert(o.id, e);

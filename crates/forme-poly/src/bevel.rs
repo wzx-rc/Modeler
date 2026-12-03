@@ -177,7 +177,8 @@ fn profile_points(l: DVec3, r: DVec3, mid: DVec3, seg: usize, chamfer: bool) -> 
             j += 1;
         }
         let f = ((s - acc[j]) / (acc[j + 1] - acc[j]).max(1e-300)).clamp(0.0, 1.0);
-        out.push(dense[j].lerp(dense[j + 1], f));
+        // on the arc itself (between two samples the chord lies inside it)
+        out.push(eval((j as f64 + f) / n as f64));
     }
     out.push(r);
     out
@@ -1091,7 +1092,7 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
     // replacements of corners, and each bevelled half-edge's profile at its start
     let mut repl: HashMap<Corner, Vec<u32>> = HashMap::new();
     let mut prof: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
-    let mut patches: Vec<(Vec<u32>, DVec3, u16, u32, Option<Vec<Vec<u32>>>)> = Vec::new();
+    let mut patches: Vec<(Vec<u32>, DVec3, u16, u32, Option<Vec<Vec<u32>>>, Vec<DVec3>)> = Vec::new();
     let mut parents: HashMap<u32, (u32, u32)> = HashMap::new();
     let normals_of = |_m: &Mesh, v: u32| -> Vec<DVec3> { all.iter().filter(|f| f.v == v).flat_map(|f| f.normals.iter().copied()).collect() };
     let mut last_v = u32::MAX;
@@ -1208,7 +1209,7 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
                 // every edge there bevelled: the patch's sides are the
                 // profiles, side i from q[i-1] to q[i]
                 let sides = (nb == k && k >= 3).then(|| (0..k).map(|i| prof[&(v, fan.ends[i])].clone()).collect::<Vec<_>>());
-                patches.push((lp, around, mat, v, sides));
+                patches.push((lp, around, mat, v, sides, fan.normals.clone()));
             }
         }
     }
@@ -1274,7 +1275,7 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
         ids.dedup();
         ids
     };
-    for (mut lp, around, mat, v, sides) in patches {
+    for (mut lp, around, mat, v, sides, fnrm) in patches {
         if at_v != u32::MAX {
             let ids = round_ids(at_v);
             for &id in &new_faces[from..] {
@@ -1288,7 +1289,7 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
         let pv = m.pos[v as usize];
         let w = width_at(v);
         if let Some(sides) = sides.filter(|s| seg >= 2 && s.iter().all(|x| x.len() == seg + 1)) {
-            corner_grid(&mut out, &sides, seg, around, mat, if opt.chamfer { None } else { round_centre(&normals_of(m, v), pv, w) }, &mut new_faces);
+            corner_grid(&mut out, &sides, seg, around, mat, if opt.chamfer { None } else { round_centre(&normals_of(m, v), pv, w) }, (!opt.chamfer).then_some(&fnrm[..]), &mut new_faces);
             continue;
         }
         let n = out.loop_normal(&lp);
@@ -1341,44 +1342,149 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
     Ok(Pass { mesh: out, width: w, clamped, new_faces, born, widths: wv, parents, corners })
 }
 
+/// The great-circle way from one unit vector to another.
+fn slerp(a: DVec3, b: DVec3, t: f64) -> DVec3 {
+    let th = a.dot(b).clamp(-1.0, 1.0).acos();
+    if th < 1e-9 {
+        return a;
+    }
+    ((a * ((1.0 - t) * th).sin() + b * (t * th).sin()) / th.sin()).normalize_or(a)
+}
+
+/// The point at the fraction `t` of the arc from `p0` to `p1` that leaves
+/// and arrives square to the surface normals there (`n0`, `n1`): the conic
+/// tangent to both tangent planes, a circle's arc when the two points and
+/// normals are a sphere's. With its normal (turned evenly from one to the
+/// other). A straight line when the normals do not allow one.
+fn arc_at(p0: DVec3, n0: DVec3, p1: DVec3, n1: DVec3, t: f64) -> (DVec3, DVec3) {
+    let nrm = slerp(n0, n1, t);
+    let d = p1 - p0;
+    let len = d.length();
+    let lin = (p0.lerp(p1, t), nrm);
+    if len < 1e-12 || t <= 0.0 || t >= 1.0 {
+        return if t >= 1.0 { (p1, n1) } else if t <= 0.0 { (p0, n0) } else { lin };
+    }
+    let (Some(t0), Some(t1)) = ((d - n0 * d.dot(n0)).try_normalize(), (d - n1 * d.dot(n1)).try_normalize()) else { return lin };
+    // the nearest points of the two tangent lines p0 + s t0 and p1 - u t1
+    let b = t0.dot(t1);
+    let den = 1.0 - b * b;
+    if den < 1e-9 {
+        return lin;
+    }
+    let w0 = p0 - p1;
+    let (dd, e) = (t0.dot(w0), -t1.dot(w0));
+    let s = (-b * e - dd) / den;
+    let u = (e + b * dd) / den;
+    if !(s > 1e-9 * len && u > 1e-9 * len && s < 8.0 * len && u < 8.0 * len) {
+        return lin;
+    }
+    let ctrl = ((p0 + t0 * s) + (p1 - t1 * u)) * 0.5;
+    let w = ((1.0 + b) * 0.5).max(0.0).sqrt();
+    let eval = |x: f64| {
+        let (b0, b1, b2) = ((1.0 - x) * (1.0 - x), 2.0 * x * (1.0 - x) * w, x * x);
+        (p0 * b0 + ctrl * b1 + p1 * b2) / (b0 + b1 + b2)
+    };
+    // even steps along it
+    const N: usize = 48;
+    let mut acc = [0.0; N + 1];
+    let mut prev = p0;
+    for k in 1..=N {
+        let q = eval(k as f64 / N as f64);
+        acc[k] = acc[k - 1] + (q - prev).length();
+        prev = q;
+    }
+    let want = acc[N] * t;
+    let mut j = 0;
+    while j + 1 < N && acc[j + 1] < want {
+        j += 1;
+    }
+    let f = ((want - acc[j]) / (acc[j + 1] - acc[j]).max(1e-300)).clamp(0.0, 1.0);
+    (eval((j as f64 + f) / N as f64), nrm)
+}
+
 /// A corner where k bevelled edges meet, filled as Maya does: n even, k
 /// grids of (n / 2)² quads round a pole in the middle; n odd, k grids of
 /// ((n - 1) / 2)², a strip between each two and a k-sided face in the
-/// middle. `sides[i]` runs from corner q(i-1) to q(i), n segments. The
-/// inside points are put on the round's sphere (about `o`) when there is
-/// one, else left on the Coons patch of the sides (a chamfer: flat).
-fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat: u16, o: Option<DVec3>, new_faces: &mut Vec<u32>) {
+/// middle. `sides[i]` runs from corner q(i-1) to q(i), n segments.
+///
+/// A round's (`nrm`: the face each corner q(i) lies in, its normal out):
+/// every point of the sides has the round's normal there (turned evenly
+/// from one face's to the next's), the pole is where an arc from each
+/// side's middle can arrive square to the mean of the faces' normals, and
+/// every line inside is an arc leaving and arriving square to the normals
+/// at its ends. So the patch is tangent to the three strips whatever the
+/// angles between the faces (a chamfered cube's corner, where one edge
+/// turns 45° and the two others 90°: put on one sphere it stood out as a
+/// bump), and on three equal edges it is the sphere's eighth (`o`: then
+/// put exactly on it). A chamfer's: the flat Coons patch of the sides.
+fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat: u16, o: Option<DVec3>, nrm: Option<&[DVec3]>, new_faces: &mut Vec<u32>) {
     let k = sides.len();
     let bpts: Vec<DVec3> = sides.iter().flatten().map(|&i| out.pos[i as usize]).collect();
     let mid = bpts.iter().copied().sum::<DVec3>() / bpts.len() as f64;
-    // the sphere's radius from the corners q (they lie in the faces, at the
-    // width from the centre; the profiles between them are on the edges'
-    // rounds, a little outside it)
-    let r = o.map(|o| sides.iter().map(|x| (out.pos[x[n] as usize] - o).length()).sum::<f64>() / k as f64);
-    let onto = |p: DVec3| -> DVec3 {
-        match (o, r) {
-            (Some(o), Some(r)) => match (p - o).try_normalize() {
-                Some(d) => o + d * r,
-                None => p,
-            },
-            _ => p,
-        }
-    };
+    let first_new = out.pos.len();
     let pos = |out: &Mesh, i: u32| out.pos[i as usize];
     let m = n / 2;
     let odd = n % 2 == 1;
-    let qpt = |out: &Mesh, i: usize| pos(out, sides[i][n]); // corner q(i)
-    // a line of `segs` from a to b, its inner points new (on the sphere)
-    let line = |out: &mut Mesh, a: u32, b: u32, segs: usize| -> Vec<u32> {
+    let nrm = nrm.filter(|x| x.len() == k);
+    // the normal at every point of the patch (a round's)
+    let mut vn: HashMap<u32, DVec3> = HashMap::new();
+    if let Some(nr) = nrm {
+        for i in 0..k {
+            let (a, b) = (nr[(i + k - 1) % k], nr[i]);
+            for j in 0..=n {
+                vn.insert(sides[i][j], slerp(a, b, j as f64 / n as f64));
+            }
+        }
+    }
+    let smooth = nrm.is_some();
+    // a point between two of the patch's: on their arc (a round), else on
+    // the straight line
+    let between = |out: &Mesh, vn: &HashMap<u32, DVec3>, a: u32, b: u32, t: f64| -> (DVec3, DVec3) {
         let (pa, pb) = (pos(out, a), pos(out, b));
+        match (smooth, vn.get(&a), vn.get(&b)) {
+            (true, Some(&na), Some(&nb)) => arc_at(pa, na, pb, nb, t),
+            _ => (pa.lerp(pb, t), DVec3::ZERO),
+        }
+    };
+    // a line of `segs` from a to b, its inner points new
+    let line = |out: &mut Mesh, vn: &mut HashMap<u32, DVec3>, a: u32, b: u32, segs: usize| -> Vec<u32> {
         let mut ids = vec![a];
         for j in 1..segs {
-            let t = j as f64 / segs as f64;
-            ids.push(out.add_vert(onto(pa.lerp(pb, t))));
+            let (p, nn) = between(out, vn, a, b, j as f64 / segs as f64);
+            let id = out.add_vert(p);
+            vn.insert(id, nn);
+            ids.push(id);
         }
         ids.push(b);
         ids
     };
+    // the pole: where an arc from each side's middle (M, its normal nm)
+    // arrives square to `nc`: a circle's chord is square to the sum of
+    // its ends' normals, so (C - M) · (nm + nc) = 0 for each side; held
+    // near the point over the corners' middle that suits them on average
+    let pole = |out: &Mesh, mids: &[(DVec3, DVec3)], nc: DVec3| -> DVec3 {
+        let g = (0..k).map(|i| pos(out, sides[i][n])).sum::<DVec3>() / k as f64;
+        let mut h = 0.0;
+        let mut a = glam::DMat3::ZERO;
+        let mut b = DVec3::ZERO;
+        for &(pm, nm) in mids {
+            let ax = nm + nc;
+            h += (pm - g).dot(ax) / nc.dot(ax).max(0.2);
+            a += glam::DMat3::from_cols(ax * ax.x, ax * ax.y, ax * ax.z);
+            b += ax * ax.dot(pm);
+        }
+        let c0 = g + nc * (h / mids.len() as f64);
+        let eps = 0.05 * (a.x_axis.x + a.y_axis.y + a.z_axis.z) / 3.0;
+        let a = a + glam::DMat3::from_diagonal(DVec3::splat(eps));
+        let c = a.inverse() * (b + c0 * eps);
+        let size = bpts.iter().map(|p| (*p - g).length()).fold(0.0, f64::max);
+        if c.is_finite() && (c - c0).length() < 0.5 * size {
+            c
+        } else {
+            c0
+        }
+    };
+    let nc = nrm.and_then(|nr| nr.iter().copied().sum::<DVec3>().try_normalize());
     // every face below runs the sides' way round; turned over all
     // together when that loop faces in (one by one, a saddle's would not
     // agree)
@@ -1401,7 +1507,7 @@ fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat:
     };
     // the grid between four sides: g[a][b], a = 0..p, b = 0..q;
     // bottom g[a][0], top g[a][q], left g[0][b], right g[p][b]
-    let grid = |out: &mut Mesh, bottom: &[u32], top: &[u32], left: &[u32], right: &[u32], face: &mut dyn FnMut(&mut Mesh, Vec<u32>)| {
+    let grid = |out: &mut Mesh, vn: &mut HashMap<u32, DVec3>, bottom: &[u32], top: &[u32], left: &[u32], right: &[u32], face: &mut dyn FnMut(&mut Mesh, Vec<u32>)| {
         let (p, q) = (bottom.len() - 1, left.len() - 1);
         let c00 = pos(out, bottom[0]);
         let cp0 = pos(out, bottom[p]);
@@ -1420,9 +1526,18 @@ fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat:
                     right[b]
                 } else {
                     let (s, t) = (a as f64 / p as f64, b as f64 / q as f64);
-                    let x = pos(out, left[b]) * (1.0 - s) + pos(out, right[b]) * s + pos(out, bottom[a]) * (1.0 - t) + pos(out, top[a]) * t
-                        - (c00 * (1.0 - s) * (1.0 - t) + cp0 * s * (1.0 - t) + c0q * (1.0 - s) * t + cpq * s * t);
-                    out.add_vert(onto(x))
+                    if smooth {
+                        // on the arc across and the arc up, their middle
+                        let (x1, n1) = between(out, vn, left[b], right[b], s);
+                        let (x2, n2) = between(out, vn, bottom[a], top[a], t);
+                        let id = out.add_vert((x1 + x2) * 0.5);
+                        vn.insert(id, (n1 + n2).normalize_or(n1));
+                        id
+                    } else {
+                        let x = pos(out, left[b]) * (1.0 - s) + pos(out, right[b]) * s + pos(out, bottom[a]) * (1.0 - t) + pos(out, top[a]) * t
+                            - (c00 * (1.0 - s) * (1.0 - t) + cp0 * s * (1.0 - t) + c0q * (1.0 - s) * t + cpq * s * t);
+                        out.add_vert(x)
+                    }
                 };
             }
         }
@@ -1434,8 +1549,18 @@ fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat:
     };
     if !odd {
         // the pole, and a spoke from each side's middle to it
-        let c = out.add_vert(onto(mid));
-        let spokes: Vec<Vec<u32>> = (0..k).map(|i| line(out, sides[i][m], c, m)).collect(); // M_i → C
+        let cp = match nc {
+            Some(nc) => {
+                let mids: Vec<(DVec3, DVec3)> = (0..k).map(|i| (pos(out, sides[i][m]), vn[&sides[i][m]])).collect();
+                pole(out, &mids, nc)
+            }
+            None => mid,
+        };
+        let c = out.add_vert(cp);
+        if let Some(nc) = nc {
+            vn.insert(c, nc);
+        }
+        let spokes: Vec<Vec<u32>> = (0..k).map(|i| line(out, &mut vn, sides[i][m], c, m)).collect(); // M_i → C
         for i in 0..k {
             let j = (i + 1) % k;
             // corners C, M_i, q_i, M_j: bottom C → M_i, right M_i → q_i,
@@ -1444,18 +1569,30 @@ fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat:
             let right: Vec<u32> = sides[i][m..=n].to_vec();
             let left: Vec<u32> = spokes[j].iter().rev().copied().collect();
             let top: Vec<u32> = sides[j][..=m].iter().rev().copied().collect();
-            grid(out, &bottom, &top, &left, &right, &mut face);
+            grid(out, &mut vn, &bottom, &top, &left, &right, &mut face);
         }
     } else {
         // the middle face's corners, one towards each corner q
         let f = 0.5 / (m as f64 + 0.5);
-        let d: Vec<u32> = (0..k).map(|i| {
-            let q = qpt(out, i);
-            out.add_vert(onto(mid.lerp(q, f)))
-        }).collect();
+        let d: Vec<u32> = match (nc, nrm) {
+            (Some(nc), Some(nr)) => {
+                // round the pole the patch would have (not a point of it)
+                let mids: Vec<(DVec3, DVec3)> = (0..k).map(|i| between(out, &vn, sides[i][m], sides[i][m + 1], 0.5)).collect();
+                let cp = pole(out, &mids, nc);
+                (0..k)
+                    .map(|i| {
+                        let (p, nn) = arc_at(cp, nc, pos(out, sides[i][n]), nr[i], f);
+                        let id = out.add_vert(p);
+                        vn.insert(id, nn);
+                        id
+                    })
+                    .collect()
+            }
+            _ => (0..k).map(|i| out.add_vert(mid.lerp(pos(out, sides[i][n]), f))).collect(),
+        };
         // spokes A_i = side i's [m + 1] → D_i, B_i = side i+1's [m] → D_i
-        let sa: Vec<Vec<u32>> = (0..k).map(|i| line(out, sides[i][m + 1], d[i], m)).collect();
-        let sb: Vec<Vec<u32>> = (0..k).map(|i| line(out, sides[(i + 1) % k][m], d[i], m)).collect();
+        let sa: Vec<Vec<u32>> = (0..k).map(|i| line(out, &mut vn, sides[i][m + 1], d[i], m)).collect();
+        let sb: Vec<Vec<u32>> = (0..k).map(|i| line(out, &mut vn, sides[(i + 1) % k][m], d[i], m)).collect();
         for i in 0..k {
             let j = (i + 1) % k;
             if m >= 1 {
@@ -1464,7 +1601,7 @@ fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat:
                 let right: Vec<u32> = sides[i][m + 1..=n].to_vec(); // A → q
                 let left: Vec<u32> = sb[i].iter().rev().copied().collect(); // D → B
                 let top: Vec<u32> = sides[j][..=m].iter().rev().copied().collect(); // B → q
-                grid(out, &bottom, &top, &left, &right, &mut face);
+                grid(out, &mut vn, &bottom, &top, &left, &right, &mut face);
             }
             // the strip on side j: between B_i (side j's [m] → D_i) and
             // A_j (side j's [m + 1] → D_j)
@@ -1473,6 +1610,18 @@ fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat:
             }
         }
         face(out, d.clone());
+    }
+    // three equal rounds: the sides lie on one sphere, the inside put
+    // exactly on it
+    if let (true, Some(o)) = (smooth, o) {
+        let r = sides.iter().map(|x| (pos(out, x[n]) - o).length()).sum::<f64>() / k as f64;
+        if r > 1e-12 && bpts.iter().all(|p| ((*p - o).length() - r).abs() <= 1e-6 * r) {
+            for q in &mut out.pos[first_new..] {
+                if let Some(dn) = (*q - o).try_normalize() {
+                    *q = o + dn * r;
+                }
+            }
+        }
     }
 }
 

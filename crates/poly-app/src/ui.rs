@@ -2,7 +2,7 @@
 //! outliner with each object's live modifiers, the marking menu, the help
 //! box. The islands are Forme's (`nurbs_app::widgets`).
 
-use crate::state::{fmt, AppState, Gesture, Hover, Last, Marking, Mode, Press, Tool};
+use crate::state::{fmt, AppState, Gesture, Hover, Last, Marking, Mode, Press, Prim, Tool, H_FREE, H_PLANE};
 use egui::{pos2, vec2, Align2, Color32, Event, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind};
 use forme_poly::Op;
 use glam::Vec2;
@@ -65,18 +65,37 @@ fn viewport(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
         st.pointer = v2(p);
         let delta = st.pointer - last;
         if st.press.is_none() {
-            if resp.hovered() {
+            if let Tool::Create(_) = st.tool {
+                // the primitive follows the pointer over the view, also
+                // while its chip is dragged from the panel
+                st.hover = Hover::None;
+                let over = resp.hovered() || (st.chip_drag && ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background));
+                let (down, let_go) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.primary_released()));
+                if over && !mods.alt {
+                    st.place_move(st.pointer, mods.ctrl || mods.command);
+                } else if !over {
+                    st.place_hide();
+                }
+                if st.chip_drag && let_go {
+                    st.chip_drag = false;
+                    if over && st.placing.is_some() {
+                        st.place_commit();
+                    }
+                } else if !down {
+                    st.chip_drag = false;
+                }
+            } else if resp.hovered() {
                 st.hover_at(st.pointer);
             } else {
                 st.hover = Hover::None;
             }
         }
         if let Some(pr) = st.press.clone() {
-            moved(st, pr, delta);
+            moved(st, pr, delta, mods);
         }
     }
     if resp.hovered() && scroll.y.abs() > 0.0 {
-        st.camera.zoom((-scroll.y * 0.0015).exp());
+        st.camera.zoom((scroll.y * 0.0022).exp());
     }
     for e in events {
         if let Event::PointerButton { pos, button, pressed, modifiers } = e {
@@ -101,10 +120,15 @@ fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
         gesture = Gesture::Nav;
     } else {
         match b {
+            0 if matches!(st.tool, Tool::Create(_)) => {
+                st.place_move(p, m.ctrl || m.command);
+                gesture = Gesture::Place;
+            }
+            1 if matches!(st.tool, Tool::Create(_)) => st.place_cancel(),
             0 => {
                 if st.tool != Tool::Cut {
                     if let Some(ax) = st.gizmo_handle_at(p) {
-                        if m.shift && st.mode == Mode::Face && st.begin_shift_extrude(p) {
+                        if m.shift && st.tool == Tool::Move && st.mode == Mode::Face && st.begin_shift_extrude(p) {
                             gesture = Gesture::Extrude;
                         } else {
                             st.begin_gizmo(ax, p);
@@ -124,12 +148,15 @@ fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
                 gesture = Gesture::Marking;
             }
             2 => {
-                if st.begin_mid_edit(p) {
+                if st.begin_mid_edit(p, m.shift) {
                     gesture = Gesture::Mid;
                 } else if st.tool == Tool::Move && st.pivot().is_some() {
                     // Maya: the middle button drags the gizmo's free move
-                    st.begin_gizmo(3, p);
+                    st.begin_gizmo(H_FREE, p);
                     gesture = Gesture::Gizmo;
+                } else {
+                    // nothing of its own to do: it pans, as in Forme
+                    gesture = Gesture::Nav;
                 }
             }
             _ => {}
@@ -145,7 +172,7 @@ fn picked_face_under(st: &AppState, p: Vec2) -> bool {
     }
 }
 
-fn moved(st: &mut AppState, pr: Press, delta: Vec2) {
+fn moved(st: &mut AppState, pr: Press, delta: Vec2, mods: egui::Modifiers) {
     let p = st.pointer;
     let far = (p - pr.at).length() > 4.0;
     if far && !pr.moved {
@@ -158,16 +185,19 @@ fn moved(st: &mut AppState, pr: Press, delta: Vec2) {
     }
     match pr.gesture {
         Gesture::Nav => match pr.button {
-            0 => st.camera.orbit(delta.x * 0.008, delta.y * 0.008),
+            // Forme's own: the camera scales the pointer's travel itself
+            // (scaled a second time here, the orbit was 125 times too slow)
+            0 => st.camera.orbit(delta.x, delta.y),
             2 => {
                 let h = st.screen[1];
                 st.camera.pan(delta.x, delta.y, h)
             }
-            _ => st.camera.zoom((-(delta.x + delta.y) * 0.006).exp()),
+            _ => st.camera.zoom(((delta.x + delta.y) * 0.004).exp()),
         },
         Gesture::Gizmo => st.update_gizmo(p, !pr.ctrl),
         Gesture::Extrude => st.update_shift_extrude(p, pr.ctrl),
-        Gesture::Mid => st.update_mid_edit(p),
+        Gesture::Mid => st.update_mid_edit(p, mods.shift),
+        Gesture::Place => st.place_move(p, mods.ctrl || mods.command),
         _ => {}
     }
 }
@@ -186,6 +216,7 @@ fn released(st: &mut AppState, p: Vec2, m: egui::Modifiers) {
         }
         Gesture::Marquee => st.marquee(pr.at, p, shift, ctrl),
         Gesture::Gizmo | Gesture::Extrude | Gesture::Mid => st.end_drag(),
+        Gesture::Place => st.place_commit(),
         Gesture::Marking => {
             if let Some(mk) = st.marking.take() {
                 if let Some(item) = marking_item(mk.at, p) {
@@ -207,7 +238,13 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
     let events = ctx.input(|i| i.events.clone());
     for e in events {
         let Event::Key { key, physical_key, pressed: true, modifiers: m, repeat: false } = e else { continue };
-        let k = physical_key.unwrap_or(key);
+        // letters by what the key types (AZERTY's Z, Q, W, A are not where
+        // QWERTY's are: read by place, Ctrl + Z was Move and Q framed
+        // all); the number row by its place (AZERTY types & é " ' there)
+        let k = match physical_key {
+            Some(d @ (Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Backtick)) => d,
+            _ => key,
+        };
         let ctrl = m.ctrl || m.command;
         match (k, ctrl, m.shift) {
             (Key::Num1, false, _) | (Key::F9, false, _) => st.set_mode(Mode::Vertex),
@@ -217,14 +254,10 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
                 st.set_mode(Mode::Object);
                 st.tool = if st.tool == Tool::Cut { Tool::Select } else { st.tool };
             }
-            (Key::Q, false, _) => {
-                st.tool = Tool::Select;
-                st.end_cut();
-            }
-            (Key::W, false, _) => {
-                st.tool = Tool::Move;
-                st.end_cut();
-            }
+            (Key::Q, false, _) => set_tool(st, Tool::Select),
+            (Key::W, false, _) => set_tool(st, Tool::Move),
+            (Key::E, false, _) => set_tool(st, Tool::Rotate),
+            (Key::R, false, _) => set_tool(st, Tool::Scale),
             (Key::H, false, false) => st.select_hard(m.ctrl),
             (Key::H, false, true) => st.select_seams(None, m.ctrl),
             (Key::Period, false, _) => st.grow_edges(true),
@@ -243,7 +276,9 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
             (Key::A, false, _) => st.frame_all(),
             (Key::X, false, _) if m.alt => st.xray = !st.xray,
             (Key::Enter, _, _) | (Key::Escape, _, _) => {
-                if st.tool == Tool::Cut {
+                if matches!(st.tool, Tool::Create(_)) {
+                    st.place_cancel();
+                } else if st.tool == Tool::Cut {
                     st.end_cut();
                     st.tool = Tool::Select;
                 } else if k == Key::Escape {
@@ -255,6 +290,12 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
             _ => {}
         }
     }
+}
+
+fn set_tool(st: &mut AppState, t: Tool) {
+    st.place_cancel();
+    st.end_cut();
+    st.tool = t;
 }
 
 // ---- the marking menu (Maya's) ------------------------------------------
@@ -354,13 +395,19 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     }
                 }
                 widgets::island_sep(ui);
-                for (t, icon, tip) in [(Tool::Select, Icon::Select, "Select (Q)"), (Tool::Move, Icon::Move, "Move (W)"), (Tool::Cut, Icon::PolyCut, "Multi-Cut (K) · Ctrl + click: an edge loop")] {
+                for (t, icon, tip) in [
+                    (Tool::Select, Icon::Select, "Select (Q)"),
+                    (Tool::Move, Icon::Move, "Move (W): arrows, plane squares, the centre free"),
+                    (Tool::Rotate, Icon::Rotate, "Rotate (E): 15° steps, Ctrl free"),
+                    (Tool::Scale, Icon::Scale, "Scale (R): a cube per axis, the middle one all three"),
+                    (Tool::Cut, Icon::PolyCut, "Multi-Cut (K) · Ctrl + click: an edge loop"),
+                ] {
                     if widgets::icon_btn(ui, icon, st.tool == t, tip, 28.0).clicked() {
                         if t == Tool::Cut {
+                            st.place_cancel();
                             st.start_cut();
                         } else {
-                            st.end_cut();
-                            st.tool = t;
+                            set_tool(st, t);
                         }
                     }
                 }
@@ -371,7 +418,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     }
                 }
                 widgets::island_sep(ui);
-                if widgets::icon_btn(ui, Icon::PolyBevel, matches!(st.last, Some(Last::Bevel { .. })), "Bevel (B) · middle drag: ← → width, ↑ ↓ segments · C: chamfer", 28.0).clicked() {
+                if widgets::icon_btn(ui, Icon::PolyBevel, matches!(st.last, Some(Last::Bevel { .. })), "Bevel (B) · middle drag: its width · Shift + middle drag: its segments · C: chamfer", 28.0).clicked() {
                     st.bevel();
                 }
                 if widgets::icon_btn(ui, Icon::Inset, matches!(st.last, Some(Last::Inset { .. })), "Inset (I)", 28.0).clicked() {
@@ -407,9 +454,13 @@ fn left_panel(ctx: &egui::Context, st: &mut AppState) {
             widgets::section(ui, "Create");
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                for (k, icon) in [("Cube", Icon::Cube), ("Cylinder", Icon::Cylinder), ("Sphere", Icon::Sphere), ("Plane", Icon::PolyPlane)] {
-                    if widgets::chip(ui, Some(icon), k, false, &format!("A {k} beside the others")).clicked() {
-                        st.create(k);
+                for (k, icon) in [(Prim::Cube, Icon::Cube), (Prim::Cylinder, Icon::Cylinder), (Prim::Sphere, Icon::Sphere), (Prim::Plane, Icon::PolyPlane)] {
+                    let r = widgets::chip(ui, Some(icon), k.name(), st.tool == Tool::Create(k), "Click, then place it on a face or the ground · Drag it onto the view · Double-click: at the world's centre");
+                    if r.double_clicked() {
+                        st.create_at_origin(k);
+                    } else if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+                        st.arm_create(k);
+                        st.chip_drag = true;
                     }
                 }
             });
@@ -628,11 +679,12 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
 
 fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
     let lines: &[(&str, &str)] = match (st.tool, st.mode) {
+        (Tool::Create(_), _) => &[("Move", "it follows the pointer: on a face (its middle catches), else the ground"), ("Click", "put there"), ("Ctrl", "no catch"), ("Esc / right click", "cancel")],
         (Tool::Cut, _) => &[("Click", "a point on an edge, joined to the one before"), ("Ctrl + click", "an edge loop"), ("Enter / Esc", "done")],
-        (_, Mode::Object) => &[("1 2 3", "Vertex, Edge, Face"), ("Right drag", "marking menu"), ("Pick 2+", "Union / Sub: live, the cutters stay movable"), ("W", "move"), ("Alt + drag", "orbit, pan, zoom")],
+        (_, Mode::Object) => &[("1 2 3", "Vertex, Edge, Face"), ("Right drag", "marking menu"), ("Pick 2+", "Union / Sub: live, the cutters stay movable"), ("Q W E R", "select, move, rotate, scale"), ("Alt + drag", "orbit, pan, zoom")],
         (_, Mode::Face) => &[("B", "bevel its border"), ("I", "inset"), ("Shift + drag", "extrude, in: it cuts"), ("Middle drag", "the last operation's size"), ("Double-click", "the faces joined")],
-        (_, Mode::Edge) => &[("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("B", "bevel"), ("Middle drag", "← → width, ↑ ↓ segments"), ("C", "round / chamfer")],
-        (_, Mode::Vertex) => &[("W", "move"), ("B", "bevel the edges between them"), ("4", "Object mode")],
+        (_, Mode::Edge) => &[("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("B", "bevel"), ("Middle drag", "its width"), ("Shift + middle drag", "its segments"), ("C", "round / chamfer")],
+        (_, Mode::Vertex) => &[("Click", "the point nearest the pointer, even from the middle of a face"), ("W E R", "move, rotate, scale"), ("B", "bevel the edges between them"), ("4", "Object mode")],
     };
     egui::Area::new(egui::Id::new("poly-help")).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(screen.max - vec2(12.0, 12.0)).show(ctx, |ui| {
         widgets::island().show(ui, |ui| {
@@ -644,6 +696,7 @@ fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             }
             ui.horizontal(|ui| {
                 let title = match (st.tool, st.mode) {
+                    (Tool::Create(k), _) => k.name(),
                     (Tool::Cut, _) => "Multi-Cut",
                     (_, Mode::Object) => "Object",
                     (_, Mode::Vertex) => "Vertex",
@@ -684,7 +737,11 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     continue;
                 }
                 let c = if picked { theme::EDGE_SEL } else if hov { theme::HOT } else { Color32::from_rgb(0x9A, 0xC8, 0xFF) };
-                painter.circle_filled(s, if picked || hov { 4.0 } else { 2.6 }, c);
+                painter.circle_filled(s, if hov { 5.0 } else if picked { 4.0 } else { 2.6 }, c);
+                if hov {
+                    // the one a click would take (Maya's pre-selection)
+                    painter.circle_stroke(s, 8.5, Stroke::new(1.4, theme::HOT));
+                }
             }
         }
     }
@@ -705,19 +762,51 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             }
         }
     }
-    // the gizmo
-    if st.tool == Tool::Move {
-        if let Some((c, ends)) = st.gizmo_axes() {
-            let cols = [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z];
-            for k in 0..3 {
-                let (a, b) = (p2(c), p2(ends[k]));
-                painter.line_segment([a, b], Stroke::new(2.6, cols[k]));
-                let dir = (b - a).normalized();
-                let side = vec2(-dir.y, dir.x);
-                painter.add(egui::Shape::convex_polygon(vec![b + dir * 12.0, b + side * 5.0, b - side * 5.0], cols[k], Stroke::NONE));
+    // the gizmo: Move's arrows, plane squares and centre; Rotate's rings;
+    // Scale's cubes
+    let cols = [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z];
+    let over = if st.press.is_none() { st.gizmo_handle_at(st.pointer) } else { None };
+    let lit = |c: Color32, on: bool| if on { Color32::from_rgb(0xFF, 0xE0, 0x70) } else { c };
+    match st.tool {
+        Tool::Move => {
+            if let (Some((c, ends)), Some(planes)) = (st.gizmo_axes(), st.gizmo_planes()) {
+                for k in 0..3 {
+                    let on = over == Some(H_PLANE + k);
+                    let col = lit(cols[k], on);
+                    let pts: Vec<Pos2> = planes[k].iter().map(|q| p2(*q)).collect();
+                    painter.add(egui::Shape::convex_polygon(pts, theme::tint(col, if on { 0.55 } else { 0.28 }), Stroke::new(1.4, col)));
+                }
+                for k in 0..3 {
+                    let col = lit(cols[k], over == Some(k));
+                    let (a, b) = (p2(c), p2(ends[k]));
+                    painter.line_segment([a, b], Stroke::new(2.6, col));
+                    let dir = (b - a).normalized();
+                    let side = vec2(-dir.y, dir.x);
+                    painter.add(egui::Shape::convex_polygon(vec![b + dir * 12.0, b + side * 5.0, b - side * 5.0], col, Stroke::NONE));
+                }
+                painter.rect_stroke(Rect::from_center_size(p2(c), vec2(12.0, 12.0)), 2.0, Stroke::new(1.6, lit(Color32::from_gray(230), over == Some(H_FREE))), StrokeKind::Middle);
             }
-            painter.rect_stroke(Rect::from_center_size(p2(c), vec2(12.0, 12.0)), 2.0, Stroke::new(1.6, Color32::from_gray(230)), StrokeKind::Middle);
         }
+        Tool::Rotate => {
+            for k in 0..3 {
+                let ring: Vec<Pos2> = st.gizmo_ring(k).into_iter().map(p2).collect();
+                if ring.len() > 2 {
+                    let on = over == Some(crate::state::H_ROT + k);
+                    painter.add(egui::Shape::line(ring, Stroke::new(if on { 3.0 } else { 2.0 }, lit(cols[k], on))));
+                }
+            }
+        }
+        Tool::Scale => {
+            if let Some((c, ends)) = st.gizmo_axes() {
+                for k in 0..3 {
+                    let col = lit(cols[k], over == Some(crate::state::H_SCALE + k));
+                    painter.line_segment([p2(c), p2(ends[k])], Stroke::new(2.6, col));
+                    painter.rect_filled(Rect::from_center_size(p2(ends[k]), vec2(10.0, 10.0)), 1.5, col);
+                }
+                painter.rect_filled(Rect::from_center_size(p2(c), vec2(12.0, 12.0)), 2.0, lit(Color32::from_gray(230), over == Some(crate::state::H_SCALE_ALL)));
+            }
+        }
+        _ => {}
     }
     // the rectangle
     if let Some(pr) = &st.press {

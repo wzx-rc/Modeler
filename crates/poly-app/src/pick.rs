@@ -67,9 +67,14 @@ fn ray_tri(o: Vec3, d: Vec3, t: &[Vec3; 3]) -> Option<f32> {
 
 /// The nearest face hit: (object, face index, distance, point).
 pub fn ray_hit(meshes: &[PickMesh], o: Vec3, d: Vec3) -> Option<(u32, usize, f32, Vec3)> {
+    ray_hit_except(meshes, o, d, None)
+}
+
+/// The same, one object left out (the one being placed).
+pub fn ray_hit_except(meshes: &[PickMesh], o: Vec3, d: Vec3, except: Option<u32>) -> Option<(u32, usize, f32, Vec3)> {
     let mut best: Option<(u32, usize, f32, Vec3)> = None;
     for pm in meshes {
-        if !ray_box(o, d, pm.lo - Vec3::splat(1e-3), pm.hi + Vec3::splat(1e-3)) {
+        if Some(pm.obj) == except || !ray_box(o, d, pm.lo - Vec3::splat(1e-3), pm.hi + Vec3::splat(1e-3)) {
             continue;
         }
         for (k, t) in pm.tris.iter().enumerate() {

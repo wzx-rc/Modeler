@@ -1,6 +1,6 @@
 //! The app's state: the scene, the selection, the gestures, undo.
 
-use crate::pick::{pick_mesh, ray_hit, seg_dist, visible, PickMesh};
+use crate::pick::{pick_mesh, ray_hit, ray_hit_except, seg_dist, visible, PickMesh};
 use crate::scene::{edges_of_pairs, pairs_of_edges, BevelMod, BoolMod, Eval, Scene};
 use forme_poly::bevel::BevelOptions;
 use forme_poly::mesh::{self, ekey, Mesh};
@@ -23,7 +23,60 @@ pub enum Mode {
 pub enum Tool {
     Select,
     Move,
+    Rotate,
+    Scale,
     Cut,
+    /// A primitive to place: it follows the pointer on the faces and the
+    /// ground, a click (or the button let go) puts it there.
+    Create(Prim),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prim {
+    Cube,
+    Cylinder,
+    Sphere,
+    Plane,
+}
+
+impl Prim {
+    pub fn name(self) -> &'static str {
+        match self {
+            Prim::Cube => "Cube",
+            Prim::Cylinder => "Cylinder",
+            Prim::Sphere => "Sphere",
+            Prim::Plane => "Plane",
+        }
+    }
+
+    /// Its mesh, the base's centre at the origin, Y up.
+    pub fn mesh(self) -> Mesh {
+        match self {
+            Prim::Cube => mesh::cube(20.0, 20.0, 20.0),
+            Prim::Cylinder => mesh::cylinder(10.0, 20.0, 32),
+            Prim::Sphere => mesh::sphere(10.0, 32, 16),
+            Prim::Plane => mesh::plane(30.0, 1),
+        }
+    }
+}
+
+/// The gizmo's handles: 0 1 2 an arrow, 3 its centre (free in the view's
+/// plane), 4 5 6 the square of the plane square to X, Y, Z; then a ring
+/// round X, Y, Z (Rotate) and a cube along X, Y, Z or the middle one for
+/// all three (Scale).
+pub const H_FREE: usize = 3;
+pub const H_PLANE: usize = 4;
+pub const H_ROT: usize = 10;
+pub const H_SCALE: usize = 20;
+pub const H_SCALE_ALL: usize = 23;
+const AXES: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z];
+
+/// A primitive being placed: its object once it shows, the scene before.
+#[derive(Clone, Debug)]
+pub struct Placing {
+    pub prim: Prim,
+    pub obj: u32,
+    pub before: Scene,
 }
 
 /// What is under the pointer.
@@ -54,7 +107,7 @@ pub enum Drag {
     /// Shift + drag on faces: extruded along their normal.
     Extrude { obj: u32, before: Mesh, faces: Vec<u32>, start: Vec2, per_mm: Vec2, scene_before: Scene },
     /// The middle button on the last operation.
-    MidEdit { start: Vec2, width0: f64, seg0: usize, scene_before: Scene },
+    MidEdit { start: Vec2, width0: f64, seg0: usize, scene_before: Scene, shift: bool },
 }
 
 pub struct Marking {
@@ -84,6 +137,8 @@ pub enum Gesture {
     Extrude,
     Mid,
     Marking,
+    /// A primitive held on the faces until the button is let go.
+    Place,
     None,
 }
 
@@ -134,6 +189,11 @@ pub struct AppState {
     pub pointer: Vec2,
     /// Faces meeting past this (degrees) make a hard edge.
     pub hard_angle: f64,
+    /// The scene the evaluation on screen was made from.
+    eval_scene: Option<Scene>,
+    pub placing: Option<Placing>,
+    /// A primitive's chip is held (dragged from the panel onto the view).
+    pub chip_drag: bool,
 }
 
 impl AppState {
@@ -171,6 +231,9 @@ impl AppState {
             help: true,
             pointer: Vec2::ZERO,
             hard_angle: 30.0,
+            eval_scene: None,
+            placing: None,
+            chip_drag: false,
         };
         st.refresh();
         st
@@ -190,7 +253,9 @@ impl AppState {
             return;
         }
         let t0 = std::time::Instant::now();
-        self.evals = self.scene.evaluate();
+        let prev = self.eval_scene.take();
+        self.evals = self.scene.evaluate_after(prev.as_ref().map(|s| (s, &self.evals)));
+        self.eval_scene = Some(self.scene.clone());
         self.eval_ms = t0.elapsed().as_secs_f64() * 1000.0;
         self.picks = self
             .scene
@@ -274,27 +339,110 @@ impl AppState {
 
     // ---- creation ------------------------------------------------------
 
-    pub fn create(&mut self, kind: &str) {
-        self.checkpoint(&format!("Create {kind}"));
-        let mut m = match kind {
-            "Cylinder" => mesh::cylinder(10.0, 20.0, 32),
-            "Sphere" => mesh::sphere(10.0, 32, 16),
-            "Plane" => mesh::plane(30.0, 1),
-            _ => mesh::cube(20.0, 20.0, 20.0),
-        };
-        // beside what is there, on the ground
-        let x = self.evals.values().filter_map(|e| e.mesh.bounds()).map(|(_, h)| h.x).fold(f64::MIN, f64::max);
-        if x > f64::MIN {
-            let w = m.bounds().map(|(l, h)| h.x - l.x).unwrap_or(20.0);
-            m.translate(DVec3::new(x + 10.0 + w / 2.0, 0.0, 0.0));
-        }
-        let id = self.scene.add(kind, m);
+    /// A primitive at the world's centre, on the ground (a double-click
+    /// on its chip).
+    pub fn create_at_origin(&mut self, prim: Prim) {
+        self.place_cancel();
+        self.checkpoint(&format!("Create {}", prim.name()));
+        let id = self.scene.add(prim.name(), prim.mesh());
+        self.created(id);
+    }
+
+    fn created(&mut self, id: u32) {
         self.sel_objs = vec![id];
         self.active = Some(id);
         self.mode = Mode::Object;
+        self.tool = Tool::Select;
         self.last = None;
         self.changed();
         self.refresh();
+    }
+
+    /// Its chip clicked: it follows the pointer in the view from now on.
+    pub fn arm_create(&mut self, prim: Prim) {
+        if self.tool == Tool::Create(prim) {
+            return;
+        }
+        self.place_cancel();
+        self.end_cut();
+        self.tool = Tool::Create(prim);
+        self.hover = Hover::None;
+    }
+
+    /// The primitive put under the pointer: on the face there, standing
+    /// along its normal (its middle catches within 12 points), else on
+    /// the ground (whole millimetres; `free`: where the pointer is).
+    pub fn place_move(&mut self, p: Vec2, free: bool) {
+        let Tool::Create(prim) = self.tool else { return };
+        let view = self.view();
+        let (o, d) = view.ray(p.x, p.y);
+        let own = self.placing.as_ref().map(|x| x.obj);
+        let spot = match ray_hit_except(&self.picks, o, d, own) {
+            Some((obj, f, _, at)) => self.mesh_of(obj).map(|m| {
+                let n = m.face_normal(f);
+                let mut at = at.as_dvec3();
+                let c = m.face_centre(f);
+                if !free && self.screen_of(c).is_some_and(|s| (s - p).length() < 12.0) {
+                    at = c;
+                }
+                (at, n)
+            }),
+            None => {
+                let (o, d) = (o.as_dvec3(), d.as_dvec3());
+                (d.y.abs() > 1e-6 && -o.y / d.y > 0.0).then(|| {
+                    let mut at = o + d * (-o.y / d.y);
+                    if !free {
+                        at = at.round();
+                    }
+                    at.y = 0.0;
+                    (at, DVec3::Y)
+                })
+            }
+        };
+        let Some((at, n)) = spot else { return };
+        if self.placing.is_none() {
+            let before = self.scene.clone();
+            let obj = self.scene.add(prim.name(), prim.mesh());
+            self.placing = Some(Placing { prim, obj, before });
+        }
+        let obj = self.placing.as_ref().map(|x| x.obj).unwrap();
+        let mut m = prim.mesh();
+        let q = glam::DQuat::from_rotation_arc(DVec3::Y, n.normalize_or(DVec3::Y));
+        for v in &mut m.pos {
+            *v = at + q * *v;
+        }
+        if let Some(ob) = self.scene.get_mut(obj) {
+            if ob.base.pos != m.pos {
+                ob.base = m;
+                self.changed();
+                self.refresh();
+            }
+        }
+        self.readout = None;
+    }
+
+    /// The pointer left the view: what was following it is gone, its
+    /// tool still armed.
+    pub fn place_hide(&mut self) {
+        if let Some(pl) = self.placing.take() {
+            self.scene = pl.before;
+            self.changed();
+            self.refresh();
+        }
+    }
+
+    pub fn place_commit(&mut self) {
+        let Some(pl) = self.placing.take() else { return };
+        self.push_undo(&format!("Create {}", pl.prim.name()), pl.before);
+        self.created(pl.obj);
+    }
+
+    pub fn place_cancel(&mut self) {
+        self.place_hide();
+        if matches!(self.tool, Tool::Create(_)) {
+            self.tool = Tool::Select;
+        }
+        self.chip_drag = false;
     }
 
     // ---- booleans --------------------------------------------------------
@@ -707,7 +855,7 @@ impl AppState {
                     let (pa, pb) = (m.pos[a as usize], m.pos[b as usize]);
                     let (Some(sa), Some(sb)) = (self.screen_of(pa), self.screen_of(pb)) else { continue };
                     let (dd, t) = seg_dist(p, sa, sb);
-                    if dd < 9.0 && best.map(|x| dd < x.0).unwrap_or(true) {
+                    if dd < 12.0 && best.map(|x| dd < x.0).unwrap_or(true) {
                         let q = pa.lerp(pb, t as f64).as_vec3();
                         if visible(&self.picks, &view, q) {
                             best = Some((dd, a, b, t));
@@ -717,14 +865,29 @@ impl AppState {
                 best.map(|b| Hover::Edge(obj, b.1, b.2, b.3)).unwrap_or(Hover::None)
             }
             Mode::Vertex => {
+                // Maya's: over a face, its corner nearest the pointer,
+                // however far; off the part, the nearest one seen within
+                // 30 points
                 let Some(obj) = self.active else { return Hover::None };
                 let Some(m) = self.mesh_of(obj) else { return Hover::None };
                 let mut best: Option<(f32, u32)> = None;
+                if let Some((o, f, ..)) = hit {
+                    if o == obj {
+                        for v in m.faces[f].corners() {
+                            let Some(s) = self.screen_of(m.pos[v as usize]) else { continue };
+                            let dd = (s - p).length();
+                            if best.map(|x| dd < x.0).unwrap_or(true) {
+                                best = Some((dd, v));
+                            }
+                        }
+                        return best.map(|b| Hover::Vertex(obj, b.1)).unwrap_or(Hover::None);
+                    }
+                }
                 let used: HashSet<u32> = m.faces.iter().flat_map(|f| f.corners()).collect();
                 for v in used {
                     let Some(s) = self.screen_of(m.pos[v as usize]) else { continue };
                     let dd = (s - p).length();
-                    if dd < 11.0 && best.map(|x| dd < x.0).unwrap_or(true) && visible(&self.picks, &view, m.pos[v as usize].as_vec3()) {
+                    if dd < 30.0 && best.map(|x| dd < x.0).unwrap_or(true) && visible(&self.picks, &view, m.pos[v as usize].as_vec3()) {
                         best = Some((dd, v));
                     }
                 }
@@ -1005,35 +1168,95 @@ impl AppState {
         Some(vs.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / vs.len() as f64)
     }
 
-    pub fn gizmo_axes(&self) -> Option<(Vec2, [Vec2; 3])> {
+    /// The gizmo's place and its arrows' length in the world (80 points
+    /// on screen).
+    pub fn gizmo_frame(&self) -> Option<(DVec3, f64)> {
         let p = self.pivot()?;
-        let c = self.screen_of(p)?;
         let view = self.view();
         let dist = (view.eye.as_dvec3() - p).length() as f32;
-        let len = view.pixel_size_at(dist) * 80.0;
+        Some((p, (view.pixel_size_at(dist) * 80.0) as f64))
+    }
+
+    pub fn gizmo_axes(&self) -> Option<(Vec2, [Vec2; 3])> {
+        let (p, len) = self.gizmo_frame()?;
+        let c = self.screen_of(p)?;
         let mut ends = [Vec2::ZERO; 3];
-        for (k, ax) in [DVec3::X, DVec3::Y, DVec3::Z].iter().enumerate() {
-            ends[k] = self.screen_of(p + *ax * len as f64)?;
+        for (k, ax) in AXES.iter().enumerate() {
+            ends[k] = self.screen_of(p + *ax * len)?;
         }
         Some((c, ends))
     }
 
-    pub fn gizmo_handle_at(&self, p: Vec2) -> Option<usize> {
-        if self.tool != Tool::Move {
-            return None;
-        }
-        let (c, ends) = self.gizmo_axes()?;
-        if (p - c).length() < 9.0 {
-            return Some(3);
-        }
-        let mut best = None;
-        for (k, e) in ends.iter().enumerate() {
-            let (d, t) = seg_dist(p, c, *e);
-            if d < 8.0 && t > 0.15 && best.map(|(bd, _)| d < bd).unwrap_or(true) {
-                best = Some((d, k));
+    /// The move gizmo's three squares (Maya's plane handles): square k
+    /// lies in the plane square to axis k.
+    pub fn gizmo_planes(&self) -> Option<[[Vec2; 4]; 3]> {
+        let (p, len) = self.gizmo_frame()?;
+        let mut out = [[Vec2::ZERO; 4]; 3];
+        for k in 0..3 {
+            let (a, b) = (AXES[(k + 1) % 3], AXES[(k + 2) % 3]);
+            for (c, (x, y)) in [(0.3, 0.3), (0.52, 0.3), (0.52, 0.52), (0.3, 0.52)].into_iter().enumerate() {
+                out[k][c] = self.screen_of(p + (a * x + b * y) * len)?;
             }
         }
-        best.map(|b| b.1)
+        Some(out)
+    }
+
+    /// The rotate gizmo's ring round axis k, in the world.
+    fn ring_points(p: DVec3, len: f64, k: usize) -> Vec<DVec3> {
+        let (a, b) = (AXES[(k + 1) % 3], AXES[(k + 2) % 3]);
+        (0..=72).map(|i| i as f64 / 72.0 * std::f64::consts::TAU).map(|t| p + (a * t.cos() + b * t.sin()) * len).collect()
+    }
+
+    pub fn gizmo_ring(&self, k: usize) -> Vec<Vec2> {
+        let Some((p, len)) = self.gizmo_frame() else { return vec![] };
+        Self::ring_points(p, len, k).into_iter().filter_map(|q| self.screen_of(q)).collect()
+    }
+
+    pub fn gizmo_handle_at(&self, p: Vec2) -> Option<usize> {
+        let (c, ends) = self.gizmo_axes()?;
+        let on_axis = |from: f32| {
+            let mut best: Option<(f32, usize)> = None;
+            for (k, e) in ends.iter().enumerate() {
+                let (d, t) = seg_dist(p, c, *e + (*e - c).normalize_or_zero() * 12.0);
+                if d < 8.0 && t > from && best.map(|(bd, _)| d < bd).unwrap_or(true) {
+                    best = Some((d, k));
+                }
+            }
+            best.map(|b| b.1)
+        };
+        match self.tool {
+            Tool::Move => {
+                if (p - c).length() < 9.0 {
+                    return Some(H_FREE);
+                }
+                if let Some(a) = on_axis(0.15) {
+                    // an arrow wins over a square it crosses on screen
+                    return Some(a);
+                }
+                let planes = self.gizmo_planes()?;
+                (0..3).find(|&k| in_quad(p, &planes[k])).map(|k| H_PLANE + k)
+            }
+            Tool::Rotate => {
+                let mut best: Option<(f32, usize)> = None;
+                for k in 0..3 {
+                    let ring = self.gizmo_ring(k);
+                    for w in ring.windows(2) {
+                        let (d, _) = seg_dist(p, w[0], w[1]);
+                        if d < 8.0 && best.map(|(bd, _)| d < bd).unwrap_or(true) {
+                            best = Some((d, k));
+                        }
+                    }
+                }
+                best.map(|b| H_ROT + b.1)
+            }
+            Tool::Scale => {
+                if (p - c).length() < 10.0 {
+                    return Some(H_SCALE_ALL);
+                }
+                on_axis(0.15).map(|k| H_SCALE + k)
+            }
+            _ => None,
+        }
     }
 
     pub fn begin_gizmo(&mut self, axis: usize, start: Vec2) {
@@ -1048,51 +1271,119 @@ impl AppState {
         self.drag = Some(Drag::Gizmo { axis, start, before, verts, objs, moved: DVec3::ZERO });
     }
 
+    /// The drag goes on: an arrow or a square moves (half millimetres
+    /// while `snap`), a ring turns (15° steps), a cube scales (0.01).
     pub fn update_gizmo(&mut self, p: Vec2, snap: bool) {
         let Some(Drag::Gizmo { axis, start, before, verts, objs, .. }) = self.drag.clone() else { return };
         let Some(pv) = self.pivot_of(&before, &verts, &objs) else { return };
         let view = self.view();
-        let delta = if axis < 3 {
-            let ax = [DVec3::X, DVec3::Y, DVec3::Z][axis];
+        let dist = (view.eye.as_dvec3() - pv).length() as f32;
+        let len = (view.pixel_size_at(dist) * 80.0) as f64;
+        // what the drag does to a point, and how much it is (for undo)
+        let (xf, amount): (Box<dyn Fn(DVec3) -> DVec3>, f64) = if axis < 3 {
+            let ax = AXES[axis];
             let (Some(a), Some(b)) = (self.screen_of(pv), self.screen_of(pv + ax)) else { return };
             let s = b - a;
-            let t = (p - start).dot(s) / s.length_squared().max(1e-9);
-            let mut t = t as f64;
+            let mut t = ((p - start).dot(s) / s.length_squared().max(1e-9)) as f64;
             if snap {
                 t = (t * 2.0).round() / 2.0;
             }
-            ax * t
-        } else {
+            let delta = ax * t;
+            self.readout = Some(format!("Move {} {} {}", fmt(delta.x), fmt(delta.y), fmt(delta.z)));
+            (Box::new(move |q| q + delta), t.abs())
+        } else if axis == H_FREE {
             let (_, right, up) = view.basis();
-            let dist = (view.eye.as_dvec3() - pv).length() as f32;
             let k = view.pixel_size_at(dist);
-            let d = (right * (p.x - start.x) - up * (p.y - start.y)) * k;
-            let mut d = d.as_dvec3();
+            let mut d = ((right * (p.x - start.x) - up * (p.y - start.y)) * k).as_dvec3();
             if snap {
                 d = (d * 2.0).round() / 2.0;
             }
-            d
+            self.readout = Some(format!("Move {} {} {}", fmt(d.x), fmt(d.y), fmt(d.z)));
+            (Box::new(move |q| q + d), d.length())
+        } else if (H_PLANE..H_PLANE + 3).contains(&axis) {
+            // the pointer's ray on the plane through the pivot
+            let n = AXES[axis - H_PLANE];
+            let on = |q: Vec2| -> Option<DVec3> {
+                let (o, d) = view.ray(q.x, q.y);
+                let (o, d) = (o.as_dvec3(), d.as_dvec3());
+                let den = d.dot(n);
+                let t = (pv - o).dot(n) / den;
+                (den.abs() > 1e-3 && t > 0.0).then(|| o + d * t)
+            };
+            let (Some(a), Some(b)) = (on(start), on(p)) else { return };
+            let mut d = b - a;
+            d -= n * d.dot(n);
+            if snap {
+                d = (d * 2.0).round() / 2.0;
+            }
+            self.readout = Some(format!("Move {} {} {}", fmt(d.x), fmt(d.y), fmt(d.z)));
+            (Box::new(move |q| q + d), d.length())
+        } else if (H_ROT..H_ROT + 3).contains(&axis) {
+            // the ring's point grabbed (the nearest on screen, on the side
+            // facing the eye) and the way it runs there: the pointer's
+            // travel along it is the arc turned
+            let ax = AXES[axis - H_ROT];
+            let eye = view.eye.as_dvec3();
+            let mut best: Option<(f32, DVec3)> = None;
+            for g in Self::ring_points(pv, len, axis - H_ROT) {
+                let Some(s) = self.screen_of(g) else { continue };
+                let back = if (g - pv).dot(eye - pv) < 0.0 { 6.0 } else { 0.0 };
+                let dd = (s - start).length() + back;
+                if best.map(|b| dd < b.0).unwrap_or(true) {
+                    best = Some((dd, g));
+                }
+            }
+            let Some((_, g)) = best else { return };
+            let tan = ax.cross(g - pv).normalize_or_zero();
+            let (Some(a), Some(b)) = (self.screen_of(g), self.screen_of(g + tan * len * 0.05)) else { return };
+            let per_mm = (b - a) / (len * 0.05) as f32;
+            let arc = ((p - start).dot(per_mm) / per_mm.length_squared().max(1e-9)) as f64;
+            let mut deg = (arc / len).to_degrees();
+            deg = if snap { (deg / 15.0).round() * 15.0 } else { deg.round() };
+            let q = glam::DQuat::from_axis_angle(ax, deg.to_radians());
+            self.readout = Some(format!("Rotate {}° round {}", fmt(deg), ["X", "Y", "Z"][axis - H_ROT]));
+            (Box::new(move |x| pv + q * (x - pv)), deg.abs())
+        } else if axis == H_SCALE_ALL {
+            let mut f = 2f64.powf(((p.x - start.x) / 120.0) as f64);
+            if snap {
+                f = (f * 100.0).round() / 100.0;
+            }
+            let f = f.clamp(0.02, 100.0);
+            self.readout = Some(format!("Scale {}", fmt(f)));
+            (Box::new(move |x| pv + (x - pv) * f), (f - 1.0).abs())
+        } else {
+            let ax = AXES[(axis - H_SCALE).min(2)];
+            let (Some(a), Some(b)) = (self.screen_of(pv), self.screen_of(pv + ax * len)) else { return };
+            let s = b - a;
+            let mut f = 1.0 + ((p - start).dot(s) / s.length_squared().max(1e-9)) as f64;
+            if snap {
+                f = (f * 100.0).round() / 100.0;
+            }
+            let f = f.clamp(0.02, 100.0);
+            self.readout = Some(format!("Scale {} along {}", fmt(f), ["X", "Y", "Z"][(axis - H_SCALE).min(2)]));
+            (Box::new(move |x| x + ax * ((f - 1.0) * (x - pv).dot(ax))), (f - 1.0).abs())
         };
         let mut sc = before.clone();
         for id in &objs {
             if let Some(o) = sc.get_mut(*id) {
-                o.base.translate(delta);
+                for q in &mut o.base.pos {
+                    *q = xf(*q);
+                }
             }
         }
         for (obj, vs) in &verts {
             if let Some(o) = sc.get_mut(*obj) {
                 for &v in vs {
                     if let Some(q) = o.base.pos.get_mut(v as usize) {
-                        *q += delta;
+                        *q = xf(*q);
                     }
                 }
             }
         }
         self.scene = sc;
         if let Some(Drag::Gizmo { moved, .. }) = &mut self.drag {
-            *moved = delta;
+            *moved = DVec3::X * amount;
         }
-        self.readout = Some(format!("Move {} {} {}", fmt(delta.x), fmt(delta.y), fmt(delta.z)));
         self.changed();
         self.refresh();
     }
@@ -1182,23 +1473,39 @@ impl AppState {
         self.redo_last(d, 0);
     }
 
-    pub fn begin_mid_edit(&mut self, start: Vec2) -> bool {
+    pub fn begin_mid_edit(&mut self, start: Vec2, shift: bool) -> bool {
         let Some((w, s)) = self.last_value() else { return false };
-        self.drag = Some(Drag::MidEdit { start, width0: w, seg0: s, scene_before: self.scene.clone() });
+        self.drag = Some(Drag::MidEdit { start, width0: w, seg0: s, scene_before: self.scene.clone(), shift });
         true
     }
 
-    pub fn update_mid_edit(&mut self, p: Vec2) {
-        let Some(Drag::MidEdit { start, width0, seg0, .. }) = self.drag.clone() else { return };
+    /// The middle button dragged left / right: the last operation's size
+    /// alone; with Shift held, a bevel's segments alone (its size stays
+    /// where it is). Never both at once (Romain, 3 Dec.).
+    pub fn update_mid_edit(&mut self, p: Vec2, shift: bool) {
+        let Some(Drag::MidEdit { start, width0, seg0, shift: was, .. }) = self.drag.clone() else { return };
+        if shift != was {
+            // Shift pressed or let go on the way: go on from here
+            let (w, sg) = self.last_value().unwrap_or((width0, seg0));
+            if let Some(Drag::MidEdit { start, width0, seg0, shift: s, .. }) = &mut self.drag {
+                (*start, *width0, *seg0, *s) = (p, w, sg, shift);
+            }
+            return;
+        }
         let dx = (p.x - start.x) as f64;
-        let dy = (p.y - start.y) as f64;
+        if shift {
+            if seg0 > 0 {
+                let seg = ((seg0 as f64) + dx / 24.0).round().clamp(1.0, 32.0) as usize;
+                self.redo_last(width0, seg);
+            }
+            return;
+        }
         let v = match &self.last {
             Some(Last::Extrude { .. }) => width0 + dx * 0.05 * width0.abs().max(1.0) / 5.0,
             _ => (width0 * (dx * 0.006).exp()).max(0.01),
         };
         let v = if v.abs() > 0.2 { (v * 100.0).round() / 100.0 } else { (v * 1000.0).round() / 1000.0 };
-        let seg = if seg0 > 0 { ((seg0 as f64) - dy / 18.0).round().clamp(1.0, 32.0) as usize } else { 0 };
-        self.redo_last(v, seg);
+        self.redo_last(v, 0);
     }
 
     /// The bevel's look changed from the window.
@@ -1311,4 +1618,22 @@ pub fn fmt(v: f64) -> String {
     } else {
         s
     }
+}
+
+/// Whether a point lies in a four-sided outline on screen.
+pub fn in_quad(p: Vec2, q: &[Vec2; 4]) -> bool {
+    let mut sign = 0.0f32;
+    for i in 0..4 {
+        let (a, b) = (q[i], q[(i + 1) % 4]);
+        let c = (b - a).perp_dot(p - a);
+        if c.abs() < 1e-6 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = c.signum();
+        } else if c.signum() != sign {
+            return false;
+        }
+    }
+    true
 }
