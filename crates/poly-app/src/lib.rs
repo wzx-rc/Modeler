@@ -7,6 +7,7 @@
 #![allow(deprecated)]
 
 pub mod draw;
+pub mod journal;
 pub mod pick;
 pub mod samples;
 pub mod scene;

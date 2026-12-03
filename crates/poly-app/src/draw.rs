@@ -63,13 +63,14 @@ impl Drawer {
             .iter()
             .map(|&(obj, f)| {
                 let mut flags = 0;
-                let id = st.mesh_of(obj).map(|m| m.faces[f].id).unwrap_or(0);
+                let id = st.mesh_of(obj).and_then(|m| m.faces.get(f)).map(|x| x.id).unwrap_or(0);
                 match st.mode {
                     Mode::Object => {
-                        if st.sel_objs.contains(&obj) {
+                        let owner = st.owner_of_face(obj, f);
+                        if st.sel_objs.contains(&owner) {
                             flags |= FACE_SELECTED;
                         }
-                        if st.hover == Hover::Object(obj) {
+                        if st.hover == Hover::Object(owner) {
                             flags |= FACE_HOVERED;
                         }
                     }
@@ -93,6 +94,10 @@ impl Drawer {
             let Some(m) = st.mesh_of(o.id) else { continue };
             let picked = st.sel_objs.contains(&o.id);
             let hov = st.hover == Hover::Object(o.id);
+            // hidden while neither picked nor hovered (Romain, 3 Dec.)
+            if !picked && !hov {
+                continue;
+            }
             let c = if picked { theme::EDGE_SEL } else if hov { theme::HOT } else { egui::Color32::from_rgb(0xE8, 0x8A, 0x4A) };
             line_vertices(&wire(m), [c.r(), c.g(), c.b(), 230], if picked || hov { 1.6 } else { 1.2 }, &mut over);
         }
@@ -136,7 +141,10 @@ impl Drawer {
 }
 
 fn seg(m: &Mesh, a: u32, b: u32) -> Vec<[f32; 3]> {
-    vec![m.pos[a as usize].as_vec3().to_array(), m.pos[b as usize].as_vec3().to_array()]
+    match (m.pos.get(a as usize), m.pos.get(b as usize)) {
+        (Some(p), Some(q)) => vec![p.as_vec3().to_array(), q.as_vec3().to_array()],
+        _ => vec![],
+    }
 }
 
 fn wire(m: &Mesh) -> Vec<Vec<[f32; 3]>> {

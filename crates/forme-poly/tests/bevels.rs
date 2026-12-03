@@ -19,7 +19,7 @@ fn cube_edges() {
     let c = cube(20.0, 20.0, 20.0);
     for seg in [1, 2, 3, 5] {
         for chamfer in [false, true] {
-            let o = bevel(&c, &all_edges(&c), BevelOptions { width: 3.0, segments: seg, chamfer }).unwrap();
+            let o = bevel(&c, &all_edges(&c), BevelOptions { width: 3.0, segments: seg, chamfer, stop: false }).unwrap();
             ok(&o.mesh, &format!("all 12, seg {seg} chamfer {chamfer}"));
             assert!(o.mesh.volume() < 8000.0);
         }
@@ -29,16 +29,16 @@ fn cube_edges() {
     assert_eq!(top.len(), 4);
     for (name, e) in [("one", vec![top[0]]), ("two", top[0..2].to_vec()), ("top", top.clone())] {
         for seg in [1, 4] {
-            let o = bevel(&c, &e, BevelOptions { width: 2.0, segments: seg, chamfer: false }).unwrap();
+            let o = bevel(&c, &e, BevelOptions { width: 2.0, segments: seg, chamfer: false, stop: false }).unwrap();
             ok(&o.mesh, &format!("{name} seg {seg}"));
         }
     }
     // a 90° round of r on one edge removes (1 - π/4) r² per length
-    let o = bevel(&c, &[top[0]], BevelOptions { width: 4.0, segments: 32, chamfer: false }).unwrap();
+    let o = bevel(&c, &[top[0]], BevelOptions { width: 4.0, segments: 32, chamfer: false, stop: false }).unwrap();
     let want = 8000.0 - (1.0 - std::f64::consts::FRAC_PI_4) * 16.0 * 20.0;
     assert!((o.mesh.volume() - want).abs() < 0.5, "{} vs {want}", o.mesh.volume());
     // clamped: too wide stops at the cube's half
-    let o = bevel(&c, &all_edges(&c), BevelOptions { width: 50.0, segments: 2, chamfer: false }).unwrap();
+    let o = bevel(&c, &all_edges(&c), BevelOptions { width: 50.0, segments: 2, chamfer: false, stop: false }).unwrap();
     assert!(o.clamped && o.width < 10.0, "{}", o.width);
     ok(&o.mesh, "clamped");
 }
@@ -56,19 +56,19 @@ fn rims_of_holes_and_ngons() {
     }).collect();
     assert_eq!(rim.len(), 32);
     for seg in [1, 3] {
-        let o = bevel(&m, &rim, BevelOptions { width: 1.5, segments: seg, chamfer: false }).unwrap();
+        let o = bevel(&m, &rim, BevelOptions { width: 1.5, segments: seg, chamfer: false, stop: false }).unwrap();
         ok(&o.mesh, &format!("hole rim seg {seg}"));
         // the top face keeps its hole (and its id)
         let top = o.mesh.faces.iter().find(|f| f.id == 2).unwrap();
         assert_eq!(top.loops.len(), 2);
     }
     let all = m.edges();
-    let o = bevel(&m, &all, BevelOptions { width: 1.0, segments: 2, chamfer: false }).unwrap();
+    let o = bevel(&m, &all, BevelOptions { width: 1.0, segments: 2, chamfer: false, stop: false }).unwrap();
     ok(&o.mesh, "every edge of the holed block");
     // cylinder caps (n-gons)
     let cy = cylinder(10.0, 20.0, 24);
     let caps: Vec<(u32, u32)> = cy.edges().into_iter().filter(|&(p, q)| (cy.pos[p as usize].y - cy.pos[q as usize].y).abs() < 1e-9).collect();
-    let o = bevel(&cy, &caps, BevelOptions { width: 2.0, segments: 4, chamfer: false }).unwrap();
+    let o = bevel(&cy, &caps, BevelOptions { width: 2.0, segments: 4, chamfer: false, stop: false }).unwrap();
     ok(&o.mesh, "cylinder caps");
 }
 
@@ -88,7 +88,7 @@ fn local_clamp_on_crossing_holes() {
     s.translate(glam::DVec3::new(-30.0, 10.0, -4.0));
     let m = boolean(&base, &c, Op::Sub).unwrap().mesh;
     let m = boolean(&m, &s, Op::Sub).unwrap().mesh;
-    let r = forme_poly::bevel::bevel(&m, &m.edges(), forme_poly::bevel::BevelOptions { width: 1.0, segments: 3, chamfer: false }).unwrap();
+    let r = forme_poly::bevel::bevel(&m, &m.edges(), forme_poly::bevel::BevelOptions { width: 1.0, segments: 3, chamfer: false, stop: false }).unwrap();
     let rep = check(&r.mesh);
     // the holes touch the bar's hole at two points (tangent): those loops
     // pass a point twice already, the bevel leaves them so
@@ -111,7 +111,7 @@ fn cube_corner_grids() {
     use forme_poly::mesh::{check, cube};
     let m = cube(20.0, 20.0, 20.0);
     for seg in 2..=6usize {
-        let r = forme_poly::bevel::bevel(&m, &m.edges(), forme_poly::bevel::BevelOptions { width: 3.0, segments: seg, chamfer: false }).unwrap();
+        let r = forme_poly::bevel::bevel(&m, &m.edges(), forme_poly::bevel::BevelOptions { width: 3.0, segments: seg, chamfer: false, stop: false }).unwrap();
         let rep = check(&r.mesh);
         assert!(rep.closed(), "seg {seg}: {rep}");
         let tris = r.mesh.faces.iter().filter(|f| f.loops[0].len() == 3).count();
@@ -164,7 +164,7 @@ fn rims_that_meet_merge() {
         for (seg, chamfer) in [(1, true), (3, false), (4, false)] {
             let (m, rim) = two_holes(gap, 5.0, 24);
             let v0 = m.volume();
-            let o = bevel(&m, &rim, BevelOptions { width: w, segments: seg, chamfer }).unwrap();
+            let o = bevel(&m, &rim, BevelOptions { width: w, segments: seg, chamfer, stop: false }).unwrap();
             ok(&o.mesh, &format!("gap {gap} seg {seg}"));
             assert_eq!(o.left_sharp, 0, "gap {gap} seg {seg}: edges left sharp");
             assert!(!o.clamped && (o.width - w).abs() < 1e-9, "gap {gap} seg {seg}: narrowed to {}", o.width);
@@ -216,7 +216,7 @@ fn boxes_in_stages() {
     assert_eq!(hard.len(), 12 + 12 + 12, "the plate's, the boss's, the pocket's");
     let v0 = part.volume();
     for (seg, chamfer) in [(1, true), (3, false), (4, false)] {
-        let o = bevel(&part, &hard, BevelOptions { width: 1.0, segments: seg, chamfer }).unwrap();
+        let o = bevel(&part, &hard, BevelOptions { width: 1.0, segments: seg, chamfer, stop: false }).unwrap();
         ok(&o.mesh, &format!("boxes in stages, seg {seg} chamfer {chamfer}"));
         assert_eq!(o.left_sharp, 0, "seg {seg}");
         assert!(!o.clamped, "seg {seg}: 1 mm fits everywhere");
@@ -266,13 +266,13 @@ fn corner_of_unequal_rounds() {
     let top = c.faces.iter().find(|f| c.loop_normal(&f.loops[0]).y > 0.5).unwrap().id;
     let px = c.faces.iter().find(|f| c.loop_normal(&f.loops[0]).x > 0.5).unwrap().id;
     let pz = c.faces.iter().find(|f| c.loop_normal(&f.loops[0]).z > 0.5).unwrap().id;
-    let first = bevel(&c, &edges_between(&c, &[(top, px)]), BevelOptions { width: 8.14, segments: 1, chamfer: false }).unwrap();
+    let first = bevel(&c, &edges_between(&c, &[(top, px)]), BevelOptions { width: 8.14, segments: 1, chamfer: false, stop: false }).unwrap();
     let m = first.mesh;
     let ch = first.new_faces[0];
     for seg in 2..=8 {
         let e = edges_between(&m, &[(top, pz), (top, ch), (pz, ch)]);
         assert_eq!(e.len(), 3);
-        let o = bevel(&m, &e, BevelOptions { width: 3.1, segments: seg, chamfer: false }).unwrap();
+        let o = bevel(&m, &e, BevelOptions { width: 3.1, segments: seg, chamfer: false, stop: false }).unwrap();
         ok(&o.mesh, &format!("unequal corner, {seg} segments"));
         assert!(!o.clamped && o.left_sharp == 0);
         // inside the three faces it rounds
@@ -300,7 +300,7 @@ fn corner_of_unequal_rounds() {
 fn cube_corner_is_a_sphere() {
     let c = cube(20.0, 20.0, 20.0);
     for seg in 2..=7 {
-        let o = bevel(&c, &all_edges(&c), BevelOptions { width: 3.0, segments: seg, chamfer: false }).unwrap();
+        let o = bevel(&c, &all_edges(&c), BevelOptions { width: 3.0, segments: seg, chamfer: false, stop: false }).unwrap();
         ok(&o.mesh, &format!("cube, {seg} segments"));
         let corner: Vec<u32> = o.new_faces.iter().copied().filter(|id| o.corners.contains_key(id)).collect();
         let (lo, hi) = o.mesh.bounds().unwrap();

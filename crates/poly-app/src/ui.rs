@@ -167,7 +167,7 @@ fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
 
 fn picked_face_under(st: &AppState, p: Vec2) -> bool {
     match st.pick(p) {
-        Hover::Face(o, f) => st.mesh_of(o).map(|m| st.sel_faces.contains(&m.faces[f].id)).unwrap_or(false),
+        Hover::Face(o, f) => st.mesh_of(o).and_then(|m| m.faces.get(f)).map(|x| st.sel_faces.contains(&x.id)).unwrap_or(false),
         _ => false,
     }
 }
@@ -208,8 +208,8 @@ fn released(st: &mut AppState, p: Vec2, m: egui::Modifiers) {
     match pr.gesture {
         Gesture::Pending => {
             if st.tool == Tool::Cut {
+                st.cut_click(p, shift, ctrl);
                 st.hover_at(p);
-                st.cut_click(ctrl);
             } else {
                 st.click(p, shift, ctrl);
             }
@@ -246,6 +246,7 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
             _ => key,
         };
         let ctrl = m.ctrl || m.command;
+        crate::journal::note(format!("key {k:?}{}{}{}", if ctrl { " ctrl" } else { "" }, if m.shift { " shift" } else { "" }, if m.alt { " alt" } else { "" }));
         match (k, ctrl, m.shift) {
             (Key::Num1, false, _) | (Key::F9, false, _) => st.set_mode(Mode::Vertex),
             (Key::Num2, false, _) | (Key::F10, false, _) => st.set_mode(Mode::Edge),
@@ -254,6 +255,10 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
                 st.set_mode(Mode::Object);
                 st.tool = if st.tool == Tool::Cut { Tool::Select } else { st.tool };
             }
+            (Key::F8, true, _) => st.convert_to(Mode::Object),
+            (Key::F9, true, _) => st.convert_to(Mode::Vertex),
+            (Key::F10, true, _) => st.convert_to(Mode::Edge),
+            (Key::F11, true, _) => st.convert_to(Mode::Face),
             (Key::Q, false, _) => set_tool(st, Tool::Select),
             (Key::W, false, _) => set_tool(st, Tool::Move),
             (Key::E, false, _) => set_tool(st, Tool::Rotate),
@@ -271,11 +276,15 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
             (Key::Z, true, false) => st.undo(),
             (Key::Z, true, true) | (Key::Y, true, _) => st.redo(),
             (Key::D, true, _) => st.duplicate(),
+            (Key::Backspace, _, _) if st.tool == Tool::Cut && st.cut.is_some() => {
+                st.cut_back();
+            }
             (Key::Delete, _, _) | (Key::Backspace, _, _) => st.delete(),
             (Key::F, false, _) => st.frame_selection(),
             (Key::A, false, _) => st.frame_all(),
             (Key::X, false, _) if m.alt => st.xray = !st.xray,
             (Key::Enter, _, _) | (Key::Escape, _, _) => {
+                st.commit();
                 if matches!(st.tool, Tool::Create(_)) {
                     st.place_cancel();
                 } else if st.tool == Tool::Cut {
@@ -293,6 +302,8 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
 }
 
 fn set_tool(st: &mut AppState, t: Tool) {
+    // Q W E R also end the operation still open (a bevel's middle drag)
+    st.commit();
     st.place_cancel();
     st.end_cut();
     st.tool = t;
@@ -384,7 +395,10 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (m, icon, tip) in [(Mode::Object, Icon::ModeObject, "Object (4, F8)"), (Mode::Vertex, Icon::ModeVertex, "Vertex (1, F9)"), (Mode::Edge, Icon::ModeEdge, "Edge (2, F10)"), (Mode::Face, Icon::ModeFace, "Face (3, F11)")] {
-                    if widgets::icon_btn(ui, icon, st.mode == m, tip, 28.0).clicked() {
+                    let r = widgets::icon_btn(ui, icon, st.mode == m, &format!("{tip} · Shift + click: convert what is picked"), 28.0);
+                    if r.clicked() && ui.input(|i| i.modifiers.shift) {
+                        st.convert_to(m);
+                    } else if r.clicked() {
                         st.set_mode(m);
                         if m == Mode::Object {
                             st.end_cut();
@@ -648,6 +662,16 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
         let (cw, _) = widgets::slider_row(ui, "Width", &mut w, 0.01..=20.0, 0.05, "mm");
         let (cs, _) = widgets::slider_row(ui, "Segments", &mut s, 1.0..=12.0, 1.0, "");
         ui.horizontal(|ui| {
+            let r = widgets::seg_button(ui, "Stop at limit", bv.opt.stop, 110.0).on_hover_text("Maya's Offset as Fraction: the width stops, the same everywhere, before a point runs out of room. Off: each point narrows on its own (a fan where edges are short)");
+            if r.clicked() {
+                st.checkpoint("Bevel stop");
+                if let Some(b) = st.scene.get_mut(obj).and_then(|x| x.bevel_mut()) {
+                    b.opt.stop = !b.opt.stop;
+                }
+                st.set_bevel(obj, bv.opt.width, bv.opt.segments, bv.opt.chamfer);
+            }
+        });
+        ui.horizontal(|ui| {
             if widgets::seg_button(ui, "Round", !bv.opt.chamfer, 70.0).clicked() && bv.opt.chamfer {
                 st.set_bevel(obj, bv.opt.width, bv.opt.segments, false);
             }
@@ -659,7 +683,9 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
             st.set_bevel(obj, w as f64, s.round().max(1.0) as usize, bv.opt.chamfer);
         }
         if let Some((made, clamped)) = st.evals.get(&obj).and_then(|e| e.bevel_made) {
-            if clamped {
+            if clamped && bv.opt.stop {
+                ui.label(egui::RichText::new(format!("Stopped at {} mm: wider would break", fmt(made))).font(regular(12.0)).color(theme::HOT));
+            } else if clamped {
                 ui.label(egui::RichText::new(format!("Held back to {} mm where edges are short", fmt(made))).font(regular(12.0)).color(theme::HOT));
             }
         }
@@ -680,7 +706,7 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
 fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
     let lines: &[(&str, &str)] = match (st.tool, st.mode) {
         (Tool::Create(_), _) => &[("Move", "it follows the pointer: on a face (its middle catches), else the ground"), ("Click", "put there"), ("Ctrl", "no catch"), ("Esc / right click", "cancel")],
-        (Tool::Cut, _) => &[("Click", "a point on an edge, joined to the one before"), ("Ctrl + click", "an edge loop"), ("Enter / Esc", "done")],
+        (Tool::Cut, _) => &[("Click", "a point on an edge (a corner catches), joined to the one before"), ("Shift", "steps of 25 %"), ("Ctrl + click", "an edge loop (shown first)"), ("First point", "closes the chain"), ("Backspace", "the last point back"), ("Enter / Esc / Q / W", "done")],
         (_, Mode::Object) => &[("1 2 3", "Vertex, Edge, Face"), ("Right drag", "marking menu"), ("Pick 2+", "Union / Sub: live, the cutters stay movable"), ("Q W E R", "select, move, rotate, scale"), ("Alt + drag", "orbit, pan, zoom")],
         (_, Mode::Face) => &[("B", "bevel its border"), ("I", "inset"), ("Shift + drag", "extrude, in: it cuts"), ("Middle drag", "the last operation's size"), ("Double-click", "the faces joined")],
         (_, Mode::Edge) => &[("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("B", "bevel"), ("Middle drag", "its width"), ("Shift + middle drag", "its segments"), ("C", "round / chamfer")],
@@ -745,17 +771,44 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             }
         }
     }
-    // the Multi-Cut: the point under the pointer, the line from the last
-    if st.tool == Tool::Cut {
-        if let Hover::Edge(o, a, b, t) = st.hover {
-            if let Some(m) = st.mesh_of(o) {
-                let tt = if (t - 0.5).abs() < 0.06 { 0.5 } else { t as f64 };
-                let q = m.pos[a as usize].lerp(m.pos[b as usize], tt);
-                if let Some(s) = proj(q) {
-                    painter.circle_filled(s, 4.5, theme::HOT);
-                    if let Some(prev) = st.cut.as_ref().and_then(|c| c.prev) {
-                        if let Some(sp) = proj(m.pos[prev as usize]) {
-                            painter.line_segment([sp, s], Stroke::new(1.6, theme::HOT));
+    // the Multi-Cut (Maya's): the point a click would put (a square on a
+    // vertex caught), the line from the last point (dashed when it would
+    // not join), with Shift the place in %, with Ctrl the loop
+    if st.tool == Tool::Cut && st.press.is_none() {
+        let mods = ctx.input(|i| i.modifiers);
+        if let Some(at) = st.cut_target(st.pointer, mods.shift) {
+            if mods.ctrl || mods.command {
+                let segs = st.loop_preview(at);
+                for (a, b) in segs {
+                    if let (Some(sa), Some(sb)) = (proj(a), proj(b)) {
+                        painter.line_segment([sa, sb], Stroke::new(2.0, theme::HOT));
+                    }
+                }
+            }
+            if let Some(s) = st.cut_point(at).and_then(|q| proj(q)) {
+                match at {
+                    crate::state::CutAt::Vertex(..) => {
+                        painter.rect_filled(Rect::from_center_size(s, vec2(9.0, 9.0)), 1.5, theme::HOT);
+                    }
+                    crate::state::CutAt::Edge(_, _, _, t) => {
+                        painter.circle_filled(s, 4.5, theme::HOT);
+                        if mods.shift {
+                            painter.text(s + vec2(12.0, -14.0), egui::Align2::LEFT_BOTTOM, format!("{:.0} %", t * 100.0), egui::FontId::proportional(12.0), theme::HOT);
+                        }
+                    }
+                }
+                if !(mods.ctrl || mods.command) {
+                    if let Some(c) = st.cut.as_ref().filter(|c| c.obj == at.obj()) {
+                        if let Some(sp) = c.prev.and_then(|v| st.mesh_of(c.obj).and_then(|m| m.pos.get(v as usize).copied())).and_then(|q| proj(q)) {
+                            if st.cut_joins(at) {
+                                painter.line_segment([sp, s], Stroke::new(1.8, theme::HOT));
+                            } else {
+                                painter.add(egui::Shape::dashed_line(&[sp, s], Stroke::new(1.4, theme::HOT), 6.0, 5.0));
+                            }
+                        }
+                        // the first point ringed: a click there closes
+                        if let Some(sf) = c.first.filter(|_| c.back.len() > 1).and_then(|v| st.mesh_of(c.obj).and_then(|m| m.pos.get(v as usize).copied())).and_then(|q| proj(q)) {
+                            painter.circle_stroke(sf, 8.0, Stroke::new(1.4, theme::HOT));
                         }
                     }
                 }

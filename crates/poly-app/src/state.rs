@@ -145,6 +145,34 @@ pub enum Gesture {
 pub struct CutState {
     pub obj: u32,
     pub prev: Option<u32>,
+    /// The chain's first point: a click back on it closes the chain.
+    pub first: Option<u32>,
+    /// Before each point (Backspace takes the last one back): the base,
+    /// the point before, the picked edges' count.
+    pub back: Vec<(Mesh, Option<u32>, Option<u32>, usize)>,
+}
+
+/// Where a Multi-Cut click lands: a vertex (caught within 10 points, as
+/// Maya's), or a place along an edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CutAt {
+    Vertex(u32, u32),
+    Edge(u32, u32, u32, f64),
+}
+
+impl CutAt {
+    pub fn obj(&self) -> u32 {
+        match *self {
+            CutAt::Vertex(o, _) | CutAt::Edge(o, ..) => o,
+        }
+    }
+    /// As `ops::cut_between` takes it: a vertex is (v, v, 0).
+    pub fn abt(&self) -> (u32, u32, f64) {
+        match *self {
+            CutAt::Vertex(_, v) => (v, v, 0.0),
+            CutAt::Edge(_, a, b, t) => (a, b, t),
+        }
+    }
 }
 
 pub struct Toast {
@@ -194,6 +222,10 @@ pub struct AppState {
     pub placing: Option<Placing>,
     /// A primitive's chip is held (dragged from the panel onto the view).
     pub chip_drag: bool,
+    /// The last bevel set stopped at its limit.
+    pub stopped: bool,
+    /// The Multi-Cut's loop shown under the pointer with Ctrl.
+    pub loop_cache: Option<((u32, u32, u32, i64, u64), Vec<(DVec3, DVec3)>)>,
 }
 
 impl AppState {
@@ -234,6 +266,8 @@ impl AppState {
             eval_scene: None,
             placing: None,
             chip_drag: false,
+            stopped: false,
+            loop_cache: None,
         };
         st.refresh();
         st
@@ -265,6 +299,11 @@ impl AppState {
             .filter_map(|o| self.evals.get(&o.id).map(|e| pick_mesh(o.id, &e.mesh)))
             .collect();
         self.eval_rev = self.rev;
+        // what was under the pointer named points of the mesh before (an
+        // undo, an operation): found again next frame, never read stale
+        // (a hovered edge drawn after Ctrl + Z read past the new mesh's
+        // points: a crash)
+        self.hover = Hover::None;
         // components that no longer exist are dropped
         if let Some(m) = self.active.and_then(|a| self.evals.get(&a)).map(|e| &e.mesh) {
             let n = m.pos.len() as u32;
@@ -286,6 +325,8 @@ impl AppState {
     }
 
     pub fn push_undo(&mut self, label: &str, before: Scene) {
+        crate::journal::before(&before);
+        crate::journal::note(format!("op {label} · mode {:?} tool {:?} · {} faces {} edges {} verts picked", self.mode, self.tool, self.sel_faces.len(), self.sel_edges.len(), self.sel_verts.len()));
         self.undo.push((label.to_string(), before));
         if self.undo.len() > 200 {
             self.undo.remove(0);
@@ -335,6 +376,112 @@ impl AppState {
         }
         self.mode = m;
         self.cut = None;
+    }
+
+    /// Shift + click on a mode's icon (Maya's Convert Selection): that
+    /// mode, with what is picked turned into it (faces give their edges,
+    /// their corners; edges the faces on either side, their ends; points
+    /// the edges and faces round them; Object: the object picked).
+    pub fn convert_to(&mut self, to: Mode) {
+        let from = self.mode;
+        if from == to {
+            return;
+        }
+        let Some(obj) = self.active.or(self.sel_objs.first().copied()) else {
+            self.set_mode(to);
+            return;
+        };
+        let Some(m) = self.mesh_of(obj).cloned() else { return };
+        // what is picked, as faces (indices), edges and points
+        let all = from == Mode::Object;
+        let faces: Vec<usize> = match from {
+            Mode::Face => m.faces_of(&self.sel_faces),
+            Mode::Object => (0..m.faces.len()).collect(),
+            Mode::Edge => {
+                let es: HashSet<(u32, u32)> = self.sel_edges.iter().copied().collect();
+                (0..m.faces.len()).filter(|&f| face_edges(&m, f).iter().any(|e| es.contains(e))).collect()
+            }
+            Mode::Vertex => {
+                let vs: HashSet<u32> = self.sel_verts.iter().copied().collect();
+                (0..m.faces.len()).filter(|&f| m.faces[f].corners().any(|v| vs.contains(&v))).collect()
+            }
+        };
+        let edges: Vec<(u32, u32)> = match from {
+            Mode::Edge => self.sel_edges.clone(),
+            Mode::Vertex => {
+                let vs: HashSet<u32> = self.sel_verts.iter().copied().collect();
+                m.edges().into_iter().filter(|(a, b)| vs.contains(a) || vs.contains(b)).collect()
+            }
+            _ => {
+                let mut set: Vec<(u32, u32)> = faces.iter().flat_map(|&f| face_edges(&m, f)).collect();
+                set.sort_unstable();
+                set.dedup();
+                set
+            }
+        };
+        let verts: Vec<u32> = match from {
+            Mode::Vertex => self.sel_verts.clone(),
+            Mode::Edge => {
+                let mut v: Vec<u32> = edges.iter().flat_map(|&(a, b)| [a, b]).collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
+            _ => {
+                let mut v: Vec<u32> = faces.iter().flat_map(|&f| m.faces[f].corners().collect::<Vec<_>>()).collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
+        };
+        let picked_any = all || !faces.is_empty() || !edges.is_empty() || !verts.is_empty();
+        self.sel_faces.clear();
+        self.sel_edges.clear();
+        self.sel_verts.clear();
+        let n = match to {
+            Mode::Face => {
+                self.sel_faces = faces.iter().map(|&f| m.faces[f].id).collect();
+                self.sel_faces.len()
+            }
+            Mode::Edge => {
+                self.sel_edges = edges;
+                self.sel_edges.len()
+            }
+            Mode::Vertex => {
+                self.sel_verts = verts;
+                self.sel_verts.len()
+            }
+            Mode::Object => {
+                if picked_any {
+                    self.sel_objs = vec![obj];
+                }
+                self.sel_objs.len()
+            }
+        };
+        self.active = Some(obj);
+        self.mode = to;
+        self.cut = None;
+        if self.tool == Tool::Cut && to == Mode::Object {
+            self.tool = Tool::Select;
+        }
+        let what = match to {
+            Mode::Face => "faces",
+            Mode::Edge => "edges",
+            Mode::Vertex => "points",
+            Mode::Object => "objects",
+        };
+        self.toast(format!("Converted to {n} {what}"), false);
+    }
+
+    /// W, Enter, Esc (or another tool): the operation still open to the
+    /// middle button is done; the middle button goes back to the view.
+    pub fn commit(&mut self) {
+        if self.drag.is_some() {
+            self.end_drag();
+        }
+        self.press = None;
+        self.last = None;
+        self.readout = None;
     }
 
     // ---- creation ------------------------------------------------------
@@ -574,7 +721,8 @@ impl AppState {
         let width = nice((diag * 0.02).max(0.05));
         let segs = 3;
         if let Some(o) = self.scene.get_mut(obj) {
-            o.bevels.push(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false } });
+            let at = Some(o.bools.len());
+            o.bevels.push(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false, stop: true }, at });
         }
         self.changed();
         self.refresh();
@@ -594,6 +742,8 @@ impl AppState {
             // clamped locally: the width asked holds except where edges are short
             let c = if !clamped {
                 String::new()
+            } else if o.stop {
+                " · stopped: wider would break".to_string()
             } else if w >= 0.01 {
                 format!(" (down to {} at short edges)", fmt(w))
             } else {
@@ -608,11 +758,22 @@ impl AppState {
     pub fn set_bevel(&mut self, obj: u32, width: f64, segs: usize, chamfer: bool) {
         if let Some(o) = self.scene.get_mut(obj) {
             if let Some(b) = o.bevel_mut() {
-                b.opt = BevelOptions { width: width.max(0.01), segments: segs.clamp(1, 32), chamfer };
+                b.opt = BevelOptions { width: width.max(0.01), segments: segs.clamp(1, 32), chamfer, stop: b.opt.stop };
             }
         }
         self.changed();
         self.refresh();
+        // stopped at its limit: the width kept is the one made (the same
+        // everywhere), so the window and the next drag start from it
+        let made = self.evals.get(&obj).and_then(|e| e.bevel_made);
+        if let (Some((w, true)), Some(o)) = (made, self.scene.get_mut(obj)) {
+            if let Some(b) = o.bevel_mut().filter(|b| b.opt.stop && w > 0.0) {
+                b.opt.width = w;
+                self.stopped = true;
+            }
+        } else {
+            self.stopped = false;
+        }
         self.report_bevel(obj);
     }
 
@@ -699,6 +860,13 @@ impl AppState {
                 let gone: HashSet<u32> = self.sel_objs.iter().copied().collect();
                 self.scene.objects.retain(|o| !gone.contains(&o.id));
                 for o in &mut self.scene.objects {
+                    // the bevels keep their place among the booleans left
+                    let kept: Vec<bool> = o.bools.iter().map(|b| !gone.contains(&b.tool)).collect();
+                    for bv in &mut o.bevels {
+                        if let Some(n) = bv.at {
+                            bv.at = Some(kept.iter().take(n).filter(|&&k| k).count());
+                        }
+                    }
                     o.bools.retain(|b| !gone.contains(&b.tool));
                     if o.tool_of.map(|t| gone.contains(&t)).unwrap_or(false) {
                         o.tool_of = None;
@@ -754,25 +922,116 @@ impl AppState {
         self.cut = None;
     }
 
-    /// A click of the Multi-Cut on an edge: a point there, joined to the
-    /// one before across the face they share. Ctrl: a loop through it.
-    pub fn cut_click(&mut self, ctrl: bool) {
-        let Hover::Edge(obj, a, b, t) = self.hover else {
+    /// Where a Multi-Cut click at `p` lands (Maya's): on the object under
+    /// the pointer (else the active one), a vertex within 10 points, else
+    /// the edge within 12 at the exact place; Shift: in steps of 25 %.
+    pub fn cut_target(&self, p: Vec2, shift: bool) -> Option<CutAt> {
+        let view = self.view();
+        let (o, d) = view.ray(p.x, p.y);
+        let obj = ray_hit(&self.picks, o, d).map(|h| h.0).or(self.active)?;
+        let m = self.mesh_of(obj)?;
+        let mut best: Option<(f32, u32, u32, f32)> = None;
+        for (a, b) in m.edges() {
+            let (pa, pb) = (m.pos[a as usize], m.pos[b as usize]);
+            let (Some(sa), Some(sb)) = (self.screen_of(pa), self.screen_of(pb)) else { continue };
+            let (dd, t) = seg_dist(p, sa, sb);
+            if dd < 12.0 && best.map(|x| dd < x.0).unwrap_or(true) {
+                let q = pa.lerp(pb, t as f64).as_vec3();
+                if visible(&self.picks, &view, q) {
+                    best = Some((dd, a, b, t));
+                }
+            }
+        }
+        let (_, a, b, t) = best?;
+        let (sa, sb) = (self.screen_of(m.pos[a as usize])?, self.screen_of(m.pos[b as usize])?);
+        let (da, db) = ((sa - p).length(), (sb - p).length());
+        if da.min(db) < 10.0 {
+            return Some(CutAt::Vertex(obj, if da <= db { a } else { b }));
+        }
+        // the place along the edge in space (the screen's fraction is not
+        // it in perspective): the edge's point nearest the pointer's ray
+        let mut t = {
+            let (pa, pb) = (m.pos[a as usize], m.pos[b as usize]);
+            let (ro, rd) = (o.as_dvec3(), d.as_dvec3().normalize_or_zero());
+            let e = pb - pa;
+            let w = pa - ro;
+            let (aa, bb, cc, dd, ee) = (e.dot(e), e.dot(rd), rd.dot(rd), e.dot(w), rd.dot(w));
+            let den = aa * cc - bb * bb;
+            if den.abs() > 1e-12 {
+                ((bb * ee - cc * dd) / den).clamp(0.0, 1.0)
+            } else {
+                t as f64
+            }
+        };
+        if shift {
+            t = (t * 4.0).round() / 4.0;
+            if t <= 0.0 {
+                return Some(CutAt::Vertex(obj, a));
+            }
+            if t >= 1.0 {
+                return Some(CutAt::Vertex(obj, b));
+            }
+        }
+        Some(CutAt::Edge(obj, a, b, t.clamp(0.005, 0.995)))
+    }
+
+    /// The point a target stands for, in the object's space.
+    pub fn cut_point(&self, at: CutAt) -> Option<DVec3> {
+        let m = self.mesh_of(at.obj())?;
+        let (a, b, t) = at.abt();
+        Some(m.pos.get(a as usize)?.lerp(*m.pos.get(b as usize)?, t))
+    }
+
+    /// Whether a click there would join the point before across a face.
+    pub fn cut_joins(&self, at: CutAt) -> bool {
+        let Some(c) = &self.cut else { return false };
+        let (Some(p), true) = (c.prev, c.obj == at.obj()) else { return false };
+        let Some(m) = self.mesh_of(c.obj) else { return false };
+        let (a, b, _) = at.abt();
+        m.faces.iter().any(|f| {
+            let has = |v: u32| f.corners().any(|x| x == v);
+            has(p) && (has(a) && (a == b || has(b)))
+        })
+    }
+
+    /// Ctrl over an edge: the loop a click would insert, as segments
+    /// (computed on a copy, kept while the place does not change).
+    pub fn loop_preview(&mut self, at: CutAt) -> Vec<(DVec3, DVec3)> {
+        let CutAt::Edge(obj, a, b, t) = at else { return Vec::new() };
+        let key = (obj, a, b, (t * 1000.0).round() as i64, self.rev);
+        if let Some((k, segs)) = &self.loop_cache {
+            if *k == key {
+                return segs.clone();
+            }
+        }
+        let Some(mut m) = self.mesh_of(obj).cloned() else { return Vec::new() };
+        let made = ops::loop_cut(&mut m, (a, b), t);
+        let segs: Vec<(DVec3, DVec3)> = made.iter().map(|&(x, y)| (m.pos[x as usize], m.pos[y as usize])).collect();
+        self.loop_cache = Some((key, segs.clone()));
+        segs
+    }
+
+    /// A click of the Multi-Cut: a point there (a vertex caught, or on an
+    /// edge), joined to the one before across the face they share; on the
+    /// chain's first point, the chain closes and ends. Ctrl: a loop through
+    /// that place.
+    pub fn cut_click(&mut self, p: Vec2, shift: bool, ctrl: bool) {
+        let Some(at) = self.cut_target(p, shift) else {
             self.end_cut();
             return;
         };
+        let obj = at.obj();
         if self.cut.as_ref().map(|c| c.obj != obj).unwrap_or(false) {
             self.end_cut();
         }
-        let first = self.cut.is_none();
-        if first || ctrl {
-            self.checkpoint(if ctrl { "Edge loop" } else { "Multi-Cut" });
-        }
-        self.bake_for_edit(obj);
-        let Some(mut m) = self.mesh_of(obj).cloned() else { return };
-        // the hover's indices are the baked mesh's (baking keeps them)
-        let t = snap_t(t as f64);
         if ctrl {
+            let CutAt::Edge(_, a, b, t) = at else {
+                self.toast("Ctrl + click on an edge: a loop through that place", true);
+                return;
+            };
+            self.checkpoint("Edge loop");
+            self.bake_for_edit(obj);
+            let Some(mut m) = self.mesh_of(obj).cloned() else { return };
             let made = ops::loop_cut(&mut m, (a, b), t);
             self.set_base(obj, m);
             self.sel_edges = made;
@@ -782,28 +1041,76 @@ impl AppState {
             self.refresh();
             return;
         }
-        let prev = self.cut.as_ref().and_then(|c| c.prev);
-        let v;
-        match prev {
-            None => {
-                v = ops::split_edge(&mut m, a, b, t);
-            }
-            Some(p) => match ops::cut_between(&mut m, (p, p, 0.0), (a, b, t)) {
-                Some((_, vb)) => {
-                    v = vb;
-                    self.sel_edges.push((p, vb));
-                }
-                None => {
-                    v = ops::split_edge(&mut m, a, b, t);
-                    self.toast("Not on one face with the point before: a new start", true);
-                }
-            },
+        if self.cut.is_none() {
+            self.checkpoint("Multi-Cut");
         }
+        self.bake_for_edit(obj);
+        let Some(before) = self.mesh_of(obj).cloned() else { return };
+        let mut m = before.clone();
+        let (prev, first) = self.cut.as_ref().map(|c| (c.prev, c.first)).unwrap_or((None, None));
+        let n_sel = self.sel_edges.len();
+        let (a, b, t) = at.abt();
+        let mut closed = false;
+        let mut new_first = first;
+        if std::env::var("FORME_CUT_DEBUG").is_ok() {
+            eprintln!("cut at {at:?} prev {prev:?} first {first:?}");
+        }
+        let v = match prev {
+            None => {
+                let v = ops::split_edge(&mut m, a, b, t);
+                new_first = Some(v);
+                v
+            }
+            Some(pv) => {
+                let mut x = m.clone();
+                match ops::cut_between(&mut x, (pv, pv, 0.0), (a, b, t)) {
+                    Some((_, vb)) => {
+                        m = x;
+                        self.sel_edges.push((pv, vb));
+                        closed = first == Some(vb);
+                        vb
+                    }
+                    None => {
+                        let vb = ops::split_edge(&mut m, a, b, t);
+                        if vb == pv {
+                            return;
+                        }
+                        let joined = m.edges().contains(&ekey(pv, vb));
+                        if !joined {
+                            self.toast("Not on one face with the point before: a new start", true);
+                            new_first = Some(vb);
+                        }
+                        vb
+                    }
+                }
+            }
+        };
         self.set_base(obj, m);
-        self.cut = Some(CutState { obj, prev: Some(v) });
+        let mut back = self.cut.take().map(|c| c.back).unwrap_or_default();
+        back.push((before, prev, first, n_sel));
+        self.cut = if closed { None } else { Some(CutState { obj, prev: Some(v), first: new_first, back }) };
+        if closed {
+            self.toast("Multi-Cut closed on its first point", false);
+        }
         self.active = Some(obj);
         self.changed();
         self.refresh();
+    }
+
+    /// Backspace during a Multi-Cut: its last point taken back.
+    pub fn cut_back(&mut self) -> bool {
+        let Some(c) = self.cut.as_mut() else { return false };
+        let Some((m, prev, first, n)) = c.back.pop() else { return false };
+        let obj = c.obj;
+        c.prev = prev;
+        c.first = first;
+        if c.back.is_empty() {
+            self.cut = None;
+        }
+        self.sel_edges.truncate(n);
+        self.set_base(obj, m);
+        self.refresh();
+        true
     }
 
     pub fn end_cut(&mut self) {
@@ -826,8 +1133,10 @@ impl AppState {
         let hit = ray_hit(&self.picks, o, d);
         match self.mode {
             Mode::Object => {
-                if let Some((obj, ..)) = hit {
-                    return Hover::Object(obj);
+                if let Some((obj, f, ..)) = hit {
+                    // a hole's wall is its cutter's (as in Forme: a Sub is
+                    // its own element, hidden until picked or hovered)
+                    return Hover::Object(self.owner_of_face(obj, f));
                 }
                 // the cutters' wires
                 let mut best: Option<(f32, u32)> = None;
@@ -893,6 +1202,19 @@ impl AppState {
                 }
                 best.map(|b| Hover::Vertex(obj, b.1)).unwrap_or(Hover::None)
             }
+        }
+    }
+
+    /// The object a face of `obj`'s result comes from: a cutter's when its
+    /// boolean made it, else `obj`.
+    pub fn owner_of_face(&self, obj: u32, f: usize) -> u32 {
+        let Some(e) = self.evals.get(&obj) else { return obj };
+        let Some(face) = e.mesh.faces.get(f) else { return obj };
+        let o = e.origin.get(&face.id).copied().unwrap_or(obj);
+        if self.scene.get(o).map(|x| x.tool_of.is_some() && x.visible).unwrap_or(false) {
+            o
+        } else {
+            obj
         }
     }
 
@@ -1557,6 +1879,11 @@ impl AppState {
 
 /// An edge loop: on from each end through points of four edges, the edge
 /// across from it (Maya's); stops at other points.
+/// A face's edges, (low, high), outline and holes.
+pub fn face_edges(m: &Mesh, f: usize) -> Vec<(u32, u32)> {
+    m.faces[f].loops.iter().flat_map(|l| (0..l.len()).map(move |i| ekey(l[i], l[(i + 1) % l.len()]))).collect()
+}
+
 pub fn edge_loop(m: &Mesh, start: (u32, u32)) -> Vec<(u32, u32)> {
     let t = m.topo();
     let mut adj: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -1588,15 +1915,6 @@ pub fn edge_loop(m: &Mesh, start: (u32, u32)) -> Vec<(u32, u32)> {
         }
     }
     out
-}
-
-/// A cut's place along an edge: the middle within 6 %, else as it is.
-fn snap_t(t: f64) -> f64 {
-    if (t - 0.5).abs() < 0.06 {
-        0.5
-    } else {
-        t.clamp(0.02, 0.98)
-    }
 }
 
 /// A round-ish first size.

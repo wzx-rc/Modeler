@@ -180,14 +180,14 @@ fn battery(name: &str, layout: &dyn Fn(u64) -> (Scene, u32)) {
             let mut opts = Vec::new();
             for w in [0.3, 1.0, 2.0, 4.0] {
                 for seg in [1usize, 3, 4] {
-                    opts.push(BevelOptions { width: w, segments: seg, chamfer: false });
+                    opts.push(BevelOptions { width: w, segments: seg, chamfer: false, stop: std::env::var("FORME_BEVEL_STOP").is_ok() });
                 }
-                opts.push(BevelOptions { width: w, segments: 2, chamfer: true });
+                opts.push(BevelOptions { width: w, segments: 2, chamfer: true, stop: std::env::var("FORME_BEVEL_STOP").is_ok() });
             }
             for opt in opts {
                 total += 1;
                 let mut s2 = s.clone();
-                s2.get_mut(base).unwrap().bevels = vec![BevelMod { edges: pairs.clone(), opt }];
+                s2.get_mut(base).unwrap().bevels = vec![BevelMod { edges: pairs.clone(), opt, at: None }];
                 let tag = format!("layout {k} {sname} ({} edges) w {} seg {}{}", edges.len(), opt.width, opt.segments, if opt.chamfer { " chamfer" } else { "" });
                 let r = std::panic::catch_unwind(|| s2.evaluate());
                 let ev2 = match r {
@@ -274,7 +274,7 @@ fn battery_probe() {
     eprintln!("part {} faces, {}, error {:?}", part.faces.len(), check(&part), ev[&base].error);
     eprintln!("part crossings {}", crossings(&part));
     let c = mesh::cube(20.0, 20.0, 20.0);
-    let r = forme_poly::bevel::bevel(&c, &c.edges(), BevelOptions { width: 3.0, segments: 4, chamfer: false }).unwrap();
+    let r = forme_poly::bevel::bevel(&c, &c.edges(), BevelOptions { width: 3.0, segments: 4, chamfer: false, stop: std::env::var("FORME_BEVEL_STOP").is_ok() }).unwrap();
     eprintln!("cube crossings {}", crossings(&r.mesh));
     let edges = if seams { select::boolean_edges(&part, &ev[&base].origin, None) } else { select::hard_edges(&part, 30.0) };
     let v296: usize = std::env::var("V").ok().and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
@@ -291,7 +291,7 @@ fn battery_probe() {
         }
         let _ = t;
     }
-    let r = forme_poly::bevel::bevel(&part, &edges, BevelOptions { width: w, segments: seg, chamfer: false }).unwrap();
+    let r = forme_poly::bevel::bevel(&part, &edges, BevelOptions { width: w, segments: seg, chamfer: false, stop: std::env::var("FORME_BEVEL_STOP").is_ok() }).unwrap();
     let m = &r.mesh;
     eprintln!("{} width {} clamped {} left sharp {} of {}", check(m), r.width, r.clamped, r.left_sharp, edges.len());
     let mut cnt: std::collections::HashMap<(u32, u32), u32> = Default::default();
@@ -365,7 +365,7 @@ fn every_edge_of_the_capture_part() {
     eprintln!("part: {}", check(&m));
     let edges = m.edges();
     for w in [0.5, 1.0, 2.0] {
-        let out = forme_poly::bevel::bevel(&m, &edges, BevelOptions { width: w, segments: 3, chamfer: false }).unwrap();
+        let out = forme_poly::bevel::bevel(&m, &edges, BevelOptions { width: w, segments: 3, chamfer: false, stop: std::env::var("FORME_BEVEL_STOP").is_ok() }).unwrap();
         let r = check(&out.mesh);
         eprintln!("w {w}: {r}, left sharp {}", out.left_sharp);
         assert!(r.open == 0 && r.bad == 0 && r.zero == 0 && r.degenerate <= check(&m).degenerate);

@@ -25,6 +25,30 @@ pub struct BevelMod {
     /// Each edge as the ids of its two faces (low, high).
     pub edges: Vec<(u32, u32)>,
     pub opt: BevelOptions,
+    /// How many of the object's booleans were there when it was made: it
+    /// is applied after those and before the others (the history's order,
+    /// Maya's: a box rounded then holed is cut through its rounds, not
+    /// rounded again round the hole). None (files of before): before them
+    /// all when all its edges are the base's own, else after them all.
+    #[serde(default)]
+    pub at: Option<usize>,
+}
+
+impl BevelMod {
+    /// Where it goes among the booleans (see `at`).
+    pub fn place(&self, base: &Mesh, bools: usize) -> usize {
+        match self.at {
+            Some(n) => n.min(bools),
+            None => {
+                let own: HashSet<(u32, u32)> = pairs_of_edges(base, &base.edges()).into_iter().collect();
+                if self.edges.iter().all(|p| own.contains(p)) {
+                    0
+                } else {
+                    bools
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -147,9 +171,42 @@ impl Scene {
         let mut m = o.base.clone();
         let mut error = None;
         let mut tool_faces: HashMap<u32, u32> = HashMap::new();
-        for b in o.bools.iter().filter(|b| b.on) {
+        let mut bevel_made = None;
+        let mut left_sharp = 0;
+        // the bevels in the history's order among the booleans
+        let nb = o.bools.len();
+        let places: Vec<usize> = o.bevels.iter().map(|b| b.place(&o.base, nb)).collect();
+        for step in 0..=nb {
+            for (k, bm) in o.bevels.iter().enumerate().filter(|(k, _)| places[*k] == step) {
+                if error.is_some() {
+                    break;
+                }
+                let edges = edges_of_pairs(&m, &bm.edges);
+                let name = if o.bevels.len() > 1 { format!("bevel {}", k + 1) } else { "bevel".to_string() };
+                if !edges.is_empty() {
+                    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bevel(&m, &edges, bm.opt))).unwrap_or_else(|_| Err("the bevel crashed (internal error, see crash.log)".into()));
+                    match run {
+                        Ok(r) => {
+                            bevel_made = Some((r.width, r.clamped));
+                            left_sharp += r.left_sharp;
+                            m = r.mesh;
+                        }
+                        Err(e) => error = Some(format!("{name}: {e}")),
+                    }
+                } else {
+                    error = Some(format!("{name}: its edges are gone"));
+                }
+            }
+            if error.is_some() || step == nb {
+                break;
+            }
+            let b = &o.bools[step];
+            if !b.on {
+                continue;
+            }
             let Some(t) = done.get(&b.tool) else { continue };
-            match boolean(&m, &t.mesh, b.op) {
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| boolean(&m, &t.mesh, b.op))).unwrap_or_else(|_| Err("the boolean crashed (internal error, see crash.log)".into()));
+            match run {
                 Ok(r) => {
                     for id in &r.from_tool {
                         tool_faces.insert(*id, b.tool);
@@ -162,29 +219,7 @@ impl Scene {
                 }
             }
         }
-        let mut bevel_made = None;
-        let mut left_sharp = 0;
-        let mut origin: HashMap<u32, u32> = m.faces.iter().map(|f| (f.id, tool_faces.get(&f.id).copied().unwrap_or(o.id))).collect();
-        for (k, bm) in o.bevels.iter().enumerate() {
-            if error.is_some() {
-                break;
-            }
-            let edges = edges_of_pairs(&m, &bm.edges);
-            let name = if o.bevels.len() > 1 { format!("bevel {}", k + 1) } else { "bevel".to_string() };
-            if !edges.is_empty() {
-                match bevel(&m, &edges, bm.opt) {
-                    Ok(r) => {
-                        bevel_made = Some((r.width, r.clamped));
-                        left_sharp += r.left_sharp;
-                        m = r.mesh;
-                    }
-                    Err(e) => error = Some(format!("{name}: {e}")),
-                }
-            } else {
-                error = Some(format!("{name}: its edges are gone"));
-            }
-        }
-        origin.retain(|id, _| m.faces.iter().any(|f| f.id == *id));
+        let origin: HashMap<u32, u32> = m.faces.iter().map(|f| (f.id, tool_faces.get(&f.id).copied().unwrap_or(o.id))).collect();
         Eval { mesh: m, error, bevel_made, left_sharp, origin, ms: t0.elapsed().as_secs_f64() * 1000.0 }
     }
 

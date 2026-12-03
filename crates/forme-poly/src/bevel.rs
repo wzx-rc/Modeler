@@ -26,11 +26,16 @@ pub struct BevelOptions {
     pub segments: usize,
     /// Flat rows instead of a round profile.
     pub chamfer: bool,
+    /// Maya's Offset as Fraction: the width stops, the same everywhere,
+    /// where the first point would run out of room, instead of narrowing
+    /// there alone (a local clamp draws the rows into a point: a fan).
+    #[serde(default)]
+    pub stop: bool,
 }
 
 impl Default for BevelOptions {
     fn default() -> Self {
-        BevelOptions { width: 1.0, segments: 1, chamfer: false }
+        BevelOptions { width: 1.0, segments: 1, chamfer: false, stop: false }
     }
 }
 
@@ -1066,23 +1071,72 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
     // somewhere (two holes crossing) holds back only its own ends; along
     // every edge the two ends' advances still stay short of meeting
     let mut wv: HashMap<u32, f64> = HashMap::new();
+    // the same without the short chords: an edge not bevelled whose two
+    // ends are both on the bevel (a hole's wall cut in thin pieces where
+    // its rim crosses the rows of a round made before): its two ends
+    // slide towards each other and only they narrow, the stop does not
+    // wait for them
+    let on_bevel: HashSet<u32> = sel.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let mut wv_stop: HashMap<u32, f64> = HashMap::new();
     for (&(v, u), &a) in &adv {
         let b = adv.get(&(u, v)).copied().unwrap_or(0.0);
         let lim = if a + b > 1e-12 { 0.98 * (m.pos[u as usize] - m.pos[v as usize]).length() / (a + b) } else { f64::MAX };
+        let chord = !sel.contains(&ekey(v, u)) && on_bevel.contains(&v) && on_bevel.contains(&u);
         for x in [v, u] {
             let e = wv.entry(x).or_insert(opt.width);
             *e = e.min(lim);
+            let e = wv_stop.entry(x).or_insert(opt.width);
+            if !chord {
+                *e = e.min(lim);
+            }
         }
     }
     for (&v, &l) in limit {
         let e = wv.entry(v).or_insert(opt.width);
         *e = e.min(l);
     }
+    if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+        let mut lims: Vec<(f64, u32, u32, f64, f64)> = adv
+            .iter()
+            .map(|(&(v, u), &a)| {
+                let b = adv.get(&(u, v)).copied().unwrap_or(0.0);
+                let len = (m.pos[u as usize] - m.pos[v as usize]).length();
+                (if a + b > 1e-12 { 0.98 * len / (a + b) } else { f64::MAX }, v, u, len, a + b)
+            })
+            .collect();
+        lims.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+        for (l, v, u, len, ab) in lims.iter().take(12) {
+            eprintln!("room {l:.3} edge {v}-{u} len {len:.3} adv {ab:.2} sel {} at {:.2} to {:.2} ends on bevel {} {}", sel.contains(&ekey(*v, *u)), m.pos[*v as usize], m.pos[*u as usize], sel.iter().any(|e| e.0 == *v || e.1 == *v), sel.iter().any(|e| e.0 == *u || e.1 == *u));
+        }
+    }
     let w = wv.values().copied().fold(opt.width, f64::min);
     let clamped = w < opt.width;
     if w <= 1e-9 {
         return Err("no room to bevel there".into());
     }
+    let w = if !opt.stop {
+        w
+    } else {
+        // the same width everywhere, stopped at the first point that runs
+        // out of room; a few points with next to no room (a boolean's
+        // sliver edges, a tenth of the median room or less) keep their own
+        // tiny width instead of stopping the whole bevel at nothing
+        let mut room: Vec<f64> = wv_stop.values().copied().filter(|x| x.is_finite()).collect();
+        for (&v, &l) in limit {
+            room.push(l.min(wv_stop.get(&v).copied().unwrap_or(f64::MAX)));
+        }
+        room.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median = room.get(room.len() / 2).copied().unwrap_or(opt.width);
+        let floor = 0.1 * median.min(opt.width);
+        let ws = room.iter().copied().filter(|&x| x >= floor).fold(opt.width, f64::min);
+        if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+            eprintln!("stop: median {median:.3} floor {floor:.3} ws {ws:.3} limits {}", limit.len());
+        }
+        for x in wv.values_mut() {
+            *x = x.min(ws);
+        }
+        ws
+    };
     let width_at = |v: u32| wv.get(&v).copied().unwrap_or(opt.width);
     let mut born: Vec<u32> = (0..m.pos.len() as u32).collect();
 
@@ -1997,4 +2051,17 @@ fn test_pair(i: usize, j: usize, tris: &[([u32; 3], bool)], boxes: &[(DVec3, DVe
     if hit {
         out.push((i, j));
     }
+}
+
+/// How many pairs of the mesh's triangles cross each other (sharing no
+/// point): a solid that folded through itself has some.
+pub fn self_crossings(m: &Mesh) -> usize {
+    let size = m.bounds().map(|(a, b)| (b - a).length()).unwrap_or(1.0).max(1e-9);
+    let mut tris: Vec<([u32; 3], bool)> = Vec::new();
+    for f in 0..m.faces.len() {
+        for t in crate::tess::triangulate(m, f) {
+            tris.push((t, true));
+        }
+    }
+    crossing_pairs(m, &tris, size).len()
 }

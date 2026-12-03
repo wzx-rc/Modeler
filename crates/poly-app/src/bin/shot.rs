@@ -367,11 +367,60 @@ fn scenario_cut(h: &mut H) {
     h.key(egui::Key::K);
     h.hold(Modifiers::CTRL);
     let d = h.scr(DVec3::new(30.0, 10.0, 20.0));
+    h.move_to(d);
+    h.steps(2);
+    h.shot("cut-loop-preview", "Ctrl held over an upright edge: the loop a click would make, shown first");
     h.click(d);
     h.hold(Modifiers::NONE);
     h.key(egui::Key::Enter);
     h.steps(2);
     h.shot("cut-loop", "Ctrl + click on an upright edge: an edge loop round the block");
+    // Maya's Multi-Cut on a fresh block: Shift in steps of 25 %, a corner
+    // caught, Backspace, closed on the first point
+    let mut s3 = Scene::default();
+    let b3 = s3.add("Block", mesh::cube(60.0, 30.0, 40.0));
+    h.reset(s3);
+    h.st.sel_objs = vec![b3];
+    h.st.active = Some(b3);
+    h.st.camera.yaw = 0.6;
+    h.st.camera.pitch = 0.5;
+    h.steps(2);
+    h.key(egui::Key::K);
+    let p1 = h.scr(DVec3::new(-8.0, 30.0, 20.0));
+    h.click(p1);
+    h.hold(Modifiers::SHIFT);
+    let p2 = h.scr(DVec3::new(13.0, 30.0, -20.0));
+    h.move_to(p2);
+    h.steps(2);
+    let t2 = h.st.cut_target(h.st.pointer, true);
+    h.say(format!("shift target {t2:?}"));
+    h.shot("cut-shift", "a point on the front edge, then Shift over the back edge: it steps by 25 % (the % shown)");
+    h.click(p2);
+    h.hold(Modifiers::NONE);
+    let p3 = h.scr(DVec3::new(30.0, 30.0, 20.0)) + egui::vec2(4.0, 3.0);
+    h.move_to(p3);
+    h.steps(2);
+    h.shot("cut-corner", "near the front right corner: the corner caught (a square), as Maya's");
+    h.click(p3);
+    let before = h.st.mesh_of(b3).map(|m| m.faces.len()).unwrap_or(0);
+    h.key(egui::Key::Backspace);
+    h.steps(2);
+    let after = h.st.mesh_of(b3).map(|m| m.faces.len()).unwrap_or(0);
+    h.say(format!("Backspace: faces {before} -> {after}"));
+    h.shot("cut-back", "Backspace: the last point taken back");
+    let p4 = h.scr(DVec3::new(30.0, 30.0, 0.0));
+    h.click(p4);
+    h.move_to(p1);
+    h.steps(2);
+    h.shot("cut-close-hover", "the pointer back on the first point (ringed): a click closes the chain");
+    h.click(p1);
+    h.steps(2);
+    let faces = h.st.mesh_of(b3).map(|m| m.faces.len()).unwrap_or(0);
+    let chk = h.st.mesh_of(b3).map(|m| format!("{}", forme_poly::mesh::check(m))).unwrap_or_default();
+    h.say(format!("closed: {faces} faces, {chk}, chain open {}", h.st.cut.is_some()));
+    h.key(egui::Key::Num3);
+    h.steps(2);
+    h.shot("cut-closed", "closed on its first point: the top cut in three (Face mode)");
     // a rectangle over the top: its 4 edges; B, the middle button for the width
     h.key(egui::Key::Num2);
     let a = h.scr(DVec3::new(-34.0, 30.0, 0.0)) + egui::vec2(-30.0, -150.0);
@@ -870,8 +919,76 @@ fn scenario_doc(h: &mut H) {
             h.st.active = h.st.scene.objects.first().map(|o| o.id);
             h.steps(2);
             h.shot("doc-wire", "the same with its edges");
+            // FORME_BEVEL = a width: every hard edge bevelled (B in Object
+            // mode), stopped at its limit, then each point on its own
+            if let Some(w) = std::env::var("FORME_BEVEL").ok().and_then(|v| v.parse::<f64>().ok()) {
+                let id = h.st.scene.objects.first().map(|o| o.id).unwrap();
+                h.st.mode = Mode::Object;
+                h.st.sel_objs = vec![id];
+                h.st.active = Some(id);
+                h.st.bevel();
+                let segs = num("FORME_SEGS", 3.0) as usize;
+                h.st.set_bevel(id, w, segs, false);
+                h.steps(2);
+                let r = h.st.readout.clone().unwrap_or_default();
+                h.say(format!("stop on: {r}"));
+                h.shot("doc-bevel-stop", &format!("B, {w} mm asked, stopped at its limit: {r}"));
+                if let Some(b) = h.st.scene.get_mut(id).and_then(|o| o.bevel_mut()) {
+                    b.opt.stop = false;
+                }
+                h.st.set_bevel(id, w, segs, false);
+                h.steps(2);
+                let r = h.st.readout.clone().unwrap_or_default();
+                h.say(format!("stop off: {r}"));
+                h.shot("doc-bevel-local", &format!("the same, each point on its own: {r}"));
+            }
         }
     }
+}
+
+/// Romain's image 2 of 3 Dec. (21 h 37): a box whose edges are rounded,
+/// a cylinder cutting through those rounds (Sub), then the hole's rim
+/// bevelled: where the rim crosses the rounds.
+fn scenario_rim(h: &mut H) {
+    let mut s = Scene::default();
+    let base = s.add("Cube", mesh::cube(20.0, 20.0, 20.0));
+    let r = std::env::var("FORME_RIM_R").ok().and_then(|v| v.parse().ok()).unwrap_or(9.0);
+    let cx = std::env::var("FORME_RIM_X").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0);
+    let cz = std::env::var("FORME_RIM_Z").ok().and_then(|v| v.parse().ok()).unwrap_or(-3.0);
+    let cyl = s.add("Cylinder", moved(mesh::cylinder(r, 40.0, 40), DVec3::new(cx, -10.0, cz)));
+    h.reset(s);
+    // the box's edges rounded first (a bevel on every hard edge)
+    h.st.sel_objs = vec![base];
+    h.st.active = Some(base);
+    h.st.mode = Mode::Object;
+    h.st.bevel();
+    let w1 = std::env::var("FORME_RIM_W1").ok().and_then(|v| v.parse().ok()).unwrap_or(2.5);
+    h.st.set_bevel(base, w1, 3, false);
+    h.st.commit();
+    // the cylinder made a Sub
+    h.st.sel_objs = vec![base, cyl];
+    h.st.boolean(Op::Sub);
+    h.st.sel_objs = vec![];
+    h.st.camera.yaw = 0.5;
+    h.st.camera.pitch = 0.7;
+    h.steps(2);
+    h.shot("rim-holed", "a box rounded on every edge, a cylinder cut through the rounds (Sub, hidden: not picked)");
+    // the rim: the hole's seams, bevelled
+    h.st.select_seams(Some(cyl), false);
+    let n = h.st.sel_edges.len();
+    h.st.bevel();
+    h.st.set_bevel(base, 1.0, 3, false);
+    h.steps(2);
+    let rd = h.st.readout.clone().unwrap_or_default();
+    h.say(format!("rim {n} edges: {rd}"));
+    h.shot("rim-bevel", &format!("its rim ({n} edges) bevelled 1 mm, 3 segments: {rd}"));
+    h.st.mode = Mode::Edge;
+    h.steps(2);
+    h.shot("rim-bevel-wire", "the same with its edges");
+    h.st.camera.dist *= 0.45;
+    h.st.camera.target = glam::Vec3::new(cx as f32 - 2.0, 20.0, cz as f32 + r as f32 * 0.4);
+    h.steps(2);
+    h.shot("rim-close", "close on where the rim crosses the rounds");
 }
 
 fn main() {
@@ -879,7 +996,7 @@ fn main() {
     let out = args.get(1).cloned().unwrap_or("shots/poly".into());
     let only = args.get(2).cloned().unwrap_or_default();
     let mut h = H::new(&out);
-    let all: [(&str, fn(&mut H)); 11] = [("doc", scenario_doc), ("basics", scenario_basics), ("cubes", scenario_cubes), ("meet", scenario_meet), ("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
+    let all: [(&str, fn(&mut H)); 12] = [("doc", scenario_doc), ("rim", scenario_rim), ("basics", scenario_basics), ("cubes", scenario_cubes), ("meet", scenario_meet), ("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
     for (name, f) in all {
         if name.starts_with(&only) {
             eprintln!("== {name}");
