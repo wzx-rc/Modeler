@@ -178,10 +178,10 @@ def outward(V, F):
 
 _made = {}
 
-def finish(piece, name=None):
-    """The piece closed (and held): a piece that carries its own frame keeps it."""
+def finish(piece, name=None, held=True):
+    """The piece closed (and held, unless held is False): a piece that carries its own frame keeps it."""
     import front
-    if hasattr(piece, 'plain'): return front.local(finish(piece.plain, name), piece.frame)
+    if hasattr(piece, 'plain'): return front.local(finish(piece.plain, name, held), piece.frame)
     def made():
         k = (id(piece), CLOSE, HOLD)
         if k not in _made:
@@ -190,11 +190,112 @@ def finish(piece, name=None):
             finally: front.PLACE = keep
             if CLOSE:
                 V, F, lid = close(V, F)
-                if HOLD: V, F = hold(V, F, lid)
+                if HOLD and held: V, F = hold(V, F, lid)
             _made[k] = (V, F)
         V, F = _made[k]
         return front._placed(V), [list(f) for f in F]
     made.raw = piece; return made
 
+ANGLE = 35.0          # two faces that turn by more than this make a hard edge
+WIDTH = 0.7           # the holding row lies this far from the hard edge (a third of the face when the face is narrow)
+HELD = 1.1            # a row nearer than this already holds the edge
+TIGHT = 0.35          # a face narrower than this beside the edge is a tight bevel: the edge holds itself
+THIN = 0.12           # no row through a ring that is narrower than this somewhere
+ROUND = 0.0           # the hard edge itself comes in by this share of the row's distance (0: the edge stays where it is, the rows alone hold it)
+
+def _normal(V, f):
+    a, b, c, d = V[f[0]], V[f[1]], V[f[2]], V[f[3]]; u = [c[m] - a[m] for m in range(3)]; w = [d[m] - b[m] for m in range(3)]
+    n = (u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]); l = math.sqrt(n[0] ** 2 + n[1] ** 2 + n[2] ** 2)
+    return (n[0] / l, n[1] / l, n[2] / l) if l > 1e-12 else None
+
+def _sides(F):
+    E = {}
+    for fi, f in enumerate(F):
+        for k in range(4): E.setdefault((min(f[k], f[(k + 1) % 4]), max(f[k], f[(k + 1) % 4])), []).append((fi, k))
+    return E
+
+def hard_edges(V, F, hid, angle=None):
+    """The hard edges that show: (a, b, the two faces). An edge of a closing face is hidden: it is left alone."""
+    E = _sides(F); N = [_normal(V, f) for f in F]; out = []; cos = math.cos(math.radians(ANGLE if angle is None else angle))
+    for (a, b), l in E.items():
+        if len(l) != 2: continue
+        (f0, _), (f1, _) = l
+        if hid[f0] or hid[f1] or N[f0] is None or N[f1] is None: continue
+        if sum(N[f0][m] * N[f1][m] for m in range(3)) < cos: out.append((a, b, f0, f1))
+    return out
+
+def _across(f, a, b):
+    """In the quad f, the sides that leave a and b away from the side a-b: (a, a2), (b, b2)."""
+    k = f.index(a)
+    if f[(k + 1) % 4] == b: return (a, f[(k + 3) % 4]), (b, f[(k + 2) % 4])
+    return (a, f[(k + 1) % 4]), (b, f[(k + 2) % 4])
+
+def wanted(V, F, hid):
+    """Where a holding row is missing: (near point, far point) of a side that leaves a hard edge and is longer than HELD."""
+    out = []
+    for a, b, f0, f1 in hard_edges(V, F, hid):
+        wide = [max(_d2(V[p], V[q]) for p, q in _across(F[fi], a, b)) for fi in (f0, f1)]
+        if min(wide) <= TIGHT * TIGHT: continue                       # (the edge of a tight bevel or round: it holds itself)
+        for fi, w in zip((f0, f1), wide):
+            if w > HELD * HELD: out.append(max(_across(F[fi], a, b), key=lambda e: _d2(V[e[0]], V[e[1]])))
+    return out
+
+def insert_row(V, F, hid, near, far, cuts):
+    """A row of edges through the ring of sides that holds the side near-far, all round the piece: every side of the
+    ring is cut at WIDTH from its end on near's side (a third of its length when it is short), every quad of the
+    ring becomes two (four, with a middle point, where the ring crosses itself). No pole is made. cuts: {new point:
+    the end it was measured from}. False when the ring has no side to tell near from far, or pinches under THIN (it is left alone)."""
+    E = _sides(F); cut = {(min(near, far), max(near, far)): near}; todo = [(near, far)]
+    while todo:
+        a, b = todo.pop()
+        for fi, k in E[(min(a, b), max(a, b))]:
+            f = F[fi]; p, q, r, s = f[k], f[(k + 1) % 4], f[(k + 2) % 4], f[(k + 3) % 4]
+            n2, o2 = (s, r) if a == p else (r, s); kk = (min(r, s), max(r, s))
+            if kk in cut:
+                if cut[kk] != n2: return False
+            else: cut[kk] = n2; todo.append((n2, o2))
+    if any(_d2(V[i], V[j]) < THIN * THIN for i, j in cut): return False                       # (the ring pinches: a row would make slivers)
+    at = {}
+    for (i, j), n in cut.items():
+        o = j if n == i else i; l = math.sqrt(_d2(V[n], V[o])); t = (min(WIDTH, l / 3.0) / l if l > 0.3 else 0.5) if l > 1e-9 else 0.5     # (a very short side is cut in its middle)
+        V.append(tuple(V[n][m] + (V[o][m] - V[n][m]) * t for m in range(3))); at[(i, j)] = len(V) - 1; cuts[len(V) - 1] = n
+    G = []; H = []
+    for fi, f in enumerate(F):
+        c = [at.get((min(f[k], f[(k + 1) % 4]), max(f[k], f[(k + 1) % 4]))) for k in range(4)]
+        if c[0] is not None and c[2] is not None and c[1] is not None and c[3] is not None:
+            V.append(tuple(sum(V[i][m] for i in c) / 4.0 for m in range(3))); o = len(V) - 1
+            new = [[f[0], c[0], o, c[3]], [c[0], f[1], c[1], o], [o, c[1], f[2], c[2]], [c[3], o, c[2], f[3]]]
+        elif c[0] is not None and c[2] is not None: new = [[f[0], c[0], c[2], f[3]], [c[0], f[1], f[2], c[2]]]
+        elif c[1] is not None and c[3] is not None: new = [[f[0], f[1], c[1], c[3]], [c[3], c[1], f[2], f[3]]]
+        else: new = [f]
+        G += new; H += [hid[fi]] * len(new)
+    F[:] = G; hid[:] = H
+    return True
+
 def hold(V, F, lid=()):
-    return V, F
+    """A holding bevel on every hard edge that shows and has none: a row on each face at WIDTH from the edge, which
+    goes on through the faces all round the piece (no pole), and the edge itself drawn in to the bevel's middle.
+    An edge already held by a near row is left as it is; so are the edges of the closing faces (hidden)."""
+    V = [tuple(p) for p in V]; F = [list(f) for f in F]; hid = [fi in lid for fi in range(len(F))]; cuts = {}; skip = set()
+    for _ in range(8):
+        todo = [w for w in wanted(V, F, hid) if w not in skip]
+        if not todo: break
+        for near, far in todo:
+            E = _sides(F)
+            if (min(near, far), max(near, far)) not in E or _d2(V[near], V[far]) <= HELD * HELD: continue      # (cut by a row made since)
+            if not insert_row(V, F, hid, near, far, cuts): skip.add((near, far))
+    move = {}
+    for a, b, f0, f1 in hard_edges(V, F, hid):
+        for fi in (f0, f1):
+            for p, q in _across(F[fi], a, b):
+                if cuts.get(q) == p: move.setdefault(p, set()).add(q)
+    W = list(V); at = {}
+    for fi, f in enumerate(F):
+        for i in f: at.setdefault(i, []).append(fi)
+    for p, qs in move.items():                             # (a move that would fold a quad is halved, then given up)
+        was = [_sound(W, F[fi]) for fi in at[p]]; keep = W[p]
+        for share in (ROUND, ROUND / 2):
+            W[p] = tuple(V[p][m] + share * sum(V[q][m] - V[p][m] for q in qs) for m in range(3))
+            if all(_sound(W, F[fi]) or not ok for fi, ok in zip(at[p], was)): break
+            W[p] = keep
+    return W, F

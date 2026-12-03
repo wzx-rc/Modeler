@@ -63,7 +63,8 @@ PIECES = tuple(('Retopo_%s%s' % (name, 'L' if side > 0 else 'R'), (lambda f=f, s
                for name, f in (('HoseA', hose_a), ('HoseB', hose_b), ('HoseCollar', collar), ('HoseFeed', feed)) for side in (1, -1))
 
 import seal
-PIECES = tuple((name, seal.finish(piece, name)) for name, piece in PIECES)     # closed solids, held edges (seal.py)
+# closed solids (seal.py). The ribbed hoses get no holding rows: their ribs are small rounds, 0.3 high; the collars do.
+PIECES = tuple((name, seal.finish(piece, name, held='Collar' in name)) for name, piece in PIECES)
 
 def build():
     V, F = [], []
