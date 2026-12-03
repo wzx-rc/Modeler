@@ -34,8 +34,9 @@ pub struct Object {
     pub base: Mesh,
     #[serde(default)]
     pub bools: Vec<BoolMod>,
+    /// Bevels one after another, each on what the one before made.
     #[serde(default)]
-    pub bevel: Option<BevelMod>,
+    pub bevels: Vec<BevelMod>,
     #[serde(default = "yes")]
     pub visible: bool,
     /// A boolean's tool: drawn as a wire, the object it cuts.
@@ -44,6 +45,15 @@ pub struct Object {
 }
 
 impl Object {
+    /// The last bevel (the one the middle button and the window change).
+    pub fn bevel(&self) -> Option<&BevelMod> {
+        self.bevels.last()
+    }
+
+    pub fn bevel_mut(&mut self) -> Option<&mut BevelMod> {
+        self.bevels.last_mut()
+    }
+
     /// Its clay colour (sRGB 0..1); a cutter is drawn as a wire.
     pub fn colour(&self) -> [f32; 3] {
         [0.50, 0.50, 0.49]
@@ -67,6 +77,11 @@ pub struct Eval {
     pub error: Option<String>,
     /// The bevel's width made (clamped) when it has one.
     pub bevel_made: Option<(f64, bool)>,
+    /// Edges the bevels left sharp (where no width works).
+    pub left_sharp: usize,
+    /// Each face id's object: the object's own, or the boolean's tool it
+    /// came from (faces a bevel made are not listed).
+    pub origin: HashMap<u32, u32>,
     pub ms: f64,
 }
 
@@ -77,7 +92,7 @@ impl Scene {
         self.next_obj += 1;
         let n = self.objects.iter().filter(|o| o.name.starts_with(name)).count();
         let name = if n == 0 { name.to_string() } else { format!("{name} {}", n + 1) };
-        self.objects.push(Object { id, name, base, bools: vec![], bevel: None, visible: true, tool_of: None });
+        self.objects.push(Object { id, name, base, bools: vec![], bevels: vec![], visible: true, tool_of: None });
         id
     }
 
@@ -115,10 +130,16 @@ impl Scene {
         let t0 = std::time::Instant::now();
         let mut m = o.base.clone();
         let mut error = None;
+        let mut tool_faces: HashMap<u32, u32> = HashMap::new();
         for b in o.bools.iter().filter(|b| b.on) {
             let Some(t) = done.get(&b.tool) else { continue };
             match boolean(&m, &t.mesh, b.op) {
-                Ok(r) => m = r.mesh,
+                Ok(r) => {
+                    for id in &r.from_tool {
+                        tool_faces.insert(*id, b.tool);
+                    }
+                    m = r.mesh
+                }
                 Err(e) => {
                     error = Some(e);
                     break;
@@ -126,21 +147,29 @@ impl Scene {
             }
         }
         let mut bevel_made = None;
-        if let Some(bm) = &o.bevel {
+        let mut left_sharp = 0;
+        let mut origin: HashMap<u32, u32> = m.faces.iter().map(|f| (f.id, tool_faces.get(&f.id).copied().unwrap_or(o.id))).collect();
+        for (k, bm) in o.bevels.iter().enumerate() {
+            if error.is_some() {
+                break;
+            }
             let edges = edges_of_pairs(&m, &bm.edges);
+            let name = if o.bevels.len() > 1 { format!("bevel {}", k + 1) } else { "bevel".to_string() };
             if !edges.is_empty() {
                 match bevel(&m, &edges, bm.opt) {
                     Ok(r) => {
                         bevel_made = Some((r.width, r.clamped));
+                        left_sharp += r.left_sharp;
                         m = r.mesh;
                     }
-                    Err(e) => error = Some(format!("bevel: {e}")),
+                    Err(e) => error = Some(format!("{name}: {e}")),
                 }
             } else {
-                error = Some("bevel: its edges are gone".into());
+                error = Some(format!("{name}: its edges are gone"));
             }
         }
-        Eval { mesh: m, error, bevel_made, ms: t0.elapsed().as_secs_f64() * 1000.0 }
+        origin.retain(|id, _| m.faces.iter().any(|f| f.id == *id));
+        Eval { mesh: m, error, bevel_made, left_sharp, origin, ms: t0.elapsed().as_secs_f64() * 1000.0 }
     }
 
     /// The object's evaluated mesh made its base: modifiers applied, its
@@ -149,12 +178,12 @@ impl Scene {
         let Some(e) = evals.get(&id) else { return };
         let tools: Vec<u32> = self.get(id).map(|o| o.bools.iter().map(|b| b.tool).collect()).unwrap_or_default();
         if let Some(o) = self.get_mut(id) {
-            if o.bools.is_empty() && o.bevel.is_none() {
+            if o.bools.is_empty() && o.bevels.is_empty() {
                 return;
             }
             o.base = e.mesh.clone();
             o.bools.clear();
-            o.bevel = None;
+            o.bevels.clear();
         }
         // a tool used by nothing else goes
         for t in tools {

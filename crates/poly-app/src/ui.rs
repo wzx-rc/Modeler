@@ -225,6 +225,10 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
                 st.tool = Tool::Move;
                 st.end_cut();
             }
+            (Key::H, false, false) => st.select_hard(m.ctrl),
+            (Key::H, false, true) => st.select_seams(None, m.ctrl),
+            (Key::Period, false, _) => st.grow_edges(true),
+            (Key::Comma, false, _) => st.grow_edges(false),
             (Key::B, false, _) => st.bevel(),
             (Key::B, true, _) => st.bevel(),
             (Key::I, false, _) => st.inset(),
@@ -412,11 +416,45 @@ fn left_panel(ctx: &egui::Context, st: &mut AppState) {
             ui.add_space(4.0);
             widgets::section(ui, "Objects");
             outliner(ui, st);
+            if st.mode == Mode::Edge {
+                select_edges(ui, st);
+            }
             if let Some(obj) = st.sel_objs.first().copied().or(st.active) {
                 modifiers(ui, st, obj);
             }
         });
     });
+}
+
+/// Edge mode: the selection tools for what the booleans made.
+fn select_edges(ui: &mut egui::Ui, st: &mut AppState) {
+    ui.add_space(4.0);
+    widgets::section(ui, "Select edges");
+    let shift = ui.input(|i| i.modifiers.shift);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        if widgets::chip(ui, None, "Hard", false, "H: every edge whose faces meet past the angle (Shift adds)").clicked() {
+            st.select_hard(shift);
+        }
+        if widgets::chip(ui, None, "Seams", false, "Shift + H: where the booleans' tools meet the part (Shift adds)").clicked() {
+            st.select_seams(None, shift);
+        }
+        if widgets::chip(ui, None, "Grow", false, ">: the hard edges touching it").clicked() {
+            st.grow_edges(true);
+        }
+        if widgets::chip(ui, None, "Shrink", false, "<: its ends taken off").clicked() {
+            st.grow_edges(false);
+        }
+        if widgets::chip(ui, None, "None", false, "Nothing picked").clicked() {
+            st.sel_edges.clear();
+        }
+    });
+    let mut a = st.hard_angle as f32;
+    let (c, _) = widgets::slider_row(ui, "Hard past", &mut a, 1.0..=89.0, 1.0, "°");
+    if c {
+        st.hard_angle = a.round() as f64;
+    }
+    ui.label(egui::RichText::new(format!("{} edges picked", st.sel_edges.len())).font(regular(12.0)).color(TEXT2()));
 }
 
 fn outliner(ui: &mut egui::Ui, st: &mut AppState) {
@@ -495,7 +533,7 @@ fn outliner(ui: &mut egui::Ui, st: &mut AppState) {
 /// its bevel (width, segments, chamfer), Apply.
 fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
     let Some(o) = st.scene.get(obj).cloned() else { return };
-    if o.bools.is_empty() && o.bevel.is_none() {
+    if o.bools.is_empty() && o.bevels.is_empty() {
         return;
     }
     ui.add_space(6.0);
@@ -521,11 +559,39 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
                 }
             }
             ui.label(egui::RichText::new(tname).font(regular(12.0)).color(TEXT2()));
+            if ui.small_button("edges").on_hover_text("Pick this tool's seams (Shift adds)").clicked() {
+                let add = ui.input(|i| i.modifiers.shift);
+                st.select_seams(Some(b.tool), add);
+            }
         });
     }
-    if let Some(bv) = &o.bevel {
+    // the bevels before the last one: a line each, × takes one away
+    let nb = o.bevels.len();
+    for (k, bv) in o.bevels.iter().enumerate().take(nb.saturating_sub(1)) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("Bevel {} · {} edges · {} mm · {}", k + 1, bv.edges.len(), fmt(bv.opt.width), bv.opt.segments)).font(regular(12.0)).color(TEXT2()));
+            if ui.small_button("×").clicked() {
+                st.checkpoint("Remove bevel");
+                if let Some(x) = st.scene.get_mut(obj) {
+                    x.bevels.remove(k);
+                }
+                st.changed();
+            }
+        });
+    }
+    if let Some(bv) = o.bevel() {
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(format!("Bevel · {} edges", bv.edges.len())).font(medium(12.5)).color(TEXT()));
+        ui.horizontal(|ui| {
+            let n = if nb > 1 { format!("Bevel {nb}") } else { "Bevel".to_string() };
+            ui.label(egui::RichText::new(format!("{n} · {} edges", bv.edges.len())).font(medium(12.5)).color(TEXT()));
+            if ui.small_button("×").clicked() {
+                st.checkpoint("Remove bevel");
+                if let Some(x) = st.scene.get_mut(obj) {
+                    x.bevels.pop();
+                }
+                st.changed();
+            }
+        });
         let mut w = bv.opt.width as f32;
         let mut s = bv.opt.segments as f32;
         let (cw, _) = widgets::slider_row(ui, "Width", &mut w, 0.01..=20.0, 0.05, "mm");
@@ -565,7 +631,7 @@ fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
         (Tool::Cut, _) => &[("Click", "a point on an edge, joined to the one before"), ("Ctrl + click", "an edge loop"), ("Enter / Esc", "done")],
         (_, Mode::Object) => &[("1 2 3", "Vertex, Edge, Face"), ("Right drag", "marking menu"), ("Pick 2+", "Union / Sub: live, the cutters stay movable"), ("W", "move"), ("Alt + drag", "orbit, pan, zoom")],
         (_, Mode::Face) => &[("B", "bevel its border"), ("I", "inset"), ("Shift + drag", "extrude, in: it cuts"), ("Middle drag", "the last operation's size"), ("Double-click", "the faces joined")],
-        (_, Mode::Edge) => &[("B", "bevel"), ("Middle drag", "← → width, ↑ ↓ segments"), ("C", "round / chamfer"), ("K", "Multi-Cut"), ("Double-click", "edge loop")],
+        (_, Mode::Edge) => &[("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("B", "bevel"), ("Middle drag", "← → width, ↑ ↓ segments"), ("C", "round / chamfer")],
         (_, Mode::Vertex) => &[("W", "move"), ("B", "bevel the edges between them"), ("4", "Object mode")],
     };
     egui::Area::new(egui::Id::new("poly-help")).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(screen.max - vec2(12.0, 12.0)).show(ctx, |ui| {

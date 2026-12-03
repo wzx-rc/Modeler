@@ -132,6 +132,8 @@ pub struct AppState {
     pub xray: bool,
     pub help: bool,
     pub pointer: Vec2,
+    /// Faces meeting past this (degrees) make a hard edge.
+    pub hard_angle: f64,
 }
 
 impl AppState {
@@ -168,6 +170,7 @@ impl AppState {
             xray: false,
             help: true,
             pointer: Vec2::ZERO,
+            hard_angle: 30.0,
         };
         st.refresh();
         st
@@ -326,7 +329,7 @@ impl AppState {
 
     /// Modifiers applied into the mesh (Maya's Delete History).
     pub fn apply(&mut self, obj: u32) {
-        let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || o.bevel.is_some()).unwrap_or(false);
+        let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || !o.bevels.is_empty()).unwrap_or(false);
         if !has {
             return;
         }
@@ -342,7 +345,7 @@ impl AppState {
 
     /// Before a destructive edit of an object: its modifiers applied.
     fn bake_for_edit(&mut self, obj: u32) {
-        let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || o.bevel.is_some()).unwrap_or(false);
+        let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || !o.bevels.is_empty()).unwrap_or(false);
         if has {
             self.refresh();
             let evals = std::mem::take(&mut self.evals);
@@ -412,15 +415,8 @@ impl AppState {
             return;
         }
         self.checkpoint("Bevel");
-        // a bevel already there is applied first (each bevel its own step)
-        if self.scene.get(obj).map(|o| o.bevel.is_some()).unwrap_or(false) {
-            let evals = std::mem::take(&mut self.evals);
-            self.scene.collapse(obj, &evals);
-            self.evals = evals;
-            self.changed();
-            self.refresh();
-        }
-        let m = self.mesh_of(obj).cloned().unwrap_or(m);
+        // a bevel already there stays live: this one goes after it, on
+        // the edges as they are now (named by their faces' ids)
         let pairs = pairs_of_edges(&m, &edges);
         // a first width: a tenth of the shortest edge's... a quarter of the
         // median edge
@@ -430,7 +426,7 @@ impl AppState {
         let width = nice((diag * 0.02).max(0.05));
         let segs = 3;
         if let Some(o) = self.scene.get_mut(obj) {
-            o.bevel = Some(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false } });
+            o.bevels.push(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false } });
         }
         self.changed();
         self.refresh();
@@ -443,19 +439,27 @@ impl AppState {
         let e = self.evals.get(&obj);
         let err = e.and_then(|e| e.error.clone());
         let made = e.and_then(|e| e.bevel_made);
-        let opt = self.scene.get(obj).and_then(|o| o.bevel.as_ref()).map(|b| b.opt);
+        let opt = self.scene.get(obj).and_then(|o| o.bevel()).map(|b| b.opt);
         if let Some(err) = err {
             self.toast(err, true);
         } else if let (Some((w, clamped)), Some(o)) = (made, opt) {
             // clamped locally: the width asked holds except where edges are short
-            let c = if clamped { format!(" (down to {} at short edges)", fmt(w)) } else { String::new() };
-            self.readout = Some(format!("Bevel {} mm{c} · {} segment{}{}", fmt(o.width), o.segments, if o.segments > 1 { "s" } else { "" }, if o.chamfer { " · chamfer" } else { "" }));
+            let c = if !clamped {
+                String::new()
+            } else if w >= 0.01 {
+                format!(" (down to {} at short edges)", fmt(w))
+            } else {
+                " (narrower at short edges)".to_string()
+            };
+            let sharp = e.map(|e| e.left_sharp).unwrap_or(0);
+            let ls = if sharp > 0 { format!(" · {sharp} left sharp (where the part touches itself or would fold)") } else { String::new() };
+            self.readout = Some(format!("Bevel {} mm{c} · {} segment{}{}{ls}", fmt(o.width), o.segments, if o.segments > 1 { "s" } else { "" }, if o.chamfer { " · chamfer" } else { "" }));
         }
     }
 
     pub fn set_bevel(&mut self, obj: u32, width: f64, segs: usize, chamfer: bool) {
         if let Some(o) = self.scene.get_mut(obj) {
-            if let Some(b) = &mut o.bevel {
+            if let Some(b) = o.bevel_mut() {
                 b.opt = BevelOptions { width: width.max(0.01), segments: segs.clamp(1, 32), chamfer };
             }
         }
@@ -504,7 +508,7 @@ impl AppState {
     fn redo_last(&mut self, v: f64, seg: usize) {
         match self.last.clone() {
             Some(Last::Bevel { obj }) => {
-                let opt = self.scene.get(obj).and_then(|o| o.bevel.as_ref()).map(|b| b.opt).unwrap_or_default();
+                let opt = self.scene.get(obj).and_then(|o| o.bevel()).map(|b| b.opt).unwrap_or_default();
                 self.set_bevel(obj, v, if seg == 0 { opt.segments } else { seg }, opt.chamfer);
             }
             Some(Last::Inset { obj, before, faces, .. }) => {
@@ -530,7 +534,7 @@ impl AppState {
     /// The last operation's size and segments (for the middle button).
     pub fn last_value(&self) -> Option<(f64, usize)> {
         match &self.last {
-            Some(Last::Bevel { obj }) => self.scene.get(*obj).and_then(|o| o.bevel.as_ref()).map(|b| (b.opt.width, b.opt.segments)),
+            Some(Last::Bevel { obj }) => self.scene.get(*obj).and_then(|o| o.bevel()).map(|b| (b.opt.width, b.opt.segments)),
             Some(Last::Inset { t, .. }) => Some((*t, 0)),
             Some(Last::Extrude { d, .. }) => Some((*d, 0)),
             None => None,
@@ -786,7 +790,9 @@ impl AppState {
         match self.pick(p) {
             Hover::Edge(o, a, b, _) => {
                 let Some(m) = self.mesh_of(o) else { return };
-                let lp = edge_loop(m, (a, b));
+                // a hard edge: its run (a hole's rim whole); else the loop
+                let hard = crate::select::edge_angles(m).get(&ekey(a, b)).map(|x| *x > self.hard_angle).unwrap_or(false);
+                let lp = if hard { crate::select::hard_run(m, (a, b), self.hard_angle) } else { edge_loop(m, (a, b)) };
                 for e in lp {
                     if !self.sel_edges.contains(&e) {
                         self.sel_edges.push(e);
@@ -819,6 +825,61 @@ impl AppState {
             }
             _ => {}
         }
+    }
+
+    /// The object edge tools work on: the active one, else the first
+    /// picked; Edge mode set.
+    fn edge_target(&mut self) -> Option<u32> {
+        let obj = self.active.or(self.sel_objs.first().copied()).or_else(|| self.scene.objects.iter().find(|o| o.tool_of.is_none() && o.visible).map(|o| o.id))?;
+        // a cutter picked: the object it cuts
+        let obj = self.scene.get(obj).and_then(|o| o.tool_of).unwrap_or(obj);
+        if self.mode != Mode::Edge {
+            self.set_mode(Mode::Edge);
+        }
+        self.active = Some(obj);
+        self.refresh();
+        Some(obj)
+    }
+
+    fn put_edges(&mut self, es: Vec<(u32, u32)>, what: &str, add: bool) {
+        if !add {
+            self.sel_edges.clear();
+        }
+        for e in es {
+            if !self.sel_edges.contains(&e) {
+                self.sel_edges.push(e);
+            }
+        }
+        self.toast(format!("{what}: {} edges", self.sel_edges.len()), false);
+    }
+
+    /// H: every hard edge of the object (faces meeting past the angle).
+    pub fn select_hard(&mut self, add: bool) {
+        let Some(obj) = self.edge_target() else { return };
+        let Some(m) = self.mesh_of(obj) else { return };
+        let es = crate::select::hard_edges(m, self.hard_angle);
+        self.put_edges(es, &format!("Hard edges past {:.0}°", self.hard_angle), add);
+    }
+
+    /// Shift + H: the booleans' seams (where a tool's faces meet the
+    /// part's); `tool` only that one's.
+    pub fn select_seams(&mut self, tool: Option<u32>, add: bool) {
+        let Some(obj) = self.edge_target() else { return };
+        let Some(e) = self.evals.get(&obj) else { return };
+        let es = crate::select::boolean_edges(&e.mesh, &e.origin, tool);
+        let what = match tool.and_then(|t| self.scene.get(t)) {
+            Some(t) => format!("{}'s seams", t.name),
+            None => "Boolean seams".to_string(),
+        };
+        self.put_edges(es, &what, add);
+    }
+
+    /// > and <: grow along hard edges, shrink from the ends.
+    pub fn grow_edges(&mut self, grow: bool) {
+        let Some(obj) = self.active else { return };
+        let Some(m) = self.mesh_of(obj) else { return };
+        let es = if grow { crate::select::grow(m, &self.sel_edges, self.hard_angle) } else { crate::select::shrink(&self.sel_edges) };
+        self.sel_edges = es;
     }
 
     pub fn marquee(&mut self, a: Vec2, b: Vec2, shift: bool, ctrl: bool) {
@@ -1143,7 +1204,7 @@ impl AppState {
     /// The bevel's look changed from the window.
     pub fn toggle_chamfer(&mut self) {
         if let Some(Last::Bevel { obj }) = self.last.clone() {
-            if let Some(b) = self.scene.get(obj).and_then(|o| o.bevel.clone()) {
+            if let Some(b) = self.scene.get(obj).and_then(|o| o.bevel().cloned()) {
                 self.set_bevel(obj, b.opt.width, b.opt.segments, !b.opt.chamfer);
             }
         }

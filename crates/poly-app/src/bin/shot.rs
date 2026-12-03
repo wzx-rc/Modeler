@@ -399,7 +399,7 @@ fn scenario_bevel(h: &mut H) {
     h.steps(2);
     h.shot("corner", "close on a corner: three rounds meet in a patch of quads");
     if let Some(o) = h.st.scene.get_mut(base) {
-        if let Some(b) = &mut o.bevel {
+        if let Some(b) = o.bevel_mut() {
             b.opt.segments = 3;
         }
     }
@@ -475,12 +475,101 @@ fn scenario_stress(h: &mut H) {
     h.shot("many-moved", &format!("the slot moved 10 times: each evaluation at most {worst:.0} ms"));
 }
 
+/// Edge selection after booleans, then bevels on it (Romain, 3 Dec.,
+/// 10 h 46: "un outil de sélection efficace des arêtes, tester la
+/// robustesse des bevels là-dessus").
+fn scenario_select(h: &mut H) {
+    let mut s = Scene::default();
+    let base = s.add("Block", mesh::cube(80.0, 30.0, 50.0));
+    let mut tools = Vec::new();
+    for i in 0..6 {
+        let x = -30.0 + i as f64 * 12.0;
+        tools.push(s.add("Cylinder", moved(mesh::cylinder(4.0 + i as f64 * 0.5, 40.0, 24), DVec3::new(x, -5.0, (i as f64 - 2.5) * 5.0))));
+    }
+    let slot = s.add("Cube", moved(turned_x(mesh::cube(12.0, 100.0, 12.0)), DVec3::new(-50.0, 30.0, 0.0)));
+    let boss = s.add("Cylinder", moved(mesh::cylinder(10.0, 12.0, 32), DVec3::new(25.0, 26.0, -10.0)));
+    h.reset(s);
+    let mut sel = vec![base];
+    sel.extend(&tools);
+    sel.push(slot);
+    h.st.sel_objs = sel;
+    h.st.boolean(Op::Sub);
+    h.st.sel_objs = vec![base, boss];
+    h.st.boolean(Op::Union);
+    h.st.sel_objs = vec![base];
+    h.st.active = Some(base);
+    h.st.camera.yaw = 0.5;
+    h.st.camera.pitch = 0.6;
+    h.steps(2);
+    h.key(egui::Key::Num2);
+    h.hold(Modifiers::SHIFT);
+    h.key(egui::Key::H);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    h.shot("seams", "2 then Shift + H: the booleans' seams, every hole's rims, the slot's, the boss's foot");
+    h.key(egui::Key::H);
+    h.steps(2);
+    h.shot("hard", "H: every hard edge (faces meeting past 30°): the block's edges too, not the holes' facets");
+    // one rim, by a double-click on one of its edges
+    h.st.sel_edges.clear();
+    let a = 7.5f64.to_radians(); // a rim edge's middle, not its point
+    let p = h.scr(DVec3::new(-30.0 + 4.0 * a.cos(), 30.0, -12.5 + 4.0 * a.sin()));
+    h.click(p);
+    h.click(p);
+    h.steps(2);
+    let n = h.st.sel_edges.len();
+    h.shot("rim-run", &format!("a double-click on a hole's rim: the whole rim ({n} edges), on along the hard edge going straightest"));
+    h.key(egui::Key::Period);
+    h.steps(2);
+    let n = h.st.sel_edges.len();
+    h.shot("grow", &format!(">: grown along the hard edges touching it ({n} edges)"));
+    // the seams bevelled, then sized with the middle button
+    h.hold(Modifiers::SHIFT);
+    h.key(egui::Key::H);
+    h.hold(Modifiers::NONE);
+    h.key(egui::Key::B);
+    h.steps(2);
+    let c = pos2(800.0, 450.0);
+    h.drag(egui::PointerButton::Middle, c, c + egui::vec2(60.0, -40.0), 8, true);
+    h.steps(2);
+    h.shot("seams-bevel", "B then a middle drag: the seams bevelled, live (move a cutter: it follows)");
+    // the hard edges left bevelled again on top (a second bevel, the first stays)
+    h.key(egui::Key::H);
+    h.key(egui::Key::B);
+    h.steps(2);
+    h.st.sel_edges.clear();
+    h.shot("second-bevel", "H then B again: a second bevel on what the first made, both live");
+    // close-ups: the two holes crossing, the hole touching the slot's wall
+    h.st.camera.target = glam::Vec3::new(24.0, 28.0, 10.0);
+    h.st.camera.dist = 26.0;
+    h.st.camera.yaw = 0.2;
+    h.st.camera.pitch = 0.9;
+    h.steps(2);
+    h.shot("crossing-holes", "close: two holes crossing; the sliver between them bevelled thinner (it would fold)");
+    h.st.camera.target = glam::Vec3::new(30.0, 26.0, 4.0);
+    h.st.camera.dist = 22.0;
+    h.st.camera.yaw = -0.3;
+    h.st.camera.pitch = 0.5;
+    h.steps(2);
+    h.shot("tangent", "close: a hole touching the slot's wall (tangent): its edges there stay sharp");
+    // a cutter moved: everything follows
+    if let Some(o) = h.st.scene.get_mut(tools[2]) {
+        o.base.translate(DVec3::new(3.0, 0.0, 4.0));
+    }
+    h.st.changed();
+    h.st.frame_all();
+    h.st.camera.yaw = 0.5;
+    h.st.camera.pitch = 0.6;
+    h.steps(2);
+    h.shot("cutter-moved", "a hole's cutter moved: both bevels made again round it");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = args.get(1).cloned().unwrap_or("shots/poly".into());
     let only = args.get(2).cloned().unwrap_or_default();
     let mut h = H::new(&out);
-    let all: [(&str, fn(&mut H)); 6] = [("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
+    let all: [(&str, fn(&mut H)); 7] = [("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
     for (name, f) in all {
         if name.starts_with(&only) {
             eprintln!("== {name}");

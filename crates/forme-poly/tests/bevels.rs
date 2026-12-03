@@ -90,7 +90,11 @@ fn local_clamp_on_crossing_holes() {
     let m = boolean(&m, &s, Op::Sub).unwrap().mesh;
     let r = forme_poly::bevel::bevel(&m, &m.edges(), forme_poly::bevel::BevelOptions { width: 1.0, segments: 3, chamfer: false }).unwrap();
     let rep = check(&r.mesh);
-    assert!(rep.closed(), "{rep}");
+    // the holes touch the bar's hole at two points (tangent): those loops
+    // pass a point twice already, the bevel leaves them so
+    let before = check(&m);
+    assert!(rep.open == 0 && rep.bad == 0 && rep.zero == 0 && rep.degenerate <= before.degenerate, "{rep} (before: {before})");
+    assert!(r.left_sharp > 0, "the edges at the two touching points stay sharp");
     assert!(r.clamped && r.width < 1.0);
     // the outer box's corner still rounded at 1 mm: a point at 1 mm in from both faces exists
     let corner = glam::DVec3::new(20.0, 24.0, 15.0);

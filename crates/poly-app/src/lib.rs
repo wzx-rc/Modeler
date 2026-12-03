@@ -9,6 +9,7 @@
 pub mod draw;
 pub mod pick;
 pub mod scene;
+pub mod select;
 pub mod state;
 pub mod ui;
 

@@ -41,6 +41,21 @@ pub struct BevelOut {
     pub clamped: bool,
     /// The new faces' ids: strips, then corners.
     pub new_faces: Vec<u32>,
+    /// Edges left sharp: where no width worked (the result folded or
+    /// crossed itself there even very thin: a tangent contact, a sliver).
+    pub left_sharp: usize,
+}
+
+/// One go at the bevel with each point's width capped by `limit`.
+struct Pass {
+    mesh: Mesh,
+    width: f64,
+    clamped: bool,
+    new_faces: Vec<u32>,
+    /// Each point's old point (new points: the point whose fan made them).
+    born: Vec<u32>,
+    /// The width each old point was given.
+    widths: HashMap<u32, f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -161,24 +176,75 @@ fn profile_points(l: DVec3, r: DVec3, mid: DVec3, seg: usize, chamfer: bool) -> 
 }
 
 /// Bevels these edges (pairs of vertex indices, either way round).
+///
+/// Robust by checking: each go is checked (every edge with its twin, no
+/// face folded over, no two triangles crossing); where it fails, the
+/// points there are given half their width and it goes again; a point
+/// that still fails very thin has its edges left sharp (`left_sharp`).
 pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelOut, String> {
     let seg = opt.segments.clamp(1, 64);
-    let sel: HashSet<(u32, u32)> = edges.iter().map(|&(a, b)| ekey(a, b)).collect();
+    let mut sel: HashSet<(u32, u32)> = edges.iter().map(|&(a, b)| ekey(a, b)).collect();
     if sel.is_empty() || opt.width <= 0.0 {
         return Err("nothing to bevel".into());
     }
     let topo = m.topo();
     // only edges with a face on each side (two different faces)
-    let sel: HashSet<(u32, u32)> = sel
-        .into_iter()
-        .filter(|&(a, b)| match (topo.half.get(&(a, b)), topo.half.get(&(b, a))) {
-            (Some(c), Some(d)) => c.face != d.face || c.lp != d.lp,
-            _ => false,
-        })
-        .collect();
+    sel.retain(|&(a, b)| match (topo.half.get(&(a, b)), topo.half.get(&(b, a))) {
+        (Some(c), Some(d)) => c.face != d.face || c.lp != d.lp,
+        _ => false,
+    });
     if sel.is_empty() {
         return Err("those edges are open borders".into());
     }
+    let n0 = sel.len();
+    // points where the part touches itself (a tangent contact left by a
+    // boolean: a loop through a point twice, two fans round one point, two
+    // points in one place): no bevel can open there, their edges stay sharp
+    let pinched = pinch_points(m);
+    sel.retain(|&(a, b)| !pinched.contains(&a) && !pinched.contains(&b));
+    if sel.is_empty() {
+        return Err("those edges meet where the part touches itself".into());
+    }
+    let mut limit: HashMap<u32, f64> = HashMap::new();
+    let mut halved: HashMap<u32, u32> = HashMap::new();
+    let mut last_err = String::new();
+    for round in 0..40 {
+        let pass = match bevel_pass(m, &sel, opt, seg, &limit) {
+            Ok(p) => p,
+            Err(e) => return Err(e),
+        };
+        let bad = faults(m, &pass, &pinched);
+        if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+            eprintln!("bevel go: {} faults, {}", bad.len(), crate::mesh::check(&pass.mesh));
+        }
+        if bad.is_empty() {
+            let mut out = pass.mesh;
+            out.compact();
+            return Ok(BevelOut { mesh: out, width: pass.width, clamped: pass.clamped || !limit.is_empty(), new_faces: pass.new_faces, left_sharp: n0 - sel.len() });
+        }
+        last_err = format!("{} points fold", bad.len());
+        for v in bad {
+            let h = halved.entry(v).or_insert(0);
+            *h += 1;
+            if *h > 5 || round >= 12 {
+                // no width works there: its edges stay sharp
+                sel.retain(|&(a, b)| a != v && b != v);
+                limit.remove(&v);
+            } else {
+                let w = pass.widths.get(&v).copied().unwrap_or(opt.width);
+                limit.insert(v, w * 0.5);
+            }
+        }
+        if sel.is_empty() {
+            return Err("no width works on those edges".into());
+        }
+    }
+    Err(format!("the bevel would cross itself ({last_err})"))
+}
+
+fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize, limit: &HashMap<u32, f64>) -> Result<Pass, String> {
+    let sel = sel.clone();
+    let topo = m.topo();
     let all = fans(m);
     // per fan: unit displacement of each item
     struct Plan {
@@ -265,12 +331,17 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
             *e = e.min(lim);
         }
     }
+    for (&v, &l) in limit {
+        let e = wv.entry(v).or_insert(opt.width);
+        *e = e.min(l);
+    }
     let w = wv.values().copied().fold(opt.width, f64::min);
     let clamped = w < opt.width;
     if w <= 1e-9 {
         return Err("no room to bevel there".into());
     }
     let width_at = |v: u32| wv.get(&v).copied().unwrap_or(opt.width);
+    let mut born: Vec<u32> = (0..m.pos.len() as u32).collect();
 
     // build
     let mut out = m.clone();
@@ -280,8 +351,11 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
     let mut prof: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
     let mut patches: Vec<(Vec<u32>, DVec3, u16, u32, Option<Vec<Vec<u32>>>)> = Vec::new();
     let normals_of = |_m: &Mesh, v: u32| -> Vec<DVec3> { all.iter().filter(|f| f.v == v).flat_map(|f| f.normals.iter().copied()).collect() };
+    let mut last_v = u32::MAX;
     for p in &plans {
         let fan = &all[p.fan];
+        born.resize(out.pos.len(), last_v);
+        last_v = fan.v;
         let k = fan.corners.len();
         let v = fan.v;
         let w = width_at(v);
@@ -395,6 +469,7 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
             }
         }
     }
+    born.resize(out.pos.len(), u32::MAX);
     // the faces, their corners replaced
     for (fi, f) in m.faces.iter().enumerate() {
         let mut loops = Vec::new();
@@ -441,6 +516,8 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
     }
     // corners, turned to face out
     for (mut lp, around, mat, v, sides) in patches {
+        born.resize(out.pos.len(), last_v);
+        last_v = v;
         let pv = m.pos[v as usize];
         let w = width_at(v);
         if let Some(sides) = sides.filter(|s| seg >= 2 && s.iter().all(|x| x.len() == seg + 1)) {
@@ -479,9 +556,9 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
             new_faces.push(id);
         }
     }
+    born.resize(out.pos.len(), last_v);
     out.tidy();
-    out.compact();
-    Ok(BevelOut { mesh: out, width: w, clamped, new_faces })
+    Ok(Pass { mesh: out, width: w, clamped, new_faces, born, widths: wv })
 }
 
 /// A corner where k bevelled edges meet, filled as Maya does: n even, k
@@ -674,4 +751,319 @@ fn end_profile(v: DVec3, dir: DVec3, l: DVec3, r: DVec3, seg: usize, chamfer: bo
     out[0] = l;
     *out.last_mut().unwrap() = r;
     out
+}
+
+
+/// Points where the surface touches itself.
+fn pinch_points(m: &Mesh) -> HashSet<u32> {
+    let mut out = HashSet::new();
+    for f in &m.faces {
+        for l in &f.loops {
+            let mut seen = HashSet::new();
+            for &v in l {
+                if !seen.insert(v) {
+                    out.insert(v);
+                }
+            }
+        }
+    }
+    let mut fan_count: HashMap<u32, usize> = HashMap::new();
+    for f in fans(m) {
+        *fan_count.entry(f.v).or_default() += 1;
+    }
+    out.extend(fan_count.into_iter().filter(|(_, n)| *n > 1).map(|(v, _)| v));
+    let size = m.bounds().map(|(a, b)| (b - a).length()).unwrap_or(1.0).max(1e-9);
+    let q = 1e-7 * size;
+    let mut at: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
+    let used: HashSet<u32> = m.faces.iter().flat_map(|f| f.corners()).collect();
+    for &v in &used {
+        let p = m.pos[v as usize] / q;
+        at.entry((p.x.round() as i64, p.y.round() as i64, p.z.round() as i64)).or_default().push(v);
+    }
+    for (k, vs) in &at {
+        // the neighbouring cells too (a point on a cell's border)
+        let mut all = vs.clone();
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if (dx, dy, dz) != (0, 0, 0) {
+                        if let Some(o) = at.get(&(k.0 + dx, k.1 + dy, k.2 + dz)) {
+                            all.extend(o);
+                        }
+                    }
+                }
+            }
+        }
+        if all.len() > 1 {
+            out.extend(vs);
+        }
+    }
+    out
+}
+
+/// The old points where a go went wrong: an edge without its twin (or
+/// run twice), a loop with a repeated point, a face folded over (turned
+/// against its old normal, or its outline crossing itself in its plane),
+/// two triangles crossing each other.
+fn faults(m: &Mesh, p: &Pass, pinched: &HashSet<u32>) -> HashSet<u32> {
+    let out = &p.mesh;
+    let n_old = m.pos.len() as u32;
+    let mut bad: HashSet<u32> = HashSet::new();
+    let dbg = std::env::var("FORME_BEVEL_DEBUG").is_ok();
+    let is_new = |v: u32| v >= n_old;
+    // a face touched: one with a new point (or a new face)
+    let old_ids: HashMap<u32, usize> = m.faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+    let mark = |bad: &mut HashSet<u32>, vs: &[u32]| {
+        for &v in vs {
+            let b = p.born[v as usize];
+            if b != u32::MAX {
+                bad.insert(b);
+            }
+        }
+    };
+    // edges
+    let mut cnt: HashMap<(u32, u32), u32> = HashMap::new();
+    for f in &out.faces {
+        for l in &f.loops {
+            for i in 0..l.len() {
+                *cnt.entry((l[i], l[(i + 1) % l.len()])).or_default() += 1;
+            }
+        }
+    }
+    let old_cnt: HashSet<(u32, u32)> = {
+        let mut h = HashSet::new();
+        for f in &m.faces {
+            for l in &f.loops {
+                for i in 0..l.len() {
+                    h.insert((l[i], l[(i + 1) % l.len()]));
+                }
+            }
+        }
+        h
+    };
+    for (&(a, b), &c) in &cnt {
+        let twin = cnt.get(&(b, a)).copied().unwrap_or(0);
+        if c > 1 || (twin != 1 && !(old_cnt.contains(&(a, b)) && !old_cnt.contains(&(b, a)))) {
+            if dbg {
+                eprintln!("  edge {a}-{b} x{c} twin {twin} at {:.3}", out.pos[a as usize]);
+            }
+            mark(&mut bad, &[a, b]);
+        }
+    }
+    let size = m.bounds().map(|(a, b)| (b - a).length()).unwrap_or(1.0).max(1e-9);
+    let eps = 1e-9 * size;
+    // faces
+    let mut touched = vec![false; out.faces.len()];
+    for (fi, f) in out.faces.iter().enumerate() {
+        let any_new = f.loops.iter().flatten().any(|&v| is_new(v));
+        touched[fi] = any_new || old_ids.get(&f.id).map(|&o| m.faces[o].loops != f.loops).unwrap_or(true);
+        if !touched[fi] {
+            continue;
+        }
+        for l in &f.loops {
+            // a point met twice: wrong unless the part touched itself there
+            let mut s: Vec<u32> = l.clone();
+            s.sort_unstable();
+            let twice = s.windows(2).any(|w| w[0] == w[1] && !pinched.contains(&w[0]));
+            if twice || l.len() < 3 {
+                if dbg {
+                    eprintln!("  degenerate loop of {} at {:.3}", l.len(), out.pos[l[0] as usize]);
+                }
+                mark(&mut bad, l);
+            }
+            for i in 0..l.len() {
+                if (out.pos[l[i] as usize] - out.pos[l[(i + 1) % l.len()] as usize]).length() < eps {
+                    mark(&mut bad, &[l[i], l[(i + 1) % l.len()]]);
+                }
+            }
+        }
+        // an old face cut down: still facing its old way, its outline not
+        // crossing itself
+        if let Some(&of) = old_ids.get(&f.id) {
+            let n_old_f = m.face_normal(of);
+            let n_new = out.loop_normal(&f.loops[0]);
+            if n_new.length() < 1e-12 || n_new.normalize().dot(n_old_f) < 0.5 {
+                if dbg {
+                    eprintln!("  face {} turned over at {:.3}", f.id, out.pos[f.loops[0][0] as usize]);
+                }
+                mark(&mut bad, &f.loops.concat());
+                continue;
+            }
+            let crossing = loops_cross(out, &f.loops, n_old_f, size);
+            if !crossing.is_empty() {
+                if dbg {
+                    eprintln!("  face {} outline crosses at {:.3}", f.id, out.pos[crossing[0] as usize]);
+                    if std::env::var("FORME_BEVEL_DEBUG").map(|x| x == "2").unwrap_or(false) {
+                        eprintln!("    old loops {:?}", m.faces[of].loops.iter().map(|l| l.iter().map(|&v| m.pos[v as usize]).map(|p| format!("{:.3},{:.3},{:.3}", p.x, p.y, p.z)).collect::<Vec<_>>()).collect::<Vec<_>>());
+                        eprintln!("    new loops {:?}", f.loops.iter().map(|l| l.iter().map(|&v| format!("{v}:{:.3},{:.3},{:.3}", out.pos[v as usize].x, out.pos[v as usize].y, out.pos[v as usize].z)).collect::<Vec<_>>()).collect::<Vec<_>>());
+                        eprintln!("    crossing {:?}", crossing);
+                    }
+                }
+                mark(&mut bad, &crossing);
+            }
+        }
+    }
+    // triangles crossing (at least one of a touched face)
+    let mut tris: Vec<([u32; 3], bool)> = Vec::new();
+    for f in 0..out.faces.len() {
+        for t in crate::tess::triangulate(out, f) {
+            tris.push((t, touched[f]));
+        }
+    }
+    for (i, j) in crossing_pairs(out, &tris, size) {
+        if dbg {
+            eprintln!("  triangles cross at {:.3}", out.pos[tris[i].0[0] as usize]);
+        }
+        let vs: Vec<u32> = tris[i].0.iter().chain(tris[j].0.iter()).copied().filter(|&v| is_new(v)).collect();
+        if vs.is_empty() {
+            mark(&mut bad, &tris[i].0);
+            mark(&mut bad, &tris[j].0);
+        } else {
+            mark(&mut bad, &vs);
+        }
+    }
+    bad
+}
+
+/// The points of a face's loops (in its plane) on two edges that cross.
+fn loops_cross(m: &Mesh, loops: &[Vec<u32>], n: DVec3, size: f64) -> Vec<u32> {
+    let u = n.any_orthonormal_vector();
+    let v = n.cross(u);
+    let p2 = |i: u32| {
+        let p = m.pos[i as usize];
+        glam::DVec2::new(p.dot(u), p.dot(v))
+    };
+    let mut segs: Vec<(u32, u32)> = Vec::new();
+    for l in loops {
+        for i in 0..l.len() {
+            segs.push((l[i], l[(i + 1) % l.len()]));
+        }
+    }
+    let eps = 1e-6 * size;
+    let cross = |a: glam::DVec2, b: glam::DVec2| a.x * b.y - a.y * b.x;
+    let mut out = Vec::new();
+    // sorted by x for a sweep
+    let mut order: Vec<usize> = (0..segs.len()).collect();
+    let lo = |k: usize| p2(segs[k].0).x.min(p2(segs[k].1).x);
+    let hi = |k: usize| p2(segs[k].0).x.max(p2(segs[k].1).x);
+    order.sort_by(|&a, &b| lo(a).total_cmp(&lo(b)));
+    for (ii, &i) in order.iter().enumerate() {
+        let (a, b) = (p2(segs[i].0), p2(segs[i].1));
+        let hx = hi(i);
+        for &j in &order[ii + 1..] {
+            if lo(j) > hx {
+                break;
+            }
+            let (s0, s1) = segs[j];
+            if s0 == segs[i].0 || s0 == segs[i].1 || s1 == segs[i].0 || s1 == segs[i].1 {
+                continue;
+            }
+            let (c, d) = (p2(s0), p2(s1));
+            // signed distances (mm) of each segment's ends from the other's line
+            let lab = (b - a).length().max(1e-300);
+            let lcd = (d - c).length().max(1e-300);
+            let d1 = cross(b - a, c - a) / lab;
+            let d2 = cross(b - a, d - a) / lab;
+            let d3 = cross(d - c, a - c) / lcd;
+            let d4 = cross(d - c, b - c) / lcd;
+            if ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps)) {
+                out.extend([segs[i].0, segs[i].1, s0, s1]);
+            }
+        }
+    }
+    out
+}
+
+/// Pairs of triangles (sharing no point, one at least flagged) that cross.
+fn crossing_pairs(m: &Mesh, tris: &[([u32; 3], bool)], size: f64) -> Vec<(usize, usize)> {
+    let eps = 1e-7 * size;
+    let bb = |t: &[u32; 3]| {
+        let p = t.map(|v| m.pos[v as usize]);
+        (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]))
+    };
+    let boxes: Vec<(DVec3, DVec3)> = tris.iter().map(|t| bb(&t.0)).collect();
+    // cells sized by the flagged triangles
+    let flagged: Vec<usize> = (0..tris.len()).filter(|&i| tris[i].1).collect();
+    if flagged.is_empty() {
+        return Vec::new();
+    }
+    let mean = flagged.iter().map(|&i| (boxes[i].1 - boxes[i].0).max_element()).sum::<f64>() / flagged.len() as f64;
+    let cell = (mean * 2.0).max(size / 400.0);
+    let key = |p: DVec3| ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64, (p.z / cell).floor() as i64);
+    let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    for &i in &flagged {
+        let (a, b) = (key(boxes[i].0), key(boxes[i].1));
+        for x in a.0..=b.0 {
+            for y in a.1..=b.1 {
+                for z in a.2..=b.2 {
+                    grid.entry((x, y, z)).or_default().push(i);
+                }
+            }
+        }
+    }
+    let seg_tri = |p: DVec3, q: DVec3, t: &[u32; 3]| -> bool {
+        let (a, b, c) = (m.pos[t[0] as usize], m.pos[t[1] as usize], m.pos[t[2] as usize]);
+        let n = (b - a).cross(c - a);
+        let ln = n.length();
+        if ln < 1e-20 {
+            return false;
+        }
+        let (dp, dq) = ((p - a).dot(n) / ln, (q - a).dot(n) / ln);
+        if (dp > eps && dq > eps) || (dp < -eps && dq < -eps) || (dp.abs() <= eps && dq.abs() <= eps) {
+            return false;
+        }
+        let s = dp / (dp - dq);
+        if s <= 1e-9 || s >= 1.0 - 1e-9 {
+            return false;
+        }
+        let x = p + (q - p) * s;
+        let inside = |u: DVec3, v: DVec3| (v - u).cross(x - u).dot(n) > eps * ln;
+        inside(a, b) && inside(b, c) && inside(c, a)
+    };
+    let mut seen: HashSet<(usize, usize)> = HashSet::new();
+    let mut out = Vec::new();
+    for j in 0..tris.len() {
+        let (a, b) = (key(boxes[j].0), key(boxes[j].1));
+        if (b.0 - a.0 + 1) * (b.1 - a.1 + 1) * (b.2 - a.2 + 1) > 4096 {
+            // a big triangle (a large face's): walk the flagged ones instead
+            for &i in &flagged {
+                test_pair(i, j, tris, &boxes, &seg_tri, m, &mut seen, &mut out);
+            }
+            continue;
+        }
+        for x in a.0..=b.0 {
+            for y in a.1..=b.1 {
+                for z in a.2..=b.2 {
+                    if let Some(list) = grid.get(&(x, y, z)) {
+                        for &i in list {
+                            test_pair(i, j, tris, &boxes, &seg_tri, m, &mut seen, &mut out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn test_pair(i: usize, j: usize, tris: &[([u32; 3], bool)], boxes: &[(DVec3, DVec3)], seg_tri: &dyn Fn(DVec3, DVec3, &[u32; 3]) -> bool, m: &Mesh, seen: &mut HashSet<(usize, usize)>, out: &mut Vec<(usize, usize)>) {
+    if i == j {
+        return;
+    }
+    let (ti, tj) = (tris[i].0, tris[j].0);
+    if ti.iter().any(|v| tj.contains(v)) {
+        return;
+    }
+    let (a, b) = (boxes[i], boxes[j]);
+    if a.1.x < b.0.x || b.1.x < a.0.x || a.1.y < b.0.y || b.1.y < a.0.y || a.1.z < b.0.z || b.1.z < a.0.z {
+        return;
+    }
+    if !seen.insert((i.min(j), i.max(j))) {
+        return;
+    }
+    let hit = (0..3).any(|k| seg_tri(m.pos[ti[k] as usize], m.pos[ti[(k + 1) % 3] as usize], &tj)) || (0..3).any(|k| seg_tri(m.pos[tj[k] as usize], m.pos[tj[(k + 1) % 3] as usize], &ti));
+    if hit {
+        out.push((i, j));
+    }
 }
