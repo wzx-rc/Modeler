@@ -279,6 +279,64 @@ pub fn merge_verts(m: &mut Mesh, verts: &[u32]) -> Option<u32> {
     Some(keep)
 }
 
+/// Maya's Mesh > Mirror: the side of the plane (axis = at) holding most
+/// of the part kept, its image across the plane added, both made one by a
+/// union (the faces of one plane across it made one face).
+pub fn mirror(m: &Mesh, axis: usize, at: f64) -> Result<Mesh, String> {
+    let (lo, hi) = m.bounds().ok_or("nothing to mirror")?;
+    let c = m.pos.iter().map(|p| p[axis]).sum::<f64>() / m.pos.len().max(1) as f64;
+    let plus = c >= at;
+    let crosses = lo[axis] < at - 1e-9 && hi[axis] > at + 1e-9;
+    let kept = if crosses {
+        // a box over the kept side, well past the part
+        let pad = (hi - lo).length() + 1.0;
+        let mut a = lo - DVec3::splat(pad);
+        let mut b = hi + DVec3::splat(pad);
+        if plus {
+            a[axis] = at;
+        } else {
+            b[axis] = at;
+        }
+        let mut bx = crate::mesh::cube(b.x - a.x, b.y - a.y, b.z - a.z);
+        bx.translate(DVec3::new((a.x + b.x) * 0.5, a.y, (a.z + b.z) * 0.5));
+        crate::boolean(m, &bx, crate::Op::Intersect)?.mesh
+    } else {
+        m.clone()
+    };
+    let mut img = Mesh::new();
+    img.next_id = kept.next_id;
+    for p in &kept.pos {
+        let mut q = *p;
+        q[axis] = 2.0 * at - q[axis];
+        img.add_vert(q);
+    }
+    for f in &kept.faces {
+        let loops: Vec<Vec<u32>> = f.loops.iter().map(|l| l.iter().rev().copied().collect()).collect();
+        img.add_face(loops, f.mat);
+    }
+    let mut out = crate::boolean(&kept, &img, crate::Op::Union)?.mesh;
+    // the faces of one plane across the mirror's made one (a block's top
+    // stays one face, as in the NURBS tab)
+    let size = (hi - lo).length().max(1e-9);
+    let t = out.topo();
+    let on_plane: Vec<(u32, u32)> = t
+        .edges
+        .iter()
+        .copied()
+        .filter(|&(a, b)| (out.pos[a as usize][axis] - at).abs() < 1e-6 * size && (out.pos[b as usize][axis] - at).abs() < 1e-6 * size)
+        .filter(|&(a, b)| match (t.half.get(&(a, b)), t.half.get(&(b, a))) {
+            (Some(x), Some(y)) => x.face != y.face && out.face_normal(x.face as usize).dot(out.face_normal(y.face as usize)) > 1.0 - 1e-9,
+            _ => false,
+        })
+        .collect();
+    if !on_plane.is_empty() {
+        dissolve_edges(&mut out, &on_plane);
+        out.dissolve_collinear(1e-9 * size);
+        out.compact();
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,6 +396,26 @@ mod tests {
         assert_eq!(ids.len(), 4);
         assert!(check(&two).closed());
         assert!((two.volume() - (1000.0 * 2.0 + 20.0 * 100.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mirrored() {
+        // a block across the plane, more of it on +X: its +X side twice
+        let mut m = cube(20.0, 20.0, 20.0);
+        m.translate(DVec3::new(5.0, 0.0, 0.0));
+        let r = mirror(&m, 0, 0.0).unwrap();
+        assert!(check(&r).closed(), "{}", check(&r));
+        assert!((r.volume() - 30.0 * 400.0).abs() < 1e-3, "{}", r.volume());
+        // one beside the plane: two blocks
+        let mut b = cube(10.0, 10.0, 10.0);
+        b.translate(DVec3::new(20.0, 0.0, 0.0));
+        let r = mirror(&b, 0, 0.0).unwrap();
+        assert!((r.volume() - 2000.0).abs() < 1e-3);
+        // the top face one face again across the plane
+        let tops = (0..r.faces.len()).filter(|&f| r.face_normal(f).y > 0.9).count();
+        assert_eq!(tops, 2);
+        let r2 = mirror(&m, 0, 0.0).unwrap();
+        assert_eq!((0..r2.faces.len()).filter(|&f| r2.face_normal(f).y > 0.9).count(), 1);
     }
 
     #[test]

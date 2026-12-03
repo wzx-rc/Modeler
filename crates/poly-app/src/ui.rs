@@ -219,7 +219,7 @@ fn released(st: &mut AppState, p: Vec2, m: egui::Modifiers) {
         Gesture::Place => st.place_commit(),
         Gesture::Marking => {
             if let Some(mk) = st.marking.take() {
-                if let Some(item) = marking_item(mk.at, p) {
+                if let Some(item) = marking_item(st.mode, mk.at, p) {
                     run_item(st, item);
                 }
             }
@@ -268,7 +268,11 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
             (Key::Period, false, _) => st.grow_edges(true),
             (Key::Comma, false, _) => st.grow_edges(false),
             (Key::B, false, _) => st.bevel(),
+            (Key::B, true, _) if st.mode == Mode::Face => st.bridge(),
             (Key::B, true, _) => st.bevel(),
+            (Key::M, false, _) if m.alt => st.mirror(),
+            (Key::M, false, _) => st.merge(),
+            (Key::I, true, _) => st.toggle_isolate(),
             (Key::I, false, _) => st.inset(),
             (Key::E, true, _) => st.extrude(),
             (Key::K, false, _) => st.start_cut(),
@@ -321,26 +325,33 @@ enum Item {
     Bevel,
     Union,
     Sub,
+    Extrude,
+    Inset,
+    Bridge,
+    FillHole,
+    Merge,
+    Delete,
 }
 
-/// N, NE, E, SE, S, SW, W, NW.
-const ITEMS: [(Item, &str); 8] = [
-    (Item::Edge, "Edge"),
-    (Item::Object, "Object Mode"),
-    (Item::Cut, "Multi-Cut"),
-    (Item::Bevel, "Bevel"),
-    (Item::Face, "Face"),
-    (Item::Sub, "Boolean Sub"),
-    (Item::Vertex, "Vertex"),
-    (Item::Union, "Boolean Union"),
-];
+/// N, NE, E, SE, S, SW, W, NW: the modes where Maya and the NURBS tab put
+/// them (Edge up, Face down, Vertex left, Object up right), the rest by
+/// what is worked on.
+fn items(mode: Mode) -> [(Item, &'static str); 8] {
+    let (e, se, sw, nw) = match mode {
+        Mode::Object => ((Item::Cut, "Multi-Cut"), (Item::Bevel, "Bevel"), (Item::Sub, "Boolean Sub"), (Item::Union, "Boolean Union")),
+        Mode::Edge => ((Item::Cut, "Multi-Cut"), (Item::Bevel, "Bevel"), (Item::FillHole, "Fill Hole"), (Item::Delete, "Delete Edge")),
+        Mode::Face => ((Item::Extrude, "Extrude"), (Item::Inset, "Inset"), (Item::Bridge, "Bridge"), (Item::FillHole, "Fill Hole")),
+        Mode::Vertex => ((Item::Cut, "Multi-Cut"), (Item::Merge, "Merge"), (Item::Delete, "Delete Vertex"), (Item::FillHole, "Fill Hole")),
+    };
+    [(Item::Edge, "Edge"), (Item::Object, "Object Mode"), e, se, (Item::Face, "Face"), sw, (Item::Vertex, "Vertex"), nw]
+}
 
-fn marking_item(at: Vec2, p: Vec2) -> Option<Item> {
+fn marking_item(mode: Mode, at: Vec2, p: Vec2) -> Option<Item> {
     let d = p - at;
     if d.length() < 22.0 {
         return None;
     }
-    Some(ITEMS[octant(d)].0)
+    Some(items(mode)[octant(d)].0)
 }
 
 fn octant(d: Vec2) -> usize {
@@ -363,17 +374,23 @@ fn run_item(st: &mut AppState, item: Item) {
         Item::Bevel => st.bevel(),
         Item::Union => st.boolean(Op::Union),
         Item::Sub => st.boolean(Op::Sub),
+        Item::Extrude => st.extrude(),
+        Item::Inset => st.inset(),
+        Item::Bridge => st.bridge(),
+        Item::FillHole => st.fill_hole(),
+        Item::Merge => st.merge(),
+        Item::Delete => st.delete(),
     }
 }
 
 fn marking_menu(ui: &egui::Painter, st: &AppState) {
     let Some(mk) = &st.marking else { return };
     let c = p2(mk.at);
-    let sel = marking_item(mk.at, st.pointer);
+    let sel = marking_item(st.mode, mk.at, st.pointer);
     ui.circle_filled(c, 5.0, PANEL());
     ui.circle_stroke(c, 5.0, Stroke::new(1.0, PANEL_BORDER()));
     ui.line_segment([c, p2(st.pointer)], Stroke::new(1.5, theme::tint(theme::accent(), 0.7)));
-    for (k, (item, label)) in ITEMS.iter().enumerate() {
+    for (k, (item, label)) in items(st.mode).iter().enumerate() {
         let a = k as f32 * std::f32::consts::FRAC_PI_4;
         let dir = vec2(a.sin(), -a.cos());
         let r = if k % 2 == 0 { 78.0 } else { 98.0 };
@@ -707,10 +724,10 @@ fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
     let lines: &[(&str, &str)] = match (st.tool, st.mode) {
         (Tool::Create(_), _) => &[("Move", "it follows the pointer: on a face (its middle catches), else the ground"), ("Click", "put there"), ("Ctrl", "no catch"), ("Esc / right click", "cancel")],
         (Tool::Cut, _) => &[("Click", "a point on an edge (a corner catches), joined to the one before"), ("Shift", "steps of 25 %"), ("Ctrl + click", "an edge loop (shown first)"), ("First point", "closes the chain"), ("Backspace", "the last point back"), ("Enter / Esc / Q / W", "done")],
-        (_, Mode::Object) => &[("1 2 3", "Vertex, Edge, Face"), ("Right drag", "marking menu"), ("Pick 2+", "Union / Sub: live, the cutters stay movable"), ("Q W E R", "select, move, rotate, scale"), ("Alt + drag", "orbit, pan, zoom")],
-        (_, Mode::Face) => &[("B", "bevel its border"), ("I", "inset"), ("Shift + drag", "extrude, in: it cuts"), ("Middle drag", "the last operation's size"), ("Double-click", "the faces joined")],
-        (_, Mode::Edge) => &[("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("B", "bevel"), ("Middle drag", "its width"), ("Shift + middle drag", "its segments"), ("C", "round / chamfer")],
-        (_, Mode::Vertex) => &[("Click", "the point nearest the pointer, even from the middle of a face"), ("W E R", "move, rotate, scale"), ("B", "bevel the edges between them"), ("4", "Object mode")],
+        (_, Mode::Object) => &[("1 2 3", "Vertex, Edge, Face"), ("Right drag", "marking menu"), ("Pick 2+", "Union / Sub: live, the cutters stay movable"), ("Q W E R", "select, move, rotate, scale"), ("Alt + drag", "orbit, pan, zoom"), ("Ctrl + I", "isolate"), ("Alt + M", "mirror across X"), ("Ctrl + D", "duplicate")],
+        (_, Mode::Face) => &[("Ctrl + B", "bridge two faces"), ("Ctrl + D", "copy the faces apart"), ("Del", "delete (Fill Hole: marking menu)"), ("B", "bevel its border"), ("I", "inset"), ("Shift + drag", "extrude, in: it cuts"), ("Middle drag", "the last operation's size"), ("Double-click", "the faces joined")],
+        (_, Mode::Edge) => &[("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("Del", "delete edge: its faces made one"), ("B", "bevel"), ("Middle drag", "its width"), ("Shift + middle drag", "its segments"), ("C", "round / chamfer")],
+        (_, Mode::Vertex) => &[("Click", "the point nearest the pointer, even from the middle of a face"), ("W E R", "move, rotate, scale"), ("B", "bevel the edges between them"), ("M", "merge to their middle"), ("Del", "delete: the faces round made one"), ("4", "Object mode")],
     };
     egui::Area::new(egui::Id::new("poly-help")).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(screen.max - vec2(12.0, 12.0)).show(ctx, |ui| {
         widgets::island().show(ui, |ui| {

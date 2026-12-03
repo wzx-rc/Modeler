@@ -991,12 +991,172 @@ fn scenario_rim(h: &mut H) {
     h.shot("rim-close", "close on where the rim crosses the rounds");
 }
 
+/// The tools brought over from the NURBS tab: Delete Edge, the marking
+/// menu by mode, Fill Hole, Bridge, Merge, Isolate.
+fn scenario_tools(h: &mut H) {
+    let report = |h: &mut H, id: u32| {
+        let r = h.st.mesh_of(id).map(|m| format!("{} · volume {:.1}", forme_poly::mesh::check(m), m.volume())).unwrap_or_default();
+        h.say(r);
+    };
+    let mut s = Scene::default();
+    let base = s.add("Block", mesh::cube(60.0, 30.0, 40.0));
+    h.reset(s);
+    h.st.sel_objs = vec![base];
+    h.st.active = Some(base);
+    h.st.camera.yaw = 0.6;
+    h.st.camera.pitch = 0.5;
+    h.steps(2);
+    // a loop, then its edges deleted (Maya's Delete Edge): the block again
+    h.key(egui::Key::K);
+    h.hold(Modifiers::CTRL);
+    let d = h.scr(DVec3::new(30.0, 12.0, 20.0));
+    h.click(d);
+    h.hold(Modifiers::NONE);
+    h.key(egui::Key::Enter);
+    h.st.set_mode(Mode::Edge);
+    h.steps(2);
+    h.shot("tools-loop", "a loop round the block (Multi-Cut, Ctrl + click), its edges picked");
+    h.key(egui::Key::Delete);
+    h.steps(2);
+    report(h, base);
+    h.shot("tools-delete-edge", "Del in Edge mode: the loop's edges deleted, their faces made one again");
+    // the top face deleted, then the marking menu in Face mode: Fill Hole
+    h.key(egui::Key::Num3);
+    let top = h.scr(DVec3::new(0.0, 30.0, 0.0));
+    h.click(top);
+    h.key(egui::Key::Delete);
+    h.steps(2);
+    report(h, base);
+    h.shot("tools-open", "the top face deleted: the block is open");
+    let at = h.scr(DVec3::new(-10.0, 15.0, 20.0));
+    h.move_to(at);
+    h.button(at, PointerButton::Secondary, true);
+    h.st.now += 0.5;
+    let nw = at + egui::vec2(-60.0, -60.0);
+    for k in 1..=6 {
+        h.move_to(at + (nw - at) * (k as f32 / 6.0));
+    }
+    h.steps(2);
+    h.shot("tools-marking-face", "the marking menu in Face mode: Edge up, Face down, Vertex left; Extrude, Inset, Bridge, Fill Hole");
+    h.button(nw, PointerButton::Secondary, false);
+    h.steps(2);
+    report(h, base);
+    h.shot("tools-filled", "Fill Hole from the marking menu: the top closed again by one face");
+    // Bridge: two blocks in one object, their facing faces
+    let mut two = mesh::cube(16.0, 16.0, 16.0);
+    let mut b = mesh::cube(16.0, 16.0, 16.0);
+    b.translate(DVec3::new(40.0, 0.0, 0.0));
+    two.append(&b);
+    let mut s2 = Scene::default();
+    let tb = s2.add("Two blocks", two);
+    h.reset(s2);
+    h.st.sel_objs = vec![tb];
+    h.st.active = Some(tb);
+    h.st.camera.yaw = 0.9;
+    h.st.camera.pitch = 0.45;
+    h.st.camera.target = glam::Vec3::new(20.0, 8.0, 0.0);
+    h.st.set_mode(Mode::Face);
+    let ids: Vec<u32> = {
+        let m = h.st.mesh_of(tb).unwrap();
+        let f1 = (0..m.faces.len()).find(|&f| m.face_normal(f).x > 0.9 && (m.face_centre(f).x - 8.0).abs() < 1e-6).unwrap();
+        let f2 = (0..m.faces.len()).find(|&f| m.face_normal(f).x < -0.9 && (m.face_centre(f).x - 32.0).abs() < 1e-6).unwrap();
+        vec![m.faces[f1].id, m.faces[f2].id]
+    };
+    h.st.sel_faces = ids;
+    h.steps(2);
+    h.shot("tools-bridge-picked", "two blocks in one object, their facing faces picked");
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::B);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    report(h, tb);
+    h.shot("tools-bridge", "Ctrl + B in Face mode: Bridge, the two faces joined by four quads");
+    // Merge: two top corners of a block
+    let mut s3 = Scene::default();
+    let mb = s3.add("Block", mesh::cube(30.0, 20.0, 30.0));
+    h.reset(s3);
+    h.st.sel_objs = vec![mb];
+    h.st.active = Some(mb);
+    h.st.camera.yaw = 0.6;
+    h.st.camera.pitch = 0.5;
+    h.st.set_mode(Mode::Vertex);
+    h.st.sel_verts = vec![6, 7];
+    h.steps(2);
+    h.shot("tools-merge-picked", "two top corners picked (Vertex mode)");
+    h.key(egui::Key::M);
+    h.steps(2);
+    report(h, mb);
+    h.shot("tools-merge", "M: merged at their middle, the top's edge gone (a wedge)");
+    // Isolate
+    let mut s4 = Scene::default();
+    let a = s4.add("Block", mesh::cube(30.0, 20.0, 30.0));
+    let _c = s4.add("Cylinder", moved(mesh::cylinder(8.0, 30.0, 32), DVec3::new(40.0, 0.0, 0.0)));
+    h.reset(s4);
+    h.st.sel_objs = vec![a];
+    h.st.active = Some(a);
+    h.st.camera.yaw = 0.6;
+    h.st.camera.pitch = 0.5;
+    h.steps(2);
+    h.shot("tools-isolate-before", "two objects, the block picked");
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::I);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    h.shot("tools-isolate", "Ctrl + I: the block alone, the camera where it was");
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::I);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    h.say(format!("isolate after the second Ctrl + I: {:?}", h.st.isolate.is_some()));
+    // Mirror: a block across the X plane with an extrusion on its +X side
+    let mut s5 = Scene::default();
+    let mut blk = mesh::cube(24.0, 16.0, 20.0);
+    blk.translate(DVec3::new(6.0, 0.0, 0.0));
+    let side = (0..blk.faces.len()).find(|&f| blk.face_normal(f).x > 0.9).unwrap();
+    let blk = forme_poly::ops::inset(&blk, &[side], 4.0).mesh;
+    let side = (0..blk.faces.len()).filter(|&f| blk.face_normal(f).x > 0.9).max_by(|&a, &b| blk.face_centre(a).y.total_cmp(&blk.face_centre(b).y).then(blk.face_area(b).total_cmp(&blk.face_area(a)))).unwrap();
+    let blk = forme_poly::ops::extrude(&blk, &[side], 8.0).mesh;
+    let mo = s5.add("Block", blk);
+    h.reset(s5);
+    h.st.sel_objs = vec![mo];
+    h.st.active = Some(mo);
+    h.st.camera.yaw = 0.3;
+    h.st.camera.pitch = 0.5;
+    h.steps(2);
+    h.shot("tools-mirror-before", "a block across the X plane, an extrusion on its +X side");
+    h.hold(Modifiers::ALT);
+    h.key(egui::Key::M);
+    h.hold(Modifiers::NONE);
+    h.key(egui::Key::A);
+    h.steps(2);
+    report(h, mo);
+    h.shot("tools-mirror", "Alt + M: mirrored across X, the side with most of it kept, the faces across the plane made one");
+    // Duplicate faces: the top copied apart and moved up
+    h.key(egui::Key::Num3);
+    let topp = h.scr(DVec3::new(0.0, 16.0, 0.0));
+    h.click(topp);
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::D);
+    h.hold(Modifiers::NONE);
+    let copy = h.st.active;
+    if let Some(c) = copy {
+        if let Some(o) = h.st.scene.get_mut(c) {
+            o.base.translate(DVec3::new(0.0, 12.0, 0.0));
+        }
+        h.st.changed();
+        h.st.refresh();
+        report(h, c);
+    }
+    h.steps(2);
+    h.shot("tools-duplicate-faces", "Ctrl + D in Face mode: the top face copied into an object of its own (moved up 12)");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = args.get(1).cloned().unwrap_or("shots/poly".into());
     let only = args.get(2).cloned().unwrap_or_default();
     let mut h = H::new(&out);
-    let all: [(&str, fn(&mut H)); 12] = [("doc", scenario_doc), ("rim", scenario_rim), ("basics", scenario_basics), ("cubes", scenario_cubes), ("meet", scenario_meet), ("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
+    let all: [(&str, fn(&mut H)); 13] = [("doc", scenario_doc), ("rim", scenario_rim), ("tools", scenario_tools), ("basics", scenario_basics), ("cubes", scenario_cubes), ("meet", scenario_meet), ("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
     for (name, f) in all {
         if name.starts_with(&only) {
             eprintln!("== {name}");

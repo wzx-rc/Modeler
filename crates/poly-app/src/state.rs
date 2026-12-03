@@ -224,6 +224,8 @@ pub struct AppState {
     pub chip_drag: bool,
     /// The last bevel set stopped at its limit.
     pub stopped: bool,
+    /// Isolate: the objects shown (None: all).
+    pub isolate: Option<HashSet<u32>>,
     /// The Multi-Cut's loop shown under the pointer with Ctrl.
     pub loop_cache: Option<((u32, u32, u32, i64, u64), Vec<(DVec3, DVec3)>)>,
 }
@@ -268,6 +270,7 @@ impl AppState {
             chip_drag: false,
             stopped: false,
             loop_cache: None,
+            isolate: None,
         };
         st.refresh();
         st
@@ -295,7 +298,7 @@ impl AppState {
             .scene
             .objects
             .iter()
-            .filter(|o| o.visible && o.tool_of.is_none())
+            .filter(|o| self.shown(o) && o.tool_of.is_none())
             .filter_map(|o| self.evals.get(&o.id).map(|e| pick_mesh(o.id, &e.mesh)))
             .collect();
         self.eval_rev = self.rev;
@@ -888,8 +891,37 @@ impl AppState {
                 m.compact();
                 self.set_base(obj, m);
                 self.sel_faces.clear();
+                self.toast("Faces deleted: the part is open there (Fill Hole: the marking menu)", false);
             }
-            _ => return,
+            Mode::Edge => {
+                // Maya's Delete Edge: the faces on both sides made one
+                let Some(obj) = self.active else { return };
+                if self.sel_edges.is_empty() {
+                    return;
+                }
+                self.checkpoint("Delete edges");
+                self.bake_for_edit(obj);
+                let Some(mut m) = self.mesh_of(obj).cloned() else { return };
+                let n = forme_poly::edit::dissolve_edges(&mut m, &self.sel_edges);
+                m.compact();
+                self.set_base(obj, m);
+                self.sel_edges.clear();
+                self.toast(format!("{n} edges deleted, their faces made one"), n == 0);
+            }
+            Mode::Vertex => {
+                let Some(obj) = self.active else { return };
+                if self.sel_verts.is_empty() {
+                    return;
+                }
+                self.checkpoint("Delete vertices");
+                self.bake_for_edit(obj);
+                let Some(mut m) = self.mesh_of(obj).cloned() else { return };
+                let n = forme_poly::edit::dissolve_verts(&mut m, &self.sel_verts);
+                m.compact();
+                self.set_base(obj, m);
+                self.sel_verts.clear();
+                self.toast(format!("{n} vertices deleted, the faces round them made one"), n == 0);
+            }
         }
         self.last = None;
         self.changed();
@@ -897,6 +929,10 @@ impl AppState {
     }
 
     pub fn duplicate(&mut self) {
+        if self.mode == Mode::Face && !self.sel_faces.is_empty() {
+            self.duplicate_faces();
+            return;
+        }
         if self.mode != Mode::Object || self.sel_objs.is_empty() {
             return;
         }
@@ -910,6 +946,183 @@ impl AppState {
         self.sel_objs = new;
         self.changed();
         self.refresh();
+    }
+
+    // ---- tools brought over from the NURBS tab (Maya's) --------------------
+
+    /// Fill Hole: the open borders holding a picked edge (Edge mode), else
+    /// every open border of the object, each closed by one face.
+    pub fn fill_hole(&mut self) {
+        let Some(obj) = self.active.or(self.sel_objs.first().copied()) else {
+            self.toast("Pick an object with an open border (faces deleted)", true);
+            return;
+        };
+        let Some(m0) = self.mesh_of(obj) else { return };
+        let only: Option<Vec<(u32, u32)>> = (self.mode == Mode::Edge && !self.sel_edges.is_empty()).then(|| self.sel_edges.clone());
+        if forme_poly::edit::borders(m0, only.as_deref()).is_empty() {
+            self.toast("No open border there to fill", true);
+            return;
+        }
+        self.checkpoint("Fill hole");
+        self.bake_for_edit(obj);
+        let Some(mut m) = self.mesh_of(obj).cloned() else { return };
+        let made = forme_poly::edit::fill_holes(&mut m, only.as_deref());
+        self.set_base(obj, m);
+        self.active = Some(obj);
+        self.set_mode(Mode::Face);
+        self.sel_faces = made.clone();
+        self.toast(format!("{} hole{} filled", made.len(), if made.len() > 1 { "s" } else { "" }), false);
+        self.last = None;
+        self.changed();
+        self.refresh();
+    }
+
+    /// Bridge (Ctrl + B in Face mode, as in the NURBS tab): two picked faces
+    /// of as many corners joined by a ring of quads, both taken away.
+    pub fn bridge(&mut self) {
+        let Some(obj) = self.active else { return };
+        if self.mode != Mode::Face || self.sel_faces.len() != 2 {
+            self.toast("Bridge: pick two faces (3: Face mode)", true);
+            return;
+        }
+        let Some(m0) = self.mesh_of(obj).cloned() else { return };
+        let fs = m0.faces_of(&self.sel_faces);
+        if fs.len() != 2 {
+            return;
+        }
+        let mut m = m0.clone();
+        match forme_poly::edit::bridge(&mut m, fs[0], fs[1]) {
+            Ok(ids) => {
+                self.checkpoint("Bridge");
+                self.bake_for_edit(obj);
+                // the faces' indices are the same after baking: made again
+                let Some(mut mb) = self.mesh_of(obj).cloned() else { return };
+                let fs = mb.faces_of(&self.sel_faces);
+                let ids = if fs.len() == 2 { forme_poly::edit::bridge(&mut mb, fs[0], fs[1]).unwrap_or(ids) } else { ids };
+                self.set_base(obj, mb);
+                self.sel_faces = ids;
+                self.toast("Bridge: the two faces joined", false);
+                self.last = None;
+                self.changed();
+                self.refresh();
+            }
+            Err(e) => self.toast(format!("Bridge: {e}"), true),
+        }
+    }
+
+    /// Merge (M): the picked points (or the picked edges' ends, or the
+    /// picked faces' corners) made one at their middle, Maya's Merge to
+    /// Center.
+    pub fn merge(&mut self) {
+        let Some(obj) = self.active else { return };
+        let vs = self.picked_verts();
+        if vs.len() < 2 {
+            self.toast("Merge: pick two points or more (or an edge)", true);
+            return;
+        }
+        self.checkpoint("Merge");
+        self.bake_for_edit(obj);
+        let Some(mut m) = self.mesh_of(obj).cloned() else { return };
+        let Some(v) = forme_poly::edit::merge_verts(&mut m, &vs) else { return };
+        let at = m.pos[v as usize];
+        m.compact();
+        let v = (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - at).length().total_cmp(&(m.pos[b as usize] - at).length())).unwrap_or(0);
+        let closed = forme_poly::mesh::check(&m).closed();
+        self.set_base(obj, m);
+        self.set_mode(Mode::Vertex);
+        self.sel_verts = vec![v];
+        self.toast(format!("{} points merged{}", vs.len(), if closed { "" } else { " (the part is open there)" }), false);
+        self.last = None;
+        self.changed();
+        self.refresh();
+    }
+
+    /// Mirror (Alt + M, Maya's Mesh > Mirror, the NURBS tab's Mirror): the
+    /// side of the world's X plane holding most of each picked object kept,
+    /// its image added and made one with it.
+    pub fn mirror(&mut self) {
+        let ids: Vec<u32> = if self.mode == Mode::Object { self.sel_objs.clone() } else { self.active.into_iter().collect() };
+        if ids.is_empty() {
+            self.toast("Mirror: pick an object", true);
+            return;
+        }
+        self.checkpoint("Mirror");
+        let mut done = 0;
+        for id in ids {
+            self.bake_for_edit(id);
+            let Some(m) = self.mesh_of(id).cloned() else { continue };
+            match forme_poly::edit::mirror(&m, 0, 0.0) {
+                Ok(r) => {
+                    self.set_base(id, r);
+                    done += 1;
+                }
+                Err(e) => self.toast(format!("Mirror: {e}"), true),
+            }
+        }
+        self.sel_faces.clear();
+        self.sel_edges.clear();
+        self.sel_verts.clear();
+        if done > 0 {
+            self.toast("Mirrored across X (the world's plane): the side with most of it kept", false);
+        }
+        self.last = None;
+        self.changed();
+        self.refresh();
+    }
+
+    /// Duplicate faces (Ctrl + D in Face mode, as in the NURBS tab): the
+    /// picked faces copied into an object of their own, picked with the
+    /// move gizmo.
+    pub fn duplicate_faces(&mut self) {
+        let Some(obj) = self.active else { return };
+        let Some(m) = self.mesh_of(obj).cloned() else { return };
+        let fs = m.faces_of(&self.sel_faces);
+        if fs.is_empty() {
+            return;
+        }
+        self.checkpoint("Duplicate faces");
+        let mut out = Mesh::new();
+        let mut map: HashMap<u32, u32> = HashMap::new();
+        for &f in &fs {
+            let face = &m.faces[f];
+            let loops: Vec<Vec<u32>> = face.loops.iter().map(|l| l.iter().map(|&v| *map.entry(v).or_insert_with(|| out.add_vert(m.pos[v as usize]))).collect()).collect();
+            out.add_face(loops, face.mat);
+        }
+        let name = format!("{} faces", self.scene.get(obj).map(|o| o.name.clone()).unwrap_or_default());
+        let id = self.scene.add(&name, out);
+        self.set_mode(Mode::Object);
+        self.sel_objs = vec![id];
+        self.active = Some(id);
+        self.tool = Tool::Move;
+        self.toast(format!("{} face{} copied into \"{name}\": move them", fs.len(), if fs.len() > 1 { "s" } else { "" }), false);
+        self.changed();
+        self.refresh();
+    }
+
+    /// Isolate (Ctrl + I, Maya's Isolate Select): only the picked objects
+    /// shown, again to show all; the camera does not move.
+    pub fn toggle_isolate(&mut self) {
+        if self.isolate.take().is_some() {
+            self.toast("Isolate off: everything shown", false);
+        } else {
+            let mut ids: HashSet<u32> = self.sel_objs.iter().copied().collect();
+            ids.extend(self.active);
+            if ids.is_empty() {
+                self.toast("Isolate: pick an object first", true);
+                return;
+            }
+            let n = ids.len();
+            self.isolate = Some(ids);
+            self.toast(format!("Isolate: {n} object{} shown (Ctrl + I again: all)", if n > 1 { "s" } else { "" }), false);
+        }
+        self.changed();
+        self.refresh();
+    }
+
+    /// Shown on screen: visible, and in the isolated set when there is one
+    /// (a cutter with what it cuts).
+    pub fn shown(&self, o: &crate::scene::Object) -> bool {
+        o.visible && self.isolate.as_ref().map(|s| s.contains(&o.id) || o.tool_of.map(|t| s.contains(&t)).unwrap_or(false)).unwrap_or(true)
     }
 
     // ---- multicut -------------------------------------------------------
@@ -1140,7 +1353,7 @@ impl AppState {
                 }
                 // the cutters' wires
                 let mut best: Option<(f32, u32)> = None;
-                for ob in self.scene.objects.iter().filter(|o| o.tool_of.is_some() && o.visible) {
+                for ob in self.scene.objects.iter().filter(|o| o.tool_of.is_some() && self.shown(o)) {
                     let Some(m) = self.mesh_of(ob.id) else { continue };
                     for (a, b) in m.edges() {
                         let (Some(sa), Some(sb)) = (self.screen_of(m.pos[a as usize]), self.screen_of(m.pos[b as usize])) else { continue };

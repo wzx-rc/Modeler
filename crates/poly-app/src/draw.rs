@@ -31,7 +31,7 @@ impl Drawer {
         let mut verts: Vec<MeshVertex> = Vec::new();
         let mut edges: Vec<LineVertex> = Vec::new();
         self.slots.clear();
-        for o in st.scene.objects.iter().filter(|o| o.visible && o.tool_of.is_none()) {
+        for o in st.scene.objects.iter().filter(|o| st.shown(o) && o.tool_of.is_none()) {
             let Some(e) = st.evals.get(&o.id) else { continue };
             let m = &e.mesh;
             let nrm = corner_normals(m);
@@ -90,7 +90,7 @@ impl Drawer {
         self.r.upload_faces(device, queue, &faces);
         // over the part: the cutters, the picked edges, the hovered one
         let mut over: Vec<LineVertex> = Vec::new();
-        for o in st.scene.objects.iter().filter(|o| o.visible && o.tool_of.is_some()) {
+        for o in st.scene.objects.iter().filter(|o| st.shown(o) && o.tool_of.is_some()) {
             let Some(m) = st.mesh_of(o.id) else { continue };
             let picked = st.sel_objs.contains(&o.id);
             let hov = st.hover == Hover::Object(o.id);
