@@ -195,7 +195,7 @@ def button_square():
     """The square button of the front block: a boss of 6.45 by 5.8, 2.4 high, corners of radius 1.55, round edges."""
     half = [(81.6, 12.0), (81.6, 14.45), (81.35, 14.92), (80.85, 15.13), (76.55, 15.13), (76.05, 14.92), (75.8, 14.45), (75.8, 12.0)]
     return _rounded_bar(half, [-16.35, -16.14, -15.575, -14.8, -11.45, -10.675, -10.11, -9.9],
-                        [1.55, 0.775, 0.21, 0.0, 0.0, 0.21, 0.775, 1.55], [0.7, 0.4, 0.12, 0.0, 0.0, 0.12, 0.4, 0.7], ends=('side', 'side'))
+                        [1.55, 0.775, 0.21, 0.0, 0.0, 0.21, 0.775, 1.55], [0.45, 0.35, 0.12, 0.0, 0.0, 0.12, 0.35, 0.45], ends=('side', 'side'))     # (more than 0.46 at the ends: the end wall's rows cross)
 
 # ---- the slide under the block ----------------------------------------------------------------------------------------
 def slide_base():
@@ -224,6 +224,9 @@ PIECES = (('Retopo_Body', body), ('Retopo_PlateFront', plate_front), ('Retopo_Br
           ('Retopo_SlideBase', slide_base), ('Retopo_SlidePad', slide_pad), ('Retopo_SlideHandle', slide_handle),
           ('Retopo_BreechRivetL', lambda: rivet(1, RIVET_BLOCK)), ('Retopo_BreechRivetR', lambda: rivet(-1, RIVET_BLOCK)),
           ('Retopo_BackRivetL', lambda: rivet(1, RIVET_BACK)), ('Retopo_BackRivetR', lambda: rivet(-1, RIVET_BACK)))
+
+import seal
+PIECES = tuple((name, seal.finish(piece, name)) for name, piece in PIECES)     # closed solids, held edges (seal.py)
 
 def build():
     """Every piece as one list of points and quads (pieces apart)."""

@@ -306,6 +306,9 @@ PIECES = tuple((name, front.local(piece, GRIP_LEAN)) for name, piece in (
     ('Retopo_FrameRivetL', lambda: _rivet(SIDE_RIVET, 1)), ('Retopo_FrameRivetR', lambda: _rivet(SIDE_RIVET, -1)))) + \
     (('Retopo_Guard', guard), ('Retopo_Trigger', trigger))
 
+import seal
+PIECES = tuple((name, seal.finish(piece, name)) for name, piece in PIECES)     # closed solids, held edges (seal.py)
+
 def build():
     V, F = [], []
     for _, piece in PIECES:

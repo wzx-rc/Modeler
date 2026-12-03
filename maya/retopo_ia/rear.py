@@ -109,6 +109,9 @@ PIECES = (('Retopo_UpperBlade', front.local(blade, BLADE_LEAN)),) + tuple((name,
     (('Retopo_RearPlate', plate), ('Retopo_RearCore', core), ('Retopo_RearBlock', block), ('Retopo_Cap', cap), ('Retopo_CapPad', cap_pad), ('Retopo_Upper', upper), ('Retopo_Neck', neck)) +
     tuple(('Retopo_Rivet%s%s' % (k, 'L' if s > 0 else 'R'), _rivet(k, s)) for k in ('Plate', 'CapA', 'CapB', 'Upper') for s in (1, -1))))
 
+import seal
+PIECES = tuple((name, seal.finish(piece, name)) for name, piece in PIECES)     # closed solids, held edges (seal.py)
+
 def build():
     V, F = [], []
     for _, piece in PIECES:

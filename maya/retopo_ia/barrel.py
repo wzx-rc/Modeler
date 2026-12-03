@@ -331,6 +331,9 @@ def rivet(side=1, spec=RIVET):
 PIECES = (('Retopo_Cover', cover), ('Retopo_Under', under), ('Retopo_Core', core), ('Retopo_Rail', rail),
           ('Retopo_RivetL', lambda: rivet(1)), ('Retopo_RivetR', lambda: rivet(-1)))
 
+import seal
+PIECES = tuple((name, seal.finish(piece, name)) for name, piece in PIECES)     # closed solids, held edges (seal.py)
+
 def build():
     """Every piece as one list of points and quads (pieces apart)."""
     V, F = [], []

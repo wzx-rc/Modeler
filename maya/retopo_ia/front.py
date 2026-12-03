@@ -261,6 +261,9 @@ def pad():
 PIECES = (('Retopo_Front', housing), ('Retopo_MuzzleLow', lambda: muzzle(0)), ('Retopo_MuzzleTop', lambda: muzzle(1)),
           ('Retopo_Sight', sight), ('Retopo_Pad', pad))
 
+import seal
+PIECES = tuple((name, seal.finish(piece, name)) for name, piece in PIECES)     # closed solids, held edges (seal.py)
+
 def build():
     """Every piece as one list of points and quads (pieces apart)."""
     V, F = [], []

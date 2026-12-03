@@ -62,6 +62,9 @@ def collar(side): return tube([((p[0], p[1], side * COLLAR_Z[side]), r) for p, r
 PIECES = tuple(('Retopo_%s%s' % (name, 'L' if side > 0 else 'R'), (lambda f=f, side=side: f(side)))
                for name, f in (('HoseA', hose_a), ('HoseB', hose_b), ('HoseCollar', collar), ('HoseFeed', feed)) for side in (1, -1))
 
+import seal
+PIECES = tuple((name, seal.finish(piece, name)) for name, piece in PIECES)     # closed solids, held edges (seal.py)
+
 def build():
     V, F = [], []
     for _, piece in PIECES:
