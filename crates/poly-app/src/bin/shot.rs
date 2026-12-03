@@ -627,12 +627,67 @@ fn scenario_meet(h: &mut H) {
     h.shot("meet-wide", "5 mm: wider than the holes are apart everywhere");
 }
 
+/// A small hard-surface module made of boxes only (Romain, 3 Dec., 14 h
+/// 49: "des formes cubiques cette fois… un petit asset hard surface"):
+/// every hard edge bevelled, convex and concave ones together.
+fn scenario_cubes(h: &mut H) {
+    // FORME_CUBES_K: another layout of the battery (boxes moved, resized, turned)
+    let a = poly_app::samples::cube_asset(std::env::var("FORME_CUBES_K").ok().and_then(|s| s.parse().ok()).unwrap_or(0));
+    let body = a.body;
+    let tools: Vec<u32> = a.tools.iter().map(|t| t.1).collect();
+    h.reset(a.scene);
+    let view = |h: &mut H, t: [f32; 3], dist: f32, yaw: f32, pitch: f32| {
+        h.st.camera.target = glam::Vec3::from(t);
+        h.st.camera.dist = dist;
+        h.st.camera.yaw = yaw;
+        h.st.camera.pitch = pitch;
+        h.steps(2);
+    };
+    let whole = |h: &mut H| view(h, [0.0, 12.0, 0.0], 150.0, 0.6, 0.62);
+    h.st.sel_objs.clear();
+    whole(h);
+    h.shot("cubes-tools", "the module: a body and 14 boxes (pocket, boss, 5 vents, a slot across them, notch, rail, rabbet, window, lug, V groove), all live booleans");
+    // the cutters' wires hidden from here on
+    for &t in &tools {
+        if let Some(o) = h.st.scene.get_mut(t) {
+            o.visible = false;
+        }
+    }
+    h.st.changed();
+    h.steps(2);
+    h.shot("cubes-part", "the same with the cutters hidden");
+    h.st.sel_objs = vec![body];
+    h.st.active = Some(body);
+    h.key(egui::Key::Num2);
+    h.key(egui::Key::H);
+    h.steps(2);
+    let n = h.st.sel_edges.len();
+    h.shot("cubes-hard", &format!("2 then H: every hard edge ({n}), convex and concave"));
+    h.key(egui::Key::B);
+    h.steps(2);
+    h.st.sel_edges.clear();
+    let shots: [(&str, [f32; 3], f32, f32, f32, &str); 4] = [
+        ("whole", [0.0, 12.0, 0.0], 150.0, 0.6, 0.62, "the whole module"),
+        ("vents", [26.0, 22.0, 8.0], 46.0, 0.5, 0.8, "the vents (ribs 2 mm wide) and the slot across them"),
+        ("pocket", [-14.0, 22.0, -6.0], 70.0, -0.5, 0.75, "the pocket, its boss, the rabbet 2 mm behind its wall"),
+        ("notch", [30.0, 18.0, -14.0], 60.0, 2.3, 0.6, "the corner notch and the window"),
+    ];
+    for (w, seg, chamfer, tag) in [(1.0, 1usize, true, "chamfer-1"), (1.0, 3, false, "round-1"), (2.0, 3, false, "round-2")] {
+        h.st.set_bevel(body, w, seg, chamfer);
+        h.steps(2);
+        for (name, t, d, y, p, what) in shots {
+            view(h, t, d, y, p);
+            h.shot(&format!("cubes-{tag}-{name}"), &format!("{w} mm {}: {what}", if chamfer { "chamfer".to_string() } else { format!("round, {seg} segments") }));
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = args.get(1).cloned().unwrap_or("shots/poly".into());
     let only = args.get(2).cloned().unwrap_or_default();
     let mut h = H::new(&out);
-    let all: [(&str, fn(&mut H)); 8] = [("meet", scenario_meet), ("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
+    let all: [(&str, fn(&mut H)); 9] = [("cubes", scenario_cubes), ("meet", scenario_meet), ("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
     for (name, f) in all {
         if name.starts_with(&only) {
             eprintln!("== {name}");

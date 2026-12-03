@@ -136,6 +136,20 @@ fn crossings(m: &Mesh) -> usize {
 
 #[test]
 fn bevels_after_booleans() {
+    battery("holes", &layout);
+}
+
+/// The same on the module made of boxes only (`samples::cube_asset`):
+/// pockets, vents 2 mm apart, a notch, a rail, a groove, moved about.
+#[test]
+fn bevels_on_cube_assets() {
+    battery("cubes", &|k| {
+        let a = poly_app::samples::cube_asset(k);
+        (a.scene, a.body)
+    });
+}
+
+fn battery(name: &str, layout: &dyn Fn(u64) -> (Scene, u32)) {
     let n: u64 = std::env::var("FORME_BATTERY_N").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
     let dump = std::env::var("FORME_BATTERY_DUMP").ok();
     let mut fails: Vec<String> = Vec::new();
@@ -222,7 +236,7 @@ fn bevels_after_booleans() {
             }
         }
     }
-    eprintln!("bevel battery: {total} bevels on {n} layouts, {} failed, {clamped} clamped somewhere, {sharp} edges left sharp in all, slowest {worst_ms:.0} ms, mean {:.0} ms", fails.len(), sum_ms / total.max(1) as f64);
+    eprintln!("bevel battery ({name}): {total} bevels on {n} layouts, {} failed, {clamped} clamped somewhere, {sharp} edges left sharp in all, slowest {worst_ms:.0} ms, mean {:.0} ms", fails.len(), sum_ms / total.max(1) as f64);
     for f in fails.iter().take(60) {
         eprintln!("  {f}");
     }
@@ -249,9 +263,15 @@ fn battery_probe() {
     let w: f64 = std::env::var("W").ok().and_then(|s| s.parse().ok()).unwrap_or(0.3);
     let seg: usize = std::env::var("SEG").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let seams = std::env::var("SEAMS").is_ok();
-    let (s, base) = layout(k);
+    let (s, base) = if std::env::var("CUBES").is_ok() {
+        let a = poly_app::samples::cube_asset(k);
+        (a.scene, a.body)
+    } else {
+        layout(k)
+    };
     let ev = s.evaluate();
     let part = ev[&base].mesh.clone();
+    eprintln!("part {} faces, {}, error {:?}", part.faces.len(), check(&part), ev[&base].error);
     eprintln!("part crossings {}", crossings(&part));
     let c = mesh::cube(20.0, 20.0, 20.0);
     let r = forme_poly::bevel::bevel(&c, &c.edges(), BevelOptions { width: 3.0, segments: 4, chamfer: false }).unwrap();

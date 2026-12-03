@@ -184,3 +184,42 @@ fn rims_that_meet_merge() {
         }
     }
 }
+
+/// Every edge whose two faces meet past 30°.
+fn hard_edges(m: &Mesh) -> Vec<(u32, u32)> {
+    let t = m.topo();
+    m.edges()
+        .into_iter()
+        .filter(|&(a, b)| match (t.half.get(&(a, b)), t.half.get(&(b, a))) {
+            (Some(c), Some(d)) => m.face_normal(c.face as usize).dot(m.face_normal(d.face as usize)) < 0.866,
+            _ => false,
+        })
+        .collect()
+}
+
+/// A box standing on a plate and a pocket cut in it, every hard edge
+/// bevelled: where an edge turning one way meets two turning the other
+/// (the boss's upright edge at its foot, the pocket's corner at its rim)
+/// the bevel is made in stages and nothing is left sharp. The volume says
+/// the corners are really made: a foot's fill adds, a rim's cut takes.
+#[test]
+fn boxes_in_stages() {
+    let plate = cube(60.0, 10.0, 40.0);
+    let mut boss = cube(14.0, 12.0, 10.0);
+    boss.translate(DVec3::new(-14.0, 6.0, 0.0));
+    let mut pocket = cube(20.0, 10.0, 16.0);
+    pocket.translate(DVec3::new(14.0, 6.0, 0.0));
+    let part = boolean(&plate, &boss, Op::Union).unwrap().mesh;
+    let part = boolean(&part, &pocket, Op::Sub).unwrap().mesh;
+    ok(&part, "plate, boss, pocket");
+    let hard = hard_edges(&part);
+    assert_eq!(hard.len(), 12 + 12 + 12, "the plate's, the boss's, the pocket's");
+    let v0 = part.volume();
+    for (seg, chamfer) in [(1, true), (3, false), (4, false)] {
+        let o = bevel(&part, &hard, BevelOptions { width: 1.0, segments: seg, chamfer }).unwrap();
+        ok(&o.mesh, &format!("boxes in stages, seg {seg} chamfer {chamfer}"));
+        assert_eq!(o.left_sharp, 0, "seg {seg}");
+        assert!(!o.clamped, "seg {seg}: 1 mm fits everywhere");
+        assert!((o.mesh.volume() - v0).abs() < 0.02 * v0, "seg {seg}: {} against {v0}", o.mesh.volume());
+    }
+}

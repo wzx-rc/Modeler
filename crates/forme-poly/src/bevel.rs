@@ -44,6 +44,10 @@ pub struct BevelOut {
     /// Edges left sharp: where no width worked (the result folded or
     /// crossed itself there even very thin: a tangent contact, a sliver).
     pub left_sharp: usize,
+    /// Each strip face's edge, as the ids of the two faces it lay between.
+    pub parents: HashMap<u32, (u32, u32)>,
+    /// Each corner face's point: the ids of the faces that met there.
+    pub corners: HashMap<u32, Vec<u32>>,
 }
 
 /// One go at the bevel with each point's width capped by `limit`.
@@ -56,6 +60,10 @@ struct Pass {
     born: Vec<u32>,
     /// The width each old point was given.
     widths: HashMap<u32, f64>,
+    /// Each strip face's edge, as its two faces' ids.
+    parents: HashMap<u32, (u32, u32)>,
+    /// Each corner face's point, as the ids of the faces round it.
+    corners: HashMap<u32, Vec<u32>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -177,11 +185,249 @@ fn profile_points(l: DVec3, r: DVec3, mid: DVec3, seg: usize, chamfer: bool) -> 
 
 /// Bevels these edges (pairs of vertex indices, either way round).
 ///
+/// In stages where convex and concave edges meet: at a point where one
+/// edge turns the other way from two or more others (a pocket's upright
+/// corner under its rim, a boss's upright edge over its foot), that one
+/// is made first and the others then run round what it left, as a CAD
+/// fillet does (the rim follows the rounded corner). Each stage is a
+/// bevel of its own on what the one before made, its edges found again
+/// by their faces' ids and their line, and the run goes on along the end
+/// of an earlier stage's strip. A corner whose edges all turn one way is
+/// kept in one stage (its patch); where the stages would then go round
+/// in a circle (a rail lying flush with the part's bottom), its last
+/// stage takes two of its edges at least. `FORME_BEVEL_NO_STAGES=1`: all
+/// at once, as before.
+pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelOut, String> {
+    let dbg = std::env::var("FORME_BEVEL_DEBUG").is_ok();
+    let sel: HashSet<(u32, u32)> = edges.iter().map(|&(a, b)| ekey(a, b)).collect();
+    let levels = if std::env::var("FORME_BEVEL_NO_STAGES").is_ok() { Vec::new() } else { levels_of(m, &sel) };
+    if levels.len() <= 1 {
+        return bevel_one(m, edges, opt);
+    }
+    let topo = m.topo();
+    let ids_of = |mm: &Mesh, t: &Topo, a: u32, b: u32| -> Option<(u32, u32)> {
+        let (c, d) = (t.half.get(&(a, b))?, t.half.get(&(b, a))?);
+        Some(ekey(mm.faces[c.face as usize].id, mm.faces[d.face as usize].id))
+    };
+    // each stage's edges as first picked: their faces' ids and their ends
+    let lines: Vec<Vec<((u32, u32), DVec3, DVec3)>> = levels
+        .iter()
+        .map(|l| l.iter().filter_map(|&(a, b)| Some((ids_of(m, &topo, a, b)?, m.pos[a as usize], m.pos[b as usize]))).collect())
+        .collect();
+    let size = m.bounds().map(|(a, b)| (b - a).length()).unwrap_or(1.0).max(1e-9);
+    let eps = 1e-6 * size;
+    let on_segment = |p: DVec3, a: DVec3, b: DVec3| -> bool {
+        let ab = b - a;
+        let t = ((p - a).dot(ab) / ab.length_squared().max(1e-300)).clamp(0.0, 1.0);
+        (a + ab * t - p).length() <= eps
+    };
+    let mut cur = m.clone();
+    let mut out = BevelOut { mesh: Mesh::new(), width: opt.width, clamped: false, new_faces: Vec::new(), left_sharp: 0, parents: HashMap::new(), corners: HashMap::new() };
+    let mut made_any = false;
+    let mut last_err = String::new();
+    for (k, list) in lines.iter().enumerate() {
+        let by_pair: HashMap<(u32, u32), Vec<(DVec3, DVec3)>> = list.iter().fold(HashMap::new(), |mut h, &(p, a, b)| {
+            h.entry(p).or_default().push((a, b));
+            h
+        });
+        let t = cur.topo();
+        let mut es: Vec<(u32, u32)> = Vec::new();
+        for &(a, b) in &t.edges {
+            let Some((c, d)) = t.half.get(&(a, b)).zip(t.half.get(&(b, a))) else { continue };
+            let (i1, i2) = (cur.faces[c.face as usize].id, cur.faces[d.face as usize].id);
+            let (pa, pb) = (cur.pos[a as usize], cur.pos[b as usize]);
+            let mid = (pa + pb) * 0.5;
+            // what is left of an edge picked for this stage
+            let mut hit = by_pair.get(&ekey(i1, i2)).is_some_and(|l| l.iter().any(|&(x, y)| on_segment(mid, x, y)));
+            // or the end of an earlier stage's strip, in a face whose edge
+            // with one of the strip's two faces is of this stage and ended
+            // there: the run goes on round it
+            if !hit && k > 0 {
+                for (s, g) in [(i1, i2), (i2, i1)] {
+                    let Some(&(p1, p2)) = out.parents.get(&s) else { continue };
+                    // the face itself, or for a corner's face those that
+                    // met at its point (the corner stands for them there)
+                    let one = [g];
+                    let gs: &[u32] = match out.corners.get(&g) {
+                        Some(l) => l,
+                        None => &one,
+                    };
+                    let near = 3.0 * opt.width + eps;
+                    hit = gs.iter().any(|&g| {
+                        g != p1
+                            && g != p2
+                            && !out.parents.contains_key(&g)
+                            && [p1, p2].iter().any(|&p| by_pair.get(&ekey(p, g)).is_some_and(|l| l.iter().any(|&(x, y)| (x - mid).length() <= near || (y - mid).length() <= near)))
+                    });
+                    if hit {
+                        break;
+                    }
+                }
+            }
+            if hit {
+                es.push((a, b));
+            }
+        }
+        if dbg {
+            eprintln!("bevel stage {k}: {} edges picked, {} on the mesh now", list.len(), es.len());
+        }
+        if es.is_empty() {
+            out.left_sharp += list.len();
+            continue;
+        }
+        match bevel_one(&cur, &es, opt) {
+            Ok(o) => {
+                cur = o.mesh;
+                out.width = out.width.min(o.width);
+                out.clamped |= o.clamped;
+                out.new_faces.extend(o.new_faces);
+                out.left_sharp += o.left_sharp;
+                out.parents.extend(o.parents);
+                out.corners.extend(o.corners);
+                made_any = true;
+            }
+            Err(e) => {
+                if dbg {
+                    eprintln!("bevel stage {k}: {e}");
+                }
+                out.left_sharp += list.len();
+                last_err = e;
+            }
+        }
+    }
+    if !made_any {
+        return Err(last_err);
+    }
+    let made: HashSet<u32> = cur.faces.iter().map(|f| f.id).collect();
+    out.new_faces.retain(|id| made.contains(id));
+    out.mesh = cur;
+    Ok(out)
+}
+
+/// The picked edges in the order to make them: stage 0 first. One stage
+/// (or none) when no point has one edge turning against two or more.
+fn levels_of(m: &Mesh, sel: &HashSet<(u32, u32)>) -> Vec<Vec<(u32, u32)>> {
+    let Runs { runs, .. } = runs_of(m, sel);
+    let mut run_of: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut turn: Vec<Turn> = Vec::new();
+    for (i, (r, t)) in runs.iter().enumerate() {
+        for &e in r {
+            run_of.insert(e, i);
+        }
+        turn.push(*t);
+    }
+    let mut at: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (&(a, b), &r) in &run_of {
+        at.entry(a).or_default().push(r);
+        at.entry(b).or_default().push(r);
+    }
+    // before[x]: the runs x must come after; same[x]: with x
+    let n = runs.len();
+    let mut before: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut same: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut any = false;
+    let mut pure: Vec<Vec<usize>> = Vec::new();
+    let mut verts: Vec<u32> = at.keys().copied().collect();
+    verts.sort_unstable();
+    for l in at.values_mut() {
+        l.sort_unstable();
+    }
+    for v in verts {
+        let list = &at[&v];
+        if list.len() < 3 {
+            continue;
+        }
+        let vex: Vec<usize> = list.iter().copied().filter(|&r| turn[r] == Turn::Convex).collect();
+        let cave: Vec<usize> = list.iter().copied().filter(|&r| turn[r] == Turn::Concave).collect();
+        let (one, many) = if vex.len() == 1 && cave.len() >= 2 {
+            (vex[0], cave)
+        } else if cave.len() == 1 && vex.len() >= 2 {
+            (cave[0], vex)
+        } else {
+            // a corner all one way: one edge after the two others would
+            // have to end on the mitre they made
+            if vex.len() + cave.len() == list.len() && (vex.is_empty() || cave.is_empty()) {
+                pure.push(list.clone());
+            }
+            continue;
+        };
+        any = true;
+        for &x in &many {
+            before[x].push(one);
+            for &y in &many {
+                if x != y {
+                    same[x].push(y);
+                }
+            }
+        }
+    }
+    if !any {
+        return Vec::new();
+    }
+    const TOP: usize = 3;
+    // a corner all one way is best made in one stage (its patch); where
+    // that cannot hold (stages that would go round in a circle), its last
+    // stage takes two edges at least
+    let solve = |whole: bool| -> Option<Vec<usize>> {
+        let mut lvl = vec![0usize; n];
+        for _ in 0..4 * n + 8 {
+            let mut moved = false;
+            for x in 0..n {
+                let mut l = lvl[x];
+                for &y in &before[x] {
+                    l = l.max(lvl[y] + 1);
+                }
+                for &y in &same[x] {
+                    l = l.max(lvl[y]);
+                }
+                if whole && l > TOP {
+                    return None;
+                }
+                let l = l.min(TOP);
+                if l != lvl[x] {
+                    lvl[x] = l;
+                    moved = true;
+                }
+            }
+            for list in &pure {
+                let top = list.iter().map(|&r| lvl[r]).max().unwrap_or(0);
+                if whole {
+                    for &r in list {
+                        if lvl[r] != top {
+                            lvl[r] = top;
+                            moved = true;
+                        }
+                    }
+                } else if list.iter().filter(|&&r| lvl[r] == top).count() == 1 {
+                    if let Some(&next) = list.iter().filter(|&&r| lvl[r] < top).max_by_key(|&&r| lvl[r]) {
+                        lvl[next] = top;
+                        moved = true;
+                    }
+                }
+            }
+            if !moved {
+                return Some(lvl);
+            }
+        }
+        (!whole).then_some(lvl)
+    };
+    let lvl = solve(true).or_else(|| solve(false)).unwrap_or_else(|| vec![0; n]);
+    let top = lvl.iter().copied().max().unwrap_or(0);
+    let mut out: Vec<Vec<(u32, u32)>> = vec![Vec::new(); top + 1];
+    for (i, (r, _)) in runs.iter().enumerate() {
+        out[lvl[i]].extend(r.iter().copied());
+    }
+    out.retain(|l| !l.is_empty());
+    out
+}
+
+/// One bevel of these edges, all at once.
+///
 /// Robust by checking: each go is checked (every edge with its twin, no
 /// face folded over, no two triangles crossing); where it fails, the
 /// points there are given half their width and it goes again; a point
 /// that still fails very thin has its edges left sharp (`left_sharp`).
-pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelOut, String> {
+fn bevel_one(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelOut, String> {
     let seg = opt.segments.clamp(1, 64);
     let mut sel: HashSet<(u32, u32)> = edges.iter().map(|&(a, b)| ekey(a, b)).collect();
     if sel.is_empty() || opt.width <= 0.0 {
@@ -223,7 +469,7 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
     if bad.is_empty() {
         let mut out = pass.mesh;
         out.compact();
-        return Ok(BevelOut { mesh: out, width: pass.width, clamped: pass.clamped, new_faces: pass.new_faces, left_sharp: n0 - sel.len() });
+        return Ok(BevelOut { mesh: out, width: pass.width, clamped: pass.clamped, new_faces: pass.new_faces, left_sharp: n0 - sel.len(), parents: pass.parents, corners: pass.corners });
     }
     let mut out = bevel_checked(m, sel.clone(), opt, seg, &pinched)?;
     out.left_sharp += n0 - sel.len();
@@ -251,7 +497,7 @@ fn bevel_checked(m: &Mesh, mut sel: HashSet<(u32, u32)>, opt: BevelOptions, seg:
         if bad.is_empty() {
             let mut out = pass.mesh;
             out.compact();
-            return Ok(BevelOut { mesh: out, width: pass.width, clamped: pass.clamped || !limit.is_empty(), new_faces: pass.new_faces, left_sharp: n0 - sel.len() });
+            return Ok(BevelOut { mesh: out, width: pass.width, clamped: pass.clamped || !limit.is_empty(), new_faces: pass.new_faces, left_sharp: n0 - sel.len(), parents: pass.parents, corners: pass.corners });
         }
         last_err = format!("{} points fold", bad.len());
         for v in bad {
@@ -405,12 +651,14 @@ fn bevel_merged(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usi
     }
     let id0 = m.next_id.max(1);
     let mut tools: Vec<Mesh> = Vec::new();
+    let mut tool_parents: Vec<HashMap<u32, (u32, u32)>> = Vec::new();
     let mut rest: HashSet<(u32, u32)> = HashSet::new();
     let mut cut = 0usize;
     for ((run, _), &c) in runs.iter().zip(&cand) {
         if c {
-            if let Some(p) = prism_of(m, &topo, &around, run, &joints, opt, seg, id0) {
+            if let Some((p, par)) = prism_of(m, &topo, &around, run, &joints, opt, seg, id0) {
                 tools.push(p);
+                tool_parents.push(par);
                 cut += run.len();
                 continue;
             }
@@ -426,6 +674,8 @@ fn bevel_merged(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usi
     let before = check(m);
     // the others in one piece
     let (mut part, mut new_faces, mut sharp, mut clamped, mut width) = (m.clone(), Vec::new(), 0usize, false, opt.width);
+    let mut parents: HashMap<u32, (u32, u32)> = HashMap::new();
+    let mut corners: HashMap<u32, Vec<u32>> = HashMap::new();
     if !rest.is_empty() {
         match bevel_checked(m, rest.clone(), opt, seg, pinched) {
             Ok(o) => {
@@ -434,18 +684,24 @@ fn bevel_merged(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usi
                 sharp = o.left_sharp;
                 clamped = o.clamped;
                 width = o.width;
+                parents = o.parents;
+                corners = o.corners;
             }
             Err(_) => sharp = rest.len(),
         }
     }
     // the cutters' faces: ids of their own
     let mut next = part.next_id.max(id0);
-    for t in &mut tools {
+    for (t, par) in tools.iter_mut().zip(&tool_parents) {
         let span = t.next_id.max(id0) - id0;
         for f in &mut t.faces {
             if f.id >= id0 {
+                let old = f.id;
                 f.id = f.id - id0 + next;
                 new_faces.push(f.id);
+                if let Some(&b) = par.get(&old) {
+                    parents.insert(f.id, b);
+                }
             }
         }
         next += span;
@@ -505,7 +761,9 @@ fn bevel_merged(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usi
     }
     let made: HashSet<u32> = out.faces.iter().map(|f| f.id).collect();
     new_faces.retain(|id| made.contains(id));
-    Some(BevelOut { mesh: out, width, clamped, new_faces, left_sharp: sharp })
+    parents.retain(|id, _| made.contains(id));
+    corners.retain(|id, _| made.contains(id));
+    Some(BevelOut { mesh: out, width, clamped, new_faces, left_sharp: sharp, parents, corners })
 }
 
 /// How far outside the part a cutter's section starts, in widths: its
@@ -528,8 +786,14 @@ const APEX: f64 = 0.05;
 /// face's id, so what it leaves is one face with it. None when the run
 /// is not a simple chain or the solid would fold.
 #[allow(clippy::too_many_arguments)]
-fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], joints: &HashSet<u32>, opt: BevelOptions, seg: usize, id0: u32) -> Option<Mesh> {
+fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], joints: &HashSet<u32>, opt: BevelOptions, seg: usize, id0: u32) -> Option<(Mesh, HashMap<u32, (u32, u32)>)> {
     let w = opt.width;
+    let why = |k: u32| -> Option<(Mesh, HashMap<u32, (u32, u32)>)> {
+        if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+            eprintln!("  no cutter: reason {k}");
+        }
+        None
+    };
     let n = run.len();
     let mut adj: HashMap<u32, Vec<u32>> = HashMap::new();
     for &(a, b) in run {
@@ -537,7 +801,7 @@ fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], join
         adj.entry(b).or_default().push(a);
     }
     if adj.values().any(|l| l.len() > 2) {
-        return None;
+        return why(1);
     }
     let mut vs: Vec<u32> = adj.keys().copied().collect();
     vs.sort_unstable();
@@ -561,7 +825,7 @@ fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], join
     }
     let np = pts.len();
     if used.len() != n || (closed && n < 3) || (!closed && np != n + 1) {
-        return None;
+        return why(2);
     }
     struct Edge {
         t: DVec3,
@@ -601,7 +865,7 @@ fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], join
             (Some(a), Some(b)) => {
                 let mh = es[a].t + es[b].t;
                 if mh.length() < 0.2 {
-                    return None;
+                    return why(3);
                 }
                 let mh = mh.normalize();
                 let (xa, xb) = (slide(&es[a], mh)?, slide(&es[b], mh)?);
@@ -641,7 +905,10 @@ fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], join
                     // step there (and a spike between two such ends): only
                     // against a face square to the edge
                     if flush[end].is_none() && std::env::var("FORME_BEVEL_STEP_ENDS").is_err() {
-                        return None;
+                        if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+                            eprintln!("  end at {:.3?} out {:.2?}, run from {:.3?} to {:.3?}", p.to_array(), out.to_array(), m.pos[pts[0] as usize].to_array(), m.pos[pts[np - 1] as usize].to_array());
+                        }
+                        return why(4);
                     }
                     d = 0.0;
                 } else {
@@ -656,14 +923,16 @@ fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], join
     for i in 0..n {
         let (s0, s1) = (&sec[i], &sec[(i + 1) % np]);
         if (0..k).any(|q| (s1[q] - s0[q]).dot(es[i].t) <= 1e-6 * w) {
-            return None;
+            return why(5);
         }
     }
     let mut mesh = Mesh { pos: sec.iter().flatten().copied().collect(), faces: Vec::new(), next_id: id0 };
     let at = |j: usize, q: usize| (j * k + q) as u32;
+    let mut parents: HashMap<u32, (u32, u32)> = HashMap::new();
     for i in 0..n {
         let j1 = (i + 1) % np;
         let mat = m.faces[es[i].f1 as usize].mat;
+        let between = (m.faces[es[i].f1 as usize].id, m.faces[es[i].f2 as usize].id);
         for q in 0..k {
             let q1 = (q + 1) % k;
             let lp = vec![at(i, q), at(i, q1), at(j1, q1), at(j1, q)];
@@ -673,10 +942,11 @@ fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], join
             let nq = (b - a).cross(c - a);
             let span = (c - a).length().max((d - b).length());
             if nq.length() > 1e-18 && ((d - a).dot(nq.normalize())).abs() > 1e-9 * span.max(1.0) {
-                mesh.add_face(vec![vec![lp[0], lp[1], lp[2]]], mat);
-                mesh.add_face(vec![vec![lp[0], lp[2], lp[3]]], mat);
+                for t in [vec![lp[0], lp[1], lp[2]], vec![lp[0], lp[2], lp[3]]] {
+                    parents.insert(mesh.add_face(vec![t], mat), between);
+                }
             } else {
-                mesh.add_face(vec![lp], mat);
+                parents.insert(mesh.add_face(vec![lp], mat), between);
             }
         }
     }
@@ -699,7 +969,7 @@ fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], join
         }
     }
     if !check(&mesh).closed() || !(mesh.volume() > 0.0) {
-        return None;
+        return why(6);
     }
     let size = mesh.bounds().map(|(a, b)| (b - a).length()).unwrap_or(1.0).max(1e-9);
     let mut tris: Vec<([u32; 3], bool)> = Vec::new();
@@ -709,9 +979,9 @@ fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], join
         }
     }
     if !crossing_pairs(&mesh, &tris, size).is_empty() {
-        return None;
+        return why(7);
     }
-    Some(mesh)
+    Some((mesh, parents))
 }
 
 fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize, limit: &HashMap<u32, f64>) -> Result<Pass, String> {
@@ -822,6 +1092,7 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
     let mut repl: HashMap<Corner, Vec<u32>> = HashMap::new();
     let mut prof: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
     let mut patches: Vec<(Vec<u32>, DVec3, u16, u32, Option<Vec<Vec<u32>>>)> = Vec::new();
+    let mut parents: HashMap<u32, (u32, u32)> = HashMap::new();
     let normals_of = |_m: &Mesh, v: u32| -> Vec<DVec3> { all.iter().filter(|f| f.v == v).flat_map(|f| f.normals.iter().copied()).collect() };
     let mut last_v = u32::MAX;
     for p in &plans {
@@ -971,6 +1242,10 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
             return Err("a bevelled edge's end was not found".into());
         };
         let mat = topo.half.get(&(a, b)).map(|c| m.faces[c.face as usize].mat).unwrap_or(0);
+        let between = match (topo.half.get(&(a, b)), topo.half.get(&(b, a))) {
+            (Some(c), Some(d)) => Some((m.faces[c.face as usize].id, m.faces[d.face as usize].id)),
+            _ => None,
+        };
         let s = pa.len() - 1;
         for kk in 0..s {
             let quad = vec![pa[kk], pa[kk + 1], pb[s - kk - 1], pb[s - kk]];
@@ -983,11 +1258,31 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
                 let id = out.new_id();
                 out.faces.push(Face { loops: vec![q2], id, mat });
                 new_faces.push(id);
+                if let Some(b) = between {
+                    parents.insert(id, b);
+                }
             }
         }
     }
     // corners, turned to face out
+    let mut corners: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut from = new_faces.len();
+    let mut at_v = u32::MAX;
+    let round_ids = |v: u32| -> Vec<u32> {
+        let mut ids: Vec<u32> = all.iter().filter(|f| f.v == v).flat_map(|f| f.corners.iter().map(|c| m.faces[c.face as usize].id)).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    };
     for (mut lp, around, mat, v, sides) in patches {
+        if at_v != u32::MAX {
+            let ids = round_ids(at_v);
+            for &id in &new_faces[from..] {
+                corners.insert(id, ids.clone());
+            }
+        }
+        from = new_faces.len();
+        at_v = v;
         born.resize(out.pos.len(), last_v);
         last_v = v;
         let pv = m.pos[v as usize];
@@ -1000,7 +1295,14 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
         if n.dot(around) < 0.0 {
             lp.reverse();
         }
-        if seg >= 2 && lp.len() >= 5 {
+        // flat already (a rentrant round ending on two faces of one plane:
+        // the end of its fill lies in it): one face, whatever its outline
+        let flat = {
+            let pts: Vec<DVec3> = lp.iter().map(|&i| out.pos[i as usize]).collect();
+            let span = pts.iter().map(|p| (*p - pts[0]).length()).fold(0.0, f64::max);
+            n.try_normalize().is_some_and(|nn| pts.iter().all(|p| (*p - pts[0]).dot(nn).abs() <= 1e-7 * span.max(1e-9)))
+        };
+        if seg >= 2 && lp.len() >= 5 && !flat {
             // an irregular corner: a fan round its middle, put on the
             // round's sphere when there is one
             let pts: Vec<DVec3> = lp.iter().map(|&i| out.pos[i as usize]).collect();
@@ -1028,9 +1330,15 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
             new_faces.push(id);
         }
     }
+    if at_v != u32::MAX {
+        let ids = round_ids(at_v);
+        for &id in &new_faces[from..] {
+            corners.insert(id, ids.clone());
+        }
+    }
     born.resize(out.pos.len(), last_v);
     out.tidy();
-    Ok(Pass { mesh: out, width: w, clamped, new_faces, born, widths: wv })
+    Ok(Pass { mesh: out, width: w, clamped, new_faces, born, widths: wv, parents, corners })
 }
 
 /// A corner where k bevelled edges meet, filled as Maya does: n even, k
