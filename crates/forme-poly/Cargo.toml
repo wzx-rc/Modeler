@@ -1,0 +1,11 @@
+[package]
+name = "forme-poly"
+edition.workspace = true
+version.workspace = true
+description = "Forme Poly: the polygon engine (n-gons with holes, stable face ids, robust booleans through Manifold, bevel, extrude, inset, multicut)"
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+manifold-csg = { version = "0.4.2", default-features = false }

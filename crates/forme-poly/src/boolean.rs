@@ -1,0 +1,342 @@
+//! Booleans: Union, Sub, Intersect between two closed meshes.
+//!
+//! The intersection itself is Manifold's (the same core Blender 4.5 uses for
+//! its Manifold solver): exact topology by symbolic perturbation, so faces
+//! that touch, coincide or are coplanar never leave cracks, slivers or
+//! open edges, and the result is always a closed solid. Each input face's
+//! number rides through as a vertex property (constant over the face, so
+//! kept exactly by the interpolation), so every output triangle knows the
+//! face it came from: the triangles of one face are joined back into one
+//! n-gon, with its holes (a cylinder through a face leaves that face with a
+//! hole, with its id and material), and the straight-edge points the
+//! cutting left are dissolved.
+
+use crate::mesh::{Face, Mesh};
+use crate::tess;
+use glam::{DVec2, DVec3};
+use manifold_csg::manifold::Manifold;
+use manifold_csg::mesh::{MeshGL64, MeshGL64Options};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Op {
+    Union,
+    Sub,
+    Intersect,
+}
+
+/// What a boolean gives: the mesh, and which of its faces came from the
+/// tool (by id).
+pub struct BoolOut {
+    pub mesh: Mesh,
+    pub from_tool: Vec<u32>,
+}
+
+/// A mesh made a Manifold, each face's index (plus `base`) as property 3.
+fn to_manifold(m: &Mesh, base: usize) -> Result<Manifold, String> {
+    let mut props: Vec<f64> = Vec::new();
+    let mut tris: Vec<u64> = Vec::new();
+    let mut from: Vec<u64> = Vec::new();
+    let mut to: Vec<u64> = Vec::new();
+    let mut first: HashMap<u32, u64> = HashMap::new();
+    for f in 0..m.faces.len() {
+        let mut local: HashMap<u32, u64> = HashMap::new();
+        for t in tess::triangulate(m, f) {
+            for v in t {
+                let idx = *local.entry(v).or_insert_with(|| {
+                    let i = (props.len() / 4) as u64;
+                    let p = m.pos[v as usize];
+                    props.extend_from_slice(&[p.x, p.y, p.z, (base + f) as f64]);
+                    match first.get(&v) {
+                        Some(&j) => {
+                            from.push(i);
+                            to.push(j);
+                        }
+                        None => {
+                            first.insert(v, i);
+                        }
+                    }
+                    i
+                });
+                tris.push(idx);
+            }
+        }
+    }
+    let opts = MeshGL64Options::new().merge_vertices(&from, &to);
+    let gl = MeshGL64::new_with_options(&props, 4, &tris, opts).map_err(|e| format!("mesh: {e:?}"))?;
+    let man = Manifold::from_meshgl64(&gl).map_err(|e| format!("not a closed solid ({e:?})"))?;
+    man.status().map_err(|e| format!("not a closed solid ({e:?})"))?;
+    Ok(man)
+}
+
+/// A Manifold back to faces: triangles joined by their source face.
+/// `src(k)` gives the id and material of source face k.
+fn from_manifold(man: &Manifold, src: &dyn Fn(usize) -> (u32, u16)) -> Mesh {
+    let gl = man.to_meshgl64();
+    let np = gl.num_prop();
+    let props = gl.vert_properties();
+    let tv = gl.tri_verts();
+    let nv = props.len() / np;
+    let mut canon: Vec<u64> = (0..nv as u64).collect();
+    for (f, t) in gl.merge_from_vert().into_iter().zip(gl.merge_to_vert()) {
+        canon[f as usize] = t;
+    }
+    // canonical vertices renumbered
+    let mut index = vec![u32::MAX; nv];
+    let mut out = Mesh::new();
+    for i in 0..nv {
+        let c = canon[i] as usize;
+        if index[c] == u32::MAX {
+            index[c] = out.add_vert(DVec3::new(props[c * np], props[c * np + 1], props[c * np + 2]));
+        }
+        index[i] = index[c];
+    }
+    // triangles by source face
+    let mut groups: HashMap<usize, Vec<[u32; 3]>> = HashMap::new();
+    let mut order: Vec<usize> = Vec::new();
+    for t in tv.chunks(3) {
+        let key = if np > 3 { props[t[0] as usize * np + 3].round().max(0.0) as usize } else { 0 };
+        let tri = [index[t[0] as usize], index[t[1] as usize], index[t[2] as usize]];
+        if tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] {
+            continue;
+        }
+        let g = groups.entry(key).or_default();
+        if g.is_empty() {
+            order.push(key);
+        }
+        g.push(tri);
+    }
+    order.sort_unstable();
+    for key in order {
+        let (id, mat) = src(key);
+        for loops in faces_of_triangles(&out.pos, &groups[&key]) {
+            out.faces.push(Face { loops, id, mat });
+        }
+    }
+    out
+}
+
+/// Triangles of one face joined into outlines with their holes.
+pub fn faces_of_triangles(pos: &[DVec3], tris: &[[u32; 3]]) -> Vec<Vec<Vec<u32>>> {
+    // the plane: the triangles' summed normal
+    let mut n = DVec3::ZERO;
+    for t in tris {
+        let (a, b, c) = (pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]);
+        n += (b - a).cross(c - a);
+    }
+    let n = n.try_normalize().unwrap_or(DVec3::Z);
+    let (u, v) = tess::plane_axes(n);
+    let flat = |i: u32| DVec2::new(pos[i as usize].dot(u), pos[i as usize].dot(v));
+    // border edges: those whose reverse is not in the group (pairs cancel)
+    let mut count: HashMap<(u32, u32), i32> = HashMap::new();
+    for t in tris {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *count.entry((a, b)).or_default() += 1;
+        }
+    }
+    let mut out_edges: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut keys: Vec<(u32, u32)> = count.keys().copied().collect();
+    keys.sort_unstable();
+    for (a, b) in keys {
+        let c = count[&(a, b)] - count.get(&(b, a)).copied().unwrap_or(0);
+        for _ in 0..c.max(0) {
+            out_edges.entry(a).or_default().push(b);
+        }
+    }
+    // chain them; at a point with several ways out, the sharpest turn right
+    let mut loops: Vec<Vec<u32>> = Vec::new();
+    let mut starts: Vec<u32> = out_edges.keys().copied().collect();
+    starts.sort_unstable();
+    for s in starts {
+        loop {
+            let Some(list) = out_edges.get_mut(&s) else { break };
+            let Some(first) = list.pop() else { break };
+            let mut lp = vec![s];
+            let (mut prev, mut cur) = (s, first);
+            let mut guard = 0;
+            while cur != s && guard < 1_000_000 {
+                guard += 1;
+                lp.push(cur);
+                let Some(list) = out_edges.get_mut(&cur) else { break };
+                if list.is_empty() {
+                    break;
+                }
+                let pick = if list.len() == 1 {
+                    0
+                } else {
+                    let din = (flat(cur) - flat(prev)).normalize_or_zero();
+                    let mut best = 0;
+                    let mut best_a = f64::MAX;
+                    for (k, &w) in list.iter().enumerate() {
+                        let dout = (flat(w) - flat(cur)).normalize_or_zero();
+                        // signed turn: negative = right
+                        let a = din.perp_dot(dout).atan2(din.dot(dout));
+                        if a < best_a {
+                            best_a = a;
+                            best = k;
+                        }
+                    }
+                    best
+                };
+                let next = list.swap_remove(pick);
+                prev = cur;
+                cur = next;
+            }
+            if lp.len() >= 3 {
+                loops.push(lp);
+            }
+        }
+    }
+    // outlines (positive area) and holes (negative)
+    let area = |l: &[u32]| -> f64 {
+        let mut a = 0.0;
+        for i in 0..l.len() {
+            a += flat(l[i]).perp_dot(flat(l[(i + 1) % l.len()]));
+        }
+        a * 0.5
+    };
+    let inside = |p: DVec2, l: &[u32]| -> bool {
+        let mut c = false;
+        for i in 0..l.len() {
+            let (a, b) = (flat(l[i]), flat(l[(i + 1) % l.len()]));
+            if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+                c = !c;
+            }
+        }
+        c
+    };
+    let mut outers: Vec<(Vec<u32>, f64)> = Vec::new();
+    let mut holes: Vec<Vec<u32>> = Vec::new();
+    for l in loops {
+        let a = area(&l);
+        if a > 0.0 {
+            outers.push((l, a));
+        } else if a < 0.0 {
+            holes.push(l);
+        }
+    }
+    let mut faces: Vec<Vec<Vec<u32>>> = outers.iter().map(|(l, _)| vec![l.clone()]).collect();
+    for h in holes {
+        // a point surely inside the hole's ring: the middle of its first edge
+        // moved a hair inwards (to the hole's left, the face's material is on
+        // the right of a clockwise ring... both work for the containment)
+        let p = (flat(h[0]) + flat(h[1])) * 0.5;
+        // the smallest outline holding it
+        let mut best: Option<(usize, f64)> = None;
+        for (k, (o, a)) in outers.iter().enumerate() {
+            if inside(p, o) && best.map(|b| *a < b.1).unwrap_or(true) {
+                best = Some((k, *a));
+            }
+        }
+        if let Some((k, _)) = best {
+            faces[k].push(h);
+        }
+    }
+    faces
+}
+
+/// a ∘ b. The ids of a's faces stay; b's faces keep their ids too (the
+/// caller gives the tool ids of its own, `Mesh::append`-style, or calls
+/// `boolean` which renumbers them).
+pub fn boolean_keep(a: &Mesh, b: &Mesh, op: Op) -> Result<Mesh, String> {
+    let ma = to_manifold(a, 0).map_err(|e| format!("the part is {e}"))?;
+    let mb = to_manifold(b, a.faces.len()).map_err(|e| format!("the tool is {e}"))?;
+    let r = match op {
+        Op::Union => ma.union(&mb),
+        Op::Sub => ma.difference(&mb),
+        Op::Intersect => ma.intersection(&mb),
+    };
+    r.status().map_err(|e| format!("boolean failed ({e:?})"))?;
+    let na = a.faces.len();
+    let src = |k: usize| -> (u32, u16) {
+        if k < na {
+            (a.faces[k].id, a.faces[k].mat)
+        } else {
+            let f = &b.faces[(k - na).min(b.faces.len() - 1)];
+            (f.id, f.mat)
+        }
+    };
+    let mut m = from_manifold(&r, &src);
+    m.next_id = a.next_id.max(b.next_id).max(m.faces.iter().map(|f| f.id + 1).max().unwrap_or(1));
+    let size = m.bounds().map(|(l, h)| (h - l).length()).unwrap_or(1.0);
+    m.dissolve_collinear(1e-9 * size.max(1.0));
+    Ok(m)
+}
+
+/// a ∘ b, b's faces given new ids from a's counter (listed in `from_tool`).
+pub fn boolean(a: &Mesh, b: &Mesh, op: Op) -> Result<BoolOut, String> {
+    let mut tool = b.clone();
+    let mut next = a.next_id.max(1);
+    let mut ids = Vec::new();
+    for f in &mut tool.faces {
+        f.id = next;
+        ids.push(next);
+        next += 1;
+    }
+    tool.next_id = next;
+    let mut out = boolean_keep(a, &tool, op)?;
+    out.next_id = out.next_id.max(next);
+    let from_tool: Vec<u32> = out.faces.iter().filter(|f| ids.contains(&f.id)).map(|f| f.id).collect();
+    Ok(BoolOut { mesh: out, from_tool })
+}
+
+/// Edges between two faces with the same id that lie on one plane are
+/// taken out: such faces are joined (after a cut through a face, its two
+/// pieces stay two faces; this joins pieces that touch again).
+pub fn join_same_id(m: &mut Mesh) {
+    let t = m.topo();
+    let mut parent: Vec<usize> = (0..m.faces.len()).collect();
+    fn root(p: &mut Vec<usize>, i: usize) -> usize {
+        let mut r = i;
+        while p[r] != r {
+            r = p[r];
+        }
+        let mut j = i;
+        while p[j] != r {
+            let n = p[j];
+            p[j] = r;
+            j = n;
+        }
+        r
+    }
+    for (&(a, b), c) in &t.half {
+        if let Some(d) = t.half.get(&(b, a)) {
+            let (f, g) = (c.face as usize, d.face as usize);
+            if f != g && m.faces[f].id == m.faces[g].id && m.face_normal(f).dot(m.face_normal(g)) > 1.0 - 1e-9 {
+                let (rf, rg) = (root(&mut parent, f), root(&mut parent, g));
+                if rf != rg {
+                    parent[rf] = rg;
+                }
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for f in 0..m.faces.len() {
+        let r = root(&mut parent, f);
+        groups.entry(r).or_default().push(f);
+    }
+    if groups.len() == m.faces.len() {
+        return;
+    }
+    let mut faces = Vec::new();
+    let mut keys: Vec<usize> = groups.keys().copied().collect();
+    keys.sort_unstable();
+    for r in keys {
+        let g = &groups[&r];
+        if g.len() == 1 {
+            faces.push(m.faces[g[0]].clone());
+            continue;
+        }
+        let mut tris = Vec::new();
+        for &f in g {
+            tris.extend(tess::triangulate(m, f));
+        }
+        let (id, mat) = (m.faces[g[0]].id, m.faces[g[0]].mat);
+        for loops in faces_of_triangles(&m.pos, &tris) {
+            faces.push(Face { loops, id, mat });
+        }
+    }
+    m.faces = faces;
+    m.dissolve_collinear(1e-9);
+}
