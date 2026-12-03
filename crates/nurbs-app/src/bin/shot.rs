@@ -1740,6 +1740,220 @@ fn gun(h: &mut Harness) {
     }
 }
 
+/// Forme Poly's stress model made in NURBS (Romain 3 déc.: "reproduire
+/// exactement le même objet et voir comment les Fillet gère cette
+/// situation… un point de capture référence"): a block 80 × 30 × 50, six
+/// holes of growing radius on a slant, a slot along X through four of
+/// them (the sixth hole tangent to its wall), a boss sunk in the top.
+fn poly_ref_doc(shift6: f64) -> (Doc, Vec<u32>) {
+    let mut d = Doc::default();
+    let up = DQuat::IDENTITY;
+    let mut ids = vec![named(&mut d, Op::Add, Prim::Box { x: 80.0, y: 30.0, z: 50.0 }, DVec3::ZERO, up, "Block")];
+    for i in 0..6 {
+        let x = -30.0 + i as f64 * 12.0;
+        ids.push(named(&mut d, Op::Carve, Prim::Cylinder { radius: 4.0 + i as f64 * 0.5, height: 40.0 }, DVec3::new(x, -5.0, (i as f64 - 2.5) * 5.0 + if i == 5 { shift6 } else { 0.0 }), up, &format!("Hole {}", i + 1)));
+    }
+    ids.push(named(&mut d, Op::Carve, Prim::Box { x: 100.0, y: 12.0, z: 12.0 }, DVec3::new(0.0, 24.0, 0.0), up, "Slot"));
+    ids.push(named(&mut d, Op::Add, Prim::Cylinder { radius: 10.0, height: 12.0 }, DVec3::new(25.0, 26.0, -10.0), up, "Boss"));
+    (d, ids)
+}
+
+/// The model's edges a test picks: `seams` between faces of two features
+/// (the booleans' seams; `of`: only that feature's), else every edge
+/// between two faces that are not `skip`'s (the hard edges left).
+fn poly_ref_edges(h: &Harness, seams: bool, of: Option<u32>, skip: &[u32]) -> Vec<EdgeRef> {
+    poly_ref_edges_off(h, seams, of, skip, &[])
+}
+
+/// The same, less the edges ending within 0.3 mm of a point of `avoid`.
+fn poly_ref_edges_off(h: &Harness, seams: bool, of: Option<u32>, skip: &[u32], avoid: &[Vec3]) -> Vec<EdgeRef> {
+    let Some(m) = h.st.model.as_ref() else { return vec![] };
+    let tag = |i: i32| m.faces.get(i as usize).and_then(|f| f.tag);
+    let mut out = vec![];
+    for e in &m.edges {
+        if e.seam || e.pts.is_empty() || e.faces[0] == e.faces[1] {
+            continue;
+        }
+        let (Some(a), Some(b)) = (tag(e.faces[0]), tag(e.faces[1])) else { continue };
+        if skip.contains(&a.feature) || skip.contains(&b.feature) {
+            continue;
+        }
+        let ends = [e.pts[0], e.pts[e.pts.len() - 1]];
+        if avoid.iter().any(|q| ends.iter().any(|p| (Vec3::from(*p) - *q).length() < 0.3)) {
+            continue;
+        }
+        let two = a.feature != b.feature;
+        let take = if seams { two && of.map(|t| a.feature == t || b.feature == t).unwrap_or(true) } else { true };
+        if take {
+            let p = e.pts[e.pts.len() / 2];
+            out.push(EdgeRef { faces: [a.pack(), b.pack()], at: DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64) });
+        }
+    }
+    out
+}
+
+/// Waits for the kernel (fillet searches may take long), also after the
+/// app took a smaller size from its limits.
+fn poly_ref_wait(h: &mut Harness) {
+    for _ in 0..3 {
+        let end = Instant::now() + Duration::from_secs(240);
+        while Instant::now() < end {
+            h.step();
+            if !h.st.building() && h.st.cam_anim.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.steps(4);
+        if !h.st.building() {
+            break;
+        }
+    }
+}
+
+fn poly_ref_note(h: &mut Harness, log: &mut Vec<String>, label: &str, rounds: &[(u32, f64)], t0: Instant, shot: &str) {
+    let wall = t0.elapsed().as_secs_f64();
+    let m = h.st.model.as_ref();
+    let errs = m.map(|m| m.errors.clone()).unwrap_or_default();
+    let mut made = String::new();
+    for &(id, asked) in rounds {
+        let f = h.st.doc.feature(id);
+        let (size, n) = f.and_then(|f| f.round.as_ref()).map(|r| (r.size, r.edges.len())).unwrap_or((0.0, 0));
+        let faces = m.map(|m| m.faces.iter().filter(|f| f.tag.map(|t| t.feature == id).unwrap_or(false)).count()).unwrap_or(0);
+        made += &format!(" [{} edges asked {asked} made {size:.2}, {faces} fillet faces]", n);
+    }
+    let line = format!("{label}: {:.1} s, kernel {:.0} ms, {} faces, {} edges, {} triangles{made}, toast {:?}, {} errors {:?}", wall, m.map_or(0.0, |m| m.ms), m.map_or(0, |m| m.faces.len()), m.map_or(0, |m| m.edges.len()), m.map_or(0, |m| m.triangles.len()), h.st.toast.as_ref().map(|t| t.text.clone()), errs.len(), errs);
+    eprintln!("  {line}");
+    log.push(line);
+    for (name, target, dist, yaw, pitch) in [("", Vec3::new(0.0, 15.0, 0.0), 0.0, 0.5, 0.6), ("-holes", Vec3::new(6.0, 28.0, 2.0), 70.0, 0.5, 0.8), ("-tangent", Vec3::new(28.0, 27.0, 8.0), 45.0, 0.5, 0.75), ("-boss", Vec3::new(22.0, 28.0, -6.0), 70.0, 2.2, 0.6)] {
+        if dist > 0.0 {
+            gun_cam(h, yaw, pitch, dist, target);
+        } else {
+            h.st.frame_all();
+            poly_ref_wait(h);
+            h.st.camera.yaw = yaw;
+            h.st.camera.pitch = pitch;
+            h.steps(3);
+        }
+        h.shot(&format!("polyref/{shot}{name}"));
+    }
+}
+
+fn poly_ref(h: &mut Harness) {
+    let mut log: Vec<String> = vec![];
+    let (base, ids) = poly_ref_doc(0.0);
+    let fresh = |h: &mut Harness| {
+        h.reset(base.clone(), "Poly ref");
+        poly_ref_wait(h);
+        h.st.selection.clear();
+    };
+    let want = std::env::var("FORME_POLYREF").unwrap_or_default();
+    let on = |k: &str| want.is_empty() || want.split(',').any(|w| w == k);
+    let t0 = Instant::now();
+    fresh(h);
+    poly_ref_note(h, &mut log, "the part, sharp", &[], t0, "00-sharp");
+    let seams = poly_ref_edges(h, true, None, &[]);
+    eprintln!("  {} seam edges", seams.len());
+    // every seam in one fillet, three sizes
+    for (k, size) in [("s1", 1.0), ("s2", 2.0), ("s3", 2.87)] {
+        if !on(k) {
+            continue;
+        }
+        fresh(h);
+        let e = seams.clone();
+        let t0 = Instant::now();
+        let mut id = 0;
+        h.st.edit("Fillet", |d| id = d.add_round(size, false, e));
+        poly_ref_wait(h);
+        h.st.selection.clear();
+        poly_ref_note(h, &mut log, &format!("every seam in one fillet, {size} mm"), &[(id, size)], t0, &format!("seams-{k}"));
+        if k == "s2" && on("hard") {
+            // the hard edges left, a second fillet on top
+            let e = poly_ref_edges(h, false, None, &[id]);
+            let t0 = Instant::now();
+            let mut id2 = 0;
+            h.st.edit("Fillet", |d| id2 = d.add_round(2.0, false, e));
+            poly_ref_wait(h);
+            h.st.selection.clear();
+            poly_ref_note(h, &mut log, "then the hard edges left, 2 mm", &[(id, size), (id2, 2.0)], t0, "seams-s2-hard");
+        }
+    }
+    // every seam but those ending where the sixth hole touches the slot's wall
+    if on("skip") {
+        for size in [1.0, 2.0] {
+            fresh(h);
+            let e = poly_ref_edges_off(h, true, None, &[], &[Vec3::new(30.0, 24.0, 6.0), Vec3::new(30.0, 30.0, 6.0)]);
+            let t0 = Instant::now();
+            let mut id = 0;
+            h.st.edit("Fillet", |d| id = d.add_round(size, false, e));
+            poly_ref_wait(h);
+            h.st.selection.clear();
+            poly_ref_note(h, &mut log, &format!("every seam but the tangent point's, {size} mm"), &[(id, size)], t0, &format!("skip-{size}"));
+        }
+    }
+    // the sixth hole 1 mm clear of the slot's wall (no tangent contact), then 1 mm into it
+    for (k, shift) in [("clear", 1.0), ("into", -1.0)] {
+        if !on(k) {
+            continue;
+        }
+        let (doc, cut) = poly_ref_doc(shift);
+        for size in [1.0, 2.0] {
+            h.reset(doc.clone(), "Poly ref");
+            poly_ref_wait(h);
+            let e = poly_ref_edges(h, true, None, &[]);
+            let t0 = Instant::now();
+            let mut id = 0;
+            h.st.edit("Fillet", |d| id = d.add_round(size, false, e));
+            poly_ref_wait(h);
+            h.st.selection.clear();
+            poly_ref_note(h, &mut log, &format!("hole 6 {k} of the wall by 1 mm: every seam in one fillet, {size} mm"), &[(id, size)], t0, &format!("{k}-{size}"));
+        }
+        // one fillet per cutter
+        h.reset(doc.clone(), "Poly ref");
+        poly_ref_wait(h);
+        let t0 = Instant::now();
+        let mut rounds: Vec<(u32, f64)> = vec![];
+        for &t in &cut[1..] {
+            let e = poly_ref_edges(h, true, Some(t), &rounds.iter().map(|r| r.0).collect::<Vec<_>>());
+            if e.is_empty() {
+                continue;
+            }
+            let mut id = 0;
+            h.st.edit("Fillet", |d| id = d.add_round(2.0, false, e));
+            poly_ref_wait(h);
+            rounds.push((id, 2.0));
+            let m = h.st.model.as_ref();
+            eprintln!("    after {}: made {:.2}, errors {:?}", h.st.doc.feature(t).map(|f| f.name.clone()).unwrap_or_default(), h.st.doc.feature(id).and_then(|f| f.round.as_ref()).map(|r| r.size).unwrap_or(0.0), m.map(|m| m.errors.clone()).unwrap_or_default());
+        }
+        h.st.selection.clear();
+        poly_ref_note(h, &mut log, &format!("hole 6 {k} of the wall: one fillet per cutter, 2 mm each"), &rounds, t0, &format!("{k}-each"));
+    }
+    // one fillet per cutter, as a user would: each hole's rims, the slot's, the boss's
+    if on("each") {
+        fresh(h);
+        let t0 = Instant::now();
+        let mut rounds = vec![];
+        for &t in &ids[1..] {
+            let e = poly_ref_edges(h, true, Some(t), &rounds.iter().map(|r: &(u32, f64)| r.0).collect::<Vec<_>>());
+            if e.is_empty() {
+                continue;
+            }
+            let mut id = 0;
+            h.st.edit("Fillet", |d| id = d.add_round(2.0, false, e));
+            poly_ref_wait(h);
+            rounds.push((id, 2.0));
+            let m = h.st.model.as_ref();
+            eprintln!("    after {}: made {:.2}, errors {:?}", h.st.doc.feature(t).map(|f| f.name.clone()).unwrap_or_default(), h.st.doc.feature(id).and_then(|f| f.round.as_ref()).map(|r| r.size).unwrap_or(0.0), m.map(|m| m.errors.clone()).unwrap_or_default());
+        }
+        h.st.selection.clear();
+        poly_ref_note(h, &mut log, "one fillet per cutter, 2 mm each", &rounds, t0, "each");
+    }
+    std::fs::write(format!("{}/polyref.txt", h.out), log.join("\n") + "\n").ok();
+    if let Ok(p) = std::env::var("FORME_SAVE") {
+        std::fs::write(p, serde_json::to_string(&h.st.doc).unwrap_or_default()).ok();
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|a| a == "--serve").unwrap_or(false) {
@@ -1751,6 +1965,10 @@ fn main() {
     let want = |name: &str| only.is_empty() || only.iter().any(|o| name.starts_with(o.as_str()));
     let mut h = Harness::new(&out);
 
+    if only.iter().any(|o| o == "polyref") {
+        poly_ref(&mut h);
+        return;
+    }
     if want("multi") {
         multi(&mut h);
     }
