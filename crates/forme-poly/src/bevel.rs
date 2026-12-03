@@ -253,19 +253,24 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
             *e = e.max(a);
         }
     }
-    let mut wmax = f64::MAX;
+    // each point its own width (Maya's clamp is local too): a short edge
+    // somewhere (two holes crossing) holds back only its own ends; along
+    // every edge the two ends' advances still stay short of meeting
+    let mut wv: HashMap<u32, f64> = HashMap::new();
     for (&(v, u), &a) in &adv {
         let b = adv.get(&(u, v)).copied().unwrap_or(0.0);
-        if a + b > 1e-12 {
-            let len = (m.pos[u as usize] - m.pos[v as usize]).length();
-            wmax = wmax.min(0.98 * len / (a + b));
+        let lim = if a + b > 1e-12 { 0.98 * (m.pos[u as usize] - m.pos[v as usize]).length() / (a + b) } else { f64::MAX };
+        for x in [v, u] {
+            let e = wv.entry(x).or_insert(opt.width);
+            *e = e.min(lim);
         }
     }
-    let w = opt.width.min(wmax);
+    let w = wv.values().copied().fold(opt.width, f64::min);
     let clamped = w < opt.width;
     if w <= 1e-9 {
         return Err("no room to bevel there".into());
     }
+    let width_at = |v: u32| wv.get(&v).copied().unwrap_or(opt.width);
 
     // build
     let mut out = m.clone();
@@ -273,12 +278,13 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
     // replacements of corners, and each bevelled half-edge's profile at its start
     let mut repl: HashMap<Corner, Vec<u32>> = HashMap::new();
     let mut prof: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
-    let mut patches: Vec<(Vec<u32>, DVec3, u16, u32)> = Vec::new();
+    let mut patches: Vec<(Vec<u32>, DVec3, u16, u32, Option<Vec<Vec<u32>>>)> = Vec::new();
     let normals_of = |_m: &Mesh, v: u32| -> Vec<DVec3> { all.iter().filter(|f| f.v == v).flat_map(|f| f.normals.iter().copied()).collect() };
     for p in &plans {
         let fan = &all[p.fan];
         let k = fan.corners.len();
         let v = fan.v;
+        let w = width_at(v);
         let pv = m.pos[v as usize];
         let nx = |i: usize| (i + 1) % k;
         let pr = |i: usize| (i + k - 1) % k;
@@ -321,7 +327,7 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
                 s.iter().rev().copied().collect()
             } else {
                 let (pl, prr) = (out.pos[l as usize], out.pos[r as usize]);
-                let pts = end_profile(pv, p.dirs[i], pl, prr, seg, opt.chamfer);
+                let pts = end_profile(pv, p.dirs[i], pl, prr, seg, opt.chamfer, mitre || endcap);
                 let mut ids = vec![l];
                 for &pt in &pts[1..pts.len() - 1] {
                     ids.push(out.add_vert(pt));
@@ -382,7 +388,10 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
             if lp.len() >= 3 {
                 let around: DVec3 = fan.normals.iter().sum();
                 let mat = m.faces[fan.corners[0].face as usize].mat;
-                patches.push((lp, around, mat, v));
+                // every edge there bevelled: the patch's sides are the
+                // profiles, side i from q[i-1] to q[i]
+                let sides = (nb == k && k >= 3).then(|| (0..k).map(|i| prof[&(v, fan.ends[i])].clone()).collect::<Vec<_>>());
+                patches.push((lp, around, mat, v, sides));
             }
         }
     }
@@ -431,18 +440,22 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
         }
     }
     // corners, turned to face out
-    for (mut lp, around, mat, v) in patches {
+    for (mut lp, around, mat, v, sides) in patches {
+        let pv = m.pos[v as usize];
+        let w = width_at(v);
+        if let Some(sides) = sides.filter(|s| seg >= 2 && s.iter().all(|x| x.len() == seg + 1)) {
+            corner_grid(&mut out, &sides, seg, around, mat, if opt.chamfer { None } else { round_centre(&normals_of(m, v), pv, w) }, &mut new_faces);
+            continue;
+        }
         let n = out.loop_normal(&lp);
         if n.dot(around) < 0.0 {
             lp.reverse();
         }
         if seg >= 2 && lp.len() >= 5 {
-            // the round's centre: the point `w` inside every face round the
-            // old point (least squares), the patch's middle put on the
-            // sphere about it; quads round it when the count is even
+            // an irregular corner: a fan round its middle, put on the
+            // round's sphere when there is one
             let pts: Vec<DVec3> = lp.iter().map(|&i| out.pos[i as usize]).collect();
             let c = pts.iter().copied().sum::<DVec3>() / pts.len() as f64;
-            let pv = m.pos[v as usize];
             let mut centre = c;
             if !opt.chamfer {
                 if let Some(o) = round_centre(&normals_of(m, v), pv, w) {
@@ -454,21 +467,11 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
             }
             let ci = out.add_vert(centre);
             let n = lp.len();
-            if n % 2 == 0 {
-                for j in 0..n / 2 {
-                    let i = 2 * j + 1;
-                    let quad = vec![lp[i - 1], lp[i], lp[(i + 1) % n], ci];
-                    let id = out.new_id();
-                    out.faces.push(Face { loops: vec![quad], id, mat });
-                    new_faces.push(id);
-                }
-            } else {
-                for i in 0..n {
-                    let tri = vec![lp[i], lp[(i + 1) % n], ci];
-                    let id = out.new_id();
-                    out.faces.push(Face { loops: vec![tri], id, mat });
-                    new_faces.push(id);
-                }
+            for i in 0..n {
+                let tri = vec![lp[i], lp[(i + 1) % n], ci];
+                let id = out.new_id();
+                out.faces.push(Face { loops: vec![tri], id, mat });
+                new_faces.push(id);
             }
         } else {
             let id = out.new_id();
@@ -479,6 +482,141 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
     out.tidy();
     out.compact();
     Ok(BevelOut { mesh: out, width: w, clamped, new_faces })
+}
+
+/// A corner where k bevelled edges meet, filled as Maya does: n even, k
+/// grids of (n / 2)² quads round a pole in the middle; n odd, k grids of
+/// ((n - 1) / 2)², a strip between each two and a k-sided face in the
+/// middle. `sides[i]` runs from corner q(i-1) to q(i), n segments. The
+/// inside points are put on the round's sphere (about `o`) when there is
+/// one, else left on the Coons patch of the sides (a chamfer: flat).
+fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat: u16, o: Option<DVec3>, new_faces: &mut Vec<u32>) {
+    let k = sides.len();
+    let bpts: Vec<DVec3> = sides.iter().flatten().map(|&i| out.pos[i as usize]).collect();
+    let mid = bpts.iter().copied().sum::<DVec3>() / bpts.len() as f64;
+    // the sphere's radius from the corners q (they lie in the faces, at the
+    // width from the centre; the profiles between them are on the edges'
+    // rounds, a little outside it)
+    let r = o.map(|o| sides.iter().map(|x| (out.pos[x[n] as usize] - o).length()).sum::<f64>() / k as f64);
+    let onto = |p: DVec3| -> DVec3 {
+        match (o, r) {
+            (Some(o), Some(r)) => match (p - o).try_normalize() {
+                Some(d) => o + d * r,
+                None => p,
+            },
+            _ => p,
+        }
+    };
+    let pos = |out: &Mesh, i: u32| out.pos[i as usize];
+    let m = n / 2;
+    let odd = n % 2 == 1;
+    let qpt = |out: &Mesh, i: usize| pos(out, sides[i][n]); // corner q(i)
+    // a line of `segs` from a to b, its inner points new (on the sphere)
+    let line = |out: &mut Mesh, a: u32, b: u32, segs: usize| -> Vec<u32> {
+        let (pa, pb) = (pos(out, a), pos(out, b));
+        let mut ids = vec![a];
+        for j in 1..segs {
+            let t = j as f64 / segs as f64;
+            ids.push(out.add_vert(onto(pa.lerp(pb, t))));
+        }
+        ids.push(b);
+        ids
+    };
+    // every face below runs the sides' way round; turned over all
+    // together when that loop faces in (one by one, a saddle's would not
+    // agree)
+    let lp: Vec<u32> = sides.iter().flat_map(|x| x[..n].iter().copied()).collect();
+    let flip = out.loop_normal(&lp).dot(around) < 0.0;
+    let mut face = |out: &mut Mesh, mut l: Vec<u32>| {
+        l.dedup();
+        if l.len() > 1 && l.first() == l.last() {
+            l.pop();
+        }
+        if l.len() < 3 {
+            return;
+        }
+        if flip {
+            l.reverse();
+        }
+        let id = out.new_id();
+        out.faces.push(Face { loops: vec![l], id, mat });
+        new_faces.push(id);
+    };
+    // the grid between four sides: g[a][b], a = 0..p, b = 0..q;
+    // bottom g[a][0], top g[a][q], left g[0][b], right g[p][b]
+    let grid = |out: &mut Mesh, bottom: &[u32], top: &[u32], left: &[u32], right: &[u32], face: &mut dyn FnMut(&mut Mesh, Vec<u32>)| {
+        let (p, q) = (bottom.len() - 1, left.len() - 1);
+        let c00 = pos(out, bottom[0]);
+        let cp0 = pos(out, bottom[p]);
+        let c0q = pos(out, top[0]);
+        let cpq = pos(out, top[p]);
+        let mut g = vec![vec![0u32; q + 1]; p + 1];
+        for a in 0..=p {
+            for b in 0..=q {
+                g[a][b] = if b == 0 {
+                    bottom[a]
+                } else if b == q {
+                    top[a]
+                } else if a == 0 {
+                    left[b]
+                } else if a == p {
+                    right[b]
+                } else {
+                    let (s, t) = (a as f64 / p as f64, b as f64 / q as f64);
+                    let x = pos(out, left[b]) * (1.0 - s) + pos(out, right[b]) * s + pos(out, bottom[a]) * (1.0 - t) + pos(out, top[a]) * t
+                        - (c00 * (1.0 - s) * (1.0 - t) + cp0 * s * (1.0 - t) + c0q * (1.0 - s) * t + cpq * s * t);
+                    out.add_vert(onto(x))
+                };
+            }
+        }
+        for a in 0..p {
+            for b in 0..q {
+                face(out, vec![g[a][b], g[a + 1][b], g[a + 1][b + 1], g[a][b + 1]]);
+            }
+        }
+    };
+    if !odd {
+        // the pole, and a spoke from each side's middle to it
+        let c = out.add_vert(onto(mid));
+        let spokes: Vec<Vec<u32>> = (0..k).map(|i| line(out, sides[i][m], c, m)).collect(); // M_i → C
+        for i in 0..k {
+            let j = (i + 1) % k;
+            // corners C, M_i, q_i, M_j: bottom C → M_i, right M_i → q_i,
+            // left C → M_j, top M_j → q_i
+            let bottom: Vec<u32> = spokes[i].iter().rev().copied().collect();
+            let right: Vec<u32> = sides[i][m..=n].to_vec();
+            let left: Vec<u32> = spokes[j].iter().rev().copied().collect();
+            let top: Vec<u32> = sides[j][..=m].iter().rev().copied().collect();
+            grid(out, &bottom, &top, &left, &right, &mut face);
+        }
+    } else {
+        // the middle face's corners, one towards each corner q
+        let f = 0.5 / (m as f64 + 0.5);
+        let d: Vec<u32> = (0..k).map(|i| {
+            let q = qpt(out, i);
+            out.add_vert(onto(mid.lerp(q, f)))
+        }).collect();
+        // spokes A_i = side i's [m + 1] → D_i, B_i = side i+1's [m] → D_i
+        let sa: Vec<Vec<u32>> = (0..k).map(|i| line(out, sides[i][m + 1], d[i], m)).collect();
+        let sb: Vec<Vec<u32>> = (0..k).map(|i| line(out, sides[(i + 1) % k][m], d[i], m)).collect();
+        for i in 0..k {
+            let j = (i + 1) % k;
+            if m >= 1 {
+                // corners D_i, A_i, q_i, B_i
+                let bottom: Vec<u32> = sa[i].iter().rev().copied().collect(); // D → A
+                let right: Vec<u32> = sides[i][m + 1..=n].to_vec(); // A → q
+                let left: Vec<u32> = sb[i].iter().rev().copied().collect(); // D → B
+                let top: Vec<u32> = sides[j][..=m].iter().rev().copied().collect(); // B → q
+                grid(out, &bottom, &top, &left, &right, &mut face);
+            }
+            // the strip on side j: between B_i (side j's [m] → D_i) and
+            // A_j (side j's [m + 1] → D_j)
+            for t in 0..m {
+                face(out, vec![sb[i][t], sa[j][t], sa[j][t + 1], sb[i][t + 1]]);
+            }
+        }
+        face(out, d.clone());
+    }
 }
 
 /// The point `w` inside every plane through `p` with these outward normals
@@ -506,7 +644,12 @@ fn round_centre(normals: &[DVec3], p: DVec3, w: f64) -> Option<DVec3> {
 /// its points pushed along the edge onto the end's plane (through the old
 /// point and the profile's two ends). So the strip's rows run straight
 /// along the edge and its quads stay flat, at a mitre or against a face.
-fn end_profile(v: DVec3, dir: DVec3, l: DVec3, r: DVec3, seg: usize, chamfer: bool) -> Vec<DVec3> {
+///
+/// At a corner where three or more rounds meet (`through_v` false), the
+/// end's plane is the one through the profile's ends as square to the
+/// edge as it can be: through the old point it would lean back towards
+/// it and the corner patch between the three profiles became a star.
+fn end_profile(v: DVec3, dir: DVec3, l: DVec3, r: DVec3, seg: usize, chamfer: bool, through_v: bool) -> Vec<DVec3> {
     if chamfer || seg <= 1 {
         return profile_points(l, r, v, seg, true);
     }
@@ -517,10 +660,16 @@ fn end_profile(v: DVec3, dir: DVec3, l: DVec3, r: DVec3, seg: usize, chamfer: bo
     if nm.length() < 1e-9 * ((l - v).length() * (r - v).length()).max(1e-30) {
         nm = dir;
     }
+    let mut at = v;
+    if !through_v {
+        let c = r - l;
+        nm = if c.length_squared() > 1e-18 { dir - c * (dir.dot(c) / c.length_squared()) } else { dir };
+        at = l;
+    }
     let den = dir.dot(nm);
     let mut out: Vec<DVec3> = cross
         .iter()
-        .map(|&q| if den.abs() < 1e-12 { q } else { q - dir * ((q - v).dot(nm) / den) })
+        .map(|&q| if den.abs() < 1e-12 { q } else { q - dir * ((q - at).dot(nm) / den) })
         .collect();
     out[0] = l;
     *out.last_mut().unwrap() = r;

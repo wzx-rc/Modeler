@@ -1,0 +1,492 @@
+//! Forme Poly's capture harness: the real app headless (egui + wgpu, a
+//! software GPU is fine), driven by real pointer and key events, each step
+//! logged with the meshes checked (closed, faces, time).
+//!
+//! forme-poly-shot OUT [scenario prefix]
+
+use egui::{pos2, Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
+use forme_poly::mesh::{self, check, Mesh};
+use forme_poly::Op;
+use glam::DVec3;
+use poly_app::draw::Drawer;
+use poly_app::scene::Scene;
+use poly_app::state::{Mode, Tool};
+use poly_app::AppState;
+use std::fmt::Write as _;
+
+const FMT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+struct H {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    drawer: Drawer,
+    ctx: egui::Context,
+    st: AppState,
+    t: f64,
+    size: [f32; 2],
+    ppp: f32,
+    pending: Vec<Event>,
+    mods: Modifiers,
+    tex: egui::TexturesDelta,
+    out: String,
+    log: String,
+    n: usize,
+}
+
+impl H {
+    fn new(out: &str) -> H {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).expect("adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("shot"), required_limits: adapter.limits(), ..Default::default() })).expect("device");
+        let drawer = Drawer::new(&device, FMT);
+        let ctx = egui::Context::default();
+        nurbs_app::theme::install(&ctx);
+        std::fs::create_dir_all(out).ok();
+        H { device, queue, drawer, ctx, st: AppState::new(Scene::default()), t: 0.0, size: [1600.0, 900.0], ppp: 2.0, pending: vec![], mods: Modifiers::NONE, tex: Default::default(), out: out.into(), log: String::new(), n: 0 }
+    }
+
+    fn reset(&mut self, sc: Scene) {
+        self.st = AppState::new(sc);
+        self.ctx = egui::Context::default();
+        nurbs_app::theme::install(&self.ctx);
+        self.ctx.set_zoom_factor(1.0);
+        self.tex = Default::default();
+        self.drawer = Drawer::new(&self.device, FMT);
+        self.steps(2);
+        self.st.frame_all();
+        self.steps(2);
+    }
+
+    fn raw(&mut self) -> RawInput {
+        let mut raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(self.size[0], self.size[1]))),
+            time: Some(self.t),
+            predicted_dt: 1.0 / 60.0,
+            events: std::mem::take(&mut self.pending),
+            focused: true,
+            ..Default::default()
+        };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.ppp);
+        raw
+    }
+
+    fn step(&mut self) {
+        self.t += 1.0 / 60.0;
+        let raw = self.raw();
+        let st = &mut self.st;
+        let out = self.ctx.run_pass(raw, |ctx| poly_app::run(ctx, st));
+        self.tex.append(out.textures_delta);
+    }
+
+    fn steps(&mut self, n: usize) {
+        for _ in 0..n {
+            self.step();
+        }
+    }
+
+    fn button(&mut self, p: Pos2, b: PointerButton, down: bool) {
+        self.pending.push(Event::PointerMoved(p));
+        self.pending.push(Event::PointerButton { pos: p, button: b, pressed: down, modifiers: self.mods });
+        self.step();
+    }
+
+    fn move_to(&mut self, p: Pos2) {
+        self.pending.push(Event::PointerMoved(p));
+        self.step();
+    }
+
+    fn hold(&mut self, m: Modifiers) {
+        self.mods = m;
+        self.pending.push(Event::ModifiersChanged(m));
+        self.step();
+    }
+
+    fn key(&mut self, k: egui::Key) {
+        for pressed in [true, false] {
+            self.pending.push(Event::Key { key: k, physical_key: Some(k), pressed, repeat: false, modifiers: self.mods });
+            self.step();
+        }
+    }
+
+    fn click(&mut self, p: Pos2) {
+        self.move_to(p);
+        self.button(p, PointerButton::Primary, true);
+        self.button(p, PointerButton::Primary, false);
+        self.steps(2);
+    }
+
+    fn drag(&mut self, b: PointerButton, a: Pos2, to: Pos2, n: usize, release: bool) {
+        self.move_to(a);
+        self.button(a, b, true);
+        for i in 1..=n {
+            let t = i as f32 / n as f32;
+            self.move_to(a + (to - a) * t);
+        }
+        if release {
+            self.button(to, b, false);
+            self.step();
+        }
+    }
+
+    fn scr(&self, p: DVec3) -> Pos2 {
+        let s = self.st.view().project(p.as_vec3()).expect("in front");
+        pos2(s[0], s[1])
+    }
+
+    fn shot(&mut self, name: &str, what: &str) {
+        self.n += 1;
+        self.t += 1.0 / 60.0;
+        let raw = self.raw();
+        let st = &mut self.st;
+        let mut out = self.ctx.run_pass(raw, |ctx| poly_app::run(ctx, st));
+        let paint = self.ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+        let mut tex = std::mem::take(&mut self.tex);
+        tex.append(out.textures_delta);
+        let (w, h) = ((self.size[0] * self.ppp) as u32, (self.size[1] * self.ppp) as u32);
+        let target = nurbs_app::remote::target(&self.device, FMT, w, h);
+        let view = target.create_view(&Default::default());
+        self.drawer.render(&self.device, &self.queue, &view, [w, h], out.pixels_per_point, &self.st, &paint, &mut tex);
+        let px = nurbs_app::remote::read_rgba(&self.device, &self.queue, &target);
+        let path = format!("{}/{:02}-{}.png", self.out, self.n, name);
+        image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8).expect("png");
+        // every object checked
+        let mut line = format!("{:02} {name}: {what}\n", self.n);
+        for o in self.st.scene.objects.iter().filter(|o| o.tool_of.is_none()) {
+            if let Some(e) = self.st.evals.get(&o.id) {
+                let r = check(&e.mesh);
+                let _ = writeln!(line, "     {}: {} faces, {} holed, closed {}, {:.1} ms{}{}", o.name, e.mesh.faces.len(), e.mesh.faces.iter().filter(|f| f.loops.len() > 1).count(), r.closed(), e.ms, if r.closed() { String::new() } else { format!(" [{r}]") }, e.error.as_ref().map(|x| format!(" ERROR {x}")).unwrap_or_default());
+            }
+        }
+        if let Some(r) = &self.st.readout {
+            let _ = writeln!(line, "     readout: {r}");
+        }
+        if let Some(t) = &self.st.toast {
+            let _ = writeln!(line, "     toast: {}", t.text);
+        }
+        eprint!("{line}");
+        self.log.push_str(&line);
+    }
+
+    fn mesh(&self, id: u32) -> Mesh {
+        self.st.mesh_of(id).cloned().unwrap_or_default()
+    }
+}
+
+fn turned_x(mut m: Mesh) -> Mesh {
+    // Y up → X along (a cylinder lying down)
+    for p in &mut m.pos {
+        *p = DVec3::new(p.y, -p.x, p.z);
+    }
+    m
+}
+
+fn moved(mut m: Mesh, d: DVec3) -> Mesh {
+    m.translate(d);
+    m
+}
+
+/// A block, a cylinder through its top, a bar across it: Sub, live.
+fn bool_scene() -> (Scene, u32, u32, u32) {
+    let mut s = Scene::default();
+    let base = s.add("Block", mesh::cube(60.0, 30.0, 40.0));
+    let cyl = s.add("Cylinder", moved(mesh::cylinder(8.0, 50.0, 40), DVec3::new(-12.0, -10.0, 0.0)));
+    let bar = s.add("Cube", moved(turned_x(mesh::cube(10.0, 80.0, 10.0)), DVec3::new(-40.0, 15.0, 20.0)));
+    (s, base, cyl, bar)
+}
+
+fn scenario_booleans(h: &mut H) {
+    let (s, base, cyl, bar) = bool_scene();
+    h.reset(s);
+    h.st.camera.yaw = 0.7;
+    h.st.camera.pitch = 0.5;
+    h.steps(2);
+    h.shot("objects", "a block, a cylinder through it, a bar along its front");
+    // pick the block, then the cutters (clicks with Shift), Sub from the marking menu
+    let pb = h.scr(DVec3::new(20.0, 15.0, 20.0));
+    h.click(pb);
+    h.hold(Modifiers::SHIFT);
+    let pc = h.scr(DVec3::new(-12.0, 38.0, 0.0));
+    h.click(pc);
+    let pr = h.scr(DVec3::new(30.0, 15.0, 20.0) + DVec3::new(0.0, 0.0, 0.0));
+    let _ = pr;
+    h.st.sel_objs = vec![base, cyl, bar];
+    h.hold(Modifiers::NONE);
+    // the marking menu: right press, towards SW (Boolean Sub), held
+    let at = pos2(800.0, 450.0);
+    h.drag(PointerButton::Secondary, at, at + egui::vec2(-70.0, 70.0), 6, false);
+    h.steps(15);
+    h.shot("marking-menu", "right drag: the marking menu, Boolean Sub under the pointer");
+    h.button(at + egui::vec2(-70.0, 70.0), PointerButton::Secondary, false);
+    h.steps(3);
+    h.shot("sub-live", "Sub: the block cut by both, the cutters kept as wires (live)");
+    // the cylinder moved by the gizmo: the hole follows
+    h.st.sel_objs = vec![cyl];
+    h.key(egui::Key::W);
+    h.steps(2);
+    let (c, ends) = h.st.gizmo_axes().expect("gizmo");
+    let (a, e) = (pos2(c.x, c.y), pos2(ends[0].x, ends[0].y));
+    let from = a + (e - a) * 0.8;
+    h.drag(PointerButton::Primary, from, from + (e - a).normalized() * 70.0, 8, true);
+    h.shot("cutter-moved", "the cylinder dragged along X: the hole follows at once");
+    // Edge mode: the hole's rim bevelled with B, sized with the middle button
+    h.key(egui::Key::Q);
+    h.st.sel_objs = vec![base];
+    h.st.active = Some(base);
+    h.key(egui::Key::Num2);
+    let m = h.mesh(base);
+    let top = m.face_by_id(2).expect("top");
+    let rim: Vec<(u32, u32)> = m.faces[top].loops[1..].iter().flat_map(|l| (0..l.len()).map(move |i| forme_poly::mesh::ekey(l[i], l[(i + 1) % l.len()]))).collect();
+    h.st.sel_edges = rim.clone();
+    h.steps(2);
+    h.shot("rim-picked", &format!("2: Edge mode, the hole's rim picked ({} edges)", rim.len()));
+    h.key(egui::Key::B);
+    h.steps(2);
+    h.shot("bevel-b", "B: the rim bevelled at once (3 segments)");
+    let p0 = pos2(900.0, 500.0);
+    h.drag(PointerButton::Middle, p0, p0 + egui::vec2(160.0, -60.0), 12, false);
+    h.steps(2);
+    h.shot("bevel-middle", "middle drag right and up: wider, more segments (live)");
+    h.button(p0 + egui::vec2(160.0, -60.0), PointerButton::Middle, false);
+    // the cutter moved again: the bevel finds its edges by their faces' ids
+    h.key(egui::Key::Num4);
+    h.st.sel_objs = vec![cyl];
+    h.key(egui::Key::W);
+    let (c, ends) = h.st.gizmo_axes().expect("gizmo");
+    let (a, e) = (pos2(c.x, c.y), pos2(ends[2].x, ends[2].y));
+    let from = a + (e - a) * 0.8;
+    h.drag(PointerButton::Primary, from, from + (e - a).normalized() * 45.0, 8, true);
+    h.shot("bevel-follows", "the cylinder moved again: the bevel stays on the hole's rim (face ids)");
+    // the bar off: the corner comes back, the bevel stays
+    if let Some(o) = h.st.scene.get_mut(base) {
+        if let Some(b) = o.bools.iter_mut().find(|b| b.tool == bar) {
+            b.on = false;
+        }
+    }
+    h.st.sel_objs = vec![base];
+    h.st.changed();
+    h.steps(2);
+    h.shot("bool-off", "the bar's Sub turned off in the outliner: the corner comes back");
+    h.key(egui::Key::Q);
+    let _ = (Tool::Select, Op::Sub);
+}
+
+fn scenario_faces(h: &mut H) {
+    let mut s = Scene::default();
+    let base = s.add("Block", mesh::cube(60.0, 30.0, 40.0));
+    let cyl = s.add("Cylinder", moved(mesh::cylinder(7.0, 50.0, 32), DVec3::new(14.0, -10.0, 0.0)));
+    h.reset(s);
+    h.st.sel_objs = vec![base, cyl];
+    h.st.boolean(Op::Sub);
+    h.st.apply(base);
+    h.st.camera.yaw = 0.6;
+    h.st.camera.pitch = 0.55;
+    h.steps(2);
+    h.shot("holed-block", "a block with a hole, applied: its top is one n-gon with a hole");
+    // Face mode, the front face picked by a click, inset, then Shift + drag in: a pocket
+    h.key(egui::Key::Num3);
+    let front = DVec3::new(0.0, 15.0, 20.0);
+    let pf = h.scr(front);
+    h.click(pf);
+    h.key(egui::Key::I);
+    h.steps(2);
+    h.shot("inset", "3: Face mode, the front face clicked, I: inset");
+    let p0 = pos2(900.0, 500.0);
+    h.drag(PointerButton::Middle, p0, p0 + egui::vec2(120.0, 0.0), 10, true);
+    h.shot("inset-middle", "middle drag: the inset wider");
+    let pf = h.scr(front);
+    h.hold(Modifiers::SHIFT);
+    let n = h.scr(front + DVec3::new(0.0, 0.0, 1.0)) - pf;
+    h.drag(PointerButton::Primary, pf, pf - n.normalized() * 60.0, 10, false);
+    h.steps(2);
+    h.shot("extrude-in", "Shift + drag into the part: the face goes in, it cuts (a pocket)");
+    h.button(pf - n.normalized() * 60.0, PointerButton::Primary, false);
+    h.hold(Modifiers::NONE);
+    // the top face (with the hole) pulled up
+    let top = DVec3::new(-15.0, 30.0, -10.0);
+    let pt = h.scr(top);
+    h.click(pt);
+    h.hold(Modifiers::SHIFT);
+    h.drag(PointerButton::Primary, pt, pt + egui::vec2(0.0, -60.0), 10, true);
+    h.hold(Modifiers::NONE);
+    h.shot("extrude-up", "the top face, holed, Shift + drag up: the hole goes up with it");
+    // its border bevelled from Face mode (B), chamfer with C
+    h.key(egui::Key::B);
+    h.key(egui::Key::C);
+    h.steps(2);
+    h.shot("face-bevel", "B on the picked face: its border bevelled; C: chamfer");
+    h.key(egui::Key::C);
+    h.steps(2);
+    h.shot("face-bevel-round", "C again: round");
+}
+
+fn scenario_cut(h: &mut H) {
+    let mut s = Scene::default();
+    let base = s.add("Block", mesh::cube(60.0, 30.0, 40.0));
+    h.reset(s);
+    h.st.sel_objs = vec![base];
+    h.st.active = Some(base);
+    h.st.camera.yaw = 0.6;
+    h.st.camera.pitch = 0.5;
+    h.steps(2);
+    h.key(egui::Key::K);
+    // the top's front edge, then its back edge: a cut across the top
+    let a = h.scr(DVec3::new(-10.0, 30.0, 20.0));
+    h.click(a);
+    let b = h.scr(DVec3::new(10.0, 30.0, -20.0));
+    h.move_to(b);
+    h.steps(2);
+    h.shot("cut-line", "K: Multi-Cut, a point on the top's front edge, the line to the pointer");
+    h.click(b);
+    let c = h.scr(DVec3::new(30.0, 20.0, -20.0));
+    h.click(c);
+    h.key(egui::Key::Enter);
+    h.steps(2);
+    h.shot("cut-done", "two more points across the top and down the side, Enter");
+    // Ctrl + click: a loop round a fresh block
+    let mut s2 = Scene::default();
+    let b2 = s2.add("Block", mesh::cube(60.0, 30.0, 40.0));
+    h.reset(s2);
+    h.st.sel_objs = vec![b2];
+    h.st.active = Some(b2);
+    h.st.camera.yaw = 0.6;
+    h.st.camera.pitch = 0.5;
+    h.steps(2);
+    h.key(egui::Key::K);
+    h.hold(Modifiers::CTRL);
+    let d = h.scr(DVec3::new(30.0, 10.0, 20.0));
+    h.click(d);
+    h.hold(Modifiers::NONE);
+    h.key(egui::Key::Enter);
+    h.steps(2);
+    h.shot("cut-loop", "Ctrl + click on an upright edge: an edge loop round the block");
+    // a rectangle over the top: its 4 edges; B, the middle button for 5 segments
+    h.key(egui::Key::Num2);
+    let a = h.scr(DVec3::new(-34.0, 30.0, 0.0)) + egui::vec2(-30.0, -150.0);
+    let b = h.scr(DVec3::new(34.0, 30.0, 0.0)) + egui::vec2(30.0, 40.0);
+    h.drag(PointerButton::Primary, a, b, 8, false);
+    h.steps(2);
+    h.shot("marquee", "2: Edge mode, a rectangle over the top");
+    h.button(b, PointerButton::Primary, false);
+    h.steps(2);
+    let picked = h.st.sel_edges.len();
+    h.key(egui::Key::B);
+    let p0 = pos2(900.0, 500.0);
+    h.drag(PointerButton::Middle, p0, p0 + egui::vec2(60.0, -40.0), 8, true);
+    h.shot("top-bevel", &format!("its {picked} edges picked, B, middle drag up: 5 segments"));
+}
+
+fn scenario_bevel(h: &mut H) {
+    // B in Object mode: every edge, the holes' rims too, of a live boolean
+    let mut s = Scene::default();
+    let base = s.add("Block", mesh::cube(40.0, 24.0, 30.0));
+    let cyl = s.add("Cylinder", moved(mesh::cylinder(6.0, 40.0, 32), DVec3::new(6.0, -8.0, 2.0)));
+    let side = s.add("Cylinder", moved(turned_x(mesh::cylinder(4.0, 60.0, 24)), DVec3::new(-30.0, 10.0, -4.0)));
+    h.reset(s);
+    h.st.sel_objs = vec![base, cyl, side];
+    h.st.boolean(Op::Sub);
+    h.st.sel_objs = vec![base];
+    h.st.camera.yaw = 0.75;
+    h.st.camera.pitch = 0.5;
+    h.steps(2);
+    h.key(egui::Key::B);
+    h.steps(2);
+    h.shot("all-edges", "Object mode, B: every edge bevelled, the two holes' rims too (3 segments)");
+    let p0 = pos2(900.0, 500.0);
+    h.drag(PointerButton::Middle, p0, p0 + egui::vec2(-50.0, -20.0), 8, true);
+    h.st.sel_objs.clear();
+    h.st.camera.target = glam::Vec3::new(19.0, 23.0, 14.0);
+    h.st.camera.dist = 14.0;
+    h.steps(2);
+    h.shot("corner", "close on a corner: three rounds meet in a patch of quads");
+    if let Some(o) = h.st.scene.get_mut(base) {
+        if let Some(b) = &mut o.bevel {
+            b.opt.segments = 3;
+        }
+    }
+    h.st.changed();
+    h.steps(2);
+    h.shot("corner-3", "the same corner with 3 segments: three quads round a triangle");
+    h.st.camera.target = glam::Vec3::new(6.0, 24.0, 2.0);
+    h.st.camera.dist = 40.0;
+    h.steps(2);
+    h.shot("rim", "close on the hole's rim: the round goes all the way round");
+    h.st.frame_all();
+    h.st.sel_objs = vec![side];
+    if let Some(o) = h.st.scene.get_mut(side) {
+        o.base.translate(DVec3::new(0.0, 4.0, 6.0));
+    }
+    h.st.changed();
+    h.steps(2);
+    h.shot("side-moved", "the side hole's cutter moved: the bevel made again round its new rim");
+}
+
+fn scenario_round(h: &mut H) {
+    let mut s = Scene::default();
+    let base = s.add("Cube", mesh::cube(20.0, 20.0, 20.0));
+    h.reset(s);
+    h.st.sel_objs = vec![base];
+    h.key(egui::Key::B);
+    h.st.set_bevel(base, 3.0, 4, false);
+    h.st.sel_objs.clear();
+    h.st.camera.target = glam::Vec3::new(8.0, 18.0, 8.0);
+    h.st.camera.dist = 30.0;
+    h.st.camera.yaw = 0.78;
+    h.st.camera.pitch = 0.6;
+    h.steps(2);
+    h.shot("cube-round", "a cube, B, 3 mm and 4 segments: its corner");
+}
+
+fn scenario_stress(h: &mut H) {
+    // booleans one after another, every way, kept live
+    let mut s = Scene::default();
+    let base = s.add("Block", mesh::cube(80.0, 30.0, 50.0));
+    let mut tools = Vec::new();
+    for i in 0..6 {
+        let x = -30.0 + i as f64 * 12.0;
+        tools.push(s.add("Cylinder", moved(mesh::cylinder(4.0 + i as f64 * 0.5, 40.0, 24), DVec3::new(x, -5.0, (i as f64 - 2.5) * 5.0))));
+    }
+    let slot = s.add("Cube", moved(turned_x(mesh::cube(12.0, 100.0, 12.0)), DVec3::new(-50.0, 30.0, 0.0)));
+    let boss = s.add("Cylinder", moved(mesh::cylinder(10.0, 12.0, 32), DVec3::new(25.0, 26.0, -10.0)));
+    h.reset(s);
+    let mut sel = vec![base];
+    sel.extend(&tools);
+    sel.push(slot);
+    h.st.sel_objs = sel;
+    h.st.boolean(Op::Sub);
+    h.st.sel_objs = vec![base, boss];
+    h.st.boolean(Op::Union);
+    h.st.camera.yaw = 0.5;
+    h.st.camera.pitch = 0.6;
+    h.st.sel_objs.clear();
+    h.steps(2);
+    let ms = h.st.evals.get(&base).map(|e| e.ms).unwrap_or(0.0);
+    h.shot("many", &format!("6 holes, a slot across, a boss on top: 8 live booleans, {ms:.0} ms"));
+    // the slot moved down step by step (each one evaluated again)
+    let mut worst = 0.0f64;
+    for k in 0..10 {
+        if let Some(o) = h.st.scene.get_mut(slot) {
+            o.base.translate(DVec3::new(0.0, -1.5, 0.3 * k as f64));
+        }
+        h.st.changed();
+        h.st.refresh();
+        worst = worst.max(h.st.eval_ms);
+    }
+    h.steps(2);
+    h.shot("many-moved", &format!("the slot moved 10 times: each evaluation at most {worst:.0} ms"));
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let out = args.get(1).cloned().unwrap_or("shots/poly".into());
+    let only = args.get(2).cloned().unwrap_or_default();
+    let mut h = H::new(&out);
+    let all: [(&str, fn(&mut H)); 6] = [("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
+    for (name, f) in all {
+        if name.starts_with(&only) {
+            eprintln!("== {name}");
+            f(&mut h);
+        }
+    }
+    std::fs::write(format!("{out}/poly.txt"), &h.log).ok();
+    let _ = Mode::Object;
+}

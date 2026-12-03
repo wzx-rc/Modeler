@@ -1,0 +1,36 @@
+[package]
+name = "poly-app"
+edition.workspace = true
+version.workspace = true
+description = "Forme Poly: the polygon modeller on its own (n-gons with holes, live booleans and bevels)"
+build = "build.rs"
+
+[lib]
+name = "poly_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "forme-poly"
+path = "src/main.rs"
+
+[[bin]]
+name = "forme-poly-shot"
+path = "src/bin/shot.rs"
+
+[dependencies]
+forme-poly = { path = "../forme-poly" }
+nurbs-app = { path = "../nurbs-app" }
+glam.workspace = true
+bytemuck.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+winit.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+
+[build-dependencies]
+winresource = "0.1"

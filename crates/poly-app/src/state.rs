@@ -1,0 +1,1253 @@
+//! The app's state: the scene, the selection, the gestures, undo.
+
+use crate::pick::{pick_mesh, ray_hit, seg_dist, visible, PickMesh};
+use crate::scene::{edges_of_pairs, pairs_of_edges, BevelMod, BoolMod, Eval, Scene};
+use forme_poly::bevel::BevelOptions;
+use forme_poly::mesh::{self, ekey, Mesh};
+use forme_poly::ops;
+use forme_poly::Op;
+use glam::{DVec3, Vec2, Vec3};
+use nurbs_app::camera::OrbitCamera;
+use nurbs_app::view::View;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Object,
+    Vertex,
+    Edge,
+    Face,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Move,
+    Cut,
+}
+
+/// What is under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hover {
+    None,
+    Object(u32),
+    Face(u32, usize),
+    /// An edge (object, a, b) and where along it (from a).
+    Edge(u32, u32, u32, f32),
+    Vertex(u32, u32),
+}
+
+/// The last operation, still open to the middle button (Maya's in-view
+/// editor: a drag left / right sets its size, up / down its segments).
+#[derive(Clone, Debug)]
+pub enum Last {
+    Bevel { obj: u32 },
+    Inset { obj: u32, before: Mesh, faces: Vec<u32>, t: f64 },
+    Extrude { obj: u32, before: Mesh, faces: Vec<u32>, d: f64 },
+}
+
+#[derive(Clone, Debug)]
+pub enum Drag {
+    Marquee { start: Vec2 },
+    /// The move gizmo's arrow `axis` (3: free in the view's plane).
+    Gizmo { axis: usize, start: Vec2, before: Scene, verts: Vec<(u32, Vec<u32>)>, objs: Vec<u32>, moved: DVec3 },
+    /// Shift + drag on faces: extruded along their normal.
+    Extrude { obj: u32, before: Mesh, faces: Vec<u32>, start: Vec2, per_mm: Vec2, scene_before: Scene },
+    /// The middle button on the last operation.
+    MidEdit { start: Vec2, width0: f64, seg0: usize, scene_before: Scene },
+}
+
+pub struct Marking {
+    pub at: Vec2,
+    pub opened: f64,
+}
+
+/// A button held in the view: where and how it began, what it became.
+#[derive(Clone, Debug)]
+pub struct Press {
+    pub button: u8,
+    pub at: Vec2,
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub moved: bool,
+    pub gesture: Gesture,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+    /// A click, or a rectangle once it moves.
+    Pending,
+    Marquee,
+    Nav,
+    Gizmo,
+    Extrude,
+    Mid,
+    Marking,
+    None,
+}
+
+pub struct CutState {
+    pub obj: u32,
+    pub prev: Option<u32>,
+}
+
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    pub until: f64,
+}
+
+pub struct AppState {
+    pub scene: Scene,
+    pub evals: HashMap<u32, Eval>,
+    pub rev: u64,
+    eval_rev: u64,
+    pub picks: Vec<PickMesh>,
+    pub camera: OrbitCamera,
+    pub screen: [f32; 2],
+    pub mode: Mode,
+    pub tool: Tool,
+    pub sel_objs: Vec<u32>,
+    /// The object whose components are picked.
+    pub active: Option<u32>,
+    pub sel_faces: Vec<u32>,
+    pub sel_edges: Vec<(u32, u32)>,
+    pub sel_verts: Vec<u32>,
+    pub hover: Hover,
+    pub undo: Vec<(String, Scene)>,
+    pub redo: Vec<(String, Scene)>,
+    pub toast: Option<Toast>,
+    pub last: Option<Last>,
+    pub drag: Option<Drag>,
+    pub marking: Option<Marking>,
+    pub cut: Option<CutState>,
+    pub now: f64,
+    pub light: bool,
+    pub readout: Option<String>,
+    pub eval_ms: f64,
+    /// The last frames' work (ms): evaluation, picking.
+    pub stats: String,
+    pub press: Option<Press>,
+    pub xray: bool,
+    pub help: bool,
+    pub pointer: Vec2,
+}
+
+impl AppState {
+    pub fn new(scene: Scene) -> AppState {
+        let mut st = AppState {
+            scene,
+            evals: HashMap::new(),
+            rev: 1,
+            eval_rev: 0,
+            picks: Vec::new(),
+            camera: OrbitCamera { target: Vec3::new(0.0, 10.0, 0.0), yaw: 0.65, pitch: 0.45, dist: 110.0, fov_y: 0.52, ortho: false },
+            screen: [1600.0, 900.0],
+            mode: Mode::Object,
+            tool: Tool::Select,
+            sel_objs: Vec::new(),
+            active: None,
+            sel_faces: Vec::new(),
+            sel_edges: Vec::new(),
+            sel_verts: Vec::new(),
+            hover: Hover::None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            toast: None,
+            last: None,
+            drag: None,
+            marking: None,
+            cut: None,
+            now: 0.0,
+            light: false,
+            readout: None,
+            eval_ms: 0.0,
+            stats: String::new(),
+            press: None,
+            xray: false,
+            help: true,
+            pointer: Vec2::ZERO,
+        };
+        st.refresh();
+        st
+    }
+
+    pub fn view(&self) -> View {
+        self.camera.view(self.screen, [self.screen[0] * 0.5, self.screen[1] * 0.5])
+    }
+
+    pub fn changed(&mut self) {
+        self.rev += 1;
+    }
+
+    /// Evaluates the scene again when it changed.
+    pub fn refresh(&mut self) {
+        if self.eval_rev == self.rev {
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        self.evals = self.scene.evaluate();
+        self.eval_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        self.picks = self
+            .scene
+            .objects
+            .iter()
+            .filter(|o| o.visible && o.tool_of.is_none())
+            .filter_map(|o| self.evals.get(&o.id).map(|e| pick_mesh(o.id, &e.mesh)))
+            .collect();
+        self.eval_rev = self.rev;
+        // components that no longer exist are dropped
+        if let Some(m) = self.active.and_then(|a| self.evals.get(&a)).map(|e| &e.mesh) {
+            let n = m.pos.len() as u32;
+            self.sel_verts.retain(|&v| v < n);
+            let es: HashSet<(u32, u32)> = m.edges().into_iter().collect();
+            self.sel_edges.retain(|&(a, b)| es.contains(&ekey(a, b)));
+            let ids: HashSet<u32> = m.faces.iter().map(|f| f.id).collect();
+            self.sel_faces.retain(|id| ids.contains(id));
+        }
+        self.sel_objs.retain(|id| self.scene.get(*id).is_some());
+    }
+
+    pub fn mesh_of(&self, obj: u32) -> Option<&Mesh> {
+        self.evals.get(&obj).map(|e| &e.mesh)
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, error: bool) {
+        self.toast = Some(Toast { text: text.into(), error, until: self.now + if error { 5.0 } else { 3.0 } });
+    }
+
+    pub fn push_undo(&mut self, label: &str, before: Scene) {
+        self.undo.push((label.to_string(), before));
+        if self.undo.len() > 200 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn checkpoint(&mut self, label: &str) {
+        let s = self.scene.clone();
+        self.push_undo(label, s);
+    }
+
+    pub fn undo(&mut self) {
+        if let Some((label, s)) = self.undo.pop() {
+            let now = std::mem::replace(&mut self.scene, s);
+            self.redo.push((label.clone(), now));
+            self.after_history();
+            self.toast(format!("Undo {label}"), false);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some((label, s)) = self.redo.pop() {
+            let now = std::mem::replace(&mut self.scene, s);
+            self.undo.push((label.clone(), now));
+            self.after_history();
+            self.toast(format!("Redo {label}"), false);
+        }
+    }
+
+    fn after_history(&mut self) {
+        self.last = None;
+        self.cut = None;
+        self.drag = None;
+        self.sel_edges.clear();
+        self.sel_verts.clear();
+        self.changed();
+        self.refresh();
+    }
+
+    pub fn set_mode(&mut self, m: Mode) {
+        if self.mode == m {
+            return;
+        }
+        if m != Mode::Object && self.active.is_none() {
+            self.active = self.sel_objs.first().copied().or_else(|| self.scene.objects.iter().find(|o| o.tool_of.is_none()).map(|o| o.id));
+        }
+        self.mode = m;
+        self.cut = None;
+    }
+
+    // ---- creation ------------------------------------------------------
+
+    pub fn create(&mut self, kind: &str) {
+        self.checkpoint(&format!("Create {kind}"));
+        let mut m = match kind {
+            "Cylinder" => mesh::cylinder(10.0, 20.0, 32),
+            "Sphere" => mesh::sphere(10.0, 32, 16),
+            "Plane" => mesh::plane(30.0, 1),
+            _ => mesh::cube(20.0, 20.0, 20.0),
+        };
+        // beside what is there, on the ground
+        let x = self.evals.values().filter_map(|e| e.mesh.bounds()).map(|(_, h)| h.x).fold(f64::MIN, f64::max);
+        if x > f64::MIN {
+            let w = m.bounds().map(|(l, h)| h.x - l.x).unwrap_or(20.0);
+            m.translate(DVec3::new(x + 10.0 + w / 2.0, 0.0, 0.0));
+        }
+        let id = self.scene.add(kind, m);
+        self.sel_objs = vec![id];
+        self.active = Some(id);
+        self.mode = Mode::Object;
+        self.last = None;
+        self.changed();
+        self.refresh();
+    }
+
+    // ---- booleans --------------------------------------------------------
+
+    /// The first object picked is cut by the others (live: the others stay
+    /// movable, drawn as wires).
+    pub fn boolean(&mut self, op: Op) {
+        let objs: Vec<u32> = self.sel_objs.iter().copied().filter(|&o| self.scene.get(o).map(|x| x.tool_of.is_none()).unwrap_or(false)).collect();
+        if objs.len() < 2 {
+            self.toast("Pick two objects or more: the first is cut by the others", true);
+            return;
+        }
+        self.checkpoint(&format!("{op:?}"));
+        let base = objs[0];
+        for &t in &objs[1..] {
+            if let Some(o) = self.scene.get_mut(t) {
+                o.tool_of = Some(base);
+            }
+            if let Some(b) = self.scene.get_mut(base) {
+                b.bools.push(BoolMod { op, tool: t, on: true });
+            }
+        }
+        self.sel_objs = vec![base];
+        self.active = Some(base);
+        self.changed();
+        self.refresh();
+        match self.evals.get(&base).and_then(|e| e.error.clone()) {
+            Some(e) => self.toast(e, true),
+            None => self.toast(format!("{op:?}: {} ms, live (move a cutter: it follows)", self.eval_ms.round()), false),
+        }
+    }
+
+    /// Modifiers applied into the mesh (Maya's Delete History).
+    pub fn apply(&mut self, obj: u32) {
+        let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || o.bevel.is_some()).unwrap_or(false);
+        if !has {
+            return;
+        }
+        self.refresh();
+        self.checkpoint("Apply");
+        let evals = std::mem::take(&mut self.evals);
+        self.scene.collapse(obj, &evals);
+        self.evals = evals;
+        self.last = None;
+        self.changed();
+        self.refresh();
+    }
+
+    /// Before a destructive edit of an object: its modifiers applied.
+    fn bake_for_edit(&mut self, obj: u32) {
+        let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || o.bevel.is_some()).unwrap_or(false);
+        if has {
+            self.refresh();
+            let evals = std::mem::take(&mut self.evals);
+            self.scene.collapse(obj, &evals);
+            self.evals = evals;
+            self.changed();
+            self.refresh();
+        }
+    }
+
+    fn set_base(&mut self, obj: u32, m: Mesh) {
+        if let Some(o) = self.scene.get_mut(obj) {
+            o.base = m;
+        }
+        self.changed();
+    }
+
+    // ---- component tools -------------------------------------------------
+
+    fn face_indices(m: &Mesh, ids: &[u32]) -> Vec<usize> {
+        m.faces_of(ids)
+    }
+
+    /// B: the picked edges bevelled (a live modifier: the middle button
+    /// then sets its width and segments).
+    pub fn bevel(&mut self) {
+        let Some(obj) = self.active.or(self.sel_objs.first().copied()) else {
+            self.toast("Pick edges first", true);
+            return;
+        };
+        self.refresh();
+        let Some(m) = self.mesh_of(obj).cloned() else { return };
+        let edges: Vec<(u32, u32)> = match self.mode {
+            Mode::Edge => self.sel_edges.clone(),
+            Mode::Face => {
+                let fs = Self::face_indices(&m, &self.sel_faces);
+                let set: HashSet<usize> = fs.iter().copied().collect();
+                let t = m.topo();
+                let mut out = Vec::new();
+                for &(a, b) in &t.edges {
+                    let (x, y) = (t.half.get(&(a, b)).map(|c| c.face as usize), t.half.get(&(b, a)).map(|c| c.face as usize));
+                    if x.map(|f| set.contains(&f)).unwrap_or(false) != y.map(|f| set.contains(&f)).unwrap_or(false) {
+                        out.push((a, b));
+                    }
+                }
+                out
+            }
+            Mode::Vertex => {
+                let vs: HashSet<u32> = self.sel_verts.iter().copied().collect();
+                m.edges().into_iter().filter(|(a, b)| vs.contains(a) && vs.contains(b)).collect()
+            }
+            // the whole object: its hard edges only (faces meeting past 30°),
+            // not a cylinder's facets
+            Mode::Object => {
+                let t = m.topo();
+                m.edges()
+                    .into_iter()
+                    .filter(|&(a, b)| match (t.half.get(&(a, b)), t.half.get(&(b, a))) {
+                        (Some(c), Some(d)) => m.face_normal(c.face as usize).dot(m.face_normal(d.face as usize)) < 0.866,
+                        _ => false,
+                    })
+                    .collect()
+            }
+        };
+        if edges.is_empty() {
+            self.toast("Pick edges to bevel (2: Edge mode)", true);
+            return;
+        }
+        self.checkpoint("Bevel");
+        // a bevel already there is applied first (each bevel its own step)
+        if self.scene.get(obj).map(|o| o.bevel.is_some()).unwrap_or(false) {
+            let evals = std::mem::take(&mut self.evals);
+            self.scene.collapse(obj, &evals);
+            self.evals = evals;
+            self.changed();
+            self.refresh();
+        }
+        let m = self.mesh_of(obj).cloned().unwrap_or(m);
+        let pairs = pairs_of_edges(&m, &edges);
+        // a first width: a tenth of the shortest edge's... a quarter of the
+        // median edge
+        // the object's size, not its edges' (a hole's rim has many short
+        // ones): 2 % of its diagonal, the clamp stops it where it must
+        let diag = m.bounds().map(|(l, h)| (h - l).length()).unwrap_or(50.0);
+        let width = nice((diag * 0.02).max(0.05));
+        let segs = 3;
+        if let Some(o) = self.scene.get_mut(obj) {
+            o.bevel = Some(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false } });
+        }
+        self.changed();
+        self.refresh();
+        self.last = Some(Last::Bevel { obj });
+        self.sel_edges.clear();
+        self.report_bevel(obj);
+    }
+
+    fn report_bevel(&mut self, obj: u32) {
+        let e = self.evals.get(&obj);
+        let err = e.and_then(|e| e.error.clone());
+        let made = e.and_then(|e| e.bevel_made);
+        let opt = self.scene.get(obj).and_then(|o| o.bevel.as_ref()).map(|b| b.opt);
+        if let Some(err) = err {
+            self.toast(err, true);
+        } else if let (Some((w, clamped)), Some(o)) = (made, opt) {
+            // clamped locally: the width asked holds except where edges are short
+            let c = if clamped { format!(" (down to {} at short edges)", fmt(w)) } else { String::new() };
+            self.readout = Some(format!("Bevel {} mm{c} · {} segment{}{}", fmt(o.width), o.segments, if o.segments > 1 { "s" } else { "" }, if o.chamfer { " · chamfer" } else { "" }));
+        }
+    }
+
+    pub fn set_bevel(&mut self, obj: u32, width: f64, segs: usize, chamfer: bool) {
+        if let Some(o) = self.scene.get_mut(obj) {
+            if let Some(b) = &mut o.bevel {
+                b.opt = BevelOptions { width: width.max(0.01), segments: segs.clamp(1, 32), chamfer };
+            }
+        }
+        self.changed();
+        self.refresh();
+        self.report_bevel(obj);
+    }
+
+    /// I: the picked faces inset (each on its own), open to the middle button.
+    pub fn inset(&mut self) {
+        let Some(obj) = self.active else { return };
+        if self.mode != Mode::Face || self.sel_faces.is_empty() {
+            self.toast("Pick faces to inset (3: Face mode)", true);
+            return;
+        }
+        self.checkpoint("Inset");
+        self.bake_for_edit(obj);
+        let Some(before) = self.mesh_of(obj).cloned() else { return };
+        let fs = Self::face_indices(&before, &self.sel_faces);
+        let size = fs.iter().map(|&f| before.face_area(f).sqrt()).fold(f64::MAX, f64::min);
+        let t = nice((size * 0.1).max(0.05));
+        let faces = self.sel_faces.clone();
+        self.last = Some(Last::Inset { obj, before, faces, t });
+        self.redo_last(t, 0);
+    }
+
+    /// Ctrl + E: the picked faces extruded (out: added; in: taken away).
+    pub fn extrude(&mut self) {
+        let Some(obj) = self.active else { return };
+        if self.mode != Mode::Face || self.sel_faces.is_empty() {
+            self.toast("Pick faces to extrude (3: Face mode)", true);
+            return;
+        }
+        self.checkpoint("Extrude");
+        self.bake_for_edit(obj);
+        let Some(before) = self.mesh_of(obj).cloned() else { return };
+        let fs = Self::face_indices(&before, &self.sel_faces);
+        let size = fs.iter().map(|&f| before.face_area(f).sqrt()).fold(f64::MAX, f64::min);
+        let d = nice((size * 0.25).max(0.1));
+        let faces = self.sel_faces.clone();
+        self.last = Some(Last::Extrude { obj, before, faces, d });
+        self.redo_last(d, 0);
+    }
+
+    /// The last operation made again at another size (and segments).
+    fn redo_last(&mut self, v: f64, seg: usize) {
+        match self.last.clone() {
+            Some(Last::Bevel { obj }) => {
+                let opt = self.scene.get(obj).and_then(|o| o.bevel.as_ref()).map(|b| b.opt).unwrap_or_default();
+                self.set_bevel(obj, v, if seg == 0 { opt.segments } else { seg }, opt.chamfer);
+            }
+            Some(Last::Inset { obj, before, faces, .. }) => {
+                let fs = Self::face_indices(&before, &faces);
+                let r = ops::inset(&before, &fs, v);
+                self.set_base(obj, r.mesh);
+                self.last = Some(Last::Inset { obj, before, faces, t: r.width });
+                self.readout = Some(format!("Inset {} mm{}", fmt(r.width), if r.clamped { " (clamped)" } else { "" }));
+                self.refresh();
+            }
+            Some(Last::Extrude { obj, before, faces, .. }) => {
+                let fs = Self::face_indices(&before, &faces);
+                let r = ops::extrude(&before, &fs, v);
+                self.set_base(obj, r.mesh);
+                self.last = Some(Last::Extrude { obj, before, faces, d: v });
+                self.readout = Some(format!("Extrude {} mm{}", fmt(v), if v < 0.0 { " · into the part" } else { "" }));
+                self.refresh();
+            }
+            None => {}
+        }
+    }
+
+    /// The last operation's size and segments (for the middle button).
+    pub fn last_value(&self) -> Option<(f64, usize)> {
+        match &self.last {
+            Some(Last::Bevel { obj }) => self.scene.get(*obj).and_then(|o| o.bevel.as_ref()).map(|b| (b.opt.width, b.opt.segments)),
+            Some(Last::Inset { t, .. }) => Some((*t, 0)),
+            Some(Last::Extrude { d, .. }) => Some((*d, 0)),
+            None => None,
+        }
+    }
+
+    pub fn delete(&mut self) {
+        match self.mode {
+            Mode::Object => {
+                if self.sel_objs.is_empty() {
+                    return;
+                }
+                self.checkpoint("Delete");
+                let gone: HashSet<u32> = self.sel_objs.iter().copied().collect();
+                self.scene.objects.retain(|o| !gone.contains(&o.id));
+                for o in &mut self.scene.objects {
+                    o.bools.retain(|b| !gone.contains(&b.tool));
+                    if o.tool_of.map(|t| gone.contains(&t)).unwrap_or(false) {
+                        o.tool_of = None;
+                    }
+                }
+                self.sel_objs.clear();
+                self.active = None;
+            }
+            Mode::Face => {
+                let Some(obj) = self.active else { return };
+                if self.sel_faces.is_empty() {
+                    return;
+                }
+                self.checkpoint("Delete faces");
+                self.bake_for_edit(obj);
+                let Some(mut m) = self.mesh_of(obj).cloned() else { return };
+                let ids: HashSet<u32> = self.sel_faces.iter().copied().collect();
+                m.faces.retain(|f| !ids.contains(&f.id));
+                m.compact();
+                self.set_base(obj, m);
+                self.sel_faces.clear();
+            }
+            _ => return,
+        }
+        self.last = None;
+        self.changed();
+        self.refresh();
+    }
+
+    pub fn duplicate(&mut self) {
+        if self.mode != Mode::Object || self.sel_objs.is_empty() {
+            return;
+        }
+        self.checkpoint("Duplicate");
+        let mut new = Vec::new();
+        for id in self.sel_objs.clone() {
+            let Some(m) = self.mesh_of(id).cloned() else { continue };
+            let name = self.scene.get(id).map(|o| o.name.clone()).unwrap_or_default();
+            new.push(self.scene.add(&name, m));
+        }
+        self.sel_objs = new;
+        self.changed();
+        self.refresh();
+    }
+
+    // ---- multicut -------------------------------------------------------
+
+    pub fn start_cut(&mut self) {
+        self.tool = Tool::Cut;
+        if self.mode != Mode::Edge {
+            self.set_mode(Mode::Edge);
+        }
+        self.cut = None;
+    }
+
+    /// A click of the Multi-Cut on an edge: a point there, joined to the
+    /// one before across the face they share. Ctrl: a loop through it.
+    pub fn cut_click(&mut self, ctrl: bool) {
+        let Hover::Edge(obj, a, b, t) = self.hover else {
+            self.end_cut();
+            return;
+        };
+        if self.cut.as_ref().map(|c| c.obj != obj).unwrap_or(false) {
+            self.end_cut();
+        }
+        let first = self.cut.is_none();
+        if first || ctrl {
+            self.checkpoint(if ctrl { "Edge loop" } else { "Multi-Cut" });
+        }
+        self.bake_for_edit(obj);
+        let Some(mut m) = self.mesh_of(obj).cloned() else { return };
+        // the hover's indices are the baked mesh's (baking keeps them)
+        let t = snap_t(t as f64);
+        if ctrl {
+            let made = ops::loop_cut(&mut m, (a, b), t);
+            self.set_base(obj, m);
+            self.sel_edges = made;
+            self.active = Some(obj);
+            self.cut = None;
+            self.changed();
+            self.refresh();
+            return;
+        }
+        let prev = self.cut.as_ref().and_then(|c| c.prev);
+        let v;
+        match prev {
+            None => {
+                v = ops::split_edge(&mut m, a, b, t);
+            }
+            Some(p) => match ops::cut_between(&mut m, (p, p, 0.0), (a, b, t)) {
+                Some((_, vb)) => {
+                    v = vb;
+                    self.sel_edges.push((p, vb));
+                }
+                None => {
+                    v = ops::split_edge(&mut m, a, b, t);
+                    self.toast("Not on one face with the point before: a new start", true);
+                }
+            },
+        }
+        self.set_base(obj, m);
+        self.cut = Some(CutState { obj, prev: Some(v) });
+        self.active = Some(obj);
+        self.changed();
+        self.refresh();
+    }
+
+    pub fn end_cut(&mut self) {
+        self.cut = None;
+    }
+
+    // ---- picking ----------------------------------------------------------
+
+    fn screen_of(&self, p: DVec3) -> Option<Vec2> {
+        self.view().project(p.as_vec3()).map(|s| Vec2::new(s[0], s[1]))
+    }
+
+    pub fn hover_at(&mut self, p: Vec2) {
+        self.hover = self.pick(p);
+    }
+
+    pub fn pick(&self, p: Vec2) -> Hover {
+        let view = self.view();
+        let (o, d) = view.ray(p.x, p.y);
+        let hit = ray_hit(&self.picks, o, d);
+        match self.mode {
+            Mode::Object => {
+                if let Some((obj, ..)) = hit {
+                    return Hover::Object(obj);
+                }
+                // the cutters' wires
+                let mut best: Option<(f32, u32)> = None;
+                for ob in self.scene.objects.iter().filter(|o| o.tool_of.is_some() && o.visible) {
+                    let Some(m) = self.mesh_of(ob.id) else { continue };
+                    for (a, b) in m.edges() {
+                        let (Some(sa), Some(sb)) = (self.screen_of(m.pos[a as usize]), self.screen_of(m.pos[b as usize])) else { continue };
+                        let (dd, _) = seg_dist(p, sa, sb);
+                        if dd < 7.0 && best.map(|x| dd < x.0).unwrap_or(true) {
+                            best = Some((dd, ob.id));
+                        }
+                    }
+                }
+                best.map(|b| Hover::Object(b.1)).unwrap_or(Hover::None)
+            }
+            Mode::Face => match hit {
+                Some((obj, f, ..)) if Some(obj) == self.active || self.active.is_none() => Hover::Face(obj, f),
+                _ => Hover::None,
+            },
+            Mode::Edge => {
+                let Some(obj) = self.active else { return Hover::None };
+                let Some(m) = self.mesh_of(obj) else { return Hover::None };
+                let mut best: Option<(f32, u32, u32, f32)> = None;
+                for (a, b) in m.edges() {
+                    let (pa, pb) = (m.pos[a as usize], m.pos[b as usize]);
+                    let (Some(sa), Some(sb)) = (self.screen_of(pa), self.screen_of(pb)) else { continue };
+                    let (dd, t) = seg_dist(p, sa, sb);
+                    if dd < 9.0 && best.map(|x| dd < x.0).unwrap_or(true) {
+                        let q = pa.lerp(pb, t as f64).as_vec3();
+                        if visible(&self.picks, &view, q) {
+                            best = Some((dd, a, b, t));
+                        }
+                    }
+                }
+                best.map(|b| Hover::Edge(obj, b.1, b.2, b.3)).unwrap_or(Hover::None)
+            }
+            Mode::Vertex => {
+                let Some(obj) = self.active else { return Hover::None };
+                let Some(m) = self.mesh_of(obj) else { return Hover::None };
+                let mut best: Option<(f32, u32)> = None;
+                let used: HashSet<u32> = m.faces.iter().flat_map(|f| f.corners()).collect();
+                for v in used {
+                    let Some(s) = self.screen_of(m.pos[v as usize]) else { continue };
+                    let dd = (s - p).length();
+                    if dd < 11.0 && best.map(|x| dd < x.0).unwrap_or(true) && visible(&self.picks, &view, m.pos[v as usize].as_vec3()) {
+                        best = Some((dd, v));
+                    }
+                }
+                best.map(|b| Hover::Vertex(obj, b.1)).unwrap_or(Hover::None)
+            }
+        }
+    }
+
+    /// A click: what is under the pointer picked (Shift adds or toggles,
+    /// Ctrl takes away).
+    pub fn click(&mut self, p: Vec2, shift: bool, ctrl: bool) {
+        let h = self.pick(p);
+        let before = (self.sel_objs.clone(), self.sel_faces.clone(), self.sel_edges.clone(), self.sel_verts.clone());
+        if !shift && !ctrl {
+            self.sel_faces.clear();
+            self.sel_edges.clear();
+            self.sel_verts.clear();
+            if self.mode == Mode::Object {
+                self.sel_objs.clear();
+            }
+        }
+        fn toggle<T: PartialEq + Copy>(v: &mut Vec<T>, x: T, shift: bool, ctrl: bool) {
+            let has = v.contains(&x);
+            if ctrl {
+                v.retain(|y| *y != x);
+            } else if shift && has {
+                v.retain(|y| *y != x);
+            } else if !has {
+                v.push(x);
+            }
+        }
+        match h {
+            Hover::Object(o) => {
+                toggle(&mut self.sel_objs, o, shift, ctrl);
+                self.active = self.sel_objs.first().copied();
+            }
+            Hover::Face(o, f) => {
+                self.active = Some(o);
+                if let Some(id) = self.mesh_of(o).map(|m| m.faces[f].id) {
+                    toggle(&mut self.sel_faces, id, shift, ctrl);
+                }
+            }
+            Hover::Edge(o, a, b, _) => {
+                self.active = Some(o);
+                let k = ekey(a, b);
+                toggle(&mut self.sel_edges, k, shift, ctrl);
+            }
+            Hover::Vertex(o, v) => {
+                self.active = Some(o);
+                toggle(&mut self.sel_verts, v, shift, ctrl);
+            }
+            Hover::None => {}
+        }
+        let _ = before;
+        self.last_stays_if_same();
+    }
+
+    fn last_stays_if_same(&mut self) {}
+
+    /// Double-click on an edge: its loop (straight on through four-edge
+    /// points); on a face: the faces joined to it.
+    pub fn double_click(&mut self, p: Vec2) {
+        match self.pick(p) {
+            Hover::Edge(o, a, b, _) => {
+                let Some(m) = self.mesh_of(o) else { return };
+                let lp = edge_loop(m, (a, b));
+                for e in lp {
+                    if !self.sel_edges.contains(&e) {
+                        self.sel_edges.push(e);
+                    }
+                }
+            }
+            Hover::Face(o, f) => {
+                let Some(m) = self.mesh_of(o).cloned() else { return };
+                let t = m.topo();
+                let mut seen = vec![false; m.faces.len()];
+                let mut stack = vec![f];
+                while let Some(x) = stack.pop() {
+                    if seen[x] {
+                        continue;
+                    }
+                    seen[x] = true;
+                    for l in &m.faces[x].loops {
+                        for i in 0..l.len() {
+                            if let Some(c) = t.half.get(&(l[(i + 1) % l.len()], l[i])) {
+                                stack.push(c.face as usize);
+                            }
+                        }
+                    }
+                }
+                for (i, s) in seen.iter().enumerate() {
+                    if *s && !self.sel_faces.contains(&m.faces[i].id) {
+                        self.sel_faces.push(m.faces[i].id);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn marquee(&mut self, a: Vec2, b: Vec2, shift: bool, ctrl: bool) {
+        let (lo, hi) = (a.min(b), a.max(b));
+        let inside = |s: Vec2| s.x >= lo.x && s.x <= hi.x && s.y >= lo.y && s.y <= hi.y;
+        if !shift && !ctrl {
+            match self.mode {
+                Mode::Object => self.sel_objs.clear(),
+                Mode::Face => self.sel_faces.clear(),
+                Mode::Edge => self.sel_edges.clear(),
+                Mode::Vertex => self.sel_verts.clear(),
+            }
+        }
+        let view = self.view();
+        match self.mode {
+            Mode::Object => {
+                for o in &self.scene.objects {
+                    let Some(m) = self.mesh_of(o.id) else { continue };
+                    if m.pos.iter().any(|p| self.screen_of(*p).map(inside).unwrap_or(false)) {
+                        if ctrl {
+                            self.sel_objs.retain(|x| *x != o.id);
+                        } else if !self.sel_objs.contains(&o.id) {
+                            self.sel_objs.push(o.id);
+                        }
+                    }
+                }
+            }
+            _ => {
+                let Some(obj) = self.active else { return };
+                let Some(m) = self.mesh_of(obj).cloned() else { return };
+                match self.mode {
+                    Mode::Vertex => {
+                        for v in m.faces.iter().flat_map(|f| f.corners()).collect::<HashSet<u32>>() {
+                            let p = m.pos[v as usize];
+                            if self.screen_of(p).map(inside).unwrap_or(false) && visible(&self.picks, &view, p.as_vec3()) {
+                                if ctrl {
+                                    self.sel_verts.retain(|x| *x != v);
+                                } else if !self.sel_verts.contains(&v) {
+                                    self.sel_verts.push(v);
+                                }
+                            }
+                        }
+                    }
+                    Mode::Edge => {
+                        for (a, b) in m.edges() {
+                            let mid = (m.pos[a as usize] + m.pos[b as usize]) * 0.5;
+                            if self.screen_of(mid).map(inside).unwrap_or(false) && visible(&self.picks, &view, mid.as_vec3()) {
+                                if ctrl {
+                                    self.sel_edges.retain(|x| *x != (a, b));
+                                } else if !self.sel_edges.contains(&(a, b)) {
+                                    self.sel_edges.push((a, b));
+                                }
+                            }
+                        }
+                    }
+                    Mode::Face => {
+                        for (fi, f) in m.faces.iter().enumerate() {
+                            let c = m.face_centre(fi);
+                            let n = m.face_normal(fi);
+                            let toward = (view.eye.as_dvec3() - c).dot(n) > 0.0;
+                            if toward && self.screen_of(c).map(inside).unwrap_or(false) {
+                                if ctrl {
+                                    self.sel_faces.retain(|x| *x != f.id);
+                                } else if !self.sel_faces.contains(&f.id) {
+                                    self.sel_faces.push(f.id);
+                                }
+                            }
+                        }
+                    }
+                    Mode::Object => {}
+                }
+            }
+        }
+    }
+
+    // ---- moves ------------------------------------------------------------
+
+    /// The vertices the components picked move (of the active object).
+    pub fn picked_verts(&self) -> Vec<u32> {
+        let Some(obj) = self.active else { return vec![] };
+        let Some(m) = self.mesh_of(obj) else { return vec![] };
+        let mut vs: HashSet<u32> = HashSet::new();
+        match self.mode {
+            Mode::Vertex => vs.extend(self.sel_verts.iter().copied()),
+            Mode::Edge => {
+                for &(a, b) in &self.sel_edges {
+                    vs.insert(a);
+                    vs.insert(b);
+                }
+            }
+            Mode::Face => {
+                for f in m.faces_of(&self.sel_faces) {
+                    vs.extend(m.faces[f].corners());
+                }
+            }
+            Mode::Object => {}
+        }
+        let mut v: Vec<u32> = vs.into_iter().filter(|&v| (v as usize) < m.pos.len()).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Where the gizmo sits: the middle of what is picked.
+    pub fn pivot(&self) -> Option<DVec3> {
+        if self.mode == Mode::Object {
+            let mut acc: Option<(DVec3, DVec3)> = None;
+            for id in &self.sel_objs {
+                if let Some((l, h)) = self.mesh_of(*id).and_then(|m| m.bounds()) {
+                    acc = Some(match acc {
+                        None => (l, h),
+                        Some((a, b)) => (a.min(l), b.max(h)),
+                    });
+                }
+            }
+            return acc.map(|(l, h)| (l + h) * 0.5);
+        }
+        let obj = self.active?;
+        let m = self.mesh_of(obj)?;
+        let vs = self.picked_verts();
+        if vs.is_empty() {
+            return None;
+        }
+        Some(vs.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / vs.len() as f64)
+    }
+
+    pub fn gizmo_axes(&self) -> Option<(Vec2, [Vec2; 3])> {
+        let p = self.pivot()?;
+        let c = self.screen_of(p)?;
+        let view = self.view();
+        let dist = (view.eye.as_dvec3() - p).length() as f32;
+        let len = view.pixel_size_at(dist) * 80.0;
+        let mut ends = [Vec2::ZERO; 3];
+        for (k, ax) in [DVec3::X, DVec3::Y, DVec3::Z].iter().enumerate() {
+            ends[k] = self.screen_of(p + *ax * len as f64)?;
+        }
+        Some((c, ends))
+    }
+
+    pub fn gizmo_handle_at(&self, p: Vec2) -> Option<usize> {
+        if self.tool != Tool::Move {
+            return None;
+        }
+        let (c, ends) = self.gizmo_axes()?;
+        if (p - c).length() < 9.0 {
+            return Some(3);
+        }
+        let mut best = None;
+        for (k, e) in ends.iter().enumerate() {
+            let (d, t) = seg_dist(p, c, *e);
+            if d < 8.0 && t > 0.15 && best.map(|(bd, _)| d < bd).unwrap_or(true) {
+                best = Some((d, k));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    pub fn begin_gizmo(&mut self, axis: usize, start: Vec2) {
+        let before = self.scene.clone();
+        let (verts, objs) = if self.mode == Mode::Object {
+            (vec![], self.sel_objs.clone())
+        } else {
+            let Some(obj) = self.active else { return };
+            self.bake_for_edit(obj);
+            (vec![(obj, self.picked_verts())], vec![])
+        };
+        self.drag = Some(Drag::Gizmo { axis, start, before, verts, objs, moved: DVec3::ZERO });
+    }
+
+    pub fn update_gizmo(&mut self, p: Vec2, snap: bool) {
+        let Some(Drag::Gizmo { axis, start, before, verts, objs, .. }) = self.drag.clone() else { return };
+        let Some(pv) = self.pivot_of(&before, &verts, &objs) else { return };
+        let view = self.view();
+        let delta = if axis < 3 {
+            let ax = [DVec3::X, DVec3::Y, DVec3::Z][axis];
+            let (Some(a), Some(b)) = (self.screen_of(pv), self.screen_of(pv + ax)) else { return };
+            let s = b - a;
+            let t = (p - start).dot(s) / s.length_squared().max(1e-9);
+            let mut t = t as f64;
+            if snap {
+                t = (t * 2.0).round() / 2.0;
+            }
+            ax * t
+        } else {
+            let (_, right, up) = view.basis();
+            let dist = (view.eye.as_dvec3() - pv).length() as f32;
+            let k = view.pixel_size_at(dist);
+            let d = (right * (p.x - start.x) - up * (p.y - start.y)) * k;
+            let mut d = d.as_dvec3();
+            if snap {
+                d = (d * 2.0).round() / 2.0;
+            }
+            d
+        };
+        let mut sc = before.clone();
+        for id in &objs {
+            if let Some(o) = sc.get_mut(*id) {
+                o.base.translate(delta);
+            }
+        }
+        for (obj, vs) in &verts {
+            if let Some(o) = sc.get_mut(*obj) {
+                for &v in vs {
+                    if let Some(q) = o.base.pos.get_mut(v as usize) {
+                        *q += delta;
+                    }
+                }
+            }
+        }
+        self.scene = sc;
+        if let Some(Drag::Gizmo { moved, .. }) = &mut self.drag {
+            *moved = delta;
+        }
+        self.readout = Some(format!("Move {} {} {}", fmt(delta.x), fmt(delta.y), fmt(delta.z)));
+        self.changed();
+        self.refresh();
+    }
+
+    fn pivot_of(&self, sc: &Scene, verts: &[(u32, Vec<u32>)], objs: &[u32]) -> Option<DVec3> {
+        if let Some((obj, vs)) = verts.first() {
+            let m = &sc.get(*obj)?.base;
+            if vs.is_empty() {
+                return None;
+            }
+            return Some(vs.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / vs.len() as f64);
+        }
+        let mut acc: Option<(DVec3, DVec3)> = None;
+        for id in objs {
+            if let Some((l, h)) = sc.get(*id).and_then(|o| o.base.bounds()) {
+                acc = Some(match acc {
+                    None => (l, h),
+                    Some((a, b)) => (a.min(l), b.max(h)),
+                });
+            }
+        }
+        acc.map(|(l, h)| (l + h) * 0.5)
+    }
+
+    pub fn end_drag(&mut self) {
+        match self.drag.take() {
+            Some(Drag::Gizmo { before, moved, .. }) => {
+                if moved.length() > 1e-12 {
+                    self.push_undo("Move", before);
+                }
+            }
+            Some(Drag::Extrude { scene_before, faces, obj, before, .. }) => {
+                self.push_undo("Extrude", scene_before);
+                let d = match &self.last {
+                    Some(Last::Extrude { d, .. }) => *d,
+                    _ => 0.0,
+                };
+                self.last = Some(Last::Extrude { obj, before, faces, d });
+            }
+            Some(Drag::MidEdit { scene_before, .. }) => {
+                if scene_before != self.scene {
+                    // the middle drag is part of the operation's own step:
+                    // its scene before the operation stays the undo point
+                    let _ = scene_before;
+                }
+            }
+            _ => {}
+        }
+        self.readout = None;
+    }
+
+    /// Shift + press on faces in Face mode: the extrusion follows the
+    /// pointer along their normal.
+    pub fn begin_shift_extrude(&mut self, start: Vec2) -> bool {
+        let Some(obj) = self.active else { return false };
+        if self.mode != Mode::Face || self.sel_faces.is_empty() {
+            return false;
+        }
+        let scene_before = self.scene.clone();
+        self.bake_for_edit(obj);
+        let Some(before) = self.mesh_of(obj).cloned() else { return false };
+        let fs = before.faces_of(&self.sel_faces);
+        if fs.is_empty() {
+            return false;
+        }
+        let n = fs.iter().map(|&f| before.face_normal(f)).sum::<DVec3>().normalize_or_zero();
+        let c = fs.iter().map(|&f| before.face_centre(f)).sum::<DVec3>() / fs.len() as f64;
+        let (Some(a), Some(b)) = (self.screen_of(c), self.screen_of(c + n)) else { return false };
+        let per_mm = b - a;
+        self.drag = Some(Drag::Extrude { obj, before: before.clone(), faces: self.sel_faces.clone(), start, per_mm, scene_before });
+        self.last = Some(Last::Extrude { obj, before, faces: self.sel_faces.clone(), d: 0.0 });
+        true
+    }
+
+    pub fn update_shift_extrude(&mut self, p: Vec2, fine: bool) {
+        let Some(Drag::Extrude { start, per_mm, .. }) = self.drag.clone() else { return };
+        let mut d = ((p - start).dot(per_mm) / per_mm.length_squared().max(1e-9)) as f64;
+        d = if fine { (d * 10.0).round() / 10.0 } else { (d * 2.0).round() / 2.0 };
+        if d.abs() < 1e-9 {
+            if let Some(Last::Extrude { obj, before, .. }) = &self.last {
+                let (o, b) = (*obj, before.clone());
+                self.set_base(o, b);
+                self.refresh();
+            }
+            return;
+        }
+        self.redo_last(d, 0);
+    }
+
+    pub fn begin_mid_edit(&mut self, start: Vec2) -> bool {
+        let Some((w, s)) = self.last_value() else { return false };
+        self.drag = Some(Drag::MidEdit { start, width0: w, seg0: s, scene_before: self.scene.clone() });
+        true
+    }
+
+    pub fn update_mid_edit(&mut self, p: Vec2) {
+        let Some(Drag::MidEdit { start, width0, seg0, .. }) = self.drag.clone() else { return };
+        let dx = (p.x - start.x) as f64;
+        let dy = (p.y - start.y) as f64;
+        let v = match &self.last {
+            Some(Last::Extrude { .. }) => width0 + dx * 0.05 * width0.abs().max(1.0) / 5.0,
+            _ => (width0 * (dx * 0.006).exp()).max(0.01),
+        };
+        let v = if v.abs() > 0.2 { (v * 100.0).round() / 100.0 } else { (v * 1000.0).round() / 1000.0 };
+        let seg = if seg0 > 0 { ((seg0 as f64) - dy / 18.0).round().clamp(1.0, 32.0) as usize } else { 0 };
+        self.redo_last(v, seg);
+    }
+
+    /// The bevel's look changed from the window.
+    pub fn toggle_chamfer(&mut self) {
+        if let Some(Last::Bevel { obj }) = self.last.clone() {
+            if let Some(b) = self.scene.get(obj).and_then(|o| o.bevel.clone()) {
+                self.set_bevel(obj, b.opt.width, b.opt.segments, !b.opt.chamfer);
+            }
+        }
+    }
+
+    pub fn frame_all(&mut self) {
+        let mut acc: Option<(DVec3, DVec3)> = None;
+        for e in self.evals.values() {
+            if let Some((l, h)) = e.mesh.bounds() {
+                acc = Some(match acc {
+                    None => (l, h),
+                    Some((a, b)) => (a.min(l), b.max(h)),
+                });
+            }
+        }
+        if let Some((l, h)) = acc {
+            self.camera.frame(l.as_vec3(), h.as_vec3());
+        }
+    }
+
+    pub fn frame_selection(&mut self) {
+        let Some(p) = self.pivot() else {
+            self.frame_all();
+            return;
+        };
+        let r = if self.mode == Mode::Object {
+            self.sel_objs.iter().filter_map(|id| self.mesh_of(*id).and_then(|m| m.bounds())).map(|(l, h)| (h - l).length()).fold(10.0, f64::max)
+        } else {
+            let m = self.active.and_then(|a| self.mesh_of(a));
+            let vs = self.picked_verts();
+            m.map(|m| vs.iter().map(|&v| (m.pos[v as usize] - p).length()).fold(5.0, f64::max) * 2.0).unwrap_or(10.0)
+        };
+        let half = (r * 0.5) as f32;
+        let c = p.as_vec3();
+        self.camera.frame(c - Vec3::splat(half), c + Vec3::splat(half));
+    }
+
+    /// The active object's edges asked as face-id pairs (for tests).
+    pub fn edges_named(&self, obj: u32, pairs: &[(u32, u32)]) -> Vec<(u32, u32)> {
+        self.mesh_of(obj).map(|m| edges_of_pairs(m, pairs)).unwrap_or_default()
+    }
+}
+
+/// An edge loop: on from each end through points of four edges, the edge
+/// across from it (Maya's); stops at other points.
+pub fn edge_loop(m: &Mesh, start: (u32, u32)) -> Vec<(u32, u32)> {
+    let t = m.topo();
+    let mut adj: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &(a, b) in &t.edges {
+        adj.entry(a).or_default().push(b);
+        adj.entry(b).or_default().push(a);
+    }
+    let mut out = vec![ekey(start.0, start.1)];
+    let mut seen: HashSet<(u32, u32)> = out.iter().copied().collect();
+    for (from, to) in [(start.0, start.1), (start.1, start.0)] {
+        let (mut p, mut v) = (from, to);
+        for _ in 0..10000 {
+            let nb = &adj[&v];
+            if nb.len() != 4 {
+                break;
+            }
+            // the edge sharing no face with p→v
+            let faces_pv: HashSet<u32> = [t.half.get(&(p, v)), t.half.get(&(v, p))].iter().flatten().map(|c| c.face).collect();
+            let next = nb.iter().copied().find(|&w| {
+                w != p && ![t.half.get(&(v, w)), t.half.get(&(w, v))].iter().flatten().any(|c| faces_pv.contains(&c.face))
+            });
+            let Some(w) = next else { break };
+            if !seen.insert(ekey(v, w)) {
+                break;
+            }
+            out.push(ekey(v, w));
+            p = v;
+            v = w;
+        }
+    }
+    out
+}
+
+/// A cut's place along an edge: the middle within 6 %, else as it is.
+fn snap_t(t: f64) -> f64 {
+    if (t - 0.5).abs() < 0.06 {
+        0.5
+    } else {
+        t.clamp(0.02, 0.98)
+    }
+}
+
+/// A round-ish first size.
+pub fn nice(v: f64) -> f64 {
+    if v >= 1.0 {
+        (v * 2.0).round() / 2.0
+    } else if v >= 0.1 {
+        (v * 20.0).round() / 20.0
+    } else {
+        (v * 1000.0).round() / 1000.0
+    }
+}
+
+pub fn fmt(v: f64) -> String {
+    let s = format!("{v:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    if s == "-0" {
+        "0".into()
+    } else {
+        s
+    }
+}

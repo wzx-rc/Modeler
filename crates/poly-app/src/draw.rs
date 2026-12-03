@@ -1,0 +1,178 @@
+//! What is uploaded to the renderer (the one Forme NURBS draws with): the
+//! objects' triangles with a slot per face, their edges, the cutters'
+//! wires and the picked edges over them.
+
+use crate::state::{AppState, Hover, Mode};
+use forme_poly::mesh::Mesh;
+use forme_poly::tess;
+use glam::DVec3;
+use nurbs_app::render::{line_vertices, linear, FaceGpu, Frame, LineVertex, MeshVertex, RefDraw, Renderer, FACE_HOVERED, FACE_SELECTED, NO_DEV};
+use nurbs_app::theme;
+
+pub const CLAY: [f32; 3] = [0.50, 0.50, 0.49];
+/// Normals are shared across edges whose faces meet within this (Maya's
+/// Set Normal Angle 30°): a bevel's rows shade smooth, a cube stays hard.
+const SMOOTH_COS: f64 = 0.866;
+
+pub struct Drawer {
+    pub r: Renderer,
+    /// The geometry's key (the scene's revision).
+    built: u64,
+    /// Each face slot: (object, face index).
+    slots: Vec<(u32, usize)>,
+}
+
+impl Drawer {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Drawer {
+        Drawer { r: Renderer::new(device, format), built: 0, slots: Vec::new() }
+    }
+
+    fn rebuild(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, st: &AppState) {
+        let mut verts: Vec<MeshVertex> = Vec::new();
+        let mut edges: Vec<LineVertex> = Vec::new();
+        self.slots.clear();
+        for o in st.scene.objects.iter().filter(|o| o.visible && o.tool_of.is_none()) {
+            let Some(e) = st.evals.get(&o.id) else { continue };
+            let m = &e.mesh;
+            let nrm = corner_normals(m);
+            for f in 0..m.faces.len() {
+                let slot = self.slots.len() as u32;
+                self.slots.push((o.id, f));
+                for t in tess::triangulate(m, f) {
+                    for v in t {
+                        let n = nrm.get(&(f, v)).copied().unwrap_or_else(|| m.face_normal(f));
+                        verts.push(MeshVertex { pos: m.pos[v as usize].as_vec3().to_array(), nrm: n.as_vec3().to_array(), face: slot, dev: NO_DEV });
+                    }
+                }
+            }
+            let lines: Vec<Vec<[f32; 3]>> = m.edges().iter().map(|&(a, b)| vec![m.pos[a as usize].as_vec3().to_array(), m.pos[b as usize].as_vec3().to_array()]).collect();
+            line_vertices(&lines, [14, 15, 18, 235], 1.0, &mut edges);
+        }
+        self.r.upload_part(device, queue, &verts, &edges);
+        self.built = st.rev;
+    }
+
+    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, size: [u32; 2], ppp: f32, st: &AppState, paint: &[egui::ClippedPrimitive], textures: &mut egui::TexturesDelta) {
+        if self.built != st.rev {
+            self.rebuild(device, queue, st);
+        }
+        // each face's state
+        let active_faces: std::collections::HashSet<u32> = st.sel_faces.iter().copied().collect();
+        let faces: Vec<FaceGpu> = self
+            .slots
+            .iter()
+            .map(|&(obj, f)| {
+                let mut flags = 0;
+                let id = st.mesh_of(obj).map(|m| m.faces[f].id).unwrap_or(0);
+                match st.mode {
+                    Mode::Object => {
+                        if st.sel_objs.contains(&obj) {
+                            flags |= FACE_SELECTED;
+                        }
+                        if st.hover == Hover::Object(obj) {
+                            flags |= FACE_HOVERED;
+                        }
+                    }
+                    _ => {
+                        if Some(obj) == st.active && st.mode == Mode::Face && active_faces.contains(&id) {
+                            flags |= FACE_SELECTED;
+                        }
+                        if st.hover == Hover::Face(obj, f) {
+                            flags |= FACE_HOVERED;
+                        }
+                    }
+                }
+                let c = st.scene.get(obj).map(|o| o.colour()).unwrap_or(CLAY);
+                FaceGpu { color: linear(c), flags, metal: 0.0, rough: 0.55, spec: 0.5, alpha: 1.0 }
+            })
+            .collect();
+        self.r.upload_faces(device, queue, &faces);
+        // over the part: the cutters, the picked edges, the hovered one
+        let mut over: Vec<LineVertex> = Vec::new();
+        for o in st.scene.objects.iter().filter(|o| o.visible && o.tool_of.is_some()) {
+            let Some(m) = st.mesh_of(o.id) else { continue };
+            let picked = st.sel_objs.contains(&o.id);
+            let hov = st.hover == Hover::Object(o.id);
+            let c = if picked { theme::EDGE_SEL } else if hov { theme::HOT } else { egui::Color32::from_rgb(0xE8, 0x8A, 0x4A) };
+            line_vertices(&wire(m), [c.r(), c.g(), c.b(), 230], if picked || hov { 1.6 } else { 1.2 }, &mut over);
+        }
+        if let Some(obj) = st.active {
+            if let Some(m) = st.mesh_of(obj) {
+                if st.mode == Mode::Edge || st.mode == Mode::Vertex || st.mode == Mode::Face {
+                    // the active object's edges a little brighter
+                    line_vertices(&wire(m), [120, 126, 136, 120], 0.8, &mut over);
+                }
+                let sel: Vec<Vec<[f32; 3]>> = st.sel_edges.iter().filter(|&&(a, b)| (a as usize) < m.pos.len() && (b as usize) < m.pos.len()).map(|&(a, b)| seg(m, a, b)).collect();
+                let c = theme::EDGE_SEL;
+                line_vertices(&sel, [c.r(), c.g(), c.b(), 245], 2.0, &mut over);
+            }
+        }
+        if let Hover::Edge(obj, a, b, _) = st.hover {
+            if let Some(m) = st.mesh_of(obj) {
+                let c = theme::HOT;
+                line_vertices(&[seg(m, a, b)], [c.r(), c.g(), c.b(), 230], 1.8, &mut over);
+            }
+        }
+        self.r.upload_overlay(device, queue, &over);
+        let sel = [0.43, 0.83, 0.60];
+        let frame = Frame {
+            view: st.view().scaled(ppp),
+            points_to_px: ppp,
+            light: st.light,
+            grid: true,
+            origin: true,
+            base: CLAY,
+            sel: (sel, if st.mode == Mode::Object { 0.18 } else { 0.5 }),
+            hover: (sel, if st.mode == Mode::Object { 0.08 } else { 0.22 }),
+            reference: RefDraw::Hidden,
+            ref_color: [0.5, 0.5, 0.5],
+            xray: st.xray,
+            deviation: None,
+            paint,
+            textures,
+        };
+        self.r.render(device, queue, target, size, frame);
+    }
+}
+
+fn seg(m: &Mesh, a: u32, b: u32) -> Vec<[f32; 3]> {
+    vec![m.pos[a as usize].as_vec3().to_array(), m.pos[b as usize].as_vec3().to_array()]
+}
+
+fn wire(m: &Mesh) -> Vec<Vec<[f32; 3]>> {
+    m.edges().iter().map(|&(a, b)| seg(m, a, b)).collect()
+}
+
+/// Each face's corner normal: the faces round that point within 30° of
+/// it, weighted by their angle there (by area, a big flat face next to a
+/// bevel's thin rows took all the weight and the rows shaded flat).
+fn corner_normals(m: &Mesh) -> std::collections::HashMap<(usize, u32), DVec3> {
+    let mut at: std::collections::HashMap<u32, Vec<(usize, DVec3, f64)>> = std::collections::HashMap::new();
+    let fnrm: Vec<DVec3> = (0..m.faces.len()).map(|f| m.face_normal(f)).collect();
+    for (f, face) in m.faces.iter().enumerate() {
+        for l in &face.loops {
+            let n = l.len();
+            for i in 0..n {
+                let v = l[i];
+                let p = m.pos[v as usize];
+                let a = (m.pos[l[(i + n - 1) % n] as usize] - p).normalize_or_zero();
+                let b = (m.pos[l[(i + 1) % n] as usize] - p).normalize_or_zero();
+                let ang = a.dot(b).clamp(-1.0, 1.0).acos().max(1e-4);
+                at.entry(v).or_default().push((f, fnrm[f], ang));
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for (v, list) in &at {
+        for &(f, n, _) in list {
+            let mut acc = DVec3::ZERO;
+            for &(_, ng, ang) in list {
+                if n.dot(ng) >= SMOOTH_COS {
+                    acc += ng * ang;
+                }
+            }
+            out.insert((f, *v), acc.normalize_or(n));
+        }
+    }
+    out
+}

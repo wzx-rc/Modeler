@@ -1,0 +1,692 @@
+//! The interface: the view's gestures and keys (Maya's), the top bar, the
+//! outliner with each object's live modifiers, the marking menu, the help
+//! box. The islands are Forme's (`nurbs_app::widgets`).
+
+use crate::state::{fmt, AppState, Gesture, Hover, Last, Marking, Mode, Press, Tool};
+use egui::{pos2, vec2, Align2, Color32, Event, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind};
+use forme_poly::Op;
+use glam::Vec2;
+use nurbs_app::icons::Icon;
+use nurbs_app::theme::{self, medium, regular, semibold, DIVIDER, LABEL, PANEL, PANEL_BORDER, TEXT, TEXT2, TEXT_STRONG};
+use nurbs_app::widgets;
+
+const TOP: f32 = 12.0;
+const LEFT_W: f32 = 250.0;
+
+pub fn run(ctx: &egui::Context, st: &mut AppState) {
+    st.now = ctx.input(|i| i.time);
+    st.refresh();
+    let screen = ctx.content_rect();
+    st.screen = [screen.width(), screen.height()];
+    viewport(ctx, st, screen);
+    keys(ctx, st);
+    top_bar(ctx, st, screen);
+    left_panel(ctx, st);
+    help_box(ctx, st, screen);
+    overlay(ctx, st, screen);
+    st.refresh();
+    if st.toast.as_ref().map(|t| st.now > t.until).unwrap_or(false) {
+        st.toast = None;
+    }
+}
+
+fn v2(p: Pos2) -> Vec2 {
+    Vec2::new(p.x, p.y)
+}
+
+fn p2(v: Vec2) -> Pos2 {
+    pos2(v.x, v.y)
+}
+
+// ---- the view's gestures ----------------------------------------------
+
+fn button_index(b: PointerButton) -> Option<u8> {
+    match b {
+        PointerButton::Primary => Some(0),
+        PointerButton::Secondary => Some(1),
+        PointerButton::Middle => Some(2),
+        _ => None,
+    }
+}
+
+fn viewport(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
+    let resp = egui::Area::new(egui::Id::new("poly-view"))
+        .order(egui::Order::Background)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
+            r
+        })
+        .inner;
+    let (pos, events, mods, scroll) = ctx.input(|i| (i.pointer.latest_pos(), i.events.clone(), i.modifiers, i.smooth_scroll_delta));
+    let over_view = resp.hovered() || resp.dragged() || st.press.is_some();
+    if let Some(p) = pos {
+        let last = st.pointer;
+        st.pointer = v2(p);
+        let delta = st.pointer - last;
+        if st.press.is_none() {
+            if resp.hovered() {
+                st.hover_at(st.pointer);
+            } else {
+                st.hover = Hover::None;
+            }
+        }
+        if let Some(pr) = st.press.clone() {
+            moved(st, pr, delta);
+        }
+    }
+    if resp.hovered() && scroll.y.abs() > 0.0 {
+        st.camera.zoom((-scroll.y * 0.0015).exp());
+    }
+    for e in events {
+        if let Event::PointerButton { pos, button, pressed, modifiers } = e {
+            let Some(b) = button_index(button) else { continue };
+            let p = v2(pos);
+            if pressed && st.press.is_none() && resp.hovered() {
+                pressed_at(st, b, p, modifiers);
+            } else if !pressed && st.press.as_ref().map(|x| x.button == b).unwrap_or(false) {
+                released(st, p, modifiers);
+            }
+        }
+    }
+    if resp.double_clicked() && st.tool != Tool::Cut && st.mode != Mode::Object && !mods.alt {
+        st.double_click(st.pointer);
+    }
+    let _ = over_view;
+}
+
+fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
+    let mut gesture = Gesture::None;
+    if m.alt {
+        gesture = Gesture::Nav;
+    } else {
+        match b {
+            0 => {
+                if st.tool != Tool::Cut {
+                    if let Some(ax) = st.gizmo_handle_at(p) {
+                        if m.shift && st.mode == Mode::Face && st.begin_shift_extrude(p) {
+                            gesture = Gesture::Extrude;
+                        } else {
+                            st.begin_gizmo(ax, p);
+                            gesture = Gesture::Gizmo;
+                        }
+                    } else if m.shift && st.mode == Mode::Face && picked_face_under(st, p) && st.begin_shift_extrude(p) {
+                        gesture = Gesture::Extrude;
+                    } else {
+                        gesture = Gesture::Pending;
+                    }
+                } else {
+                    gesture = Gesture::Pending;
+                }
+            }
+            1 => {
+                st.marking = Some(Marking { at: p, opened: st.now });
+                gesture = Gesture::Marking;
+            }
+            2 => {
+                if st.begin_mid_edit(p) {
+                    gesture = Gesture::Mid;
+                } else if st.tool == Tool::Move && st.pivot().is_some() {
+                    // Maya: the middle button drags the gizmo's free move
+                    st.begin_gizmo(3, p);
+                    gesture = Gesture::Gizmo;
+                }
+            }
+            _ => {}
+        }
+    }
+    st.press = Some(Press { button: b, at: p, shift: m.shift, ctrl: m.ctrl || m.command, alt: m.alt, moved: false, gesture });
+}
+
+fn picked_face_under(st: &AppState, p: Vec2) -> bool {
+    match st.pick(p) {
+        Hover::Face(o, f) => st.mesh_of(o).map(|m| st.sel_faces.contains(&m.faces[f].id)).unwrap_or(false),
+        _ => false,
+    }
+}
+
+fn moved(st: &mut AppState, pr: Press, delta: Vec2) {
+    let p = st.pointer;
+    let far = (p - pr.at).length() > 4.0;
+    if far && !pr.moved {
+        if let Some(x) = &mut st.press {
+            x.moved = true;
+            if x.gesture == Gesture::Pending && x.button == 0 {
+                x.gesture = if st.tool == Tool::Cut { Gesture::None } else { Gesture::Marquee };
+            }
+        }
+    }
+    match pr.gesture {
+        Gesture::Nav => match pr.button {
+            0 => st.camera.orbit(delta.x * 0.008, delta.y * 0.008),
+            2 => {
+                let h = st.screen[1];
+                st.camera.pan(delta.x, delta.y, h)
+            }
+            _ => st.camera.zoom((-(delta.x + delta.y) * 0.006).exp()),
+        },
+        Gesture::Gizmo => st.update_gizmo(p, !pr.ctrl),
+        Gesture::Extrude => st.update_shift_extrude(p, pr.ctrl),
+        Gesture::Mid => st.update_mid_edit(p),
+        _ => {}
+    }
+}
+
+fn released(st: &mut AppState, p: Vec2, m: egui::Modifiers) {
+    let Some(pr) = st.press.take() else { return };
+    let (shift, ctrl) = (m.shift || pr.shift, m.ctrl || m.command || pr.ctrl);
+    match pr.gesture {
+        Gesture::Pending => {
+            if st.tool == Tool::Cut {
+                st.hover_at(p);
+                st.cut_click(ctrl);
+            } else {
+                st.click(p, shift, ctrl);
+            }
+        }
+        Gesture::Marquee => st.marquee(pr.at, p, shift, ctrl),
+        Gesture::Gizmo | Gesture::Extrude | Gesture::Mid => st.end_drag(),
+        Gesture::Marking => {
+            if let Some(mk) = st.marking.take() {
+                if let Some(item) = marking_item(mk.at, p) {
+                    run_item(st, item);
+                }
+            }
+        }
+        _ => {}
+    }
+    st.marking = None;
+}
+
+// ---- keys ----------------------------------------------------------------
+
+fn keys(ctx: &egui::Context, st: &mut AppState) {
+    if ctx.egui_wants_keyboard_input() {
+        return;
+    }
+    let events = ctx.input(|i| i.events.clone());
+    for e in events {
+        let Event::Key { key, physical_key, pressed: true, modifiers: m, repeat: false } = e else { continue };
+        let k = physical_key.unwrap_or(key);
+        let ctrl = m.ctrl || m.command;
+        match (k, ctrl, m.shift) {
+            (Key::Num1, false, _) | (Key::F9, false, _) => st.set_mode(Mode::Vertex),
+            (Key::Num2, false, _) | (Key::F10, false, _) => st.set_mode(Mode::Edge),
+            (Key::Num3, false, _) | (Key::F11, false, _) => st.set_mode(Mode::Face),
+            (Key::Num4, false, _) | (Key::Backtick, false, _) | (Key::F8, false, _) => {
+                st.set_mode(Mode::Object);
+                st.tool = if st.tool == Tool::Cut { Tool::Select } else { st.tool };
+            }
+            (Key::Q, false, _) => {
+                st.tool = Tool::Select;
+                st.end_cut();
+            }
+            (Key::W, false, _) => {
+                st.tool = Tool::Move;
+                st.end_cut();
+            }
+            (Key::B, false, _) => st.bevel(),
+            (Key::B, true, _) => st.bevel(),
+            (Key::I, false, _) => st.inset(),
+            (Key::E, true, _) => st.extrude(),
+            (Key::K, false, _) => st.start_cut(),
+            (Key::C, false, _) => st.toggle_chamfer(),
+            (Key::Z, true, false) => st.undo(),
+            (Key::Z, true, true) | (Key::Y, true, _) => st.redo(),
+            (Key::D, true, _) => st.duplicate(),
+            (Key::Delete, _, _) | (Key::Backspace, _, _) => st.delete(),
+            (Key::F, false, _) => st.frame_selection(),
+            (Key::A, false, _) => st.frame_all(),
+            (Key::X, false, _) if m.alt => st.xray = !st.xray,
+            (Key::Enter, _, _) | (Key::Escape, _, _) => {
+                if st.tool == Tool::Cut {
+                    st.end_cut();
+                    st.tool = Tool::Select;
+                } else if k == Key::Escape {
+                    st.marking = None;
+                }
+            }
+            (Key::U, true, _) => st.boolean(Op::Union),
+            (Key::S, true, true) => st.boolean(Op::Sub),
+            _ => {}
+        }
+    }
+}
+
+// ---- the marking menu (Maya's) ------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Item {
+    Vertex,
+    Edge,
+    Face,
+    Object,
+    Cut,
+    Bevel,
+    Union,
+    Sub,
+}
+
+/// N, NE, E, SE, S, SW, W, NW.
+const ITEMS: [(Item, &str); 8] = [
+    (Item::Edge, "Edge"),
+    (Item::Object, "Object Mode"),
+    (Item::Cut, "Multi-Cut"),
+    (Item::Bevel, "Bevel"),
+    (Item::Face, "Face"),
+    (Item::Sub, "Boolean Sub"),
+    (Item::Vertex, "Vertex"),
+    (Item::Union, "Boolean Union"),
+];
+
+fn marking_item(at: Vec2, p: Vec2) -> Option<Item> {
+    let d = p - at;
+    if d.length() < 22.0 {
+        return None;
+    }
+    Some(ITEMS[octant(d)].0)
+}
+
+fn octant(d: Vec2) -> usize {
+    // 0 = up, clockwise
+    let a = d.x.atan2(-d.y);
+    (((a / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8)) as usize
+}
+
+fn run_item(st: &mut AppState, item: Item) {
+    match item {
+        Item::Vertex => st.set_mode(Mode::Vertex),
+        Item::Edge => st.set_mode(Mode::Edge),
+        Item::Face => st.set_mode(Mode::Face),
+        Item::Object => {
+            st.set_mode(Mode::Object);
+            st.end_cut();
+            st.tool = Tool::Select;
+        }
+        Item::Cut => st.start_cut(),
+        Item::Bevel => st.bevel(),
+        Item::Union => st.boolean(Op::Union),
+        Item::Sub => st.boolean(Op::Sub),
+    }
+}
+
+fn marking_menu(ui: &egui::Painter, st: &AppState) {
+    let Some(mk) = &st.marking else { return };
+    let c = p2(mk.at);
+    let sel = marking_item(mk.at, st.pointer);
+    ui.circle_filled(c, 5.0, PANEL());
+    ui.circle_stroke(c, 5.0, Stroke::new(1.0, PANEL_BORDER()));
+    ui.line_segment([c, p2(st.pointer)], Stroke::new(1.5, theme::tint(theme::accent(), 0.7)));
+    for (k, (item, label)) in ITEMS.iter().enumerate() {
+        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+        let dir = vec2(a.sin(), -a.cos());
+        let r = if k % 2 == 0 { 78.0 } else { 98.0 };
+        let at = c + dir * r;
+        let on = sel == Some(*item);
+        let g = ui.layout_no_wrap(label.to_string(), medium(13.0), if on { theme::accent_text() } else { TEXT_STRONG() });
+        let rect = Rect::from_center_size(at, g.size() + vec2(22.0, 12.0));
+        ui.rect(rect, 8.0, if on { theme::accent_bg() } else { PANEL() }, Stroke::new(1.0, if on { theme::accent_border() } else { PANEL_BORDER() }), StrokeKind::Inside);
+        ui.galley(rect.center() - g.size() / 2.0, g, TEXT_STRONG());
+    }
+}
+
+// ---- islands -------------------------------------------------------------
+
+fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
+    egui::Area::new(egui::Id::new("poly-top")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, TOP)).show(ctx, |ui| {
+        let _ = screen;
+        widgets::island().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (m, icon, tip) in [(Mode::Object, Icon::ModeObject, "Object (4, F8)"), (Mode::Vertex, Icon::ModeVertex, "Vertex (1, F9)"), (Mode::Edge, Icon::ModeEdge, "Edge (2, F10)"), (Mode::Face, Icon::ModeFace, "Face (3, F11)")] {
+                    if widgets::icon_btn(ui, icon, st.mode == m, tip, 28.0).clicked() {
+                        st.set_mode(m);
+                        if m == Mode::Object {
+                            st.end_cut();
+                            if st.tool == Tool::Cut {
+                                st.tool = Tool::Select;
+                            }
+                        }
+                    }
+                }
+                widgets::island_sep(ui);
+                for (t, icon, tip) in [(Tool::Select, Icon::Select, "Select (Q)"), (Tool::Move, Icon::Move, "Move (W)"), (Tool::Cut, Icon::PolyCut, "Multi-Cut (K) · Ctrl + click: an edge loop")] {
+                    if widgets::icon_btn(ui, icon, st.tool == t, tip, 28.0).clicked() {
+                        if t == Tool::Cut {
+                            st.start_cut();
+                        } else {
+                            st.end_cut();
+                            st.tool = t;
+                        }
+                    }
+                }
+                widgets::island_sep(ui);
+                for (op, icon, tip) in [(Op::Union, Icon::BoolUnion, "Union: the first object picked with the others (Ctrl + U)"), (Op::Sub, Icon::BoolSubtract, "Sub: the others cut out of the first (Ctrl + Shift + S)"), (Op::Intersect, Icon::BoolIntersect, "Intersect: what they share")] {
+                    if widgets::icon_btn(ui, icon, false, tip, 28.0).clicked() {
+                        st.boolean(op);
+                    }
+                }
+                widgets::island_sep(ui);
+                if widgets::icon_btn(ui, Icon::PolyBevel, matches!(st.last, Some(Last::Bevel { .. })), "Bevel (B) · middle drag: ← → width, ↑ ↓ segments · C: chamfer", 28.0).clicked() {
+                    st.bevel();
+                }
+                if widgets::icon_btn(ui, Icon::Inset, matches!(st.last, Some(Last::Inset { .. })), "Inset (I)", 28.0).clicked() {
+                    st.inset();
+                }
+                if widgets::icon_btn(ui, Icon::Extrude, matches!(st.last, Some(Last::Extrude { .. })), "Extrude (Ctrl + E, or Shift + drag a face) · in: it cuts", 28.0).clicked() {
+                    st.extrude();
+                }
+                widgets::island_sep(ui);
+                if widgets::icon_btn(ui, Icon::Undo, false, "Undo (Ctrl + Z)", 28.0).clicked() {
+                    st.undo();
+                }
+                if widgets::icon_btn(ui, Icon::Redo, false, "Redo (Ctrl + Y)", 28.0).clicked() {
+                    st.redo();
+                }
+                if widgets::icon_btn(ui, Icon::Xray, st.xray, "X-ray (Alt + X)", 28.0).clicked() {
+                    st.xray = !st.xray;
+                }
+            });
+        });
+    });
+}
+
+fn left_panel(ctx: &egui::Context, st: &mut AppState) {
+    egui::Area::new(egui::Id::new("poly-left")).order(egui::Order::Foreground).fixed_pos(pos2(12.0, TOP)).show(ctx, |ui| {
+        widgets::island().show(ui, |ui| {
+            ui.set_width(LEFT_W);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("FORME").font(semibold(15.0)).color(TEXT_STRONG()));
+                ui.label(egui::RichText::new("POLY").font(semibold(15.0)).color(theme::accent()));
+            });
+            ui.add_space(4.0);
+            widgets::section(ui, "Create");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for (k, icon) in [("Cube", Icon::Cube), ("Cylinder", Icon::Cylinder), ("Sphere", Icon::Sphere), ("Plane", Icon::PolyPlane)] {
+                    if widgets::chip(ui, Some(icon), k, false, &format!("A {k} beside the others")).clicked() {
+                        st.create(k);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            widgets::section(ui, "Objects");
+            outliner(ui, st);
+            if let Some(obj) = st.sel_objs.first().copied().or(st.active) {
+                modifiers(ui, st, obj);
+            }
+        });
+    });
+}
+
+fn outliner(ui: &mut egui::Ui, st: &mut AppState) {
+    let objs: Vec<(u32, String, bool, Option<u32>)> = st.scene.objects.iter().map(|o| (o.id, o.name.clone(), o.visible, o.tool_of)).collect();
+    let rows: Vec<(u32, String, bool, usize)> = {
+        let mut v = Vec::new();
+        for (id, name, vis, tool_of) in &objs {
+            if tool_of.is_some() {
+                continue;
+            }
+            v.push((*id, name.clone(), *vis, 0));
+            for (tid, tname, tvis, t) in &objs {
+                if *t == Some(*id) {
+                    v.push((*tid, tname.clone(), *tvis, 1));
+                }
+            }
+        }
+        // cutters whose base is gone
+        for (id, name, vis, t) in &objs {
+            if let Some(b) = t {
+                if !objs.iter().any(|o| o.0 == *b) {
+                    v.push((*id, name.clone(), *vis, 0));
+                }
+            }
+        }
+        v
+    };
+    if rows.is_empty() {
+        ui.label(egui::RichText::new("Nothing yet: Create a Cube").font(regular(12.5)).color(TEXT2()));
+    }
+    for (id, name, vis, depth) in rows {
+        let picked = st.sel_objs.contains(&id);
+        let (r, resp) = ui.allocate_exact_size(vec2(LEFT_W, 24.0), Sense::click());
+        let p = ui.painter();
+        if picked {
+            p.rect_filled(r, 6.0, theme::accent_bg());
+        } else if resp.hovered() {
+            p.rect_filled(r, 6.0, theme::RAISED());
+        }
+        let x = r.min.x + 8.0 + depth as f32 * 16.0;
+        let label = if depth == 1 {
+            let op = st.scene.objects.iter().flat_map(|o| o.bools.iter()).find(|b| b.tool == id).map(|b| format!("{:?}", b.op)).unwrap_or_default();
+            format!("{name} · {op}")
+        } else {
+            name.clone()
+        };
+        let col = if depth == 1 { Color32::from_rgb(0xE8, 0x8A, 0x4A) } else if picked { theme::accent_text() } else { TEXT() };
+        p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, medium(12.5), col);
+        let eye = Rect::from_center_size(pos2(r.max.x - 14.0, r.center().y), vec2(16.0, 16.0));
+        nurbs_app::icons::paint(p, eye, if vis { Icon::Eye } else { Icon::EyeOff }, TEXT2());
+        if resp.clicked() {
+            let on_eye = resp.interact_pointer_pos().map(|q| eye.expand(4.0).contains(q)).unwrap_or(false);
+            if on_eye {
+                st.checkpoint("Hide");
+                if let Some(o) = st.scene.get_mut(id) {
+                    o.visible = !o.visible;
+                }
+                st.changed();
+            } else {
+                let add = ui.input(|i| i.modifiers.shift);
+                if add {
+                    if !st.sel_objs.contains(&id) {
+                        st.sel_objs.push(id);
+                    }
+                } else {
+                    st.sel_objs = vec![id];
+                }
+                st.active = st.sel_objs.first().copied();
+                st.set_mode(Mode::Object);
+            }
+        }
+    }
+}
+
+/// The object's live modifiers: its booleans (on / off, the operation),
+/// its bevel (width, segments, chamfer), Apply.
+fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
+    let Some(o) = st.scene.get(obj).cloned() else { return };
+    if o.bools.is_empty() && o.bevel.is_none() {
+        return;
+    }
+    ui.add_space(6.0);
+    widgets::section(ui, &format!("{} · modifiers", o.name));
+    for (k, b) in o.bools.iter().enumerate() {
+        let tname = st.scene.get(b.tool).map(|t| t.name.clone()).unwrap_or("?".into());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            if widgets::seg_button(ui, if b.on { "On" } else { "Off" }, b.on, 34.0).clicked() {
+                st.checkpoint("Boolean on / off");
+                if let Some(x) = st.scene.get_mut(obj) {
+                    x.bools[k].on = !x.bools[k].on;
+                }
+                st.changed();
+            }
+            for (op, l) in [(Op::Union, "Union"), (Op::Sub, "Sub"), (Op::Intersect, "Inter")] {
+                if widgets::seg_button(ui, l, b.op == op, 46.0).clicked() && b.op != op {
+                    st.checkpoint("Boolean");
+                    if let Some(x) = st.scene.get_mut(obj) {
+                        x.bools[k].op = op;
+                    }
+                    st.changed();
+                }
+            }
+            ui.label(egui::RichText::new(tname).font(regular(12.0)).color(TEXT2()));
+        });
+    }
+    if let Some(bv) = &o.bevel {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(format!("Bevel · {} edges", bv.edges.len())).font(medium(12.5)).color(TEXT()));
+        let mut w = bv.opt.width as f32;
+        let mut s = bv.opt.segments as f32;
+        let (cw, _) = widgets::slider_row(ui, "Width", &mut w, 0.01..=20.0, 0.05, "mm");
+        let (cs, _) = widgets::slider_row(ui, "Segments", &mut s, 1.0..=12.0, 1.0, "");
+        ui.horizontal(|ui| {
+            if widgets::seg_button(ui, "Round", !bv.opt.chamfer, 70.0).clicked() && bv.opt.chamfer {
+                st.set_bevel(obj, bv.opt.width, bv.opt.segments, false);
+            }
+            if widgets::seg_button(ui, "Chamfer", bv.opt.chamfer, 70.0).clicked() && !bv.opt.chamfer {
+                st.set_bevel(obj, bv.opt.width, bv.opt.segments, true);
+            }
+        });
+        if cw || cs {
+            st.set_bevel(obj, w as f64, s.round().max(1.0) as usize, bv.opt.chamfer);
+        }
+        if let Some((made, clamped)) = st.evals.get(&obj).and_then(|e| e.bevel_made) {
+            if clamped {
+                ui.label(egui::RichText::new(format!("Held back to {} mm where edges are short", fmt(made))).font(regular(12.0)).color(theme::HOT));
+            }
+        }
+    }
+    if let Some(e) = st.evals.get(&obj) {
+        let line = match &e.error {
+            Some(err) => egui::RichText::new(err).color(theme::ERROR),
+            None => egui::RichText::new(format!("{} faces · {:.1} ms", e.mesh.faces.len(), e.ms)).color(TEXT2()),
+        };
+        ui.label(line.font(regular(12.0)));
+    }
+    ui.add_space(2.0);
+    if widgets::secondary_btn(ui, "Apply (bake into the mesh)", LEFT_W).clicked() {
+        st.apply(obj);
+    }
+}
+
+fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
+    let lines: &[(&str, &str)] = match (st.tool, st.mode) {
+        (Tool::Cut, _) => &[("Click", "a point on an edge, joined to the one before"), ("Ctrl + click", "an edge loop"), ("Enter / Esc", "done")],
+        (_, Mode::Object) => &[("1 2 3", "Vertex, Edge, Face"), ("Right drag", "marking menu"), ("Pick 2+", "Union / Sub: live, the cutters stay movable"), ("W", "move"), ("Alt + drag", "orbit, pan, zoom")],
+        (_, Mode::Face) => &[("B", "bevel its border"), ("I", "inset"), ("Shift + drag", "extrude, in: it cuts"), ("Middle drag", "the last operation's size"), ("Double-click", "the faces joined")],
+        (_, Mode::Edge) => &[("B", "bevel"), ("Middle drag", "← → width, ↑ ↓ segments"), ("C", "round / chamfer"), ("K", "Multi-Cut"), ("Double-click", "edge loop")],
+        (_, Mode::Vertex) => &[("W", "move"), ("B", "bevel the edges between them"), ("4", "Object mode")],
+    };
+    egui::Area::new(egui::Id::new("poly-help")).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(screen.max - vec2(12.0, 12.0)).show(ctx, |ui| {
+        widgets::island().show(ui, |ui| {
+            if !st.help {
+                if ui.add(egui::Button::new("Help ?").frame(false)).clicked() {
+                    st.help = true;
+                }
+                return;
+            }
+            ui.horizontal(|ui| {
+                let title = match (st.tool, st.mode) {
+                    (Tool::Cut, _) => "Multi-Cut",
+                    (_, Mode::Object) => "Object",
+                    (_, Mode::Vertex) => "Vertex",
+                    (_, Mode::Edge) => "Edge",
+                    (_, Mode::Face) => "Face",
+                };
+                ui.label(egui::RichText::new(title).font(semibold(13.0)).color(TEXT_STRONG()));
+                if ui.add(egui::Button::new("–").frame(false)).clicked() {
+                    st.help = false;
+                }
+            });
+            for (k, what) in lines {
+                ui.horizontal(|ui| {
+                    widgets::chip_label(ui, k, theme::RAISED(), TEXT());
+                    ui.label(egui::RichText::new(*what).font(regular(12.0)).color(TEXT2()));
+                });
+            }
+        });
+    });
+}
+
+/// Over the view: the vertices, the gizmo, the cut's line, the rectangle,
+/// the readout by the pointer, the toast, the marking menu.
+fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("poly-over")));
+    let view = st.view();
+    let proj = |p: glam::DVec3| view.project(p.as_vec3()).map(|s| pos2(s[0], s[1]));
+    // vertices
+    if st.mode == Mode::Vertex {
+        if let Some(m) = st.active.and_then(|a| st.mesh_of(a)) {
+            let used: std::collections::HashSet<u32> = m.faces.iter().flat_map(|f| f.corners()).collect();
+            for v in used {
+                let Some(s) = proj(m.pos[v as usize]) else { continue };
+                let picked = st.sel_verts.contains(&v);
+                let hov = st.hover == Hover::Vertex(st.active.unwrap(), v);
+                let seen = crate::pick::visible(&st.picks, &view, m.pos[v as usize].as_vec3());
+                if !seen && !picked {
+                    continue;
+                }
+                let c = if picked { theme::EDGE_SEL } else if hov { theme::HOT } else { Color32::from_rgb(0x9A, 0xC8, 0xFF) };
+                painter.circle_filled(s, if picked || hov { 4.0 } else { 2.6 }, c);
+            }
+        }
+    }
+    // the Multi-Cut: the point under the pointer, the line from the last
+    if st.tool == Tool::Cut {
+        if let Hover::Edge(o, a, b, t) = st.hover {
+            if let Some(m) = st.mesh_of(o) {
+                let tt = if (t - 0.5).abs() < 0.06 { 0.5 } else { t as f64 };
+                let q = m.pos[a as usize].lerp(m.pos[b as usize], tt);
+                if let Some(s) = proj(q) {
+                    painter.circle_filled(s, 4.5, theme::HOT);
+                    if let Some(prev) = st.cut.as_ref().and_then(|c| c.prev) {
+                        if let Some(sp) = proj(m.pos[prev as usize]) {
+                            painter.line_segment([sp, s], Stroke::new(1.6, theme::HOT));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // the gizmo
+    if st.tool == Tool::Move {
+        if let Some((c, ends)) = st.gizmo_axes() {
+            let cols = [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z];
+            for k in 0..3 {
+                let (a, b) = (p2(c), p2(ends[k]));
+                painter.line_segment([a, b], Stroke::new(2.6, cols[k]));
+                let dir = (b - a).normalized();
+                let side = vec2(-dir.y, dir.x);
+                painter.add(egui::Shape::convex_polygon(vec![b + dir * 12.0, b + side * 5.0, b - side * 5.0], cols[k], Stroke::NONE));
+            }
+            painter.rect_stroke(Rect::from_center_size(p2(c), vec2(12.0, 12.0)), 2.0, Stroke::new(1.6, Color32::from_gray(230)), StrokeKind::Middle);
+        }
+    }
+    // the rectangle
+    if let Some(pr) = &st.press {
+        if pr.gesture == Gesture::Marquee {
+            let r = Rect::from_two_pos(p2(pr.at), p2(st.pointer));
+            painter.rect(r, 0.0, theme::tint(theme::accent(), 0.08), Stroke::new(1.0, theme::tint(theme::accent(), 0.8)), StrokeKind::Middle);
+        }
+    }
+    // the readout by the pointer
+    if let Some(t) = &st.readout {
+        if matches!(st.press.as_ref().map(|p| p.gesture), Some(Gesture::Mid | Gesture::Gizmo | Gesture::Extrude)) || st.last.is_some() {
+            let at = if st.press.is_some() { p2(st.pointer) + vec2(18.0, 18.0) } else { pos2(screen.center().x, screen.max.y - 74.0) };
+            let g = painter.layout_no_wrap(t.clone(), medium(13.0), TEXT_STRONG());
+            let r = Rect::from_min_size(at, g.size() + vec2(16.0, 10.0));
+            let r = if st.press.is_some() { r } else { r.translate(vec2(-r.width() / 2.0, 0.0)) };
+            painter.rect(r, 7.0, PANEL(), Stroke::new(1.0, PANEL_BORDER()), StrokeKind::Inside);
+            painter.galley(r.min + vec2(8.0, 5.0), g, TEXT_STRONG());
+        }
+    }
+    // the toast
+    if let Some(t) = &st.toast {
+        let g = painter.layout_no_wrap(t.text.clone(), medium(13.0), if t.error { theme::ERROR } else { TEXT_STRONG() });
+        let r = Rect::from_center_size(pos2(screen.center().x, screen.max.y - 36.0), g.size() + vec2(24.0, 14.0));
+        painter.rect(r, 9.0, PANEL(), Stroke::new(1.0, if t.error { theme::ERROR } else { PANEL_BORDER() }), StrokeKind::Inside);
+        painter.galley(r.min + vec2(12.0, 7.0), g, TEXT_STRONG());
+    }
+    // the status line
+    let info = format!(
+        "{} objects · {} faces · evaluated in {:.1} ms",
+        st.scene.objects.iter().filter(|o| o.tool_of.is_none()).count(),
+        st.evals.iter().filter(|(id, _)| st.scene.get(**id).map(|o| o.tool_of.is_none()).unwrap_or(false)).map(|(_, e)| e.mesh.faces.len()).sum::<usize>(),
+        st.eval_ms
+    );
+    painter.text(pos2(screen.min.x + 14.0, screen.max.y - 14.0), Align2::LEFT_BOTTOM, info, regular(11.5), LABEL());
+    let _ = DIVIDER;
+    let marking_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("poly-marking")));
+    marking_menu(&marking_painter, st);
+}
