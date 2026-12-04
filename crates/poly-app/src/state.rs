@@ -638,6 +638,58 @@ impl AppState {
         self.chip_drag = false;
     }
 
+    // ---- import -----------------------------------------------------------
+
+    /// An .obj file's groups added as objects (one undo step). A group
+    /// named SUB (Maya's habit for a cutter) cuts the first other group of
+    /// the file, live, as the Sub boolean does.
+    pub fn import_obj(&mut self, path: &std::path::Path) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.toast(format!("Could not read {}: {e}", path.display()), true);
+                return;
+            }
+        };
+        let groups = crate::obj::parse(&text);
+        if groups.is_empty() {
+            self.toast(format!("No faces in {}", path.display()), true);
+            return;
+        }
+        self.checkpoint("Import");
+        let mut ids: Vec<(u32, bool)> = Vec::new();
+        for (name, m) in groups {
+            let cutter = name.to_ascii_uppercase().starts_with("SUB");
+            ids.push((self.scene.add(&name, m), cutter));
+        }
+        let base = ids.iter().find(|x| !x.1).map(|x| x.0);
+        if let Some(base) = base {
+            for &(t, cutter) in &ids {
+                if !cutter {
+                    continue;
+                }
+                if let Some(o) = self.scene.get_mut(t) {
+                    o.tool_of = Some(base);
+                }
+                if let Some(b) = self.scene.get_mut(base) {
+                    b.bools.push(BoolMod { op: Op::Sub, tool: t, on: true });
+                }
+            }
+        }
+        self.sel_objs = base.into_iter().collect();
+        self.active = base;
+        self.changed();
+        self.refresh();
+        self.frame_all();
+        let n = ids.len();
+        let cut = ids.iter().filter(|x| x.1).count();
+        let msg = if cut > 0 && base.is_some() { format!("{n} meshes imported, {cut} cutting the first (Sub, live)") } else { format!("{n} meshes imported") };
+        match base.and_then(|b| self.evals.get(&b)).and_then(|e| e.error.clone()) {
+            Some(e) => self.toast(format!("{msg} · {e}"), true),
+            None => self.toast(msg, false),
+        }
+    }
+
     // ---- booleans --------------------------------------------------------
 
     /// The first object picked is cut by the others (live: the others stay

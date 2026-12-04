@@ -8,6 +8,7 @@
 
 pub mod draw;
 pub mod journal;
+pub mod obj;
 pub mod pick;
 pub mod samples;
 pub mod scene;

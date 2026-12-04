@@ -44,6 +44,12 @@ impl App {
         });
         let mut st = AppState::new(scene);
         st.frame_all();
+        // an .obj named on the command line (or dropped on the exe) imported
+        for a in std::env::args().skip(1) {
+            if a.to_ascii_lowercase().ends_with(".obj") {
+                st.import_obj(std::path::Path::new(&a));
+            }
+        }
         let saved = (st.rev, 0.0);
         App { window: None, gfx: None, st, ctx, egui_state: None, t0: Instant::now(), redraw_until: 0.0, saved }
     }
@@ -135,6 +141,12 @@ impl ApplicationHandler<()> for App {
                 window.request_redraw();
             }
             WindowEvent::RedrawRequested => self.frame(),
+            WindowEvent::DroppedFile(path) => {
+                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("obj")) {
+                    self.st.import_obj(&path);
+                }
+                window.request_redraw();
+            }
             _ => {
                 self.redraw_until = self.now() + 0.25;
                 window.request_redraw();
