@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.10.0"
+VERSION = "0.10.1"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -10657,7 +10657,10 @@ def _selftest_retopo(step, shot):
     want = [-12, 20, -7, 12, 20, 7]
     up = None
     try:
-        up = float((cmds.polyInfo(mesh + ".f[0]", faceNormals=True) or [""])[0].split()[-2])
+        sel = om.MSelectionList()
+        sel.add(mesh)
+        fn = om.MFnMesh(sel.getDagPath(0))
+        up = min(fn.getPolygonNormal(f, om.MSpace.kWorld).y for f in range(fn.numPolygons))
     except Exception:
         pass
     step("retopo: four curves closed on the top face fill with quads", len(rt.net.nodes) == 4
