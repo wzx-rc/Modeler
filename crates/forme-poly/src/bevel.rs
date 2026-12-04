@@ -222,34 +222,41 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
         Some((wm, we)) => (wm, we),
         None => (m, edges),
     };
-    let tris = |o: &BevelOut| o.mesh.faces.iter().filter(|f| f.loops.len() == 1 && f.loops[0].len() == 3).count();
+    // triangles the bevel made (a weld may leave one in the part: a facet
+    // that lost a corner; it is not the strip's)
+    let tri_count = |m: &Mesh| m.faces.iter().filter(|f| f.loops.len() == 1 && f.loops[0].len() == 3).count();
+    let tris_in = |o: &BevelOut, from: usize| tri_count(&o.mesh).saturating_sub(from);
     let mut tries: Vec<Result<BevelOut, String>> = Vec::new();
+    let mut froms: Vec<usize> = Vec::new();
     tries.push(bevel_staged(base.0, base.1, opt));
+    froms.push(tri_count(base.0));
     // as asked, nothing left sharp, no triangle: nothing else to try
     if let Ok(o) = &tries[0] {
-        if !o.clamped && o.left_sharp == 0 && tris(o) == 0 {
+        if !o.clamped && o.left_sharp == 0 && tris_in(o, froms[0]) == 0 && std::env::var("FORME_BEVEL_TRY").is_err() {
             return tries.swap_remove(0);
         }
     }
     if welded.is_some() {
         tries.push(bevel_staged(m, edges, opt));
+        froms.push(tri_count(m));
     }
     if let Some(pm) = push_out(base.0, base.1, opt.width) {
         tries.push(bevel_staged(&pm, base.1, opt));
+        froms.push(tri_count(&pm));
     }
-    let better = |a: &BevelOut, b: &BevelOut| -> bool {
+    let better = |a: &BevelOut, fa: usize, b: &BevelOut, fb: usize| -> bool {
         if a.left_sharp != b.left_sharp {
             return a.left_sharp < b.left_sharp;
         }
         if (a.width - b.width).abs() > 1e-6 * opt.width.max(1e-12) {
             return a.width > b.width;
         }
-        tris(a) < tris(b)
+        tris_in(a, fa) < tris_in(b, fb)
     };
     let mut best: Option<usize> = None;
     for (i, t) in tries.iter().enumerate() {
         if let Ok(o) = t {
-            if best.map_or(true, |b| better(o, tries[b].as_ref().unwrap())) {
+            if best.map_or(true, |b| better(o, froms[i], tries[b].as_ref().unwrap(), froms[b])) {
                 best = Some(i);
             }
         }
@@ -257,10 +264,13 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
     if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
         for (i, t) in tries.iter().enumerate() {
             match t {
-                Ok(o) => eprintln!("bevel try {i}: width {:.4} sharp {} triangles {}", o.width, o.left_sharp, tris(o)),
+                Ok(o) => eprintln!("bevel try {i}: width {:.4} sharp {} triangles {}", o.width, o.left_sharp, tris_in(o, froms[i])),
                 Err(e) => eprintln!("bevel try {i}: {e}"),
             }
         }
+    }
+    if let Some(k) = std::env::var("FORME_BEVEL_TRY").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&k| k < tries.len()) {
+        return tries.swap_remove(k);
     }
     match best {
         Some(i) => tries.swap_remove(i),
@@ -593,6 +603,68 @@ fn bevel_staged(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<Bev
     Ok(out)
 }
 
+/// The picked edges whose strip would fold over on a face: where the run
+/// turns towards that face at both its ends (a short edge cutting a
+/// corner, Romain's notch floor of 4 déc.: 0.10 mm between two 45° turns
+/// under a 0.17 mm bevel), each end's mitre takes w tan(turn / 2) of it
+/// on that face, and when the two take more than the edge is long its
+/// row runs backwards there. Such an edge is made one point first, so
+/// the strips of its neighbours meet in one mitre (as a polygon offset
+/// drops an edge that shrinks to nothing).
+fn folded_edges(m: &Mesh, edges: &[(u32, u32)], width: f64) -> HashSet<(u32, u32)> {
+    let picked: HashSet<(u32, u32)> = edges.iter().map(|&(a, b)| ekey(a, b)).collect();
+    let mut out = HashSet::default();
+    for (fi, f) in m.faces.iter().enumerate() {
+        let n = m.face_normal(fi);
+        for l in &f.loops {
+            let k = l.len();
+            if k < 3 {
+                continue;
+            }
+            for i in 0..k {
+                let (a, b) = (l[i], l[(i + 1) % k]);
+                if !picked.contains(&ekey(a, b)) {
+                    continue;
+                }
+                let (pa, pb) = (m.pos[a as usize], m.pos[b as usize]);
+                let len = (pb - pa).length();
+                if len <= 1e-12 {
+                    continue;
+                }
+                let d = (pb - pa) / len;
+                // the mitre each picked neighbour takes at a turn towards the face
+                let take = |prev: DVec3, next: DVec3| -> f64 {
+                    let turn = n.dot(prev.cross(next));
+                    if turn <= 0.0 {
+                        return 0.0;
+                    }
+                    let ang = prev.angle_between(next);
+                    if !(ang.is_finite()) || ang >= std::f64::consts::FRAC_PI_2 * 1.9 {
+                        return 0.0;
+                    }
+                    width * (ang * 0.5).tan()
+                };
+                let p = l[(i + k - 1) % k];
+                let q = l[(i + 2) % k];
+                let mut need = 0.0;
+                if picked.contains(&ekey(p, a)) {
+                    need += take((pa - m.pos[p as usize]).normalize_or_zero(), d);
+                }
+                if picked.contains(&ekey(b, q)) {
+                    need += take(d, (m.pos[q as usize] - pb).normalize_or_zero());
+                }
+                if std::env::var("FORME_BEVEL_DEBUG").is_ok() && need > 0.0 {
+                    eprintln!("fold? edge {a}-{b} on face {fi}: len {len:.4}, mitres take {need:.4}");
+                }
+                if need > len {
+                    out.insert(ekey(a, b));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Edges much shorter than the width with an end on the bevel (a
 /// boolean's sliver where a hole's rim crosses a round's rows, Romain's
 /// rim of 4 déc.: 0.03 mm under a 0.54 mm bevel) are made one point
@@ -610,12 +682,13 @@ fn weld_short(m: &Mesh, edges: &[(u32, u32)], width: f64) -> Option<(Mesh, Vec<(
     }
     let on: HashSet<u32> = edges.iter().flat_map(|&(a, b)| [a, b]).collect();
     let topo = m.topo();
+    let folded = folded_edges(m, edges, width);
     let mut short: Vec<(f64, u32, u32)> = topo
         .edges
         .iter()
         .filter(|&&(a, b)| on.contains(&a) || on.contains(&b))
         .map(|&(a, b)| ((m.pos[a as usize] - m.pos[b as usize]).length(), a, b))
-        .filter(|&(l, _, _)| l < tol)
+        .filter(|&(l, a, b)| l < tol || folded.contains(&ekey(a, b)))
         .collect();
     if short.is_empty() {
         return None;
@@ -642,17 +715,88 @@ fn weld_short(m: &Mesh, edges: &[(u32, u32)], width: f64) -> Option<(Mesh, Vec<(
             continue;
         }
         // a chain of short edges must not walk a point further than tol
-        if (m.pos[ra as usize] - m.pos[rb as usize]).length() >= tol {
+        // (an edge whose strip folds over may go up to its own length)
+        let reach = if folded.contains(&ekey(a, b)) { (m.pos[a as usize] - m.pos[b as usize]).length() + tol } else { tol };
+        if (m.pos[ra as usize] - m.pos[rb as usize]).length() >= reach {
             continue;
         }
         let (keep, gone) = if degree[&ra] > degree[&rb] || (degree[&ra] == degree[&rb] && ra < rb) { (ra, rb) } else { (rb, ra) };
         to[gone as usize] = keep;
         merged += 1;
+        if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+            let (k, g) = (m.pos[keep as usize], m.pos[gone as usize]);
+            eprintln!("weld {gone} [{:.3} {:.3} {:.3}] onto {keep} [{:.3} {:.3} {:.3}]", g.x, g.y, g.z, k.x, k.y, k.z);
+        }
     }
     if merged == 0 {
         return None;
     }
+    // a point made of an edge that folded goes where the picked edges on
+    // either side of it would meet (their lines' nearest approach): the
+    // faces along those edges stay on their planes, the run turns there in
+    // one mitre
+    let picked: HashSet<(u32, u32)> = edges.iter().map(|&(a, b)| ekey(a, b)).collect();
+    let mut target: HashMap<u32, DVec3> = HashMap::default();
+    for f in &m.faces {
+        for l in &f.loops {
+            let k = l.len();
+            for i in 0..k {
+                let (a, b) = (l[i], l[(i + 1) % k]);
+                if !folded.contains(&ekey(a, b)) {
+                    continue;
+                }
+                let g = root(&mut to, a);
+                if g != root(&mut to, b) || target.contains_key(&g) {
+                    continue;
+                }
+                // the edge entering the group, and the one leaving it
+                let mut enter = None;
+                for s in 1..k {
+                    let j = (i + k - s) % k;
+                    if root(&mut to, l[j]) != g {
+                        let e = (l[j], l[(j + 1) % k]);
+                        enter = picked.contains(&ekey(e.0, e.1)).then_some(e);
+                        break;
+                    }
+                }
+                let mut leave = None;
+                for s in 1..k {
+                    let j = (i + 1 + s) % k;
+                    if root(&mut to, l[j]) != g {
+                        let e = (l[(j + k - 1) % k], l[j]);
+                        leave = picked.contains(&ekey(e.0, e.1)).then_some(e);
+                        break;
+                    }
+                }
+                let (Some(e1), Some(e2)) = (enter, leave) else { continue };
+                let (p1, d1) = (m.pos[e1.0 as usize], m.pos[e1.1 as usize] - m.pos[e1.0 as usize]);
+                let (p2, d2) = (m.pos[e2.0 as usize], m.pos[e2.1 as usize] - m.pos[e2.0 as usize]);
+                // nearest points of the two lines
+                let r = p1 - p2;
+                let (aa, bb, cc, dd, ee) = (d1.dot(d1), d1.dot(d2), d2.dot(d2), d1.dot(r), d2.dot(r));
+                let den = aa * cc - bb * bb;
+                if den <= 1e-12 * aa * cc {
+                    continue;
+                }
+                let s1 = (bb * ee - cc * dd) / den;
+                let s2 = (aa * ee - bb * dd) / den;
+                let t = ((p1 + d1 * s1) + (p2 + d2 * s2)) * 0.5;
+                // not far from the points it replaces
+                let span = (m.pos[a as usize] - m.pos[b as usize]).length() + tol;
+                let members: Vec<u32> = (0..m.pos.len() as u32).filter(|&v| root(&mut to, v) == g).collect();
+                if members.iter().all(|&v| (m.pos[v as usize] - t).length() <= 2.0 * span) {
+                    target.insert(g, t);
+                }
+            }
+        }
+    }
     let mut out = m.clone();
+    for (&g, &t) in &target {
+        if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+            eprintln!("weld: point {g} put where its neighbours meet [{:.3} {:.3} {:.3}]", t.x, t.y, t.z);
+        }
+        out.pos[g as usize] = t;
+    }
     for f in &mut out.faces {
         for l in &mut f.loops {
             for v in l.iter_mut() {

@@ -430,3 +430,56 @@ fn second_sub_keeps_the_ngon() {
     assert_eq!(touching, 0, "a face touches itself");
     assert!(holed >= 1, "the bore's ring is no longer a hole in the front face");
 }
+
+/// Romain's scene of 4 déc. 18 h 32: the notch moved down to the part's
+/// rounded bottom, its floor's edge along the outside rounded (4 edges,
+/// 0.173, one segment). Its corner cuts across a small facet with two
+/// edges shorter than the strip's mitres there (0.10 and 0.06): their rows
+/// folded over and left slivers. The strip must turn in one clean mitre:
+/// no new edge under a tenth of the width.
+#[test]
+fn notch_floor_mitred() {
+    let sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore3-4dec.fpoly")).unwrap()).unwrap();
+    let mut before = sc.clone();
+    let bm = before.objects.iter_mut().find(|o| o.id == 9).unwrap().bevels.pop().unwrap();
+    let ev = before.evaluate();
+    let m = &ev[&9].mesh;
+    let got = poly_app::scene::edges_of_pairs(m, &bm.edges);
+    let t = m.topo();
+    eprintln!("asks {} pairs, {} edges", bm.edges.len(), got.len());
+    for &(a, b) in &got {
+        let (pa, pb) = (m.pos[a as usize], m.pos[b as usize]);
+        let fs: Vec<String> = [t.half.get(&(a, b)), t.half.get(&(b, a))].iter().flatten().map(|c| { let f = c.face;
+            let n = m.face_normal(f as usize);
+            format!("face {} id {} ({} corners) n [{:.3} {:.3} {:.3}]", f, m.faces[f as usize].id, m.faces[f as usize].outer().len(), n.x, n.y, n.z)
+        }).collect();
+        eprintln!("edge {a}-{b} [{:.3} {:.3} {:.3}] -> [{:.3} {:.3} {:.3}] len {:.3}: {}", pa.x, pa.y, pa.z, pb.x, pb.y, pb.z, (pa - pb).length(), fs.join(" | "));
+    }
+    report("notch-before", m);
+    let ev = sc.evaluate();
+    let e = &ev[&9];
+    report("notch", &e.mesh);
+    eprintln!("check: {}; made {:?}, left sharp {}, error {:?}", forme_poly::check(&e.mesh), e.bevel_made, e.left_sharp, e.error);
+    // the faces of the strip round the corner: angles of a clean mitre
+    let corner = glam::DVec3::new(10.78, 5.95, -1.08);
+    let mut worst = 180.0f64;
+    let mut near = 0;
+    for f in &e.mesh.faces {
+        let l = f.outer();
+        let p: Vec<glam::DVec3> = l.iter().map(|&v| e.mesh.pos[v as usize]).collect();
+        if !p.iter().any(|q| (*q - corner).length() < 0.15) {
+            continue;
+        }
+        near += 1;
+        for k in 0..p.len() {
+            let (a, b) = (p[(k + p.len() - 1) % p.len()] - p[k], p[(k + 1) % p.len()] - p[k]);
+            if a.length() > 0.01 * bm.opt.width && b.length() > 0.01 * bm.opt.width {
+                worst = worst.min(a.angle_between(b).to_degrees());
+            }
+        }
+    }
+    eprintln!("corner: {near} faces, sharpest angle {worst:.1}°");
+    assert!(e.error.is_none() && e.left_sharp == 0);
+    assert_eq!(e.bevel_made.map(|w| w.1), Some(false), "clamped");
+    assert!(worst > 45.0, "a sliver at the corner ({worst:.1}°)");
+}
