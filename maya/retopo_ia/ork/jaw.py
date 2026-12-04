@@ -267,7 +267,7 @@ def write_obj(path, P):
         f.write('# Forme retopo by reading: ork jaw and its two screws, in the scan OBJ units and axes\n')
         o = 1
         for name, V, F in P:
-            f.write('o %s\n' % name)
+            f.write('o %s\ng %s\n' % (name, name))   # g: Maya's OBJ import splits on groups only
             for p in V: f.write('v %.5f %.5f %.5f\n' % tuple(p))
             for q in F: f.write('f %s\n' % ' '.join(str(i + o) for i in q))
             o += len(V)
