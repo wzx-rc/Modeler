@@ -325,3 +325,23 @@ fn bore_seam_scenes() {
     save(&moved(&n, glam::DVec3::new(0.0, -0.15, 0.0)), "near-small");
     save(&moved(&n, glam::DVec3::new(0.0, -2.43, 0.0)), "near-far");
 }
+
+/// Romain, 4 déc. 17 h 11: after a bevel the boolean was gone. A press on
+/// the gizmo in a component mode applied the modifiers for the move, and a
+/// press that moved nothing kept them applied: the cutter left the scene.
+#[test]
+fn gizmo_press_keeps_the_boolean() {
+    use poly_app::state::{AppState, Mode};
+    let sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore-4dec.fpoly")).unwrap()).unwrap();
+    let mut st = AppState::new(sc.clone());
+    st.refresh();
+    st.active = Some(9);
+    st.mode = Mode::Edge;
+    let m = st.mesh_of(9).unwrap().clone();
+    st.sel_edges = m.edges().into_iter().take(2).collect();
+    st.begin_gizmo(0, glam::Vec2::new(100.0, 100.0));
+    st.end_drag();
+    let o = st.scene.get(9).unwrap();
+    assert_eq!(o.bools.len(), 1, "the boolean is still live");
+    assert!(st.scene.get(10).is_some(), "the cutter is still there");
+}

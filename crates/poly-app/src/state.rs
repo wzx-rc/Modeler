@@ -715,6 +715,7 @@ impl AppState {
     fn bake_for_edit(&mut self, obj: u32) {
         let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || !o.bevels.is_empty()).unwrap_or(false);
         if has {
+            self.toast("Booleans and bevels applied into the mesh for this edit (Ctrl + Z brings them back)", false);
             self.refresh();
             let evals = std::mem::take(&mut self.evals);
             self.scene.collapse(obj, &evals);
@@ -2097,6 +2098,12 @@ impl AppState {
                 if moved.length() > 1e-12 {
                     self.push_undo("Move", before);
                     self.commit_seams();
+                } else if before != self.scene {
+                    // a press on the gizmo that moved nothing changes nothing:
+                    // the modifiers it applied for the move come back
+                    self.scene = before;
+                    self.changed();
+                    self.refresh();
                 }
             }
             Some(Drag::Extrude { scene_before, faces, obj, before, .. }) => {
