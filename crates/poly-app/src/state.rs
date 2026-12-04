@@ -640,9 +640,8 @@ impl AppState {
 
     // ---- import -----------------------------------------------------------
 
-    /// An .obj file's groups added as objects (one undo step). A group
-    /// named SUB (Maya's habit for a cutter) cuts the first other group of
-    /// the file, live, as the Sub boolean does.
+    /// An .obj file's groups added as objects (one undo step), as they
+    /// are: no boolean made between them (Romain, 4 déc.).
     pub fn import_obj(&mut self, path: &std::path::Path) {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -657,37 +656,13 @@ impl AppState {
             return;
         }
         self.checkpoint("Import");
-        let mut ids: Vec<(u32, bool)> = Vec::new();
-        for (name, m) in groups {
-            let cutter = name.to_ascii_uppercase().starts_with("SUB");
-            ids.push((self.scene.add(&name, m), cutter));
-        }
-        let base = ids.iter().find(|x| !x.1).map(|x| x.0);
-        if let Some(base) = base {
-            for &(t, cutter) in &ids {
-                if !cutter {
-                    continue;
-                }
-                if let Some(o) = self.scene.get_mut(t) {
-                    o.tool_of = Some(base);
-                }
-                if let Some(b) = self.scene.get_mut(base) {
-                    b.bools.push(BoolMod { op: Op::Sub, tool: t, on: true });
-                }
-            }
-        }
-        self.sel_objs = base.into_iter().collect();
-        self.active = base;
+        let ids: Vec<u32> = groups.into_iter().map(|(name, m)| self.scene.add(&name, m)).collect();
+        self.sel_objs = ids.clone();
+        self.active = ids.first().copied();
         self.changed();
         self.refresh();
         self.frame_all();
-        let n = ids.len();
-        let cut = ids.iter().filter(|x| x.1).count();
-        let msg = if cut > 0 && base.is_some() { format!("{n} meshes imported, {cut} cutting the first (Sub, live)") } else { format!("{n} meshes imported") };
-        match base.and_then(|b| self.evals.get(&b)).and_then(|e| e.error.clone()) {
-            Some(e) => self.toast(format!("{msg} · {e}"), true),
-            None => self.toast(msg, false),
-        }
+        self.toast(format!("{} meshes imported", ids.len()), false);
     }
 
     // ---- booleans --------------------------------------------------------
@@ -1902,8 +1877,10 @@ impl AppState {
         self.drag = Some(Drag::Gizmo { axis, start, before, work, verts, objs, moved: DVec3::ZERO });
     }
 
-    /// The drag goes on: an arrow or a square moves (half millimetres
-    /// while `snap`), a ring turns (15° steps), a cube scales (0.01).
+    /// The drag goes on, free (Romain, 4 déc.: in half millimetres it went
+    /// by jumps on a small part); with `snap` (Ctrl held) an arrow or a
+    /// square moves by half millimetres, a ring turns by 15°, a cube scales
+    /// by 0.01.
     pub fn update_gizmo(&mut self, p: Vec2, snap: bool) {
         let Some(Drag::Gizmo { axis, start, work, verts, objs, .. }) = self.drag.clone() else { return };
         let Some(pv) = self.pivot_of(&work, &verts, &objs) else { return };

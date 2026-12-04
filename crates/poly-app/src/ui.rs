@@ -194,7 +194,7 @@ fn moved(st: &mut AppState, pr: Press, delta: Vec2, mods: egui::Modifiers) {
             }
             _ => st.camera.zoom(((delta.x + delta.y) * 0.004).exp()),
         },
-        Gesture::Gizmo => st.update_gizmo(p, !pr.ctrl),
+        Gesture::Gizmo => st.update_gizmo(p, pr.ctrl),
         Gesture::Extrude => st.update_shift_extrude(p, pr.ctrl),
         Gesture::Mid => st.update_mid_edit(p, mods.shift),
         Gesture::Place => st.place_move(p, mods.ctrl || mods.command),
@@ -430,7 +430,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 for (t, icon, tip) in [
                     (Tool::Select, Icon::Select, "Select (Q)"),
                     (Tool::Move, Icon::Move, "Move (W): arrows, plane squares, the centre free"),
-                    (Tool::Rotate, Icon::Rotate, "Rotate (E): 15° steps, Ctrl free"),
+                    (Tool::Rotate, Icon::Rotate, "Rotate (E): free, Ctrl 15° steps"),
                     (Tool::Scale, Icon::Scale, "Scale (R): a cube per axis, the middle one all three"),
                     (Tool::Cut, Icon::PolyCut, "Multi-Cut (K) · Ctrl + click: an edge loop"),
                 ] {

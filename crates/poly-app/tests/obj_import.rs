@@ -1,5 +1,5 @@
 //! Romain's BOOL_Simple.obj of 4 déc. (Maya): a cylinder and a group SUB
-//! imported, SUB cutting the cylinder live.
+//! imported as two objects; a Sub made afterwards cuts the slots.
 use poly_app::scene::Scene;
 use poly_app::state::AppState;
 
@@ -16,13 +16,20 @@ fn bool_simple_imported() {
     let mut st = AppState::new(Scene::default());
     st.import_obj(std::path::Path::new(path));
     st.refresh();
-    let base = st.active.unwrap();
-    let e = &st.evals[&base];
-    eprintln!("cut: {:?}, {} faces, {}", e.error, e.mesh.faces.len(), forme_poly::mesh::check(&e.mesh));
+    // imported as they are: two objects, no boolean
+    assert_eq!(st.scene.objects.len(), 2);
+    assert!(st.scene.objects.iter().all(|o| o.bools.is_empty() && o.tool_of.is_none()));
     if let Ok(p) = std::env::var("FORME_SAVE") {
         std::fs::write(p, serde_json::to_vec(&st.scene).unwrap()).unwrap();
     }
+    // the Sub made by hand afterwards cuts the four slots
+    st.sel_objs = vec![st.scene.objects[1].id, st.scene.objects[0].id];
+    st.boolean(forme_poly::Op::Sub);
+    st.refresh();
+    let base = st.active.unwrap();
+    let e = &st.evals[&base];
+    eprintln!("cut: {:?}, {} faces, {}", e.error, e.mesh.faces.len(), forme_poly::mesh::check(&e.mesh));
     assert!(e.error.is_none());
     assert!(forme_poly::mesh::check(&e.mesh).closed());
-    assert!(e.mesh.volume() < groups.iter().find(|g| !g.0.starts_with("SUB")).unwrap().1.volume());
+    assert!(e.mesh.volume() < groups[1].1.volume());
 }
