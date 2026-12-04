@@ -40,7 +40,33 @@ pub struct BevelMod {
     /// all when all its edges are the base's own, else after them all.
     #[serde(default)]
     pub at: Option<usize>,
+    /// The boolean (its tool object) whose seam the bevel takes by rule,
+    /// with `mode` (Romain, 4 Dec.: the bevel follows the boolean moved).
+    #[serde(default)]
+    pub seam: Option<u32>,
+    #[serde(default)]
+    pub mode: SeamMode,
+    /// Local: the seam's edges bevelled when last let go (segments, world
+    /// mm); None: all of the seam (taken at the next release).
+    #[serde(default)]
+    pub near: Option<Vec<[[f64; 3]; 2]>>,
 }
+
+/// How a bevel takes a boolean's seam.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeamMode {
+    /// Its own edges only, named by their faces (as before).
+    #[default]
+    Edges,
+    /// The whole seam, read again at every evaluation.
+    Follow,
+    /// The seam's edges near where they were when last let go.
+    Local,
+}
+
+/// Local: how far a seam edge may move and stay bevelled, in the tool's
+/// half size (its bounds' smallest half extent).
+pub const LOCAL_REACH: f64 = 0.5;
 
 impl BevelMod {
     /// Where it goes among the booleans (see `at`).
@@ -114,6 +140,8 @@ pub struct Eval {
     /// Each face id's object: the object's own, or the boolean's tool it
     /// came from (faces a bevel made are not listed).
     pub origin: HashMap<u32, u32>,
+    /// Each bevel taking a seam: the seam edges it bevelled (segments).
+    pub seam_used: HashMap<usize, Vec<[[f64; 3]; 2]>>,
     pub ms: f64,
 }
 
@@ -181,6 +209,9 @@ impl Scene {
         let mut tool_faces: HashMap<u32, u32> = HashMap::new();
         let mut bevel_made = None;
         let mut left_sharp = 0;
+        let mut seam_used = HashMap::new();
+        // the last boolean's result before its snap
+        let mut unsnapped: Option<Mesh> = None;
         // the bevels in the history's order among the booleans
         let nb = o.bools.len();
         let places: Vec<usize> = o.bevels.iter().map(|b| b.place(&o.base, nb)).collect();
@@ -189,10 +220,62 @@ impl Scene {
                 if error.is_some() {
                     break;
                 }
-                let edges = edges_of_pairs(&m, &bm.edges);
                 let name = if o.bevels.len() > 1 { format!("bevel {}", k + 1) } else { "bevel".to_string() };
-                if !edges.is_empty() {
-                    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bevel(&m, &edges, bm.opt))).unwrap_or_else(|_| Err("the bevel crashed (internal error, see crash.log)".into()));
+                let rule = bm.mode != SeamMode::Edges && bm.seam.is_some();
+                // the edges asked on a mesh: its own, and the seam's when it follows one
+                let edges_on = |m: &Mesh| -> (Vec<(u32, u32)>, Option<Vec<[[f64; 3]; 2]>>) {
+                    let mut edges = edges_of_pairs(m, &bm.edges);
+                    let mut used = None;
+                    if let (true, Some(tool)) = (rule, bm.seam) {
+                        let mut seam = seam_edges(m, &tool_faces, tool);
+                        // its own edges on the seam are the rule's to take
+                        let all: HashSet<(u32, u32)> = seam.iter().map(|&(a, b)| ekey(a, b)).collect();
+                        edges.retain(|&(a, b)| !all.contains(&ekey(a, b)));
+                        if bm.mode == SeamMode::Local {
+                            if let Some(near) = &bm.near {
+                                let half = done.get(&tool).and_then(|t| t.mesh.bounds()).map(|(l, h)| {
+                                    let e = (h - l) * 0.5;
+                                    e.x.min(e.y).min(e.z)
+                                });
+                                let reach = LOCAL_REACH * half.unwrap_or(1.0);
+                                seam.retain(|&(a, b)| {
+                                    let c = (m.pos[a as usize] + m.pos[b as usize]) * 0.5;
+                                    near.iter().any(|s| seg_dist(c, s) <= reach)
+                                });
+                            }
+                        }
+                        used = Some(seam.iter().map(|&(a, b)| [m.pos[a as usize].to_array(), m.pos[b as usize].to_array()]).collect());
+                        let have: HashSet<(u32, u32)> = edges.iter().map(|&(a, b)| ekey(a, b)).collect();
+                        edges.extend(seam.into_iter().filter(|&(a, b)| !have.contains(&ekey(a, b))));
+                    }
+                    (edges, used)
+                };
+                let run_on = |m: &Mesh, edges: &[(u32, u32)]| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bevel(m, edges, bm.opt))).unwrap_or_else(|_| Err("the bevel crashed (internal error, see crash.log)".into()));
+                let (edges, used) = edges_on(&m);
+                if let Some(u) = used {
+                    seam_used.insert(k, u);
+                }
+                if rule && edges.is_empty() {
+                    // the seam moved away: the hole is cut sharp, no error
+                } else if !edges.is_empty() {
+                    let mut run = run_on(&m, &edges);
+                    // the boolean's snap is kept only when the bevel after it
+                    // does no worse than on the boolean as it came
+                    let worse = |r: &Result<forme_poly::bevel::BevelOut, String>| r.as_ref().map(|r| r.left_sharp).unwrap_or(usize::MAX);
+                    if worse(&run) > 0 {
+                        if let Some(raw) = unsnapped.take() {
+                            let (e2, u2) = edges_on(&raw);
+                            if !e2.is_empty() {
+                                let r2 = run_on(&raw, &e2);
+                                if worse(&r2) < worse(&run) {
+                                    run = r2;
+                                    if let Some(u) = u2 {
+                                        seam_used.insert(k, u);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     match run {
                         Ok(r) => {
                             bevel_made = Some((r.width, r.clamped));
@@ -204,6 +287,7 @@ impl Scene {
                 } else {
                     error = Some(format!("{name}: its edges are gone"));
                 }
+                unsnapped = None;
             }
             if error.is_some() || step == nb {
                 break;
@@ -219,8 +303,12 @@ impl Scene {
                     for id in &r.from_tool {
                         tool_faces.insert(*id, b.tool);
                     }
+                    unsnapped = None;
                     if b.snap > 0.0 {
-                        forme_poly::boolean::snap_to_tool(&mut r.mesh, &t.mesh, b.snap);
+                        let raw = r.mesh.clone();
+                        if forme_poly::boolean::snap_to_tool(&mut r.mesh, &t.mesh, b.snap) > 0 {
+                            unsnapped = Some(raw);
+                        }
                     }
                     m = r.mesh
                 }
@@ -231,7 +319,7 @@ impl Scene {
             }
         }
         let origin: HashMap<u32, u32> = m.faces.iter().map(|f| (f.id, tool_faces.get(&f.id).copied().unwrap_or(o.id))).collect();
-        Eval { mesh: m, error, bevel_made, left_sharp, origin, ms: t0.elapsed().as_secs_f64() * 1000.0 }
+        Eval { mesh: m, error, bevel_made, left_sharp, origin, seam_used, ms: t0.elapsed().as_secs_f64() * 1000.0 }
     }
 
     /// The object's evaluated mesh made its base: modifiers applied, its
@@ -271,6 +359,30 @@ pub fn edges_of_pairs(m: &Mesh, pairs: &[(u32, u32)]) -> Vec<(u32, u32)> {
         }
     }
     out
+}
+
+/// The seam of a boolean: edges between a face its tool made and one it
+/// did not (`tool_faces`: face id → tool).
+pub fn seam_edges(m: &Mesh, tool_faces: &HashMap<u32, u32>, tool: u32) -> Vec<(u32, u32)> {
+    let t = m.topo();
+    let mut out = Vec::new();
+    for &(a, b) in &t.edges {
+        if let (Some(c), Some(d)) = (t.half.get(&(a, b)), t.half.get(&(b, a))) {
+            let x = tool_faces.get(&m.faces[c.face as usize].id) == Some(&tool);
+            let y = tool_faces.get(&m.faces[d.face as usize].id) == Some(&tool);
+            if x != y {
+                out.push((a, b));
+            }
+        }
+    }
+    out
+}
+
+fn seg_dist(p: glam::DVec3, s: &[[f64; 3]; 2]) -> f64 {
+    let (a, b) = (glam::DVec3::from_array(s[0]), glam::DVec3::from_array(s[1]));
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_squared().max(1e-300)).clamp(0.0, 1.0);
+    (a + ab * t - p).length()
 }
 
 /// Vertex-pair edges named by their faces' ids.

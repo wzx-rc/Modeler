@@ -795,12 +795,80 @@ impl AppState {
         let segs = 3;
         if let Some(o) = self.scene.get_mut(obj) {
             let at = Some(o.bools.len());
-            o.bevels.push(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false, stop: true, support: false }, at });
+            o.bevels.push(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false, stop: true, support: false }, at, seam: None, mode: crate::scene::SeamMode::Edges, near: None });
         }
         self.changed();
         self.refresh();
         self.last = Some(Last::Bevel { obj });
         self.sel_edges.clear();
+        self.report_bevel(obj);
+    }
+
+    /// Local seam bevels: the seam edges bevelled now become where they
+    /// are (a gizmo let go, a mode set), part of the same undo step.
+    pub fn commit_seams(&mut self) {
+        self.refresh();
+        let mut any = false;
+        for o in &mut self.scene.objects {
+            let Some(e) = self.evals.get(&o.id) else { continue };
+            for (k, b) in o.bevels.iter_mut().enumerate() {
+                if b.mode != crate::scene::SeamMode::Local {
+                    continue;
+                }
+                let now = e.seam_used.get(&k).cloned().unwrap_or_default();
+                if b.near.as_ref() != Some(&now) {
+                    b.near = Some(now);
+                    any = true;
+                }
+            }
+        }
+        if any {
+            self.changed();
+            self.refresh();
+        }
+    }
+
+    /// The last bevel set to take a boolean's seam by rule (or back to its
+    /// own edges). Its edges on one boolean's seam name that boolean; they
+    /// leave its edge list, the rule covers them.
+    pub fn set_seam_mode(&mut self, obj: u32, mode: crate::scene::SeamMode) {
+        use crate::scene::SeamMode;
+        let Some(o) = self.scene.get(obj) else { return };
+        let Some(b) = o.bevel() else { return };
+        if b.mode == mode {
+            return;
+        }
+        // its own edges stay listed (back to Edges finds them again); the
+        // rule leaves out those on the seam while it is on
+        let mut tool = b.seam;
+        let edges = b.edges.clone();
+        if mode != SeamMode::Edges && tool.is_none() {
+            // the boolean most of its edges are on
+            let Some(e) = self.evals.get(&obj) else { return };
+            let mut count: HashMap<u32, usize> = HashMap::new();
+            for &(x, y) in &b.edges {
+                let (ox, oy) = (e.origin.get(&x).copied().unwrap_or(obj), e.origin.get(&y).copied().unwrap_or(obj));
+                for t in [ox, oy] {
+                    if t != obj && ox != oy {
+                        *count.entry(t).or_default() += 1;
+                    }
+                }
+            }
+            let Some((&t, _)) = count.iter().max_by_key(|(t, n)| (**n, std::cmp::Reverse(**t))) else {
+                self.toast("Its edges are on no boolean's seam", true);
+                return;
+            };
+            tool = Some(t);
+        }
+        self.checkpoint("Bevel seam");
+        if let Some(b) = self.scene.get_mut(obj).and_then(|o| o.bevel_mut()) {
+            b.mode = mode;
+            b.seam = tool;
+            b.edges = edges;
+            b.near = None;
+        }
+        self.changed();
+        self.commit_seams();
         self.report_bevel(obj);
     }
 
@@ -2028,6 +2096,7 @@ impl AppState {
             Some(Drag::Gizmo { before, moved, .. }) => {
                 if moved.length() > 1e-12 {
                     self.push_undo("Move", before);
+                    self.commit_seams();
                 }
             }
             Some(Drag::Extrude { scene_before, faces, obj, before, .. }) => {

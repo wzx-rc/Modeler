@@ -702,6 +702,19 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
         let (cw, _) = widgets::slider_row(ui, "Width", &mut w, 0.01..=20.0, 0.05, "mm");
         let (cs, _) = widgets::slider_row(ui, "Segments", &mut s, 1.0..=12.0, 1.0, "");
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            use crate::scene::SeamMode;
+            for (mode, l, tip) in [
+                (SeamMode::Edges, "Edges", "Its own edges, named by their faces: a boolean moved away from them loses them"),
+                (SeamMode::Follow, "Follow seam", "The whole seam of its boolean, read again at every change: moved, scaled, anywhere, the seam stays bevelled"),
+                (SeamMode::Local, "Near seam", "The seam's edges near where they were when you last let go: a small move or scale keeps the bevel, sent far the hole is cut sharp"),
+            ] {
+                if widgets::seg_button(ui, l, bv.mode == mode, 72.0).on_hover_text(tip).clicked() {
+                    st.set_seam_mode(obj, mode);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
             let r = widgets::seg_button(ui, "Stop at limit", bv.opt.stop, 110.0).on_hover_text("Maya's Offset as Fraction: the width stops, the same everywhere, before a point runs out of room. Off: each point narrows on its own (a fan where edges are short)");
             if r.clicked() {
                 st.checkpoint("Bevel stop");

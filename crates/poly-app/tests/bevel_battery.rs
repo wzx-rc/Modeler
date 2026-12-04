@@ -187,7 +187,7 @@ fn battery(name: &str, layout: &dyn Fn(u64) -> (Scene, u32)) {
             for opt in opts {
                 total += 1;
                 let mut s2 = s.clone();
-                s2.get_mut(base).unwrap().bevels = vec![BevelMod { edges: pairs.clone(), opt, at: None }];
+                s2.get_mut(base).unwrap().bevels = vec![BevelMod { edges: pairs.clone(), opt, at: None, seam: None, mode: Default::default(), near: None }];
                 let tag = format!("layout {k} {sname} ({} edges) w {} seg {}{}", edges.len(), opt.width, opt.segments, if opt.chamfer { " chamfer" } else { "" });
                 let r = std::panic::catch_unwind(|| s2.evaluate());
                 let ev2 = match r {

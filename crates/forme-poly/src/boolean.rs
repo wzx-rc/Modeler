@@ -412,6 +412,58 @@ pub fn join_same_id(m: &mut Mesh) {
 /// point: the thin slivers where the part's facet lines meet the tool's
 /// rim beside the tool's own points go. A snap that would open the solid
 /// or fold a face is left out. Gives how many points were snapped.
+/// Whether a face's loops, its points moved as `map` says, are still simple
+/// polygons turning the same way (a snap past the face's border folds it).
+fn stays_simple(pos: &[DVec3], f: &Face, map: &HashMap<u32, u32>, n: DVec3) -> bool {
+    let (x, y) = {
+        let a = if n.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
+        let x = n.cross(a).normalize();
+        (x, n.cross(x))
+    };
+    let flat = |v: u32| {
+        let w = pos[v as usize];
+        DVec2::new(w.dot(x), w.dot(y))
+    };
+    let area = |pts: &[DVec2]| (0..pts.len()).map(|i| pts[i].perp_dot(pts[(i + 1) % pts.len()])).sum::<f64>();
+    for (li, l) in f.loops.iter().enumerate() {
+        if !l.iter().any(|v| map.contains_key(v)) {
+            continue;
+        }
+        let mut ids: Vec<u32> = l.iter().map(|v| *map.get(v).unwrap_or(v)).collect();
+        ids.dedup();
+        while ids.len() > 1 && ids.first() == ids.last() {
+            ids.pop();
+        }
+        if ids.len() < 3 {
+            return false;
+        }
+        let pts: Vec<DVec2> = ids.iter().map(|&v| flat(v)).collect();
+        let old: Vec<DVec2> = l.iter().map(|&v| flat(v)).collect();
+        let (a0, a1) = (area(&old), area(&pts));
+        if a0 * a1 <= 0.0 || (li == 0 && a1.abs() < 0.5 * a0.abs()) {
+            return false;
+        }
+        let k = pts.len();
+        let o = |p: DVec2, q: DVec2, r: DVec2| (q - p).perp_dot(r - p);
+        for s in 0..k {
+            let (a, b) = (pts[s], pts[(s + 1) % k]);
+            for t in s + 2..k {
+                if (t + 1) % k == s {
+                    continue;
+                }
+                let (c, d) = (pts[t], pts[(t + 1) % k]);
+                if o(a, b, c) * o(a, b, d) < 0.0 && o(c, d, a) * o(c, d, b) < 0.0 {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// How far off a face's plane a snap may take its point, a fraction of the move.
+const BEND: f64 = 0.25;
+
 pub fn snap_to_tool(m: &mut Mesh, tool: &Mesh, frac: f64) -> usize {
     if frac <= 0.0 || m.pos.is_empty() {
         return 0;
@@ -471,6 +523,48 @@ pub fn snap_to_tool(m: &mut Mesh, tool: &Mesh, frac: f64) -> usize {
             }
         }
     }
+    if want.is_empty() {
+        return 0;
+    }
+    // a snap may not bend a face round its point: the tool point must lie on
+    // the plane of each face it does not already touch (a flank of the part
+    // next to the rim would be pulled in, and the bevel along it fold)
+    let mut faces_of: HashMap<u32, Vec<usize>> = HashMap::default();
+    for (fi, f) in m.faces.iter().enumerate() {
+        for v in f.corners() {
+            faces_of.entry(v).or_default().push(fi);
+        }
+    }
+    let plane_of = |fi: usize| -> (DVec3, DVec3) {
+        let l = m.faces[fi].outer();
+        let n = l.len();
+        let mut nrm = DVec3::ZERO;
+        let mut c = DVec3::ZERO;
+        for i in 0..n {
+            let (a, b) = (m.pos[l[i] as usize], m.pos[l[(i + 1) % n] as usize]);
+            nrm += a.cross(b);
+            c += a;
+        }
+        (c / n as f64, nrm.normalize_or_zero())
+    };
+    let wanted: HashMap<u32, u32> = want.iter().map(|(&p, &(q, _))| (p, q)).collect();
+    want.retain(|&p, &mut (q, d)| {
+        faces_of.get(&p).is_none_or(|fs| {
+            fs.iter().all(|&fi| {
+                let f = &m.faces[fi];
+                if f.corners().any(|v| v == q) || f.outer().len() <= 3 {
+                    return true;
+                }
+                let (c, n) = plane_of(fi);
+                let off = (m.pos[q as usize] - c).dot(n).abs();
+                let simple = stays_simple(&m.pos, f, &wanted, n);
+                if !(off <= BEND * d && simple) && std::env::var("FORME_SNAP_DEBUG").is_ok() {
+                    eprintln!("no snap {p} -> {q}: face {fi} ({} corners) off its plane {off:.4} of {d:.4}, simple {simple}", f.outer().len());
+                }
+                off <= BEND * d && simple
+            })
+        })
+    });
     if want.is_empty() {
         return 0;
     }

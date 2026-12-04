@@ -109,3 +109,219 @@ fn bore(snap: f64) -> f64 {
 fn opt_round() -> bool {
     std::env::var("FORME_ROUND").is_ok()
 }
+
+/// The bore's bevel set to follow its boolean's seam, the cutter moved
+/// over a grid in the face's plane and scaled: every position must build
+/// (no error, closed, no crossing) with the whole seam bevelled.
+/// FORME_SWEEP_STEP (mm, 0.15), FORME_SWEEP_N (steps each way, 4).
+#[test]
+fn bore_seam_followed() {
+    use poly_app::scene::SeamMode;
+    let mut sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore-4dec.fpoly")).unwrap()).unwrap();
+    let snap = std::env::var("FORME_SNAP").ok().and_then(|v| v.parse().ok()).unwrap_or(poly_app::scene::SNAP);
+    let o = sc.objects.iter_mut().find(|o| o.id == 9).unwrap();
+    o.bools.iter_mut().for_each(|b| b.snap = snap);
+    let tool = o.bools[0].tool;
+    let b = o.bevels.last_mut().unwrap();
+    b.seam = Some(tool);
+    b.mode = SeamMode::Follow;
+    let base = sc.objects.iter().find(|o| o.id == tool).unwrap().base.clone();
+    let (lo, hi) = base.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    eprintln!("tool {tool} bounds {lo:?} {hi:?}");
+    let step: f64 = std::env::var("FORME_SWEEP_STEP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.15);
+    let n: i32 = std::env::var("FORME_SWEEP_N").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+    // the axis: the bounds' longest extent
+    let e = hi - lo;
+    let ax = if e.x >= e.y && e.x >= e.z { 0 } else if e.y >= e.z { 1 } else { 2 };
+    let (u, v) = ((ax + 1) % 3, (ax + 2) % 3);
+    let mut cases: Vec<(String, poly_app::scene::Scene)> = Vec::new();
+    for i in -n..=n {
+        for j in -n..=n {
+            let mut d = glam::DVec3::ZERO;
+            d[u] = i as f64 * step;
+            d[v] = j as f64 * step;
+            let mut s = sc.clone();
+            s.objects.iter_mut().find(|o| o.id == tool).unwrap().base.translate(d);
+            cases.push((format!("move {:+.2} {:+.2}", d[u], d[v]), s));
+        }
+    }
+    for k in [0.8, 0.9, 1.1, 1.2, 1.3] {
+        let mut s = sc.clone();
+        let m = &mut s.objects.iter_mut().find(|o| o.id == tool).unwrap().base;
+        for p in &mut m.pos {
+            let mut q = *p - c;
+            q[u] *= k;
+            q[v] *= k;
+            *p = c + q;
+        }
+        cases.push((format!("scale {k}"), s));
+    }
+    let mut bad = 0;
+    let only = std::env::var("FORME_SWEEP_ONLY").ok();
+    for (name, s) in &cases {
+        if only.as_ref().is_some_and(|o| !name.contains(o.as_str())) {
+            continue;
+        }
+        let ev = s.evaluate();
+        let e = &ev[&9];
+        let m = &e.mesh;
+        let t = m.topo();
+        let open = t.edges.iter().filter(|&&(a, b)| !(t.half.contains_key(&(a, b)) && t.half.contains_key(&(b, a)))).count();
+        let x = self_crossings(m);
+        let seam = e.seam_used.values().map(|v| v.len()).sum::<usize>();
+        let ok = e.error.is_none() && open == 0 && x == 0 && e.left_sharp == 0;
+        if !ok {
+            bad += 1;
+        }
+        eprintln!("{} {name}: seam {seam} edges, made {:?}, left sharp {}, open {open}, crossings {x}, error {:?}", if ok { "ok " } else { "BAD" }, e.bevel_made, e.left_sharp, e.error);
+    }
+    eprintln!("{bad} of {} broken", cases.len());
+    assert_eq!(bad, 0);
+}
+
+/// Near seam: the bevel keeps the seam near the one it last had. The tool
+/// moved by small steps (the gizmo let go each time) or scaled keeps its
+/// bevel all the way; sent at once far along the part, its hole is sharp.
+#[test]
+fn bore_seam_near() {
+    use poly_app::scene::SeamMode;
+    let mut sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore-4dec.fpoly")).unwrap()).unwrap();
+    let o = sc.objects.iter_mut().find(|o| o.id == 9).unwrap();
+    let snap = std::env::var("FORME_SNAP").ok().and_then(|v| v.parse().ok()).unwrap_or(poly_app::scene::SNAP);
+    o.bools.iter_mut().for_each(|b| b.snap = snap);
+    let tool = o.bools[0].tool;
+    let b = o.bevels.last_mut().unwrap();
+    b.seam = Some(tool);
+    b.mode = SeamMode::Local;
+    let (plo, phi) = sc.objects.iter().find(|o| o.id == 9).unwrap().base.bounds().unwrap();
+    // what a release of the gizmo does: the seam used is the new near one
+    let commit = |s: &mut Scene| -> (usize, bool) {
+        let ev = s.evaluate();
+        let e = &ev[&9];
+        let t = e.mesh.topo();
+        let open = t.edges.iter().filter(|&&(a, b)| !(t.half.contains_key(&(a, b)) && t.half.contains_key(&(b, a)))).count();
+        let x = self_crossings(&e.mesh);
+        let ok = e.error.is_none() && open == 0 && x == 0 && e.left_sharp == 0;
+        if !ok {
+            eprintln!("  error {:?}, open {open}, crossings {x}, left sharp {}, made {:?}", e.error, e.left_sharp, e.bevel_made);
+            let mut f = s.clone();
+            f.objects.iter_mut().find(|o| o.id == 9).unwrap().bevels.last_mut().unwrap().mode = SeamMode::Follow;
+            let ef = &f.evaluate()[&9];
+            eprintln!("  as Follow: {} seam edges, left sharp {}, made {:?}", ef.seam_used.values().map(|v| v.len()).sum::<usize>(), ef.left_sharp, ef.bevel_made);
+        }
+        let used = e.seam_used.values().next().cloned().unwrap_or_default();
+        let n = used.len();
+        let b = s.objects.iter_mut().find(|o| o.id == 9).unwrap().bevels.last_mut().unwrap();
+        b.near = Some(used);
+        (n, ok)
+    };
+    let mut s = sc.clone();
+    let (n0, ok) = commit(&mut s);
+    eprintln!("start: {n0} seam edges, ok {ok}");
+    assert!(n0 > 0 && ok);
+    let mut bad = 0;
+    // small steps along y, then back and along z, each let go
+    let steps: Vec<glam::DVec3> = (0..6).map(|_| glam::DVec3::new(0.0, -0.08, 0.0)).chain((0..6).map(|_| glam::DVec3::new(0.0, 0.08, 0.06))).collect();
+    let upto: usize = std::env::var("FORME_NEAR_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(steps.len());
+    for (i, d) in steps.iter().enumerate().take(upto) {
+        if i + 1 == upto && upto < steps.len() {
+            std::env::set_var("FORME_BEVEL_DEBUG", "1");
+            std::env::set_var("FORME_SNAP_DEBUG", "1");
+        }
+        s.objects.iter_mut().find(|o| o.id == tool).unwrap().base.translate(*d);
+        let (n, ok) = commit(&mut s);
+        eprintln!("step {i}: {n} seam edges, ok {ok}");
+        if i + 1 == upto && upto < steps.len() {
+            return;
+        }
+        if n == 0 || !ok {
+            bad += 1;
+        }
+    }
+    for k in [0.9, 1.1] {
+        let mut s = sc.clone();
+        commit(&mut s);
+        let m = &mut s.objects.iter_mut().find(|o| o.id == tool).unwrap().base;
+        let (lo, hi) = m.bounds().unwrap();
+        let c = (lo + hi) * 0.5;
+        for p in &mut m.pos {
+            *p = c + (*p - c) * k;
+        }
+        let (n, ok) = commit(&mut s);
+        eprintln!("scale {k}: {n} seam edges, ok {ok}");
+        if n == 0 || !ok {
+            bad += 1;
+        }
+    }
+    // far along the part in one go: still a hole, no bevel, no error
+    let mut s = sc.clone();
+    commit(&mut s);
+    let (tlo, thi) = s.objects.iter().find(|o| o.id == tool).unwrap().base.bounds().unwrap();
+    let ty = (tlo.y + thi.y) * 0.5;
+    let w = thi.y - tlo.y;
+    let far = if ty - plo.y > phi.y - ty { plo.y + 0.6 * w } else { phi.y - 0.6 * w } - ty;
+    eprintln!("part y {:.2} to {:.2}, tool at {ty:.2}", plo.y, phi.y);
+    s.objects.iter_mut().find(|o| o.id == tool).unwrap().base.translate(glam::DVec3::new(0.0, far, 0.0));
+    let ev = s.evaluate();
+    let e = &ev[&9];
+    let n = e.seam_used.values().map(|v| v.len()).sum::<usize>();
+    let x = self_crossings(&e.mesh);
+    eprintln!("far by {far:.2}: {n} seam edges bevelled, error {:?}, crossings {x}, made {:?}", e.error, e.bevel_made);
+    let mut f = s.clone();
+    f.objects.iter_mut().find(|o| o.id == 9).unwrap().bevels.last_mut().unwrap().mode = SeamMode::Follow;
+    let nf = f.evaluate()[&9].seam_used.values().map(|v| v.len()).sum::<usize>();
+    eprintln!("far, Follow seam: {nf} seam edges");
+    assert!(nf > 0, "the far tool must still cut the part");
+    if n != 0 || e.error.is_some() || x != 0 {
+        bad += 1;
+    }
+    eprintln!("{bad} broken");
+    assert_eq!(bad, 0);
+}
+
+/// Writes the scenes of the captures (FORME_SAVE_DIR): Follow seam with the
+/// tool moved and scaled, Near seam after small steps and sent far.
+#[test]
+#[ignore]
+fn bore_seam_scenes() {
+    use poly_app::scene::SeamMode;
+    let dir = std::env::var("FORME_SAVE_DIR").expect("FORME_SAVE_DIR");
+    let mut sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore-4dec.fpoly")).unwrap()).unwrap();
+    let o = sc.objects.iter_mut().find(|o| o.id == 9).unwrap();
+    o.bools.iter_mut().for_each(|b| b.snap = poly_app::scene::SNAP);
+    let tool = o.bools[0].tool;
+    let b = o.bevels.last_mut().unwrap();
+    b.seam = Some(tool);
+    b.mode = SeamMode::Follow;
+    let save = |s: &Scene, name: &str| {
+        let e = &s.evaluate()[&9];
+        eprintln!("{name}: error {:?}, made {:?}, left sharp {}", e.error, e.bevel_made, e.left_sharp);
+        std::fs::write(format!("{dir}/{name}.fpoly"), serde_json::to_vec(s).unwrap()).unwrap();
+    };
+    let moved = |s: &Scene, d: glam::DVec3| {
+        let mut s = s.clone();
+        s.objects.iter_mut().find(|o| o.id == tool).unwrap().base.translate(d);
+        s
+    };
+    save(&sc, "follow-0");
+    save(&moved(&sc, glam::DVec3::new(0.0, -0.6, 0.0)), "follow-moved");
+    save(&moved(&sc, glam::DVec3::new(0.0, -0.3, 0.3)), "follow-moved2");
+    let mut s = sc.clone();
+    {
+        let m = &mut s.objects.iter_mut().find(|o| o.id == tool).unwrap().base;
+        let (lo, hi) = m.bounds().unwrap();
+        let c = (lo + hi) * 0.5;
+        for p in &mut m.pos {
+            *p = c + (*p - c) * 1.2;
+        }
+    }
+    save(&s, "follow-scaled");
+    // Near: the seam of the start kept, then the tool sent far along the part
+    let mut n = sc.clone();
+    n.objects.iter_mut().find(|o| o.id == 9).unwrap().bevels.last_mut().unwrap().mode = SeamMode::Local;
+    let used = n.evaluate()[&9].seam_used.values().next().cloned().unwrap();
+    n.objects.iter_mut().find(|o| o.id == 9).unwrap().bevels.last_mut().unwrap().near = Some(used);
+    save(&moved(&n, glam::DVec3::new(0.0, -0.15, 0.0)), "near-small");
+    save(&moved(&n, glam::DVec3::new(0.0, -2.43, 0.0)), "near-far");
+}
