@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.10.2"
+VERSION = "0.10.3"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -8822,26 +8822,31 @@ class Retopo(QtCore.QObject):
         self._draw(view)
         return self.hot
 
-    def press(self, view, x, y, shift=False):
-        self._press = {"x": x, "y": y, "shift": shift, "hot": self._pick(view, x, y),
-                       "hit": self._hit(view, x, y), "mode": None}
+    def press(self, view, x, y, shift=False, ctrl=False):
+        """Shift held: the drag draws a straight curve; Shift or Ctrl at the
+        press: a curve drawn from the point or curve under it (instead of
+        moving or bending it)."""
+        self._press = {"x": x, "y": y, "shift": shift, "free": bool(shift or ctrl),
+                       "hot": self._pick(view, x, y), "hit": self._hit(view, x, y), "mode": None}
         return True
 
-    def drag(self, view, x, y):
+    def drag(self, view, x, y, shift=None):
         pr = self._press
         if pr is None:
             return
+        if shift is not None:
+            pr["shift"] = bool(shift)              # (Shift can be pressed or let go along the drag)
         if pr["mode"] is None:
             if math.hypot(x - pr["x"], y - pr["y"]) / view.scale < RT_DRAG_PX:
                 return
             hot = pr["hot"]
-            if hot is not None and hot[0] == "node" and not pr["shift"]:
+            if hot is not None and hot[0] == "node" and not pr["free"]:
                 self._push()
                 pr["mode"], pr["node"] = "node", hot[1]
-            elif hot is not None and hot[0] == "mid" and not pr["shift"]:
+            elif hot is not None and hot[0] == "mid" and not pr["free"]:
                 self._push()
                 pr["mode"], pr["edge"], pr["k"] = "mid", hot[1], hot[2]
-            elif hot is not None and hot[0] == "edge" and not pr["shift"] and pr["hit"] is not None:
+            elif hot is not None and hot[0] == "edge" and not pr["free"] and pr["hit"] is not None:
                 self._push()
                 pr["mode"], pr["edge"] = "mid", hot[1]
                 pr["k"] = self._insert_mid(hot[1], pr["hit"][0])
@@ -8871,12 +8876,17 @@ class Retopo(QtCore.QObject):
         elif pr["mode"] == "stroke" and hit is not None:
             if np.linalg.norm(hit[0] - pr["pts"][-1]) > 0.05:
                 pr["pts"].append(hit[0])
+        if pr["mode"] == "stroke":
+            # Shift: straight as seen, from the press to the pointer, laid on the scan along the view
+            pr["line"] = self._seen_line(view, pr["x"], pr["y"], x, y) if pr["shift"] else None
         self._draw(view)
 
-    def release(self, view, x, y):
+    def release(self, view, x, y, shift=None):
         pr, self._press = self._press, None
         if pr is None:
             return
+        if shift is not None:
+            pr["shift"] = bool(shift)
         if pr["mode"] is None:
             self.click(view, pr["x"], pr["y"], pr["hot"], pr["hit"])
         elif pr["mode"] in ("node", "mid"):
@@ -8952,11 +8962,25 @@ class Retopo(QtCore.QObject):
         self._commit(view)
         return tid
 
+    def _seen_line(self, view, x0, y0, x1, y1, n=16):
+        """The straight line on screen from (x0, y0) to (x1, y1), each of its
+        points on the scan under it (mm): a section of the scan by a plane
+        through the eye, straight on a flat face. None off the scan."""
+        out = []
+        for t in np.linspace(0.0, 1.0, n):
+            hit = self._hit(view, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+            if hit is not None:
+                out.append(hit[0])
+        return np.array(out) if len(out) > 1 else None
+
     def _stroke(self, view, x, y, pr):
         """A curve drawn freehand: from where it was pressed to where it is
         released (each joined to the net when on it), through the few points
-        that keep its shape."""
-        pts = np.array(pr["pts"], float)
+        that keep its shape; with Shift held, straight (no middle point)."""
+        straight = bool(pr.get("shift"))
+        if straight and pr.get("line") is None:
+            pr["line"] = self._seen_line(view, pr["x"], pr["y"], x, y)
+        pts = np.array(pr["line"] if straight and pr.get("line") is not None else pr["pts"], float)
         if len(pts) < 2 or _rt_along(pts)[-1] < 0.5:
             return
         self._push()
@@ -9229,7 +9253,7 @@ class Retopo(QtCore.QObject):
                 ov.knots.append((sx, sy, kind))
         pr = self._press
         if pr is not None and pr.get("mode") == "stroke" and len(pr["pts"]) > 1:
-            S, _ = rt_screen(view, np.array(pr["pts"]))
+            S, _ = rt_screen(view, pr["line"] if pr.get("shift") and pr.get("line") is not None else np.array(pr["pts"]))
             ov.lines.append((S[np.isfinite(S).all(axis=1)], "band"))
         elif self.chain is not None and self.chain in scr["nodes"] and self._pointer is not None:
             S, _ = rt_screen(view, np.array([net.pos.get(self.chain, net.nodes[self.chain]["p"]), self._pointer]))
@@ -9321,14 +9345,15 @@ class Retopo(QtCore.QObject):
         left = ev.button() == QtCore.Qt.LeftButton
         if t == E.MouseMove:
             if self._press is not None:
-                self.drag(view, x, y)
+                self.drag(view, x, y, bool(mods & QtCore.Qt.ShiftModifier))
                 return True
             if ev.buttons() == QtCore.Qt.NoButton:
                 self.hover(view, x, y)
             return False
         if t in (E.MouseButtonPress, E.MouseButtonDblClick):
             if left:
-                return self.press(view, x, y, bool(mods & QtCore.Qt.ShiftModifier))
+                return self.press(view, x, y, bool(mods & QtCore.Qt.ShiftModifier),
+                                  bool(mods & QtCore.Qt.ControlModifier))
             if self.chain is not None or self._press is not None:
                 # another button while a line is drawn: the line ends there
                 self.key("esc" if self._press is not None else "enter", view)
@@ -9336,7 +9361,7 @@ class Retopo(QtCore.QObject):
                 return True
             return False
         if t == E.MouseButtonRelease and left and self._press is not None:
-            self.release(view, x, y)
+            self.release(view, x, y, bool(mods & QtCore.Qt.ShiftModifier))
             return True
         return False
 
@@ -9628,7 +9653,8 @@ class Window(QtWidgets.QWidget):
         lay.addWidget(self.rt_count)
         lay.addWidget(self._line())
         tips = QtWidgets.QLabel("Click on the scan: a point; click again: a curve.\n"
-                                "Drag: a curve drawn freehand (Shift: from a point).\n"
+                                "Drag: a curve drawn freehand; Shift held: a straight one.\n"
+                                "From a point or a curve: Shift+drag (straight), Ctrl+drag (freehand).\n"
                                 "Click a point or a curve of the net: join it, end the line.\n"
                                 "Enter, right click or a double click: end the line.\n"
                                 "A loop with four corners fills with quads.\n"
@@ -10736,6 +10762,23 @@ def _selftest_retopo(step, shot):
     step("retopo: a curve dragged bends", mids == 1 and bb is not None and bb[2] < -8.5 and faces() == quads
          and abs(bb[1] - 20.0 - RT_LIFT) < 1e-3, mids=mids, bbox=bb)
     shot("rt-3-bent")
+
+    # 3b. Shift held along a drag: a straight curve, whatever the path
+    a, b = at(-15, 20, 9.5), at(15, 20, 9.5)
+    rt.hover(view, *a)
+    rt.press(view, *a)
+    for t, dz in ((0.25, 1.5), (0.5, -1.0), (0.75, 1.2)):
+        q = at(-15 + 30 * t, 20, 9.5 + dz)
+        rt.drag(view, q[0], q[1], shift=True)
+    rt.drag(view, *b, shift=True)
+    rt.release(view, *b, shift=True)
+    last = max(rt.net.edges) if rt.net.edges else None
+    line = rt.net.curves[last]["line"] if last in rt.net.curves else None
+    off = float(np.abs(line[:, 2] - 9.5).max()) if line is not None else None
+    step("retopo: Shift held along a drag gives a straight curve", len(rt.net.edges) == 5 and last is not None
+         and not rt.net.edges[last]["mid"] and off is not None and off < 0.05, off=off, mids=len(rt.net.edges[last]["mid"]) if last is not None else None)
+    rt.undo()
+    step("retopo: and its undo", len(rt.net.edges) == 4 and rt.counts()[1] == quads, edges=len(rt.net.edges))
 
     # 4. the net stays in the scene: tool off, then on
     w.rt_btn.setChecked(False)
