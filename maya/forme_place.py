@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.10.1"
+VERSION = "0.10.2"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -8277,6 +8277,26 @@ class RtNet(object):
         return (np.array(V, float).reshape(-1, 3), quads)
 
 
+def rt_lift(V, quads, d):
+    """The points moved by d (mm) along the mesh's own vertex normals (the
+    quads' normals, by area, round each point): the net shown just off the
+    scan so the two do not flicker; -d puts them back."""
+    V = np.asarray(V, dtype=float).reshape(-1, 3)
+    Q = np.asarray(quads, dtype=int).reshape(-1, 4)
+    if not len(Q) or not d:
+        return V.copy()
+    P = V[Q]
+    n = np.zeros((len(Q), 3))
+    for i in range(4):
+        n += np.cross(P[:, i], P[:, (i + 1) % 4])
+    N = np.zeros_like(V)
+    for i in range(4):
+        np.add.at(N, Q[:, i], n)
+    L = np.linalg.norm(N, axis=1)
+    N = np.where(L[:, None] > 1e-12, N / np.maximum(L, 1e-12)[:, None], 0.0)
+    return V + d * N
+
+
 # ------------------------------------------------------------- Retopo in Maya
 # The net is drawn with the pointer on the scan (or, without a scan, on the
 # meshes shown): a click puts a point, the next click a curve from the last
@@ -8290,6 +8310,7 @@ RT_MESH = "Retopo_Net"
 RT_MAT = "Forme_Retopo_MAT"
 RT_VIOLET = (0.50, 0.38, 0.85)
 RT_DRAG_PX = 6.0             # a press that moves less than this is a click
+RT_LIFT = 0.1                # mm: the net's mesh is shown this far off the scan (no flicker)
 RT_SEE = 1.5                 # mm: a point this far under the scan still shows
 
 
@@ -8383,7 +8404,7 @@ def rt_build_mesh(V, quads):
     sel = om.MSelectionList()
     sel.add(path)
     pts = om.MPointArray()
-    for p in V:
+    for p in rt_lift(V, quads, RT_LIFT):
         pts.append(om.MPoint(p[0] / MM, p[1] / MM, p[2] / MM))
     fn = om.MFnMesh()
     fn.create(pts, [4] * len(quads), [int(i) for q in quads for i in q], parent=sel.getDependNode(0))
@@ -8395,7 +8416,8 @@ def rt_build_mesh(V, quads):
 
 def rt_extract():
     """The net's mesh copied out as a plain object (Retopo1, Retopo2...),
-    selected: what is kept when the net is cleared. One undo."""
+    selected, its points put back on the scan (the shown mesh is lifted by
+    RT_LIFT): what is kept when the net is cleared. One undo."""
     path = "|" + RT_GROUP + "|" + RT_MESH
     if not cmds.objExists(path):
         return None
@@ -8403,6 +8425,14 @@ def rt_extract():
     try:
         dup = cmds.duplicate(path, name="Retopo1")[0]
         dup = cmds.parent(dup, world=True)[0]
+        sel = om.MSelectionList()
+        sel.add(dup)
+        fn = om.MFnMesh(sel.getDagPath(0))
+        counts, ids = fn.getVertices()
+        if len(counts) and all(c == 4 for c in counts):
+            V = _np3(fn.getPoints(om.MSpace.kWorld)) * MM
+            back = rt_lift(V, np.array(list(ids), dtype=int).reshape(-1, 4), -RT_LIFT) / MM
+            fn.setPoints(om.MPointArray([om.MPoint(*[float(c) for c in p]) for p in back]), om.MSpace.kWorld)
         cmds.polySoftEdge(dup, angle=30, constructionHistory=False)
         cmds.select(dup, replace=True)
     finally:
@@ -10667,7 +10697,7 @@ def _selftest_retopo(step, shot):
          and len(rt.net.edges) == 4 and rt.chain is None and grids == 1 and bad == 0 and len(spans) == 4
          and spans[0] == spans[1] and spans[2] == spans[3] and quads == spans[0] * spans[2]
          and faces() == quads and bb is not None and all(abs(a - b) < 0.5 for a, b in zip(bb, want))
-         and abs(bb[1] - 20.0) < 1e-3 and abs(bb[4] - 20.0) < 1e-3 and up is not None and up > 0.9,
+         and abs(bb[1] - 20.0 - RT_LIFT) < 1e-3 and abs(bb[4] - 20.0 - RT_LIFT) < 1e-3 and up is not None and up > 0.9,
          spans=spans, quads=quads, faces=faces(), bbox=bb, expected=want, normal_y=up)
     shot("rt-1-grid")
     step("retopo: the overlay draws the net", rt.overlay is not None and len(rt.overlay.lines) == 4
@@ -10704,7 +10734,7 @@ def _selftest_retopo(step, shot):
     bb = box_of()
     mids = sum(len(E["mid"]) for E in rt.net.edges.values())
     step("retopo: a curve dragged bends", mids == 1 and bb is not None and bb[2] < -8.5 and faces() == quads
-         and abs(bb[1] - 20.0) < 1e-3, mids=mids, bbox=bb)
+         and abs(bb[1] - 20.0 - RT_LIFT) < 1e-3, mids=mids, bbox=bb)
     shot("rt-3-bent")
 
     # 4. the net stays in the scene: tool off, then on
@@ -10729,7 +10759,7 @@ def _selftest_retopo(step, shot):
         click(*c)
     planes = [[float(v) for v in pl["n"]] for pl in rt.net.planes.values()]
     bb = box_of()
-    flat = bb is not None and abs(bb[0] - 20.0) < 1e-3 and abs(bb[3] - 20.0) < 1e-3
+    flat = bb is not None and abs(bb[0] - 20.0 - RT_LIFT) < 1e-3 and abs(bb[3] - 20.0 - RT_LIFT) < 1e-3
     step("retopo: plane constraint, one plane read on the side face, squared to X", rt.plane_on
          and len(planes) == 1 and abs(abs(planes[0][0]) - 1.0) < 1e-9 and rt.counts()[0] == 1 and flat,
          planes=planes, bbox=bb, quads=rt.counts()[1])
@@ -10746,7 +10776,7 @@ def _selftest_retopo(step, shot):
     moved = rt.net.where(corner[0]) if len(corner) == 1 and corner[0] in rt.net.nodes else None
     step("retopo: a point dragged onto the rounded corner stays on the plane", moved is not None
          and abs(moved[0] - 20.0) < 1e-6 and moved[2] > 6.5 and bb is not None
-         and abs(bb[0] - 20.0) < 1e-3 and abs(bb[3] - 20.0) < 1e-3 and rt.counts()[0] == 1,
+         and abs(bb[0] - 20.0 - RT_LIFT) < 1e-3 and abs(bb[3] - 20.0 - RT_LIFT) < 1e-3 and rt.counts()[0] == 1,
          point=[float(v) for v in moved] if moved is not None else None, bbox=bb)
     shot("rt-5-plane-held")
 
@@ -10755,9 +10785,11 @@ def _selftest_retopo(step, shot):
     w._retopo_extract()
     QtWidgets.QApplication.processEvents()
     got = (cmds.ls("Retopo1") or [None])[0]
-    step("retopo: Extract mesh copies the quads out", not rt.on and got is not None
+    bb = [v * MM for v in cmds.exactWorldBoundingBox(got)] if got else None
+    step("retopo: Extract mesh copies the quads out, back on the plane (no lift)", not rt.on and got is not None
          and cmds.polyEvaluate(got, face=True) == quads and cmds.polyEvaluate(got, triangle=True) == 2 * quads
-         and not cmds.listRelatives(got, parent=True), extracted=got, quads=quads)
+         and not cmds.listRelatives(got, parent=True) and bb is not None
+         and abs(bb[0] - 20.0) < 1e-3 and abs(bb[3] - 20.0) < 1e-3, extracted=got, quads=quads, bbox=bb)
     cmds.select(clear=True)
     w.tabs.setCurrentIndex(0)
 
