@@ -401,3 +401,128 @@ pub fn join_same_id(m: &mut Mesh) {
     m.faces = faces;
     m.dissolve_collinear(1e-9);
 }
+
+/// After a boolean, the receiving part's points too close to the tool's
+/// are snapped onto them (Romain, 4 Dec.: "priorité au vertex sur le mesh
+/// qui vient en second"). A point of the result that lies on one of the
+/// tool's edges (its corners, and where its edges cross the part) is the
+/// tool's and never moves; any other point that shares a face with one of
+/// them, nearer than `frac` of the tool's own spacing there (the distance
+/// from that tool point to its nearest other tool point), is made that
+/// point: the thin slivers where the part's facet lines meet the tool's
+/// rim beside the tool's own points go. A snap that would open the solid
+/// or fold a face is left out. Gives how many points were snapped.
+pub fn snap_to_tool(m: &mut Mesh, tool: &Mesh, frac: f64) -> usize {
+    if frac <= 0.0 || m.pos.is_empty() {
+        return 0;
+    }
+    let size = m.bounds().map(|(l, h)| (h - l).length()).unwrap_or(1.0).max(1e-9);
+    let eps = 1e-7 * size;
+    // the tool's edges as segments, with their boxes
+    let segs: Vec<(DVec3, DVec3)> = tool.edges().into_iter().map(|(a, b)| (tool.pos[a as usize], tool.pos[b as usize])).collect();
+    let on_tool = |p: DVec3| -> bool {
+        segs.iter().any(|&(a, b)| {
+            if p.x < a.x.min(b.x) - eps || p.x > a.x.max(b.x) + eps || p.y < a.y.min(b.y) - eps || p.y > a.y.max(b.y) + eps || p.z < a.z.min(b.z) - eps || p.z > a.z.max(b.z) + eps {
+                return false;
+            }
+            let ab = b - a;
+            let t = ((p - a).dot(ab) / ab.length_squared().max(1e-300)).clamp(0.0, 1.0);
+            (a + ab * t - p).length() <= eps
+        })
+    };
+    let used: Vec<bool> = {
+        let mut u = vec![false; m.pos.len()];
+        for f in &m.faces {
+            for v in f.corners() {
+                u[v as usize] = true;
+            }
+        }
+        u
+    };
+    let is_tool: Vec<bool> = (0..m.pos.len()).map(|i| used[i] && on_tool(m.pos[i])).collect();
+    let tools: Vec<u32> = (0..m.pos.len() as u32).filter(|&i| is_tool[i as usize]).collect();
+    if tools.is_empty() {
+        return 0;
+    }
+    // each tool point's spacing: the nearest other tool point
+    let mut spacing: HashMap<u32, f64> = HashMap::default();
+    for &q in &tools {
+        let pq = m.pos[q as usize];
+        let d = tools.iter().filter(|&&r| r != q).map(|&r| (m.pos[r as usize] - pq).length()).filter(|&d| d > eps).fold(f64::INFINITY, f64::min);
+        spacing.insert(q, d);
+    }
+    // the part's points sharing a face with a tool point, nearest first
+    let mut want: HashMap<u32, (u32, f64)> = HashMap::default();
+    for f in &m.faces {
+        let pts: Vec<u32> = f.corners().collect();
+        for &p in &pts {
+            if is_tool[p as usize] {
+                continue;
+            }
+            for &q in &pts {
+                if !is_tool[q as usize] {
+                    continue;
+                }
+                let d = (m.pos[p as usize] - m.pos[q as usize]).length();
+                let lim = frac * spacing[&q];
+                if d < lim && want.get(&p).is_none_or(|w| d < w.1) {
+                    want.insert(p, (q, d));
+                }
+            }
+        }
+    }
+    if want.is_empty() {
+        return 0;
+    }
+    let mut order: Vec<(u32, u32, f64)> = want.into_iter().map(|(p, (q, d))| (p, q, d)).collect();
+    order.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
+    if std::env::var("FORME_SNAP_DEBUG").is_ok() {
+        for &(p, q, d) in &order {
+            let (a, b) = (m.pos[p as usize], m.pos[q as usize]);
+            eprintln!("snap {p} [{:.3}, {:.3}, {:.3}] -> {q} [{:.3}, {:.3}, {:.3}] d {d:.4} spacing {:.4}", a.x, a.y, a.z, b.x, b.y, b.z, spacing[&q]);
+        }
+    }
+    let snapped = |m: &Mesh, map: &HashMap<u32, u32>| -> Mesh {
+        let mut out = m.clone();
+        for f in &mut out.faces {
+            for l in &mut f.loops {
+                for v in l.iter_mut() {
+                    if let Some(&q) = map.get(v) {
+                        *v = q;
+                    }
+                }
+            }
+        }
+        out.tidy();
+        out
+    };
+    let good = |m: &Mesh| -> bool {
+        let r = crate::mesh::check(m);
+        r.open == 0 && r.bad == 0 && r.degenerate == 0 && r.zero == 0
+    };
+    if !good(m) {
+        return 0;
+    }
+    // all at once, else one by one, keeping each that leaves a good solid
+    let all: HashMap<u32, u32> = order.iter().map(|&(p, q, _)| (p, q)).collect();
+    let mut out = snapped(m, &all);
+    let mut n = all.len();
+    if !good(&out) {
+        let mut map: HashMap<u32, u32> = HashMap::default();
+        for &(p, q, _) in &order {
+            map.insert(p, q);
+            if !good(&snapped(m, &map)) {
+                map.remove(&p);
+            }
+        }
+        n = map.len();
+        out = snapped(m, &map);
+    }
+    if n == 0 {
+        return 0;
+    }
+    out.compact();
+    out.dissolve_collinear(1e-9 * size.max(1.0));
+    *m = out;
+    n
+}

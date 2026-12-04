@@ -32,7 +32,23 @@ fn report(name: &str, m: &forme_poly::mesh::Mesh) -> (usize, usize, usize) {
 
 #[test]
 fn bore_rim_bevelled() {
+    bore(0.0);
+}
+
+/// The same with the boolean's Snap close points on: the part's facet
+/// points next to the rim's own go, the rim's shortest edge grows.
+#[test]
+fn bore_rim_snapped() {
+    let short = bore(poly_app::scene::SNAP);
+    assert!(short > 0.1, "the rim keeps an edge of {short} mm");
+}
+
+/// The bore built and bevelled with its boolean's snap at `snap`; gives the
+/// rim's shortest edge before the bevel.
+fn bore(snap: f64) -> f64 {
     let mut sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore-4dec.fpoly")).unwrap()).unwrap();
+    let snap = std::env::var("FORME_SNAP").ok().and_then(|v| v.parse().ok()).unwrap_or(snap);
+    sc.objects.iter_mut().for_each(|o| o.bools.iter_mut().for_each(|b| b.snap = snap));
     if opt_round() {
         sc.objects.iter_mut().find(|o| o.id == 9).unwrap().bevels[0].opt.chamfer = false;
     }
@@ -46,6 +62,8 @@ fn bore_rim_bevelled() {
     cut.objects.iter_mut().for_each(|o| o.bevels.clear());
     let ev0 = cut.evaluate();
     report("cut", &ev0[&9].mesh);
+    eprintln!("check: {}", forme_poly::check(&ev0[&9].mesh));
+    let short;
     {
         let m = &ev0[&9].mesh;
         let bm = &sc.objects.iter().find(|o| o.id == 9).unwrap().bevels[0];
@@ -56,6 +74,7 @@ fn bore_rim_bevelled() {
         let mut lens: Vec<f64> = got.iter().map(|&(a, b)| (m.pos[a as usize] - m.pos[b as usize]).length()).collect();
         lens.sort_by(|a, b| a.partial_cmp(b).unwrap());
         eprintln!("rim edge lengths (shortest): {:?}", &lens[..lens.len().min(12)]);
+        short = lens[0];
         let _ = t;
     }
     let ev = sc.evaluate();
@@ -84,24 +103,9 @@ fn bore_rim_bevelled() {
     if !opt_round() {
         assert_eq!(tris, 0, "the chamfer left triangles");
     }
+    short
 }
 
 fn opt_round() -> bool {
     std::env::var("FORME_ROUND").is_ok()
-}
-
-/// Full quad mesh on the bevelled bore (FORME_QUAD_DEBUG=1 prints each
-/// face filled, FORME_OBJ writes quad.obj).
-#[test]
-fn bore_full_quad() {
-    let sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore-4dec.fpoly")).unwrap()).unwrap();
-    let ev = sc.evaluate();
-    let m = &ev[&9].mesh;
-    let (q, r) = forme_poly::quad::full_quad(m);
-    eprintln!("{r:?}");
-    let (tris, x, open) = report("quad", &q);
-    assert_eq!((tris, x, open), (0, 0, 0));
-    assert_eq!(r.left, 0);
-    eprintln!("volume {} -> {}", m.volume(), q.volume());
-    assert!((q.volume() - m.volume()).abs() < 1e-4 * m.volume());
 }

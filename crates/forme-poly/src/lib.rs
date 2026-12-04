@@ -17,7 +17,6 @@ pub mod boolean;
 pub mod bevel;
 pub mod ops;
 pub mod edit;
-pub mod quad;
 
 pub use boolean::{boolean, Op};
 pub use mesh::{check, Face, Mesh, Report};

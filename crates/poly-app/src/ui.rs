@@ -616,7 +616,7 @@ fn outliner(ui: &mut egui::Ui, st: &mut AppState) {
 /// its bevel (width, segments, chamfer), Apply.
 fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
     let Some(o) = st.scene.get(obj).cloned() else { return };
-    if o.tool_of.is_some() {
+    if o.bools.is_empty() && o.bevels.is_empty() {
         return;
     }
     ui.add_space(6.0);
@@ -647,6 +647,28 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
                 st.select_seams(Some(b.tool), add);
             }
         });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let on = b.snap > 0.0;
+            let r = widgets::seg_button(ui, "Snap close points", on, 130.0).on_hover_text("The tool's points win: the part's points too close to them (thin slivers where the part's lines meet the tool's rim) are snapped onto them");
+            if r.clicked() {
+                st.checkpoint("Boolean snap");
+                if let Some(x) = st.scene.get_mut(obj) {
+                    x.bools[k].snap = if on { 0.0 } else { crate::scene::SNAP };
+                }
+                st.changed();
+            }
+        });
+        if b.snap > 0.0 {
+            let mut f = (b.snap * 100.0) as f32;
+            let (c, _) = widgets::slider_row(ui, "Snap", &mut f, 1.0..=50.0, 1.0, "%");
+            if c {
+                if let Some(x) = st.scene.get_mut(obj) {
+                    x.bools[k].snap = f as f64 / 100.0;
+                }
+                st.changed();
+            }
+        }
     }
     // the bevels before the last one: a line each, × takes one away
     let nb = o.bevels.len();
@@ -716,22 +738,6 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
             }
         }
     }
-    // Full quad mesh: last of all, on or off
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        let r = widgets::seg_button(ui, "Full quad mesh", o.quad, 130.0).on_hover_text("Every n-gon filled with quads (grids along the face's own edges), the quads kept as they are; odd faces paired by loops through the quads. Live, last of all");
-        if r.clicked() {
-            st.checkpoint("Full quad mesh");
-            if let Some(x) = st.scene.get_mut(obj) {
-                x.quad = !x.quad;
-            }
-            st.changed();
-        }
-        if let Some(q) = st.evals.get(&obj).and_then(|e| e.quad.clone()) {
-            let t = if q.left == 0 { format!("{} faces filled · {} loops", q.filled, q.paths) } else { format!("{} not quads", q.left) };
-            ui.label(egui::RichText::new(t).font(regular(12.0)).color(if q.left == 0 { TEXT2() } else { theme::HOT }));
-        }
-    });
     if let Some(e) = st.evals.get(&obj) {
         let line = match &e.error {
             Some(err) => egui::RichText::new(err).color(theme::ERROR),
@@ -740,7 +746,7 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
         ui.label(line.font(regular(12.0)));
     }
     ui.add_space(2.0);
-    if (!o.bools.is_empty() || !o.bevels.is_empty() || o.quad) && widgets::secondary_btn(ui, "Apply (bake into the mesh)", LEFT_W).clicked() {
+    if widgets::secondary_btn(ui, "Apply (bake into the mesh)", LEFT_W).clicked() {
         st.apply(obj);
     }
 }

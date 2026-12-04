@@ -59,9 +59,9 @@ fn layout(k: u64) -> (Scene, u32) {
     let bx = 25.0 + jit * rng.r(-8.0, 8.0);
     let bz = -10.0 + jit * rng.r(-8.0, 12.0);
     let boss = s.add("Cylinder", moved(mesh::cylinder(10.0 + jit * rng.r(-3.0, 3.0), 12.0, 32), DVec3::new(bx, 26.0, bz)));
-    let mut bools: Vec<BoolMod> = tools.iter().map(|&t| BoolMod { op: Op::Sub, tool: t, on: true }).collect();
-    bools.push(BoolMod { op: Op::Sub, tool: slot, on: true });
-    bools.push(BoolMod { op: Op::Union, tool: boss, on: true });
+    let mut bools: Vec<BoolMod> = tools.iter().map(|&t| BoolMod { op: Op::Sub, tool: t, on: true, snap: 0.0 }).collect();
+    bools.push(BoolMod { op: Op::Sub, tool: slot, on: true, snap: 0.0 });
+    bools.push(BoolMod { op: Op::Union, tool: boss, on: true, snap: 0.0 });
     for b in &bools {
         s.get_mut(b.tool).unwrap().tool_of = Some(base);
     }

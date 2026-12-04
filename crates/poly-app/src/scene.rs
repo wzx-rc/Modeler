@@ -18,7 +18,15 @@ pub struct BoolMod {
     pub op: Op,
     pub tool: u32,
     pub on: bool,
+    /// Snap close points (Romain, 4 Dec.): the part's points nearer than
+    /// this fraction of the tool's spacing are snapped onto the tool's
+    /// (`forme_poly::boolean::snap_to_tool`); 0 = off (files of before).
+    #[serde(default)]
+    pub snap: f64,
 }
+
+/// What a new boolean's Snap starts at.
+pub const SNAP: f64 = 0.5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BevelMod {
@@ -66,10 +74,6 @@ pub struct Object {
     /// A boolean's tool: drawn as a wire, the object it cuts.
     #[serde(default)]
     pub tool_of: Option<u32>,
-    /// Full quad mesh (Romain, 4 déc.): the n-gons of what the modifiers
-    /// made filled with quads, last of all (`forme_poly::quad`).
-    #[serde(default)]
-    pub quad: bool,
 }
 
 impl Object {
@@ -110,8 +114,6 @@ pub struct Eval {
     /// Each face id's object: the object's own, or the boolean's tool it
     /// came from (faces a bevel made are not listed).
     pub origin: HashMap<u32, u32>,
-    /// What Full quad mesh did, when on.
-    pub quad: Option<forme_poly::quad::QuadReport>,
     pub ms: f64,
 }
 
@@ -122,7 +124,7 @@ impl Scene {
         self.next_obj += 1;
         let n = self.objects.iter().filter(|o| o.name.starts_with(name)).count();
         let name = if n == 0 { name.to_string() } else { format!("{name} {}", n + 1) };
-        self.objects.push(Object { id, name, base, bools: vec![], bevels: vec![], visible: true, tool_of: None, quad: false });
+        self.objects.push(Object { id, name, base, bools: vec![], bevels: vec![], visible: true, tool_of: None });
         id
     }
 
@@ -213,9 +215,12 @@ impl Scene {
             let Some(t) = done.get(&b.tool) else { continue };
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| boolean(&m, &t.mesh, b.op))).unwrap_or_else(|_| Err("the boolean crashed (internal error, see crash.log)".into()));
             match run {
-                Ok(r) => {
+                Ok(mut r) => {
                     for id in &r.from_tool {
                         tool_faces.insert(*id, b.tool);
+                    }
+                    if b.snap > 0.0 {
+                        forme_poly::boolean::snap_to_tool(&mut r.mesh, &t.mesh, b.snap);
                     }
                     m = r.mesh
                 }
@@ -225,19 +230,8 @@ impl Scene {
                 }
             }
         }
-        let mut quad_report = None;
-        if o.quad && error.is_none() {
-            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| forme_poly::quad::full_quad(&m)));
-            match run {
-                Ok((q, r)) => {
-                    m = q;
-                    quad_report = Some(r);
-                }
-                Err(_) => error = Some("full quad mesh crashed (internal error, see crash.log)".into()),
-            }
-        }
         let origin: HashMap<u32, u32> = m.faces.iter().map(|f| (f.id, tool_faces.get(&f.id).copied().unwrap_or(o.id))).collect();
-        Eval { mesh: m, error, bevel_made, left_sharp, origin, quad: quad_report, ms: t0.elapsed().as_secs_f64() * 1000.0 }
+        Eval { mesh: m, error, bevel_made, left_sharp, origin, ms: t0.elapsed().as_secs_f64() * 1000.0 }
     }
 
     /// The object's evaluated mesh made its base: modifiers applied, its
@@ -246,13 +240,12 @@ impl Scene {
         let Some(e) = evals.get(&id) else { return };
         let tools: Vec<u32> = self.get(id).map(|o| o.bools.iter().map(|b| b.tool).collect()).unwrap_or_default();
         if let Some(o) = self.get_mut(id) {
-            if o.bools.is_empty() && o.bevels.is_empty() && !o.quad {
+            if o.bools.is_empty() && o.bevels.is_empty() {
                 return;
             }
             o.base = e.mesh.clone();
             o.bools.clear();
             o.bevels.clear();
-            o.quad = false;
         }
         // a tool used by nothing else goes
         for t in tools {
