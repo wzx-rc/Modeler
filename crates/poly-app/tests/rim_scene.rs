@@ -7,7 +7,20 @@ use poly_app::scene::Scene;
 
 #[test]
 fn rim_next_to_rounded_uprights() {
-    let sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/rim-4dec.fpoly")).unwrap()).unwrap();
+    rim(false);
+}
+
+/// The same with support strips first (Romain's ShapeShifter script).
+#[test]
+fn rim_with_support_strips() {
+    rim(true);
+}
+
+fn rim(support: bool) {
+    let mut sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/rim-4dec.fpoly")).unwrap()).unwrap();
+    if support {
+        sc.objects.iter_mut().find(|o| o.id == 4).unwrap().bevels.last_mut().unwrap().opt.support = true;
+    }
     let ev = sc.evaluate();
     let e = &ev[&4];
     let m = &e.mesh;

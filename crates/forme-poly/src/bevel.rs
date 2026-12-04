@@ -31,11 +31,17 @@ pub struct BevelOptions {
     /// there alone (a local clamp draws the rows into a point: a fan).
     #[serde(default)]
     pub stop: bool,
+    /// Support loops first (Romain's old Maya script, ShapeShifter): a
+    /// flat strip of twice the width on each side of every edge, the edge
+    /// kept, then the bevel inside it; its ends always meet the strips'
+    /// rungs, never a rim running on nearly in line.
+    #[serde(default)]
+    pub support: bool,
 }
 
 impl Default for BevelOptions {
     fn default() -> Self {
-        BevelOptions { width: 1.0, segments: 1, chamfer: false, stop: false }
+        BevelOptions { width: 1.0, segments: 1, chamfer: false, stop: false, support: false }
     }
 }
 
@@ -204,6 +210,9 @@ fn profile_points(l: DVec3, r: DVec3, mid: DVec3, seg: usize, chamfer: bool) -> 
 /// stage takes two of its edges at least. `FORME_BEVEL_NO_STAGES=1`: all
 /// at once, as before.
 pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelOut, String> {
+    if opt.support {
+        return bevel_supported(m, edges, opt);
+    }
     // the short edges welded first; kept when it leaves no more edges
     // sharp than without (a moved point can bend a face that then folds)
     let Some((wm, we)) = weld_short(m, edges, opt.width) else {
@@ -216,6 +225,93 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
         (Ok(_), Err(_)) => plain,
         _ => welded,
     }
+}
+
+thread_local! {
+    static SUPPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While the support strips are made (`bevel_supported`): each profile is
+/// its edge's point itself, so a strip's middle line is the edge.
+fn support_pass() -> bool {
+    SUPPORT.with(|c| c.get())
+}
+
+/// Romain's old Maya script (AMTools ShapeShifter): a support strip of
+/// twice the width laid on each side of every edge first (flat, the edge
+/// kept as its middle line: the faces round it get their holding loops),
+/// then the bevel asked made inside it. Its strip then ends on the
+/// support strip's rungs, square to it, wherever the part's own rims
+/// near its ends run (a boolean's sliver, a rim going on nearly in
+/// line). When the strips cannot be made, the plain bevel.
+fn bevel_supported(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelOut, String> {
+    let plain = BevelOptions { support: false, ..opt };
+    let sopt = BevelOptions { width: 2.0 * opt.width, segments: 2, chamfer: true, support: false, ..opt };
+    SUPPORT.with(|c| c.set(true));
+    let strips = bevel(m, edges, sopt);
+    SUPPORT.with(|c| c.set(false));
+    let Ok(st) = strips else {
+        return bevel(m, edges, plain);
+    };
+    // the edges again: the strips' middle lines, along the edges picked
+    let segs: Vec<(DVec3, DVec3)> = edges.iter().map(|&(a, b)| (m.pos[a as usize], m.pos[b as usize])).collect();
+    let tol = 0.2 * opt.width;
+    let t = st.mesh.topo();
+    let es: Vec<(u32, u32)> = t
+        .edges
+        .iter()
+        .copied()
+        .filter(|&(a, b)| {
+            let (pa, pb) = (st.mesh.pos[a as usize], st.mesh.pos[b as usize]);
+            // both ends on an edge picked (a welded one may have moved a
+            // little), along it
+            let d = (pb - pa).normalize_or_zero();
+            segs.iter().any(|&(x, y)| {
+                let xy = y - x;
+                let off = |p: DVec3| {
+                    let u = ((p - x).dot(xy) / xy.length_squared().max(1e-300)).clamp(0.0, 1.0);
+                    (x + xy * u - p).length()
+                };
+                off(pa) <= tol && off(pb) <= tol && d.dot(xy.normalize_or_zero()).abs() > 0.9
+            })
+        })
+        .collect();
+    if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+        for &(a, b) in edges {
+            eprintln!("  support picked {:.3} {:.3}", m.pos[a as usize], m.pos[b as usize]);
+        }
+        for &(a, b) in &es {
+            eprintln!("  support found {:.3} {:.3}", st.mesh.pos[a as usize], st.mesh.pos[b as usize]);
+        }
+    }
+    if es.is_empty() {
+        return bevel(m, edges, plain);
+    }
+    let Ok(mut o) = bevel(&st.mesh, &es, plain) else {
+        return bevel(m, edges, plain);
+    };
+    if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+        eprintln!("support: strips {} w {:.4} clamped {} sharp {}, {} of {} edges found again; bevel w {:.4} clamped {} sharp {}", st.mesh.faces.len(), st.width, st.clamped, st.left_sharp, es.len(), edges.len(), o.width, o.clamped, o.left_sharp);
+    }
+    let made: HashSet<u32> = o.mesh.faces.iter().map(|f| f.id).collect();
+    let mut nf: Vec<u32> = st.new_faces.into_iter().filter(|id| made.contains(id)).collect();
+    nf.extend(o.new_faces);
+    o.new_faces = nf;
+    o.left_sharp += st.left_sharp;
+    // where the strips leave the bevel inside them worse off than the plain
+    // bevel (a run ending on a rim that goes on nearly in line: the strip's
+    // end is a sliver there), the plain bevel
+    if let Ok(p) = bevel(m, edges, plain) {
+        if p.left_sharp < o.left_sharp || (o.clamped && !p.clamped) {
+            if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+                eprintln!("support: worse than the plain bevel, plain kept");
+            }
+            return Ok(p);
+        }
+    }
+    // (the strips narrower than twice the width say nothing: the bevel
+    // inside them is what was asked, or says so itself)
+    Ok(o)
 }
 
 fn bevel_staged(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelOut, String> {
@@ -1307,6 +1403,9 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
     let mut repl: HashMap<Corner, Vec<u32>> = HashMap::default();
     let mut prof: HashMap<(u32, u32), Vec<u32>> = HashMap::default();
     let mut patches: Vec<(Vec<u32>, DVec3, u16, u32, Option<Vec<Vec<u32>>>, Vec<DVec3>)> = Vec::new();
+    // the pieces of support strips' corners (`support_pass`), turned once
+    // the strips round them are made
+    let mut support_faces: Vec<usize> = Vec::new();
     let mut parents: HashMap<u32, (u32, u32)> = HashMap::default();
     let normals_of = |_m: &Mesh, v: u32| -> Vec<DVec3> { all.iter().filter(|f| f.v == v).flat_map(|f| f.normals.iter().copied()).collect() };
     let mut last_v = u32::MAX;
@@ -1359,10 +1458,16 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
                 s.iter().rev().copied().collect()
             } else {
                 let (pl, prr) = (out.pos[l as usize], out.pos[r as usize]);
-                let pts = end_profile(pv, p.dirs[i], pl, prr, seg, opt.chamfer, mitre || endcap);
                 let mut ids = vec![l];
-                for &pt in &pts[1..pts.len() - 1] {
-                    ids.push(out.add_vert(pt));
+                if support_pass() {
+                    // the support strip: two flat rows, the edge itself
+                    // kept as their middle line
+                    ids.push(v);
+                } else {
+                    let pts = end_profile(pv, p.dirs[i], pl, prr, seg, opt.chamfer, mitre || endcap);
+                    for &pt in &pts[1..pts.len() - 1] {
+                        ids.push(out.add_vert(pt));
+                    }
                 }
                 ids.push(r);
                 if mitre {
@@ -1417,7 +1522,37 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
             }
             let _ = &items;
             let _ = vid;
-            if lp.len() >= 3 {
+            if support_pass() {
+                // the strips meet along the lines from the point to the
+                // corners between them: what is left are the pieces of
+                // the corner between those lines, each in one face's plane
+                let around: DVec3 = fan.normals.iter().sum();
+                let mat = m.faces[fan.corners[0].face as usize].mat;
+                if let Some(s0) = lp.iter().position(|&x| x == v) {
+                    let rot: Vec<u32> = lp[s0..].iter().chain(lp[..s0].iter()).copied().collect();
+                    let mut cur: Vec<u32> = Vec::new();
+                    for &x in rot.iter().skip(1).chain(std::iter::once(&v)) {
+                        if x == v {
+                            if cur.len() >= 2 {
+                                let mut l2 = vec![v];
+                                l2.extend_from_slice(&cur);
+                                if out.loop_normal(&l2).dot(around) < 0.0 {
+                                    l2.reverse();
+                                }
+                                let id = out.new_id();
+                                support_faces.push(out.faces.len());
+                                out.faces.push(Face { loops: vec![l2], id, mat });
+                                new_faces.push(id);
+                            }
+                            cur.clear();
+                        } else {
+                            cur.push(x);
+                        }
+                    }
+                } else if lp.len() >= 3 {
+                    patches.push((lp, around, mat, v, None, fan.normals.clone()));
+                }
+            } else if lp.len() >= 3 {
                 let around: DVec3 = fan.normals.iter().sum();
                 let mat = m.faces[fan.corners[0].face as usize].mat;
                 // every edge there bevelled: the patch's sides are the
@@ -1476,6 +1611,32 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
                 if let Some(b) = between {
                     parents.insert(id, b);
                 }
+            }
+        }
+    }
+    // the support corners' pieces turned the way the faces round them go
+    // (a thin piece's own normal says little)
+    if !support_faces.is_empty() {
+        let skip: HashSet<usize> = support_faces.iter().copied().collect();
+        let mut dir: HashSet<(u32, u32)> = HashSet::default();
+        for (fi, f) in out.faces.iter().enumerate() {
+            if skip.contains(&fi) {
+                continue;
+            }
+            for l in &f.loops {
+                for i in 0..l.len() {
+                    dir.insert((l[i], l[(i + 1) % l.len()]));
+                }
+            }
+        }
+        for &fi in &support_faces {
+            let l = &out.faces[fi].loops[0];
+            let (same, other) = (0..l.len()).fold((0, 0), |(a, b), i| {
+                let e = (l[i], l[(i + 1) % l.len()]);
+                (a + dir.contains(&e) as usize, b + dir.contains(&(e.1, e.0)) as usize)
+            });
+            if same > other {
+                out.faces[fi].loops[0].reverse();
             }
         }
     }

@@ -688,6 +688,14 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
                 }
                 st.set_bevel(obj, bv.opt.width, bv.opt.segments, bv.opt.chamfer);
             }
+            let r = widgets::seg_button(ui, "Support loops", bv.opt.support, 110.0).on_hover_text("Your old ShapeShifter script: a flat strip of twice the width laid on each side of the edges first (holding loops), then the bevel made inside it. Where the strips would leave it worse off, the plain bevel");
+            if r.clicked() {
+                st.checkpoint("Bevel support loops");
+                if let Some(b) = st.scene.get_mut(obj).and_then(|x| x.bevel_mut()) {
+                    b.opt.support = !b.opt.support;
+                }
+                st.set_bevel(obj, bv.opt.width, bv.opt.segments, bv.opt.chamfer);
+            }
         });
         ui.horizontal(|ui| {
             if widgets::seg_button(ui, "Round", !bv.opt.chamfer, 70.0).clicked() && bv.opt.chamfer {

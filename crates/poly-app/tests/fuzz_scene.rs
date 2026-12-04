@@ -43,14 +43,14 @@ fn fuzz_saved_scene() {
                 for w in [0.3, 1.0, 3.0, 8.0] {
                     for (seg, ch) in [(1, true), (3, false)] {
                         run(format!("bevel edge {e:?} w {w} seg {seg}"), &|| {
-                            let _ = bevel(&m, &[e], BevelOptions { width: w, segments: seg, chamfer: ch, stop: false });
+                            let _ = bevel(&m, &[e], BevelOptions { width: w, segments: seg, chamfer: ch, stop: false, support: false });
                         });
                     }
                 }
             }
             for w in [0.3, 1.0, diag * 0.02, 3.0, 8.0] {
                 run(format!("bevel all w {w}"), &|| {
-                    let _ = bevel(&m, &edges, BevelOptions { width: w, segments: 3, chamfer: false, stop: false });
+                    let _ = bevel(&m, &edges, BevelOptions { width: w, segments: 3, chamfer: false, stop: false, support: false });
                 });
             }
         }

@@ -768,7 +768,7 @@ impl AppState {
         let segs = 3;
         if let Some(o) = self.scene.get_mut(obj) {
             let at = Some(o.bools.len());
-            o.bevels.push(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false, stop: true }, at });
+            o.bevels.push(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false, stop: true, support: false }, at });
         }
         self.changed();
         self.refresh();
@@ -804,7 +804,7 @@ impl AppState {
     pub fn set_bevel(&mut self, obj: u32, width: f64, segs: usize, chamfer: bool) {
         if let Some(o) = self.scene.get_mut(obj) {
             if let Some(b) = o.bevel_mut() {
-                b.opt = BevelOptions { width: width.max(0.01), segments: segs.clamp(1, 32), chamfer, stop: b.opt.stop };
+                b.opt = BevelOptions { width: width.max(0.01), segments: segs.clamp(1, 32), chamfer, stop: b.opt.stop, support: b.opt.support };
             }
         }
         self.changed();
