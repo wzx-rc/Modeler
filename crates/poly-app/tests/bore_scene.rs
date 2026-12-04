@@ -388,3 +388,45 @@ fn bevel_after_a_new_sub_keeps_it() {
     assert!(st.scene.get(id).is_some(), "the cutter is still there");
     assert_eq!(st.scene.get(9).unwrap().bools.len(), 1);
 }
+
+/// Romain's scene of 4 déc. 17 h 50: the bore with its rim bevelled (B, after
+/// the bore), then a second Sub (a box notch from below). The front face
+/// round the bore and the notch must stay whole: no crossing, no face off
+/// its plane, no open edge.
+#[test]
+fn second_sub_keeps_the_ngon() {
+    let mut sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore2-4dec.fpoly")).unwrap()).unwrap();
+    if let Ok(s) = std::env::var("FORME_SNAP") {
+        let snap: f64 = s.parse().unwrap();
+        sc.objects.iter_mut().for_each(|o| o.bools.iter_mut().for_each(|b| b.snap = snap));
+    }
+    if let Ok(drop) = std::env::var("FORME_DROP_BOOL") {
+        let k: usize = drop.parse().unwrap();
+        sc.objects.iter_mut().find(|o| o.id == 9).unwrap().bools.remove(k);
+    }
+    if let Ok(drop) = std::env::var("FORME_DROP_BEVEL") {
+        for k in drop.split(',').rev() {
+            let k: usize = k.parse().unwrap();
+            sc.objects.iter_mut().find(|o| o.id == 9).unwrap().bevels.remove(k);
+        }
+    }
+    let ev = sc.evaluate();
+    let e = &ev[&9];
+    let (_, x, open) = report("bore2", &e.mesh);
+    let r = forme_poly::check(&e.mesh);
+    eprintln!("check: {r}");
+    eprintln!("error: {:?}, left sharp {}", e.error, e.left_sharp);
+    // the front face keeps the bevelled bore's ring as its own hole: no loop
+    // of a face touches another (a point of the ring tied to the notch's
+    // corner tore it into a wedge), and the face round the bore has a hole
+    let touching = e.mesh.faces.iter().filter(|f| {
+        let mut seen = std::collections::HashSet::new();
+        f.loops.iter().flatten().any(|&v| !seen.insert(v))
+    }).count();
+    let holed = e.mesh.faces.iter().filter(|f| f.loops.len() > 1).count();
+    eprintln!("faces touching themselves {touching}, faces with a hole {holed}");
+    assert_eq!(x, 0, "crossings");
+    assert_eq!(open, 0, "open edges");
+    assert_eq!(touching, 0, "a face touches itself");
+    assert!(holed >= 1, "the bore's ring is no longer a hole in the front face");
+}

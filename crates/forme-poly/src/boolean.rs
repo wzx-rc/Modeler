@@ -503,22 +503,36 @@ pub fn snap_to_tool(m: &mut Mesh, tool: &Mesh, frac: f64) -> usize {
         let d = tools.iter().filter(|&&r| r != q).map(|&r| (m.pos[r as usize] - pq).length()).filter(|&d| d > eps).fold(f64::INFINITY, f64::min);
         spacing.insert(q, d);
     }
-    // the part's points sharing a face with a tool point, nearest first
+    // the part's points near a tool point along a loop of a face they share,
+    // nearest first: walked along the loop from the tool point both ways, up
+    // to the snap's reach. A point merely sharing a face with it (across an
+    // n-gon, or on a hole's loop in it) is not taken: it would tie that loop
+    // to the face's outline and tear the face.
     let mut want: HashMap<u32, (u32, f64)> = HashMap::default();
     for f in &m.faces {
-        let pts: Vec<u32> = f.corners().collect();
-        for &p in &pts {
-            if is_tool[p as usize] {
-                continue;
-            }
-            for &q in &pts {
+        for l in &f.loops {
+            let n = l.len();
+            for i in 0..n {
+                let q = l[i];
                 if !is_tool[q as usize] {
                     continue;
                 }
-                let d = (m.pos[p as usize] - m.pos[q as usize]).length();
                 let lim = frac * spacing[&q];
-                if d < lim && want.get(&p).is_none_or(|w| d < w.1) {
-                    want.insert(p, (q, d));
+                for step in [1, n - 1] {
+                    let (mut k, mut walked) = (i, 0.0);
+                    loop {
+                        let next = (k + step) % n;
+                        walked += (m.pos[l[next] as usize] - m.pos[l[k] as usize]).length();
+                        k = next;
+                        let p = l[k];
+                        if k == i || walked >= lim || is_tool[p as usize] {
+                            break;
+                        }
+                        let d = (m.pos[p as usize] - m.pos[q as usize]).length();
+                        if want.get(&p).is_none_or(|w| d < w.1) {
+                            want.insert(p, (q, d));
+                        }
+                    }
                 }
             }
         }
@@ -592,7 +606,12 @@ pub fn snap_to_tool(m: &mut Mesh, tool: &Mesh, frac: f64) -> usize {
     };
     let good = |m: &Mesh| -> bool {
         let r = crate::mesh::check(m);
-        r.open == 0 && r.bad == 0 && r.degenerate == 0 && r.zero == 0
+        // and no face touching itself (a point twice in its loops)
+        let simple = m.faces.iter().all(|f| {
+            let mut seen = crate::HashSet::default();
+            f.loops.iter().flatten().all(|&v| seen.insert(v))
+        });
+        r.open == 0 && r.bad == 0 && r.degenerate == 0 && r.zero == 0 && simple
     };
     if !good(m) {
         return 0;
