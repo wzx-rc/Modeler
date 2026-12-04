@@ -13,7 +13,7 @@
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use crate::HashMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Face {
@@ -119,7 +119,7 @@ impl Mesh {
     }
 
     pub fn topo(&self) -> Topo {
-        let mut half = HashMap::with_capacity(self.faces.len() * 4);
+        let mut half = HashMap::with_capacity_and_hasher(self.faces.len() * 4, Default::default());
         let mut edges = Vec::new();
         for (fi, f) in self.faces.iter().enumerate() {
             for (li, l) in f.loops.iter().enumerate() {
@@ -252,7 +252,7 @@ impl Mesh {
     /// Vertices closer than `eps` are made one.
     pub fn weld(&mut self, eps: f64) {
         let cell = eps.max(1e-12) * 2.0;
-        let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
+        let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::default();
         let mut map: Vec<u32> = (0..self.pos.len() as u32).collect();
         for i in 0..self.pos.len() {
             let p = self.pos[i];
@@ -371,7 +371,7 @@ impl std::fmt::Display for Report {
 
 pub fn check(m: &Mesh) -> Report {
     let mut r = Report { faces: m.faces.len(), verts: m.pos.len(), ..Default::default() };
-    let mut count: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut count: HashMap<(u32, u32), u32> = HashMap::default();
     let size = m.bounds().map(|(a, b)| (b - a).length()).unwrap_or(1.0).max(1e-9);
     for (fi, f) in m.faces.iter().enumerate() {
         for l in &f.loops {
@@ -396,7 +396,7 @@ pub fn check(m: &Mesh) -> Report {
             r.bent += 1;
         }
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::HashSet::default();
     for (&(a, b), &c) in &count {
         let k = ekey(a, b);
         if !seen.insert(k) {

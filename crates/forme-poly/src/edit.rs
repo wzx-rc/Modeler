@@ -5,7 +5,7 @@
 
 use crate::mesh::{ekey, Mesh};
 use glam::DVec3;
-use std::collections::{HashMap, HashSet};
+use crate::{HashMap, HashSet};
 
 /// The two faces on each side of every edge given made one (Maya's Delete
 /// Edge), then the points left on only two edges taken out (they no longer
@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 /// or on a border, is left. Returns how many edges went.
 pub fn dissolve_edges(m: &mut Mesh, edges: &[(u32, u32)]) -> usize {
     let mut done = 0;
-    let mut ends: HashSet<u32> = HashSet::new();
+    let mut ends: HashSet<u32> = HashSet::default();
     for &(a, b) in edges {
         if merge_across(m, a, b) {
             done += 1;
@@ -105,7 +105,7 @@ fn merge_across(m: &mut Mesh, a: u32, b: u32) -> bool {
 /// three points at least).
 fn drop_winged(m: &mut Mesh, verts: &[u32]) {
     let t = m.topo();
-    let mut deg: HashMap<u32, usize> = HashMap::new();
+    let mut deg: HashMap<u32, usize> = HashMap::default();
     for &(a, b) in &t.edges {
         *deg.entry(a).or_default() += 1;
         *deg.entry(b).or_default() += 1;
@@ -127,7 +127,7 @@ fn drop_winged(m: &mut Mesh, verts: &[u32]) {
 /// them backwards), every one, or those holding one of the edges given.
 pub fn borders(m: &Mesh, only: Option<&[(u32, u32)]>) -> Vec<Vec<u32>> {
     let t = m.topo();
-    let mut next: HashMap<u32, u32> = HashMap::new();
+    let mut next: HashMap<u32, u32> = HashMap::default();
     for &(a, b) in t.half.keys() {
         if !t.half.contains_key(&(b, a)) {
             // a face runs a → b with nothing across: the fill runs b → a
@@ -135,7 +135,7 @@ pub fn borders(m: &Mesh, only: Option<&[(u32, u32)]>) -> Vec<Vec<u32>> {
         }
     }
     let want: Option<HashSet<(u32, u32)>> = only.map(|e| e.iter().map(|&(a, b)| ekey(a, b)).collect());
-    let mut seen: HashSet<u32> = HashSet::new();
+    let mut seen: HashSet<u32> = HashSet::default();
     let mut out = Vec::new();
     let mut starts: Vec<u32> = next.keys().copied().collect();
     starts.sort();
@@ -253,8 +253,8 @@ pub fn merge_verts(m: &mut Mesh, verts: &[u32]) -> Option<u32> {
     }
     m.tidy();
     // two faces left with the same points (a quad squashed both sides)
-    let mut seen: HashMap<Vec<u32>, usize> = HashMap::new();
-    let mut drop: HashSet<usize> = HashSet::new();
+    let mut seen: HashMap<Vec<u32>, usize> = HashMap::default();
+    let mut drop: HashSet<usize> = HashSet::default();
     for (fi, f) in m.faces.iter().enumerate() {
         if f.loops.len() != 1 {
             continue;

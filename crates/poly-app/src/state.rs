@@ -103,7 +103,11 @@ pub enum Last {
 pub enum Drag {
     Marquee { start: Vec2 },
     /// The move gizmo's arrow `axis` (3: free in the view's plane).
-    Gizmo { axis: usize, start: Vec2, before: Scene, verts: Vec<(u32, Vec<u32>)>, objs: Vec<u32>, moved: DVec3 },
+    /// `before` is the scene for undo, `work` the one the drag moves
+    /// from: after a modifier was baked for the edit, the picked points
+    /// name the baked mesh's (moved on `before`, they read past it: a
+    /// crash, 4 déc.).
+    Gizmo { axis: usize, start: Vec2, before: Scene, work: Scene, verts: Vec<(u32, Vec<u32>)>, objs: Vec<u32>, moved: DVec3 },
     /// Shift + drag on faces: extruded along their normal.
     Extrude { obj: u32, before: Mesh, faces: Vec<u32>, start: Vec2, per_mm: Vec2, scene_before: Scene },
     /// The middle button on the last operation.
@@ -181,6 +185,17 @@ pub struct Toast {
     pub until: f64,
 }
 
+/// What is picked, kept with each undo step.
+#[derive(Clone, Debug, Default)]
+pub struct Picked {
+    pub mode: Option<Mode>,
+    pub sel_objs: Vec<u32>,
+    pub active: Option<u32>,
+    pub sel_faces: Vec<u32>,
+    pub sel_edges: Vec<(u32, u32)>,
+    pub sel_verts: Vec<u32>,
+}
+
 pub struct AppState {
     pub scene: Scene,
     pub evals: HashMap<u32, Eval>,
@@ -198,8 +213,10 @@ pub struct AppState {
     pub sel_edges: Vec<(u32, u32)>,
     pub sel_verts: Vec<u32>,
     pub hover: Hover,
-    pub undo: Vec<(String, Scene)>,
-    pub redo: Vec<(String, Scene)>,
+    /// Each step with what was picked then (Maya: Ctrl + Z after a bevel
+    /// gives the edges back picked, Romain's 57 rim edges of 4 déc.).
+    pub undo: Vec<(String, Scene, Picked)>,
+    pub redo: Vec<(String, Scene, Picked)>,
     pub toast: Option<Toast>,
     pub last: Option<Last>,
     pub drag: Option<Drag>,
@@ -307,7 +324,11 @@ impl AppState {
         // (a hovered edge drawn after Ctrl + Z read past the new mesh's
         // points: a crash)
         self.hover = Hover::None;
-        // components that no longer exist are dropped
+        self.prune_picked();
+    }
+
+    /// Components that no longer exist are dropped.
+    fn prune_picked(&mut self) {
         if let Some(m) = self.active.and_then(|a| self.evals.get(&a)).map(|e| &e.mesh) {
             let n = m.pos.len() as u32;
             self.sel_verts.retain(|&v| v < n);
@@ -330,7 +351,8 @@ impl AppState {
     pub fn push_undo(&mut self, label: &str, before: Scene) {
         crate::journal::before(&before);
         crate::journal::note(format!("op {label} · mode {:?} tool {:?} · {} faces {} edges {} verts picked", self.mode, self.tool, self.sel_faces.len(), self.sel_edges.len(), self.sel_verts.len()));
-        self.undo.push((label.to_string(), before));
+        let p = self.picked();
+        self.undo.push((label.to_string(), before, p));
         if self.undo.len() > 200 {
             self.undo.remove(0);
         }
@@ -343,21 +365,42 @@ impl AppState {
     }
 
     pub fn undo(&mut self) {
-        if let Some((label, s)) = self.undo.pop() {
+        if let Some((label, s, p)) = self.undo.pop() {
             let now = std::mem::replace(&mut self.scene, s);
-            self.redo.push((label.clone(), now));
+            let q = self.picked();
+            self.redo.push((label.clone(), now, q));
             self.after_history();
+            self.put_picked(p);
             self.toast(format!("Undo {label}"), false);
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some((label, s)) = self.redo.pop() {
+        if let Some((label, s, p)) = self.redo.pop() {
             let now = std::mem::replace(&mut self.scene, s);
-            self.undo.push((label.clone(), now));
+            let q = self.picked();
+            self.undo.push((label.clone(), now, q));
             self.after_history();
+            self.put_picked(p);
             self.toast(format!("Redo {label}"), false);
         }
+    }
+
+    pub fn picked(&self) -> Picked {
+        Picked { mode: Some(self.mode), sel_objs: self.sel_objs.clone(), active: self.active, sel_faces: self.sel_faces.clone(), sel_edges: self.sel_edges.clone(), sel_verts: self.sel_verts.clone() }
+    }
+
+    /// What was picked at an undo step, back (only what still exists).
+    fn put_picked(&mut self, p: Picked) {
+        if let Some(m) = p.mode {
+            self.mode = m;
+        }
+        self.sel_objs = p.sel_objs;
+        self.active = p.active;
+        self.sel_faces = p.sel_faces;
+        self.sel_edges = p.sel_edges;
+        self.sel_verts = p.sel_verts;
+        self.prune_picked();
     }
 
     fn after_history(&mut self) {
@@ -1803,14 +1846,15 @@ impl AppState {
             self.bake_for_edit(obj);
             (vec![(obj, self.picked_verts())], vec![])
         };
-        self.drag = Some(Drag::Gizmo { axis, start, before, verts, objs, moved: DVec3::ZERO });
+        let work = self.scene.clone();
+        self.drag = Some(Drag::Gizmo { axis, start, before, work, verts, objs, moved: DVec3::ZERO });
     }
 
     /// The drag goes on: an arrow or a square moves (half millimetres
     /// while `snap`), a ring turns (15° steps), a cube scales (0.01).
     pub fn update_gizmo(&mut self, p: Vec2, snap: bool) {
-        let Some(Drag::Gizmo { axis, start, before, verts, objs, .. }) = self.drag.clone() else { return };
-        let Some(pv) = self.pivot_of(&before, &verts, &objs) else { return };
+        let Some(Drag::Gizmo { axis, start, work, verts, objs, .. }) = self.drag.clone() else { return };
+        let Some(pv) = self.pivot_of(&work, &verts, &objs) else { return };
         let view = self.view();
         let dist = (view.eye.as_dvec3() - pv).length() as f32;
         let len = (view.pixel_size_at(dist) * 80.0) as f64;
@@ -1898,7 +1942,7 @@ impl AppState {
             self.readout = Some(format!("Scale {} along {}", fmt(f), ["X", "Y", "Z"][(axis - H_SCALE).min(2)]));
             (Box::new(move |x| x + ax * ((f - 1.0) * (x - pv).dot(ax))), (f - 1.0).abs())
         };
-        let mut sc = before.clone();
+        let mut sc = work.clone();
         for id in &objs {
             if let Some(o) = sc.get_mut(*id) {
                 for q in &mut o.base.pos {
@@ -1929,7 +1973,14 @@ impl AppState {
             if vs.is_empty() {
                 return None;
             }
-            return Some(vs.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / vs.len() as f64);
+            // a pick made on the mesh before an undo or a bevel may name
+            // points past the base's: only those still there count (a
+            // stale one crashed the gizmo, 4 déc.)
+            let ps: Vec<DVec3> = vs.iter().filter_map(|&v| m.pos.get(v as usize).copied()).collect();
+            if ps.is_empty() {
+                return None;
+            }
+            return Some(ps.iter().sum::<DVec3>() / ps.len() as f64);
         }
         let mut acc: Option<(DVec3, DVec3)> = None;
         for id in objs {

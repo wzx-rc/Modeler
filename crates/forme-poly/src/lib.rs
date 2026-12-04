@@ -4,6 +4,13 @@
 //! booleans go through Manifold; bevel, extrude, inset and multicut work on
 //! the n-gons directly.
 
+/// Maps and sets with a fixed hasher: the engine's results never depend
+/// on the order a process's random hasher walks them in (the same scene
+/// gave a rim bevel of 0.05 to 0.26 mm from one launch to the next, 4 déc.).
+pub type Det = std::hash::BuildHasherDefault<std::hash::DefaultHasher>;
+pub type HashMap<K, V> = std::collections::HashMap<K, V, Det>;
+pub type HashSet<K> = std::collections::HashSet<K, Det>;
+
 pub mod mesh;
 pub mod tess;
 pub mod boolean;

@@ -16,7 +16,7 @@ use crate::tess;
 use glam::{DVec2, DVec3};
 use manifold_csg::manifold::Manifold;
 use manifold_csg::mesh::{MeshGL64, MeshGL64Options};
-use std::collections::HashMap;
+use crate::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Op {
@@ -38,9 +38,9 @@ fn to_manifold(m: &Mesh, base: usize) -> Result<Manifold, String> {
     let mut tris: Vec<u64> = Vec::new();
     let mut from: Vec<u64> = Vec::new();
     let mut to: Vec<u64> = Vec::new();
-    let mut first: HashMap<u32, u64> = HashMap::new();
+    let mut first: HashMap<u32, u64> = HashMap::default();
     for f in 0..m.faces.len() {
-        let mut local: HashMap<u32, u64> = HashMap::new();
+        let mut local: HashMap<u32, u64> = HashMap::default();
         for t in tess::triangulate(m, f) {
             for v in t {
                 let idx = *local.entry(v).or_insert_with(|| {
@@ -92,7 +92,7 @@ fn from_manifold(man: &Manifold, src: &dyn Fn(usize) -> (u32, u16)) -> Mesh {
         index[i] = index[c];
     }
     // triangles by source face
-    let mut groups: HashMap<usize, Vec<[u32; 3]>> = HashMap::new();
+    let mut groups: HashMap<usize, Vec<[u32; 3]>> = HashMap::default();
     let mut order: Vec<usize> = Vec::new();
     for t in tv.chunks(3) {
         let key = if np > 3 { props[t[0] as usize * np + 3].round().max(0.0) as usize } else { 0 };
@@ -128,14 +128,14 @@ pub fn faces_of_triangles(pos: &[DVec3], tris: &[[u32; 3]]) -> Vec<Vec<Vec<u32>>
     let (u, v) = tess::plane_axes(n);
     let flat = |i: u32| DVec2::new(pos[i as usize].dot(u), pos[i as usize].dot(v));
     // border edges: those whose reverse is not in the group (pairs cancel)
-    let mut count: HashMap<(u32, u32), i32> = HashMap::new();
+    let mut count: HashMap<(u32, u32), i32> = HashMap::default();
     for t in tris {
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
             *count.entry((a, b)).or_default() += 1;
         }
     }
-    let mut out_edges: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut out_edges: HashMap<u32, Vec<u32>> = HashMap::default();
     let mut keys: Vec<(u32, u32)> = count.keys().copied().collect();
     keys.sort_unstable();
     for (a, b) in keys {
@@ -186,7 +186,7 @@ pub fn faces_of_triangles(pos: &[DVec3], tris: &[[u32; 3]]) -> Vec<Vec<Vec<u32>>
             // a ring through one point twice (two pieces of the face that
             // touch there) is two rings
             let mut stack: Vec<u32> = Vec::with_capacity(lp.len());
-            let mut place: HashMap<u32, usize> = HashMap::new();
+            let mut place: HashMap<u32, usize> = HashMap::default();
             for v in lp {
                 if let Some(&i) = place.get(&v) {
                     let sub: Vec<u32> = stack.drain(i..).collect();
@@ -354,7 +354,7 @@ pub fn join_same_id(m: &mut Mesh) {
             }
         }
     }
-    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::default();
     for f in 0..m.faces.len() {
         let r = root(&mut parent, f);
         groups.entry(r).or_default().push(f);

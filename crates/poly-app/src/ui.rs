@@ -275,7 +275,8 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
             (Key::I, true, _) => st.toggle_isolate(),
             (Key::I, false, _) => st.inset(),
             (Key::E, true, _) => st.extrude(),
-            (Key::K, false, _) => st.start_cut(),
+            // the Knife on K or S, as in the Forme tab
+            (Key::K, false, _) | (Key::S, false, false) => st.start_cut(),
             (Key::C, false, _) => st.toggle_chamfer(),
             (Key::Z, true, false) => st.undo(),
             (Key::Z, true, true) | (Key::Y, true, _) => st.redo(),

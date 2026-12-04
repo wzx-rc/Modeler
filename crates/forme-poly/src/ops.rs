@@ -11,12 +11,12 @@
 use crate::boolean::{boolean_keep, Op};
 use crate::mesh::{check, Face, Mesh};
 use glam::DVec3;
-use std::collections::{HashMap, HashSet};
+use crate::{HashMap, HashSet};
 
 /// Each vertex of the region: the way it moves (unit), scaled so faces stay
 /// parallel to themselves (Maya's Keep Faces Together).
 fn region_dirs(m: &Mesh, faces: &[usize]) -> HashMap<u32, DVec3> {
-    let mut acc: HashMap<u32, Vec<DVec3>> = HashMap::new();
+    let mut acc: HashMap<u32, Vec<DVec3>> = HashMap::default();
     for &f in faces {
         let n = m.face_normal(f);
         for v in m.faces[f].corners() {
@@ -61,8 +61,8 @@ fn region_border(m: &Mesh, faces: &[usize]) -> Vec<(u32, u32)> {
 fn swept(m: &Mesh, faces: &[usize], d: f64, next: &mut u32) -> Mesh {
     let dirs = region_dirs(m, faces);
     let mut t = Mesh::new();
-    let mut near: HashMap<u32, u32> = HashMap::new();
-    let mut far: HashMap<u32, u32> = HashMap::new();
+    let mut near: HashMap<u32, u32> = HashMap::default();
+    let mut far: HashMap<u32, u32> = HashMap::default();
     let mut vs: Vec<u32> = dirs.keys().copied().collect();
     vs.sort_unstable();
     for v in vs {
@@ -117,7 +117,7 @@ pub struct ExtrudeOut {
 pub fn extrude_plain(m: &Mesh, faces: &[usize], d: f64) -> ExtrudeOut {
     let dirs = region_dirs(m, faces);
     let mut out = m.clone();
-    let mut moved: HashMap<u32, u32> = HashMap::new();
+    let mut moved: HashMap<u32, u32> = HashMap::default();
     let mut vs: Vec<u32> = dirs.keys().copied().collect();
     vs.sort_unstable();
     for v in vs {
@@ -388,7 +388,7 @@ pub fn cut_between(m: &mut Mesh, a: (u32, u32, f64), b: (u32, u32, f64)) -> Opti
 pub fn edge_ring(m: &Mesh, start: (u32, u32)) -> Vec<(u32, u32)> {
     let t = m.topo();
     let mut ring = vec![start];
-    let mut seen: HashSet<(u32, u32)> = HashSet::new();
+    let mut seen: HashSet<(u32, u32)> = HashSet::default();
     seen.insert(crate::mesh::ekey(start.0, start.1));
     for dir in 0..2 {
         let mut e = if dir == 0 { start } else { (start.1, start.0) };
