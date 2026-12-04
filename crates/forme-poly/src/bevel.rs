@@ -856,7 +856,18 @@ fn bevel_one(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
     // side), or held back at the point between two holes that cross: cut
     // off the part as solids, so they merge where they meet
     if (!bad.is_empty() || pass.clamped) && std::env::var("FORME_BEVEL_NO_MERGE").is_err() {
-        if let Some(mut out) = bevel_merged(m, &sel, opt, seg, &pinched, &bad, &pass.widths) {
+        // rims cut by sections walked on the faces first; when that is
+        // refused or leaves more sharp, the flat sections (one plane per
+        // edge) are tried too and the better one kept
+        let walked = bevel_merged(m, &sel, opt, seg, &pinched, &bad, &pass.widths, true);
+        let merged = match walked {
+            Some(w) if w.left_sharp == 0 => Some(w),
+            w => match (w, bevel_merged(m, &sel, opt, seg, &pinched, &bad, &pass.widths, false)) {
+                (Some(w), Some(f)) => Some(if f.left_sharp < w.left_sharp { f } else { w }),
+                (w, f) => w.or(f),
+            },
+        };
+        if let Some(mut out) = merged {
             out.left_sharp += n0 - sel.len();
             return Ok(out);
         }
@@ -1025,7 +1036,8 @@ fn runs_of(m: &Mesh, sel: &HashSet<(u32, u32)>) -> Runs {
 /// meet in a ridge instead of being narrowed. The other edges are bevelled
 /// in one piece as before. None when nothing can be done that way, or the
 /// result is not a clean closed solid.
-fn bevel_merged(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize, pinched: &HashSet<u32>, bad: &HashSet<u32>, widths: &HashMap<u32, f64>) -> Option<BevelOut> {
+#[allow(clippy::too_many_arguments)]
+fn bevel_merged(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize, pinched: &HashSet<u32>, bad: &HashSet<u32>, widths: &HashMap<u32, f64>, walk: bool) -> Option<BevelOut> {
     let dbg = std::env::var("FORME_BEVEL_DEBUG").is_ok();
     let Runs { runs, joints, cusps } = runs_of(m, sel);
     // a cusp the plain go had to narrow
@@ -1051,7 +1063,8 @@ fn bevel_merged(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usi
     let mut cut = 0usize;
     for ((run, _), &c) in runs.iter().zip(&cand) {
         if c {
-            if let Some((p, par)) = prism_of(m, &topo, &around, run, &joints, opt, seg, id0) {
+            let prism = prism_of(m, &topo, &around, run, &joints, opt, seg, id0, walk).or_else(|| if walk { prism_of(m, &topo, &around, run, &joints, opt, seg, id0, false) } else { None });
+            if let Some((p, par)) = prism {
                 tools.push(p);
                 tool_parents.push(par);
                 cut += run.len();
@@ -1181,7 +1194,7 @@ const APEX: f64 = 0.05;
 /// face's id, so what it leaves is one face with it. None when the run
 /// is not a simple chain or the solid would fold.
 #[allow(clippy::too_many_arguments)]
-fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], joints: &HashSet<u32>, opt: BevelOptions, seg: usize, id0: u32) -> Option<(Mesh, HashMap<u32, (u32, u32)>)> {
+fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], joints: &HashSet<u32>, opt: BevelOptions, seg: usize, id0: u32, walk: bool) -> Option<(Mesh, HashMap<u32, (u32, u32)>)> {
     let w = opt.width;
     let why = |k: u32| -> Option<(Mesh, HashMap<u32, (u32, u32)>)> {
         if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
@@ -1245,7 +1258,7 @@ fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], join
         s.extend(profile_points(ina * w, inb * w, DVec3::ZERO, if opt.chamfer { 1 } else { seg }, opt.chamfer));
         es.push(Edge { t, s, f1: c1.face, f2: c2.face });
     }
-    let k = es[0].s.len();
+    let mut k = es[0].s.len();
     // a section pushed along its edge onto a plane through the point
     let slide = |e: &Edge, mh: DVec3| -> Option<Vec<DVec3>> {
         let den = e.t.dot(mh);
@@ -1314,6 +1327,21 @@ fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], join
             }
         }
     }
+    // a closed run (a hole's rim): sections that follow the part's faces
+    // where they are curved or faceted (`walked_sections`)
+    if walk && closed && std::env::var("FORME_BEVEL_FLAT_CUTTER").is_err() {
+        match walked_sections(m, topo, around, &pts, &es.iter().map(|e| (e.f1, e.f2)).collect::<Vec<_>>(), opt, seg) {
+            Some(ws) => {
+                k = ws[0].len();
+                sec = ws;
+            }
+            None => {
+                if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+                    eprintln!("  walked sections: none, flat ones kept");
+                }
+            }
+        }
+    }
     // every line of the solid runs on the way its edge does
     for i in 0..n {
         let (s0, s1) = (&sec[i], &sec[(i + 1) % np]);
@@ -1368,6 +1396,240 @@ fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], join
         return why(7);
     }
     Some((mesh, parents))
+}
+
+/// A closed run's cutter sections, each on the plane square to the run's
+/// way at its point (taken over half a width each side, so a rim of short
+/// pieces zigzagging across facets gives sections that turn smoothly).
+/// Each border is found by walking the width along the part's own faces
+/// in that plane, across their edges (a hole drilled into a faceted or
+/// curved face: the flat section of one edge's faces cut notches into the
+/// faces beside it, a row of teeth along the rim). The section: a point
+/// just outside the edge, the walk on the first side lifted a hair off
+/// the faces, the profile from one border to the other, the walk on the
+/// second side back. None when a walk cannot be made.
+fn walked_sections(m: &Mesh, topo: &Topo, around: &[Vec<u32>], pts: &[u32], faces: &[(u32, u32)], opt: BevelOptions, seg: usize) -> Option<Vec<Vec<DVec3>>> {
+    let w = opt.width;
+    let n = pts.len();
+    if n < 3 || faces.len() != n {
+        return None;
+    }
+    let lift = std::env::var("FORME_BEVEL_LIFT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.15) * w;
+    const SIDE: usize = 3;
+    let pos = |j: usize| m.pos[pts[j % n] as usize];
+    // the edge from j to j + 1
+    let edge_t = |j: usize| (pos(j + 1) - pos(j)).try_normalize();
+    let mut len = Vec::with_capacity(n);
+    for j in 0..n {
+        len.push((pos(j + 1) - pos(j)).length());
+    }
+    let total: f64 = len.iter().sum();
+    let reach = (std::env::var("FORME_BEVEL_REACH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5) * w).min(total / 6.0);
+    let mut out = Vec::with_capacity(n);
+    for j in 0..n {
+        // the way along the run round j
+        let (mut back, mut a) = (0.0, j + n);
+        while back < reach && a > j {
+            a -= 1;
+            back += len[a % n];
+        }
+        let (mut fwd, mut b) = (0.0, j);
+        while fwd < reach && b < j + n {
+            fwd += len[b % n];
+            b += 1;
+        }
+        let t = (pos(b) - pos(a)).try_normalize()?;
+        let p = pos(j);
+        let (ep, en) = ((j + n - 1) % n, j);
+        let (tp, tn) = (edge_t(ep)?, edge_t(en)?);
+        // the edges' own ways into their faces, for each side
+        let r1 = (m.face_normal(faces[ep].0 as usize).cross(tp) + m.face_normal(faces[en].0 as usize).cross(tn)).try_normalize()?;
+        let r2 = (tp.cross(m.face_normal(faces[ep].1 as usize)) + tn.cross(m.face_normal(faces[en].1 as usize))).try_normalize()?;
+        // on each side as far as the two edges' offset lines in their faces
+        // reach on this plane (at a corner of the rim in a flat face the
+        // mitre, w / cos of half its turn, as the bevel on the mesh makes
+        // it; down a wall whose facets fold at the point, w)
+        let mut sides: Vec<Vec<(DVec3, DVec3)>> = Vec::with_capacity(2);
+        for (k, r) in [r1, r2].into_iter().enumerate() {
+            let first = walk_on_faces(m, topo, around, pts[j % n], t, r, w)?;
+            let d0 = (first[0].0 - p).try_normalize()?;
+            let mut f = 0.0;
+            for (e, te) in [(ep, tp), (en, tn)] {
+                let fe = if k == 0 { faces[e].0 } else { faces[e].1 };
+                let u = m.face_normal(fe as usize).cross(te).try_normalize()?;
+                f += 0.5 / d0.dot(u).abs().max(0.5);
+            }
+            sides.push(if (f - 1.0).abs() < 1e-9 { first } else { walk_on_faces(m, topo, around, pts[j % n], t, r, w * f)? });
+        }
+        let up = (sides[0][0].1 + sides[1][0].1).try_normalize()?;
+        let (b1, b2) = (sides[0].last()?.0, sides[1].last()?.0);
+        if std::env::var("FORME_BEVEL_WALK").is_ok() {
+            eprintln!("  walk {j} at {:.3} t {:.3} b1 {:.3} ({} faces, {:.3}) b2 {:.3} ({} faces, {:.3})", p, t, b1, sides[0].len(), (b1 - p).length(), b2, sides[1].len(), (b2 - p).length());
+        }
+        let mut s = vec![p + up * (APEX * w).max(1.5 * lift)];
+        let samples = |walk: &[(DVec3, DVec3)]| -> Vec<DVec3> {
+            // the walk as a line from p, sampled evenly, lifted off its faces
+            let mut acc = vec![0.0];
+            let mut prev = p;
+            for &(q, _) in walk {
+                acc.push(acc.last().unwrap() + (q - prev).length());
+                prev = q;
+            }
+            let tot = *acc.last().unwrap();
+            (1..=SIDE)
+                .map(|i| {
+                    let d = tot * i as f64 / (SIDE + 1) as f64;
+                    let mut k = 0;
+                    while k + 1 < acc.len() - 1 && acc[k + 1] < d {
+                        k += 1;
+                    }
+                    let q0 = if k == 0 { p } else { walk[k - 1].0 };
+                    let (q1, nrm) = walk[k];
+                    let f = ((d - acc[k]) / (acc[k + 1] - acc[k]).max(1e-300)).clamp(0.0, 1.0);
+                    q0.lerp(q1, f) + nrm * lift
+                })
+                .collect()
+        };
+        // each border's chamfer line run on a little past the face, out of
+        // the part: the solid then leaves the face steeply along the border
+        // (from the border itself its side ran along the face, grazing it,
+        // and the boolean left hair-thin slivers where the border's chord
+        // dipped under a fold between two facets)
+        let past = |b: DVec3, o: DVec3, nb: DVec3| -> DVec3 {
+            let Some(d) = (b - o).try_normalize() else { return b + nb * lift };
+            let rise = d.dot(nb);
+            if rise < 0.1 {
+                return b + nb * lift;
+            }
+            b + d * (2.0 * lift / rise).min(0.6 * w)
+        };
+        let (n1b, n2b) = (sides[0].last()?.1, sides[1].last()?.1);
+        s.extend(samples(&sides[0]));
+        if std::env::var("FORME_BEVEL_NO_PAST").is_err() {
+            s.push(past(b1, b2, n1b));
+        }
+        // a chamfer: its line from one run-on point to the other, so it
+        // crosses the faces at the borders without a corner of the solid
+        // there (two borders on one flat face made it touch the face along
+        // their chord exactly, and the boolean left strips of no width)
+        // (a round: its arc's inner points alone, its first and last rows
+        // then run from the run-on points; from the borders themselves the
+        // arc left the faces tangent, grazing them)
+        let prof = profile_points(b1 - p, b2 - p, DVec3::ZERO, if opt.chamfer { 1 } else { seg }, opt.chamfer);
+        if std::env::var("FORME_BEVEL_NO_PAST").is_ok() {
+            s.extend(prof.into_iter().map(|x| p + x));
+        } else if prof.len() > 2 {
+            s.extend(prof[1..prof.len() - 1].iter().map(|&x| p + x));
+        }
+        if std::env::var("FORME_BEVEL_NO_PAST").is_err() {
+            s.push(past(b2, b1, n2b));
+        }
+        let mut s2 = samples(&sides[1]);
+        s2.reverse();
+        s.extend(s2);
+        out.push(s);
+    }
+    Some(out)
+}
+
+/// The walk crosses an edge whose faces turn less than this (cosine of
+/// 30°: the facets of a curved face), else goes on straight.
+const WALK_FOLD: f64 = 0.866;
+
+/// From point `v`, along the part's faces in the plane square to `t`
+/// through it, `dist` long, starting into the face round `v` whose way in
+/// that plane goes most along `r`. The points where the walk crosses an
+/// edge and where it ends, each with the normal of the face it ran on.
+fn walk_on_faces(m: &Mesh, topo: &Topo, around: &[Vec<u32>], v: u32, t: DVec3, r: DVec3, dist: f64) -> Option<Vec<(DVec3, DVec3)>> {
+    let p0 = m.pos[v as usize];
+    // the face to start in: its corner at v holds the way in
+    let mut best: Option<(f64, u32, DVec3)> = None;
+    let mut fs = around[v as usize].clone();
+    fs.sort_unstable();
+    fs.dedup();
+    for f in fs {
+        let face = &m.faces[f as usize];
+        let nf = m.face_normal(f as usize);
+        let Some(mut d) = t.cross(nf).try_normalize() else { continue };
+        if d.dot(r) < 0.0 {
+            d = -d;
+        }
+        if d.dot(r) < 0.2 {
+            continue;
+        }
+        // the corner at v
+        let mut inside = false;
+        for l in &face.loops {
+            let ln = l.len();
+            for (i, &c) in l.iter().enumerate() {
+                if c != v {
+                    continue;
+                }
+                let (a, b) = (m.pos[l[(i + ln - 1) % ln] as usize] - p0, m.pos[l[(i + 1) % ln] as usize] - p0);
+                // d between b (next) and a (prev), turning about the normal
+                let (cb, ca, cab) = (b.cross(d).dot(nf), d.cross(a).dot(nf), b.cross(a).dot(nf));
+                inside |= if cab >= 0.0 { cb >= -1e-9 && ca >= -1e-9 } else { !(cb < 1e-9 && ca < 1e-9) };
+            }
+        }
+        if inside && best.map_or(true, |(s, _, _)| d.dot(r) > s) {
+            best = Some((d.dot(r), f, d));
+        }
+    }
+    let (_, mut f, mut d) = best?;
+    let mut p = p0;
+    let mut left = dist;
+    let mut out = Vec::new();
+    let mut from: Option<(u32, u32)> = None;
+    for _ in 0..64 {
+        let nf = m.face_normal(f as usize);
+        let y = nf.cross(d);
+        // the nearest edge of f the line leaves it through
+        let mut hit: Option<(f64, u32, u32)> = None;
+        for l in &m.faces[f as usize].loops {
+            let ln = l.len();
+            for i in 0..ln {
+                let (a, b) = (l[i], l[(i + 1) % ln]);
+                if from == Some((b, a)) || from == Some((a, b)) {
+                    continue;
+                }
+                let (pa, pb) = (m.pos[a as usize] - p, m.pos[b as usize] - p);
+                let (ya, yb) = (pa.dot(y), pb.dot(y));
+                if (ya - yb).abs() < 1e-300 || ya * yb > 0.0 {
+                    continue;
+                }
+                let u = ya / (ya - yb);
+                let s = pa.lerp(pb, u).dot(d);
+                if s > 1e-9 * dist && hit.map_or(true, |(h, _, _)| s < h) {
+                    hit = Some((s, a, b));
+                }
+            }
+        }
+        let (s, a, b) = hit?;
+        if s >= left {
+            out.push((p + d * left, nf));
+            return Some(out);
+        }
+        let c = topo.half.get(&(b, a))?;
+        let nn = m.face_normal(c.face as usize);
+        if nn.dot(nf) < WALK_FOLD {
+            // a hard edge (another hole's rim, the part's side): the walk
+            // goes on straight past it, as a flat face would (the solid
+            // there lies over the air, or cuts what stands in its way)
+            out.push((p + d * left, nf));
+            return Some(out);
+        }
+        p += d * s;
+        left -= s;
+        out.push((p, nf));
+        f = c.face;
+        from = Some((a, b));
+        let mut d2 = t.cross(nn).try_normalize()?;
+        if d2.dot(d) < 0.0 {
+            d2 = -d2;
+        }
+        d = d2;
+    }
+    None
 }
 
 /// How far a point may slide along an edge, in widths (Blender's offset
