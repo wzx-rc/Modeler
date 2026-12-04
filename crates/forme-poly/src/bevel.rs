@@ -213,18 +213,190 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
     if opt.support {
         return bevel_supported(m, edges, opt);
     }
-    // the short edges welded first; kept when it leaves no more edges
-    // sharp than without (a moved point can bend a face that then folds)
-    let Some((wm, we)) = weld_short(m, edges, opt.width) else {
-        return bevel_staged(m, edges, opt);
+    // the short edges welded first, and the points lying just inside the
+    // strip's reach pushed out of it; each tried, the best kept (fewest
+    // edges left sharp, then the widest, then the fewest triangles; on a
+    // tie the welded one, then the plain one)
+    let welded = weld_short(m, edges, opt.width);
+    let base: (&Mesh, &[(u32, u32)]) = match &welded {
+        Some((wm, we)) => (wm, we),
+        None => (m, edges),
     };
-    let plain = bevel_staged(m, edges, opt);
-    let welded = bevel_staged(&wm, &we, opt);
-    match (&plain, &welded) {
-        (Ok(p), Ok(w)) if p.left_sharp < w.left_sharp => plain,
-        (Ok(_), Err(_)) => plain,
-        _ => welded,
+    let tris = |o: &BevelOut| o.mesh.faces.iter().filter(|f| f.loops.len() == 1 && f.loops[0].len() == 3).count();
+    let mut tries: Vec<Result<BevelOut, String>> = Vec::new();
+    tries.push(bevel_staged(base.0, base.1, opt));
+    // as asked, nothing left sharp, no triangle: nothing else to try
+    if let Ok(o) = &tries[0] {
+        if !o.clamped && o.left_sharp == 0 && tris(o) == 0 {
+            return tries.swap_remove(0);
+        }
     }
+    if welded.is_some() {
+        tries.push(bevel_staged(m, edges, opt));
+    }
+    if let Some(pm) = push_out(base.0, base.1, opt.width) {
+        tries.push(bevel_staged(&pm, base.1, opt));
+    }
+    let better = |a: &BevelOut, b: &BevelOut| -> bool {
+        if a.left_sharp != b.left_sharp {
+            return a.left_sharp < b.left_sharp;
+        }
+        if (a.width - b.width).abs() > 1e-6 * opt.width.max(1e-12) {
+            return a.width > b.width;
+        }
+        tris(a) < tris(b)
+    };
+    let mut best: Option<usize> = None;
+    for (i, t) in tries.iter().enumerate() {
+        if let Ok(o) = t {
+            if best.map_or(true, |b| better(o, tries[b].as_ref().unwrap())) {
+                best = Some(i);
+            }
+        }
+    }
+    if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+        for (i, t) in tries.iter().enumerate() {
+            match t {
+                Ok(o) => eprintln!("bevel try {i}: width {:.4} sharp {} triangles {}", o.width, o.left_sharp, tris(o)),
+                Err(e) => eprintln!("bevel try {i}: {e}"),
+            }
+        }
+    }
+    match best {
+        Some(i) => tries.swap_remove(i),
+        None => tries.swap_remove(0),
+    }
+}
+
+/// Points of a face next to a picked edge that lie inside the strip's
+/// reach (a row of the part running along a rim, Romain's slots of
+/// 4 déc.: a cylinder's row 0.028 from the rim under a 0.029 bevel) are
+/// pushed out of it in their face, square to the edge, to 1.25 widths:
+/// the strip then has room without crossing them, and the face keeps its
+/// points (moved by a few hundredths of the width). Only points between
+/// the edge's ends and further than 0.4 widths (closer ones are welded or
+/// left). `FORME_BEVEL_PUSH=0` turns it off.
+fn push_out(m: &Mesh, edges: &[(u32, u32)], width: f64) -> Option<Mesh> {
+    if std::env::var("FORME_BEVEL_PUSH").is_ok_and(|v| v == "0") || !(width > 0.0) {
+        return None;
+    }
+    let on: HashSet<u32> = edges.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let mut count: HashMap<u32, usize> = HashMap::default();
+    for &(a, b) in edges {
+        *count.entry(a).or_default() += 1;
+        *count.entry(b).or_default() += 1;
+    }
+    let topo = m.topo();
+    let target = 1.25 * width;
+    // each face's picked edges
+    let mut of_face: HashMap<u32, Vec<(u32, u32)>> = HashMap::default();
+    for &(a, b) in edges {
+        for h in [(a, b), (b, a)] {
+            if let Some(c) = topo.half.get(&h) {
+                of_face.entry(c.face).or_default().push((a, b));
+            }
+        }
+    }
+    let mut out = m.clone();
+    let mut moved = 0;
+    let mut faces: Vec<u32> = of_face.keys().copied().collect();
+    faces.sort_unstable();
+    for fi in faces {
+        let es = &of_face[&fi];
+        for l in &m.faces[fi as usize].loops {
+            for &v in l {
+                if on.contains(&v) {
+                    continue;
+                }
+                let q = out.pos[v as usize];
+                // the nearest point on the face's picked edges
+                let mut near: Option<(f64, DVec3, Option<u32>)> = None;
+                for &(a, b) in es {
+                    let (pa, pb) = (out.pos[a as usize], out.pos[b as usize]);
+                    let ab = pb - pa;
+                    let len2 = ab.length_squared();
+                    if len2 <= 0.0 {
+                        continue;
+                    }
+                    let t = ((q - pa).dot(ab) / len2).clamp(0.0, 1.0);
+                    let foot = pa + ab * t;
+                    let d = (q - foot).length();
+                    let end = if t <= 0.0 { Some(a) } else if t >= 1.0 { Some(b) } else { None };
+                    if near.map_or(true, |n| d < n.0) {
+                        near = Some((d, foot, end));
+                    }
+                }
+                let Some((d, foot, end)) = near else { continue };
+                // nearest at a run's end: the strip ends there, nothing to make room for
+                if end.is_some_and(|e| count.get(&e).copied().unwrap_or(0) < 2) {
+                    continue;
+                }
+                if d >= target || d <= 0.4 * width {
+                    continue;
+                }
+                out.pos[v as usize] = foot + (q - foot) / d * target;
+                moved += 1;
+            }
+        }
+    }
+    // a long edge of such a face passing close to the run (its ends far
+    // away, the row of a cylinder along a slot): moved whole, by what it
+    // lacks, when that is under 0.3 widths
+    let mut faces: Vec<u32> = of_face.keys().copied().collect();
+    faces.sort_unstable();
+    let mut shifted: HashSet<u32> = HashSet::default();
+    for fi in faces {
+        let es = &of_face[&fi];
+        // the run's points inside this face's picked edges
+        let pts: Vec<u32> = es.iter().flat_map(|&(a, b)| [a, b]).filter(|v| count.get(v).copied().unwrap_or(0) >= 2).collect();
+        if pts.is_empty() {
+            continue;
+        }
+        for l in &m.faces[fi as usize].loops {
+            for i in 0..l.len() {
+                let (c, d) = (l[i], l[(i + 1) % l.len()]);
+                if on.contains(&c) || on.contains(&d) || shifted.contains(&c) || shifted.contains(&d) {
+                    continue;
+                }
+                let (pc, pd) = (out.pos[c as usize], out.pos[d as usize]);
+                let cd = pd - pc;
+                let len2 = cd.length_squared();
+                if len2 <= 0.0 {
+                    continue;
+                }
+                let mut near: Option<(f64, DVec3)> = None;
+                for &v in &pts {
+                    let q = out.pos[v as usize];
+                    let t = (q - pc).dot(cd) / len2;
+                    if !(0.0..=1.0).contains(&t) {
+                        continue;
+                    }
+                    let foot = pc + cd * t;
+                    let dd = (foot - q).length();
+                    if near.map_or(true, |n| dd < n.0) {
+                        near = Some((dd, (foot - q) / dd.max(1e-300)));
+                    }
+                }
+                let Some((dd, dir)) = near else { continue };
+                if dd >= target || dd <= 0.4 * width || target - dd > 0.3 * width {
+                    continue;
+                }
+                let shift = dir * (target - dd);
+                out.pos[c as usize] += shift;
+                out.pos[d as usize] += shift;
+                shifted.insert(c);
+                shifted.insert(d);
+                moved += 2;
+            }
+        }
+    }
+    if moved == 0 {
+        return None;
+    }
+    if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+        eprintln!("push: {moved} points pushed out of the strip (to {target:.4})");
+    }
+    Some(out)
 }
 
 thread_local! {
@@ -431,7 +603,7 @@ fn bevel_staged(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<Bev
 /// a clean closed surface. `FORME_BEVEL_WELD` = the fraction of the width
 /// (0.1; 0: never).
 fn weld_short(m: &Mesh, edges: &[(u32, u32)], width: f64) -> Option<(Mesh, Vec<(u32, u32)>)> {
-    let frac = std::env::var("FORME_BEVEL_WELD").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.1);
+    let frac = std::env::var("FORME_BEVEL_WELD").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.25);
     let tol = frac * width;
     if tol <= 0.0 {
         return None;
@@ -488,11 +660,15 @@ fn weld_short(m: &Mesh, edges: &[(u32, u32)], width: f64) -> Option<(Mesh, Vec<(
             }
         }
     }
-    let ids_before: HashSet<u32> = m.faces.iter().map(|f| f.id).collect();
+    let dbg = std::env::var("FORME_BEVEL_DEBUG").is_ok();
     out.tidy();
-    // a clean closed surface still: every face kept, every half-edge once
-    // and with its twin
-    if out.faces.len() != ids_before.len() {
+    // a clean closed surface still: every face kept (a face that shrank to
+    // a sliver may go, a face never splits into more), every half-edge
+    // once and with its twin
+    if out.faces.len() > m.faces.len() || m.faces.len() - out.faces.len() > merged {
+        if dbg {
+            eprintln!("weld: refused, {} faces became {}", m.faces.len(), out.faces.len());
+        }
         return None;
     }
     let mut half: HashSet<(u32, u32)> = HashSet::default();
@@ -500,12 +676,18 @@ fn weld_short(m: &Mesh, edges: &[(u32, u32)], width: f64) -> Option<(Mesh, Vec<(
         for l in &f.loops {
             for i in 0..l.len() {
                 if !half.insert((l[i], l[(i + 1) % l.len()])) {
+                    if dbg {
+                        eprintln!("weld: refused, a half-edge twice");
+                    }
                     return None;
                 }
             }
         }
     }
     if half.iter().any(|&(a, b)| !half.contains(&(b, a))) {
+        if dbg {
+            eprintln!("weld: refused, an open edge");
+        }
         return None;
     }
     let mut es: Vec<(u32, u32)> = edges.iter().map(|&(a, b)| ekey(root(&mut to, a), root(&mut to, b))).filter(|&(a, b)| a != b).collect();
@@ -1149,18 +1331,9 @@ fn prism_of(m: &Mesh, topo: &Topo, around: &[Vec<u32>], run: &[(u32, u32)], join
         for q in 0..k {
             let q1 = (q + 1) % k;
             let lp = vec![at(i, q), at(i, q1), at(j1, q1), at(j1, q)];
-            // flat, or two triangles (a face not flat would come back from
-            // the boolean cut along other lines than it went in with)
-            let [a, b, c, d] = [lp[0], lp[1], lp[2], lp[3]].map(|v| mesh.pos[v as usize]);
-            let nq = (b - a).cross(c - a);
-            let span = (c - a).length().max((d - b).length());
-            if nq.length() > 1e-18 && ((d - a).dot(nq.normalize())).abs() > 1e-9 * span.max(1.0) {
-                for t in [vec![lp[0], lp[1], lp[2]], vec![lp[0], lp[2], lp[3]]] {
-                    parents.insert(mesh.add_face(vec![t], mat), between);
-                }
-            } else {
-                parents.insert(mesh.add_face(vec![lp], mat), between);
-            }
+            // one quad, bent or not: the boolean keeps each face apart (one
+            // Manifold run per face) and joins its triangles back into it
+            parents.insert(mesh.add_face(vec![lp], mat), between);
         }
     }
     if !closed {
@@ -1357,7 +1530,8 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
         }
     }
     let w = wv.values().copied().fold(opt.width, f64::min);
-    let clamped = w < opt.width;
+    // held back by less than a ten-thousandth: as asked, not clamped
+    let clamped = w < opt.width * (1.0 - 1e-4);
     if w <= 1e-9 {
         return Err("no room to bevel there".into());
     }

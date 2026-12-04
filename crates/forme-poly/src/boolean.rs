@@ -39,7 +39,14 @@ fn to_manifold(m: &Mesh, base: usize) -> Result<Manifold, String> {
     let mut from: Vec<u64> = Vec::new();
     let mut to: Vec<u64> = Vec::new();
     let mut first: HashMap<u32, u64> = HashMap::default();
+    // one run per face: Manifold gives each run its own mesh id, so two
+    // coplanar faces side by side are never joined and retriangulated as
+    // one (the floor of a slot came back as a fan of triangles otherwise)
+    let mut run_index: Vec<u64> = Vec::with_capacity(m.faces.len() + 1);
+    let mut run_ids: Vec<u32> = Vec::with_capacity(m.faces.len());
     for f in 0..m.faces.len() {
+        run_index.push(tris.len() as u64);
+        run_ids.push((base + f) as u32);
         let mut local: HashMap<u32, u64> = HashMap::default();
         for t in tess::triangulate(m, f) {
             for v in t {
@@ -62,7 +69,18 @@ fn to_manifold(m: &Mesh, base: usize) -> Result<Manifold, String> {
             }
         }
     }
-    let opts = MeshGL64Options::new().merge_vertices(&from, &to);
+    // drop runs that got no triangle (a degenerate face)
+    let mut ri: Vec<u64> = Vec::with_capacity(run_index.len() + 1);
+    let mut rid: Vec<u32> = Vec::with_capacity(run_ids.len());
+    for (k, &s) in run_index.iter().enumerate() {
+        let e = run_index.get(k + 1).copied().unwrap_or(tris.len() as u64);
+        if e > s {
+            ri.push(s);
+            rid.push(run_ids[k]);
+        }
+    }
+    ri.push(tris.len() as u64);
+    let opts = MeshGL64Options::new().merge_vertices(&from, &to).runs(&ri, &rid);
     let gl = MeshGL64::new_with_options(&props, 4, &tris, opts).map_err(|e| format!("mesh: {e:?}"))?;
     let man = Manifold::from_meshgl64(&gl).map_err(|e| format!("not a closed solid ({e:?})"))?;
     man.status().map_err(|e| format!("not a closed solid ({e:?})"))?;

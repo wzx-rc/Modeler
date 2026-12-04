@@ -27,7 +27,13 @@ fn bool_simple_imported() {
     st.boolean(forme_poly::Op::Sub);
     st.refresh();
     let base = st.active.unwrap();
+    if let Ok(p) = std::env::var("FORME_SAVE_CUT") {
+        std::fs::write(p, serde_json::to_vec(&st.scene).unwrap()).unwrap();
+    }
     let e = &st.evals[&base];
+    // Maya's floor strips come back as they went in: no fan of triangles
+    let tris = e.mesh.faces.iter().filter(|f| f.loops.len() == 1 && f.loops[0].len() == 3).count();
+    assert_eq!(tris, 0, "the boolean triangulated a face");
     eprintln!("cut: {:?}, {} faces, {}", e.error, e.mesh.faces.len(), forme_poly::mesh::check(&e.mesh));
     assert!(e.error.is_none());
     assert!(forme_poly::mesh::check(&e.mesh).closed());
