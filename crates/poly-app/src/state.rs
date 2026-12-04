@@ -697,7 +697,7 @@ impl AppState {
 
     /// Modifiers applied into the mesh (Maya's Delete History).
     pub fn apply(&mut self, obj: u32) {
-        let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || !o.bevels.is_empty()).unwrap_or(false);
+        let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || !o.bevels.is_empty() || o.quad).unwrap_or(false);
         if !has {
             return;
         }
@@ -713,7 +713,7 @@ impl AppState {
 
     /// Before a destructive edit of an object: its modifiers applied.
     fn bake_for_edit(&mut self, obj: u32) {
-        let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || !o.bevels.is_empty()).unwrap_or(false);
+        let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || !o.bevels.is_empty() || o.quad).unwrap_or(false);
         if has {
             self.refresh();
             let evals = std::mem::take(&mut self.evals);

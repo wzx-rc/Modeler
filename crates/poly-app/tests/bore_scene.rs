@@ -89,3 +89,19 @@ fn bore_rim_bevelled() {
 fn opt_round() -> bool {
     std::env::var("FORME_ROUND").is_ok()
 }
+
+/// Full quad mesh on the bevelled bore (FORME_QUAD_DEBUG=1 prints each
+/// face filled, FORME_OBJ writes quad.obj).
+#[test]
+fn bore_full_quad() {
+    let sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore-4dec.fpoly")).unwrap()).unwrap();
+    let ev = sc.evaluate();
+    let m = &ev[&9].mesh;
+    let (q, r) = forme_poly::quad::full_quad(m);
+    eprintln!("{r:?}");
+    let (tris, x, open) = report("quad", &q);
+    assert_eq!((tris, x, open), (0, 0, 0));
+    assert_eq!(r.left, 0);
+    eprintln!("volume {} -> {}", m.volume(), q.volume());
+    assert!((q.volume() - m.volume()).abs() < 1e-4 * m.volume());
+}
