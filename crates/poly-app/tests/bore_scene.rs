@@ -339,9 +339,52 @@ fn gizmo_press_keeps_the_boolean() {
     st.mode = Mode::Edge;
     let m = st.mesh_of(9).unwrap().clone();
     st.sel_edges = m.edges().into_iter().take(2).collect();
-    st.begin_gizmo(0, glam::Vec2::new(100.0, 100.0));
+    st.begin_gizmo(3, glam::Vec2::new(100.0, 100.0));
+    // a hand's tremor during the click
+    st.update_gizmo(glam::Vec2::new(101.5, 100.8), false);
     st.end_drag();
     let o = st.scene.get(9).unwrap();
     assert_eq!(o.bools.len(), 1, "the boolean is still live");
     assert!(st.scene.get(10).is_some(), "the cutter is still there");
+}
+
+/// Romain, 4 déc. 17 h 31: the Sub deleted, a new cylinder made Sub, the
+/// rim's edges picked, B: the cutter was gone.
+#[test]
+fn bevel_after_a_new_sub_keeps_it() {
+    use poly_app::state::{AppState, Mode};
+    let sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore-4dec.fpoly")).unwrap()).unwrap();
+    let cutter = sc.objects.iter().find(|o| o.id == 10).unwrap().base.clone();
+    let mut st = AppState::new(sc);
+    st.refresh();
+    st.mode = Mode::Object;
+    st.sel_objs = vec![10];
+    st.delete();
+    eprintln!("after delete: {:?}", st.scene.objects.iter().map(|o| (o.id, o.bools.len(), o.bevels.len())).collect::<Vec<_>>());
+    if std::env::var("FORME_KEEP_OLD").is_err() {
+        st.scene.get_mut(9).unwrap().bevels.clear();
+    }
+    let id = st.scene.add("Cylinder", cutter);
+    st.changed();
+    st.refresh();
+    st.sel_objs = vec![9, id];
+    st.boolean(forme_poly::Op::Sub);
+    st.refresh();
+    eprintln!("after Sub: {:?}", st.scene.objects.iter().map(|o| (o.id, o.bools.len(), o.bevels.len())).collect::<Vec<_>>());
+    st.mode = Mode::Edge;
+    st.active = Some(9);
+    let e = &st.evals[&9];
+    let m = e.mesh.clone();
+    let tf: std::collections::HashMap<u32, u32> = e.origin.clone();
+    let t = m.topo();
+    st.sel_edges = t.edges.iter().copied().filter(|&(a, b)| match (t.half.get(&(a, b)), t.half.get(&(b, a))) {
+        (Some(c), Some(d)) => (tf.get(&m.faces[c.face as usize].id) == Some(&id)) != (tf.get(&m.faces[d.face as usize].id) == Some(&id)),
+        _ => false,
+    }).collect();
+    eprintln!("{} rim edges", st.sel_edges.len());
+    st.bevel();
+    st.refresh();
+    eprintln!("after bevel: {:?}, error {:?}", st.scene.objects.iter().map(|o| (o.id, o.bools.len(), o.bevels.len())).collect::<Vec<_>>(), st.evals[&9].error);
+    assert!(st.scene.get(id).is_some(), "the cutter is still there");
+    assert_eq!(st.scene.get(9).unwrap().bools.len(), 1);
 }

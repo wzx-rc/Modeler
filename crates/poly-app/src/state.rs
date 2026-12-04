@@ -196,6 +196,10 @@ pub struct Picked {
     pub sel_verts: Vec<u32>,
 }
 
+/// How far the pointer goes before a press on the gizmo is a move (points):
+/// a click with a hand's tremor applies no modifier.
+const DRAG_START: f32 = 4.0;
+
 pub struct AppState {
     pub scene: Scene,
     pub evals: HashMap<u32, Eval>,
@@ -1939,7 +1943,8 @@ impl AppState {
             (vec![], self.sel_objs.clone())
         } else {
             let Some(obj) = self.active else { return };
-            self.bake_for_edit(obj);
+            // its modifiers are applied only once the pointer really moves
+            // (update_gizmo): a click on the gizmo keeps the booleans live
             (vec![(obj, self.picked_verts())], vec![])
         };
         let work = self.scene.clone();
@@ -1951,7 +1956,20 @@ impl AppState {
     /// square moves by half millimetres, a ring turns by 15°, a cube scales
     /// by 0.01.
     pub fn update_gizmo(&mut self, p: Vec2, snap: bool) {
-        let Some(Drag::Gizmo { axis, start, work, verts, objs, .. }) = self.drag.clone() else { return };
+        let Some(Drag::Gizmo { axis, start, mut work, verts, objs, .. }) = self.drag.clone() else { return };
+        if let Some(&(obj, _)) = verts.first() {
+            let live = self.scene.get(obj).map(|o| !o.bools.is_empty() || !o.bevels.is_empty()).unwrap_or(false);
+            if live {
+                if (p - start).length() < DRAG_START {
+                    return;
+                }
+                self.bake_for_edit(obj);
+                work = self.scene.clone();
+                if let Some(Drag::Gizmo { work: w, .. }) = &mut self.drag {
+                    *w = work.clone();
+                }
+            }
+        }
         let Some(pv) = self.pivot_of(&work, &verts, &objs) else { return };
         let view = self.view();
         let dist = (view.eye.as_dvec3() - pv).length() as f32;
