@@ -204,6 +204,21 @@ fn profile_points(l: DVec3, r: DVec3, mid: DVec3, seg: usize, chamfer: bool) -> 
 /// stage takes two of its edges at least. `FORME_BEVEL_NO_STAGES=1`: all
 /// at once, as before.
 pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelOut, String> {
+    // the short edges welded first; kept when it leaves no more edges
+    // sharp than without (a moved point can bend a face that then folds)
+    let Some((wm, we)) = weld_short(m, edges, opt.width) else {
+        return bevel_staged(m, edges, opt);
+    };
+    let plain = bevel_staged(m, edges, opt);
+    let welded = bevel_staged(&wm, &we, opt);
+    match (&plain, &welded) {
+        (Ok(p), Ok(w)) if p.left_sharp < w.left_sharp => plain,
+        (Ok(_), Err(_)) => plain,
+        _ => welded,
+    }
+}
+
+fn bevel_staged(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelOut, String> {
     let dbg = std::env::var("FORME_BEVEL_DEBUG").is_ok();
     let sel: HashSet<(u32, u32)> = edges.iter().map(|&(a, b)| ekey(a, b)).collect();
     let levels = if std::env::var("FORME_BEVEL_NO_STAGES").is_ok() { Vec::new() } else { levels_of(m, &sel) };
@@ -308,6 +323,102 @@ pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelO
     out.new_faces.retain(|id| made.contains(id));
     out.mesh = cur;
     Ok(out)
+}
+
+/// Edges much shorter than the width with an end on the bevel (a
+/// boolean's sliver where a hole's rim crosses a round's rows, Romain's
+/// rim of 4 déc.: 0.03 mm under a 0.54 mm bevel) are made one point
+/// first, as Maya's merge and Blender's Remove Doubles do: such an edge
+/// held its strip down to its own length there. The point kept is the one
+/// with more edges (it stays where it is, on every face round it); the
+/// other's faces take it. Nothing is welded when the result would not be
+/// a clean closed surface. `FORME_BEVEL_WELD` = the fraction of the width
+/// (0.1; 0: never).
+fn weld_short(m: &Mesh, edges: &[(u32, u32)], width: f64) -> Option<(Mesh, Vec<(u32, u32)>)> {
+    let frac = std::env::var("FORME_BEVEL_WELD").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.1);
+    let tol = frac * width;
+    if tol <= 0.0 {
+        return None;
+    }
+    let on: HashSet<u32> = edges.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let topo = m.topo();
+    let mut short: Vec<(f64, u32, u32)> = topo
+        .edges
+        .iter()
+        .filter(|&&(a, b)| on.contains(&a) || on.contains(&b))
+        .map(|&(a, b)| ((m.pos[a as usize] - m.pos[b as usize]).length(), a, b))
+        .filter(|&(l, _, _)| l < tol)
+        .collect();
+    if short.is_empty() {
+        return None;
+    }
+    short.sort_by(|x, y| x.partial_cmp(y).unwrap());
+    let mut degree: HashMap<u32, usize> = HashMap::default();
+    for &(a, b) in &topo.edges {
+        *degree.entry(a).or_default() += 1;
+        *degree.entry(b).or_default() += 1;
+    }
+    let mut to: Vec<u32> = (0..m.pos.len() as u32).collect();
+    fn root(to: &mut [u32], mut v: u32) -> u32 {
+        while to[v as usize] != v {
+            let n = to[to[v as usize] as usize];
+            to[v as usize] = n;
+            v = n;
+        }
+        v
+    }
+    let mut merged = 0;
+    for &(_, a, b) in &short {
+        let (ra, rb) = (root(&mut to, a), root(&mut to, b));
+        if ra == rb {
+            continue;
+        }
+        // a chain of short edges must not walk a point further than tol
+        if (m.pos[ra as usize] - m.pos[rb as usize]).length() >= tol {
+            continue;
+        }
+        let (keep, gone) = if degree[&ra] > degree[&rb] || (degree[&ra] == degree[&rb] && ra < rb) { (ra, rb) } else { (rb, ra) };
+        to[gone as usize] = keep;
+        merged += 1;
+    }
+    if merged == 0 {
+        return None;
+    }
+    let mut out = m.clone();
+    for f in &mut out.faces {
+        for l in &mut f.loops {
+            for v in l.iter_mut() {
+                *v = root(&mut to, *v);
+            }
+        }
+    }
+    let ids_before: HashSet<u32> = m.faces.iter().map(|f| f.id).collect();
+    out.tidy();
+    // a clean closed surface still: every face kept, every half-edge once
+    // and with its twin
+    if out.faces.len() != ids_before.len() {
+        return None;
+    }
+    let mut half: HashSet<(u32, u32)> = HashSet::default();
+    for f in &out.faces {
+        for l in &f.loops {
+            for i in 0..l.len() {
+                if !half.insert((l[i], l[(i + 1) % l.len()])) {
+                    return None;
+                }
+            }
+        }
+    }
+    if half.iter().any(|&(a, b)| !half.contains(&(b, a))) {
+        return None;
+    }
+    let mut es: Vec<(u32, u32)> = edges.iter().map(|&(a, b)| ekey(root(&mut to, a), root(&mut to, b))).filter(|&(a, b)| a != b).collect();
+    es.sort_unstable();
+    es.dedup();
+    if std::env::var("FORME_BEVEL_DEBUG").is_ok() {
+        eprintln!("weld: {merged} short edges made one point (under {tol:.3})");
+    }
+    Some((out, es))
 }
 
 /// The picked edges in the order to make them: stage 0 first. One stage

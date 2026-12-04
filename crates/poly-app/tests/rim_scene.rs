@@ -31,6 +31,8 @@ fn rim_next_to_rounded_uprights() {
         std::fs::write(p, t).unwrap();
     }
     assert_eq!(x, 0, "the bevel crosses itself");
+    // the 0.03 mm sliver edge welded first: the whole width everywhere
+    assert_eq!(e.bevel_made.map(|b| b.1), Some(false), "the bevel narrows somewhere");
     // a rounded convex edge only takes away: no point of the result may
     // stand outside the part as it was before that bevel
     let mut before = sc.clone();
