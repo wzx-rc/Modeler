@@ -347,8 +347,10 @@ assert len(conts) == 1 and conts[0].endswith("|plasma_container_01"), conts
 assert src["container"] == NODES[conts[0]]["uuid"], src
 assert all(NODES[NODES[n]["parent"]]["parent"] == conts[0] for n in ls(type="plasmaDessin")), NODES
 assert "plasma_container_01 made with 2 drawings" in s.message, s.message
-# v0.20.2: the container's fill is named after it (Outliner).
+# v0.20.2: the container's fill is named after it and goes under it (Outliner).
 assert fill["name"] == "plasma_container_01_mesh", fill["name"]
+mesh_nodes = [n for n in NODES if n.split("|")[-1] == "plasma_container_01_mesh"]
+assert len(mesh_nodes) == 1 and NODES[mesh_nodes[0]]["parent"] == conts[0], (mesh_nodes, conts)
 # Fill again with the container selected: same mesh, rebuilt (updated), 8 -> rings 2.
 select([conts[0]])
 pal.refresh_selection()
@@ -388,7 +390,10 @@ assert "Circle modified" in s.message, s.message
 assert len(FILLS) == 2 and FILLS[1]["name"] == fill_name, [f["name"] for f in FILLS]
 assert "mesh %s updated" % fill_name in s.message, s.message
 assert len(FILLS[1]["vertices"]) != len(FILLS[0]["vertices"])       # 12 segments au lieu de 8
-assert len([n for n in NODES if n.startswith("|" + fill_name)]) == 2 and not obj_exists(fill_name + "_ancien")
+# v0.20.2: rebuilt under its container (transform + shape), the old one gone.
+under = conts[0] + "|" + fill_name
+assert len([n for n in NODES if n.startswith(under)]) == 2 and not obj_exists(fill_name + "_ancien"), \
+    [n for n in NODES if fill_name in n]
 c.deactivate()
 
 # 4 bis. Bevel point (fillet de sommet) sur un coin du chemin : presser le coin, glisser, relâcher.

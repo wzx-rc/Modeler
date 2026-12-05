@@ -467,10 +467,23 @@ class MayaScene:
         node = self._node_of(cont_uuid)
         return node.split("|")[-1] if node else "?"
 
+    def put_in_container(self, mesh, cont_uuid):
+        """A container's fill goes under it in the Outliner (v0.20.2, Romain's
+        choice « Dans son container »): hiding the container hides its mesh.
+        Absolute parenting, so the mesh does not move. Returns its short name."""
+        cont = self._node_of(cont_uuid)
+        if cont is None or not mesh or not cmds.objExists(mesh):
+            return mesh
+        parent = (cmds.listRelatives(mesh, parent=True, fullPath=True) or [None])[0]
+        if parent == cont:
+            return mesh
+        out = cmds.parent(mesh, cont)
+        return out[0].split("|")[-1] if out else mesh
+
     def container_mesh_name(self, cont_uuid):
         """Name of a container's first fill (v0.20.2, Outliner): the container's
-        name + "_mesh", so the mesh says where it comes from (plasma_container_01_mesh).
-        A rebuild keeps the mesh's current name."""
+        name + "_mesh" (plasma_container_01_mesh), under the container. A
+        rebuild keeps the mesh's current name."""
         base = self.container_name(cont_uuid)
         if base == "?":
             return None

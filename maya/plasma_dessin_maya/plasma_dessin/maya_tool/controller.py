@@ -1250,6 +1250,11 @@ class Controller:
                 log(traceback.format_exc())
         name = self.scene.create_mesh(res.vertices, faces, planes=planes, source=source, name=name,
                                       fixed=fixed)
+        if container:
+            try:
+                name = self.scene.put_in_container(name, container)   # v0.20.2: under its container
+            except Exception:  # noqa: BLE001 - the mesh stays at the root
+                log(traceback.format_exc())
         q = res.info
         parts = q.get("regions", 1)
         if missing:

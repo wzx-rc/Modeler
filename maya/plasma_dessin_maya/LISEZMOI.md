@@ -2,7 +2,7 @@
 
 Fait en v0.20.2 (Romain, 5 déc 2026 20 h 21 : « Et comment c'est dans l'Outliner ») :
 - **Path Container** : icône à lui dans l'Outliner (boîte sable avec un rectangle et un cercle), distincte du dossier vert de PLASMA_lines. Les containers déjà en scène la prennent à l'ouverture de la palette.
-- **Maillage du Fill d'un container** : nommé d'après lui (`plasma_container_01_mesh`), toujours à la racine (masquer les lignes ne le masque pas). Une mise à jour garde le nom actuel du maillage ; les maillages déjà faits ne sont pas renommés.
+- **Maillage du Fill d'un container** (choix de Romain, 20 h 42 : « Dans son container ») : rangé sous son container dans l'Outliner et nommé d'après lui (`plasma_container_01_mesh`). Masquer le container, ou PLASMA_lines, le masque aussi. Une mise à jour (Fill du container, dessin modifié) le refait au même endroit sous son nom actuel ; un maillage d'avant, à la racine, rejoint son container à sa prochaine mise à jour (il n'est pas renommé).
 
 
 # Avant : v0.20.1
