@@ -377,6 +377,14 @@ def run(out_dir=None, scan=None, quit_after=True):
         cmds.showWindow(win)
         cmds.select(nodes, replace=True)
         cmds.outlinerEditor(ed, e=True, showSelected=True)
+        # showSelected left PLASMA_lines folded (0.19.5c): open the selected
+        # drawings' parents explicitly.
+        for flag in ("expandAllSelectedItems", "expandAllItems"):
+            try:
+                cmds.outlinerEditor(ed, e=True, **{flag: True})
+                break
+            except Exception:  # noqa: BLE001 - flag missing in this Maya
+                pass
         cmds.refresh(force=True)
         _settle(400)
         try:
