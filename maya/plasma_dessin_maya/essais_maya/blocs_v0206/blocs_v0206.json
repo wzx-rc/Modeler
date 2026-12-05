@@ -1,0 +1,479 @@
+{
+ "version": "0.20.6",
+ "installateur": "preview plug-in kept loaded: Fills of this session are still in the undo history. Its new viewport drawing comes at the next Maya start ; aucun avertissement ni erreur Maya pendant l'installation",
+ "essais": {
+  "a_L": {
+   "dessins": [
+    "|PLASMA_lines|plasma_trace_08"
+   ],
+   "rings": 0,
+   "contours": [
+    {
+     "type": "trace",
+     "points": [
+      [
+       -50.0,
+       60.0
+      ],
+      [
+       -30.0,
+       60.0
+      ],
+      [
+       -30.0,
+       68.0
+      ],
+      [
+       -42.0,
+       68.0
+      ],
+      [
+       -42.0,
+       80.0
+      ],
+      [
+       -50.0,
+       80.0
+      ]
+     ]
+    }
+   ],
+   "retour": "['|PLASMA_lines|plasma_container_05|plasma_container_05_mesh']",
+   "message": "plasma_container_05 made with 1 drawing. 105 quads created (grid of 3 blocks, min angle 90 deg): Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_05|plasma_container_05_mesh|plasma_container_05_meshShape": {
+     "faces": 105,
+     "quads": 105,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 132,
+     "aire": 256.0,
+     "angle_min": 90.0,
+     "angle_max": 90.0
+    }
+   }
+  },
+  "b_rect_2_cercles": {
+   "dessins": [
+    "|PLASMA_lines|plasma_rect_09",
+    "|PLASMA_lines|plasma_circle_10",
+    "|PLASMA_lines|plasma_circle_11"
+   ],
+   "rings": 0,
+   "contours": [
+    {
+     "type": "rect",
+     "points": [
+      [
+       -20.0,
+       60.0
+      ],
+      [
+       20.0,
+       60.0
+      ],
+      [
+       20.0,
+       80.0
+      ],
+      [
+       -20.0,
+       80.0
+      ]
+     ]
+    },
+    {
+     "type": "circle",
+     "points": [
+      [
+       -5.0,
+       70.0
+      ],
+      [
+       -5.381,
+       71.913
+      ],
+      [
+       -6.464,
+       73.536
+      ],
+      [
+       -8.087,
+       74.619
+      ],
+      [
+       -10.0,
+       75.0
+      ],
+      [
+       -11.913,
+       74.619
+      ],
+      [
+       -13.536,
+       73.536
+      ],
+      [
+       -14.619,
+       71.913
+      ],
+      [
+       -15.0,
+       70.0
+      ],
+      [
+       -14.619,
+       68.087
+      ],
+      [
+       -13.536,
+       66.464
+      ],
+      [
+       -11.913,
+       65.381
+      ],
+      [
+       -10.0,
+       65.0
+      ],
+      [
+       -8.087,
+       65.381
+      ],
+      [
+       -6.464,
+       66.464
+      ],
+      [
+       -5.381,
+       68.087
+      ]
+     ]
+    },
+    {
+     "type": "circle",
+     "points": [
+      [
+       15.0,
+       70.0
+      ],
+      [
+       14.619,
+       71.913
+      ],
+      [
+       13.536,
+       73.536
+      ],
+      [
+       11.913,
+       74.619
+      ],
+      [
+       10.0,
+       75.0
+      ],
+      [
+       8.087,
+       74.619
+      ],
+      [
+       6.464,
+       73.536
+      ],
+      [
+       5.381,
+       71.913
+      ],
+      [
+       5.0,
+       70.0
+      ],
+      [
+       5.381,
+       68.087
+      ],
+      [
+       6.464,
+       66.464
+      ],
+      [
+       8.087,
+       65.381
+      ],
+      [
+       10.0,
+       65.0
+      ],
+      [
+       11.913,
+       65.381
+      ],
+      [
+       13.536,
+       66.464
+      ],
+      [
+       14.619,
+       68.087
+      ]
+     ]
+    }
+   ],
+   "retour": "['|PLASMA_lines|plasma_container_06|plasma_container_06_mesh']",
+   "message": "plasma_container_06 made with 3 drawings. 104 quads created (grid of 15 blocks, 2 holes, min angle 45 deg): Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_06|plasma_container_06_mesh|plasma_container_06_meshShape": {
+     "faces": 104,
+     "quads": 104,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 137,
+     "aire": 646.93,
+     "angle_min": 45.0,
+     "angle_max": 123.7
+    }
+   }
+  },
+  "c_U_cercle": {
+   "dessins": [
+    "|PLASMA_lines|plasma_trace_12",
+    "|PLASMA_lines|plasma_circle_13"
+   ],
+   "rings": 0,
+   "contours": [
+    {
+     "type": "trace",
+     "points": [
+      [
+       30.0,
+       56.0
+      ],
+      [
+       38.0,
+       56.0
+      ],
+      [
+       38.0,
+       82.0
+      ],
+      [
+       52.0,
+       82.0
+      ],
+      [
+       52.0,
+       56.0
+      ],
+      [
+       60.0,
+       56.0
+      ],
+      [
+       60.0,
+       92.0
+      ],
+      [
+       30.0,
+       92.0
+      ]
+     ]
+    },
+    {
+     "type": "circle",
+     "points": [
+      [
+       48.0,
+       87.0
+      ],
+      [
+       47.772,
+       88.148
+      ],
+      [
+       47.121,
+       89.121
+      ],
+      [
+       46.148,
+       89.772
+      ],
+      [
+       45.0,
+       90.0
+      ],
+      [
+       43.852,
+       89.772
+      ],
+      [
+       42.879,
+       89.121
+      ],
+      [
+       42.228,
+       88.148
+      ],
+      [
+       42.0,
+       87.0
+      ],
+      [
+       42.228,
+       85.852
+      ],
+      [
+       42.879,
+       84.879
+      ],
+      [
+       43.852,
+       84.228
+      ],
+      [
+       45.0,
+       84.0
+      ],
+      [
+       46.148,
+       84.228
+      ],
+      [
+       47.121,
+       84.879
+      ],
+      [
+       47.772,
+       85.852
+      ]
+     ]
+    }
+   ],
+   "retour": "['|PLASMA_lines|plasma_container_07|plasma_container_07_mesh']",
+   "message": "plasma_container_07 made with 2 drawings. 124 quads created (grid of 7 blocks, 1 hole, min angle 36 deg): Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_07|plasma_container_07_mesh|plasma_container_07_meshShape": {
+     "faces": 124,
+     "quads": 124,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 168,
+     "aire": 688.45,
+     "angle_min": 35.8,
+     "angle_max": 133.6
+    }
+   }
+  },
+  "d1_rect_rings2": {
+   "dessins": [
+    "|PLASMA_lines|plasma_rect_14"
+   ],
+   "rings": 2,
+   "contours": [
+    {
+     "type": "rect",
+     "points": [
+      [
+       70.0,
+       58.0
+      ],
+      [
+       90.0,
+       58.0
+      ],
+      [
+       90.0,
+       72.0
+      ],
+      [
+       70.0,
+       72.0
+      ]
+     ]
+    }
+   ],
+   "retour": "['|PLASMA_lines|plasma_container_08|plasma_container_08_mesh']",
+   "message": "plasma_container_08 made with 1 drawing. 96 quads created (grid of 1 blocks, min angle 90 deg): Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_08|plasma_container_08_mesh|plasma_container_08_meshShape": {
+     "faces": 96,
+     "quads": 96,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 117,
+     "aire": 280.0,
+     "angle_min": 90.0,
+     "angle_max": 90.0
+    }
+   }
+  },
+  "d2_etoile_rings2": {
+   "dessins": [
+    "|PLASMA_lines|plasma_trace_15"
+   ],
+   "rings": 2,
+   "contours": [
+    {
+     "type": "trace",
+     "points": [
+      [
+       80.0,
+       78.0
+      ],
+      [
+       78.0,
+       85.0
+      ],
+      [
+       70.0,
+       85.0
+      ],
+      [
+       76.0,
+       89.0
+      ],
+      [
+       74.0,
+       96.0
+      ],
+      [
+       80.0,
+       92.0
+      ],
+      [
+       86.0,
+       96.0
+      ],
+      [
+       84.0,
+       89.0
+      ],
+      [
+       90.0,
+       85.0
+      ],
+      [
+       83.0,
+       85.0
+      ]
+     ]
+    }
+   ],
+   "retour": "['|PLASMA_lines|plasma_container_09|plasma_container_09_mesh']",
+   "message": "plasma_container_09 made with 1 drawing. 105 quads created (28 points, 2 rings around a 7x7 core, min angle 16 deg): Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_09|plasma_container_09_mesh|plasma_container_09_meshShape": {
+     "faces": 105,
+     "quads": 105,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 120,
+     "aire": 119.5,
+     "angle_min": 15.7,
+     "angle_max": 160.5
+    }
+   }
+  }
+ }
+}
