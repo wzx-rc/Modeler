@@ -1,0 +1,147 @@
+{
+ "captures": {
+  "01_segment_courbe_tangent": {
+   "fichier": "01_segment_courbe_tangent.png",
+   "message": "",
+   "aide": "Segment, 16 segments: grab the curve to bend it, click further on to chain the next one, W to finish",
+   "ms": 432
+  },
+  "02_segments_enchaines": {
+   "fichier": "02_segments_enchaines.png",
+   "message": "Segment validated",
+   "aide": "Segment: click for the start (or click-drag)",
+   "ms": 341
+  },
+  "03_croix_deplacement_avant": {
+   "fichier": "03_croix_deplacement_avant.png",
+   "message": "",
+   "aide": "Rectangle ready: pull the sand handle of the corner to round it (bevel), W to validate  ·  drag the center cross to move it",
+   "ms": 302
+  },
+  "03b_croix_survolee": {
+   "fichier": "03b_croix_survolee.png",
+   "message": "",
+   "aide": "Rectangle ready: pull the sand handle of the corner to round it (bevel), W to validate  ·  drag the center cross to move it",
+   "ms": 305
+  },
+  "03c_croix_apres_glisse": {
+   "fichier": "03c_croix_apres_glisse.png",
+   "message": "",
+   "aide": "Rectangle ready: pull the sand handle of the corner to round it (bevel), W to validate  ·  drag the center cross to move it",
+   "ms": 373
+  },
+  "04_cercle_rectangle_plats_3_4": {
+   "fichier": "04_cercle_rectangle_plats_3_4.png",
+   "message": "Circle validated",
+   "aide": "Circle: click for the center (or click-drag)",
+   "ms": 311
+  },
+  "04b_cercle_rectangle_vue_rasante": {
+   "fichier": "04b_cercle_rectangle_vue_rasante.png",
+   "message": "Circle validated",
+   "aide": "Circle: click for the center (or click-drag)",
+   "ms": 341
+  },
+  "05_main_levee_tangentes": {
+   "fichier": "05_main_levee_tangentes.png",
+   "message": "Stroke vectorized: 5 control points",
+   "aide": "Freehand, 16 segments: grab the curve to bend it, Shift + middle drag for the segments, W to validate  ·  drag the center cross to move it",
+   "ms": 305
+  },
+  "06_container_fill": {
+   "fichier": "06_container_fill.png",
+   "message": "32 quads created on the scan, but the scan pokes 0.00583 above 2 edges (bumps between two vertices): raise the offset or the segments. Ctrl+Z to undo",
+   "aide": "Freehand: press and draw like a pencil",
+   "ms": 311
+  },
+  "06b_outliner_container": {
+   "fichier": "06b_outliner_container.png",
+   "container": "plasma_container_01",
+   "dessins": [
+    "plasma_circle_05",
+    "plasma_rect_04"
+   ]
+  },
+  "06c_palette": {
+   "fichier": "06c_palette.png",
+   "message": "32 quads created on the scan, but the scan pokes 0.00583 above 2 edges (bumps between two vertices): raise the offset or the segments. Ctrl+Z to undo"
+  }
+ },
+ "erreurs": {},
+ "version": "0.19.5",
+ "maya": "2027",
+ "scene": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/scene/HEAD_BOSS_copie_essai.mb",
+ "date": "2026-12-05 19:30:10",
+ "endroit": {
+  "centre_uv": [
+   6.1479527155558245,
+   121.80914815266928
+  ],
+  "pente_deg": 20.2,
+  "rms": 0.06963096237983282,
+  "R": 3.3216050720214843
+ },
+ "segment_courbe": {
+  "bent": true,
+  "segments": 16,
+  "points": 17
+ },
+ "segments_enchaines": {
+  "dessins": 3,
+  "message": "Segment validated"
+ },
+ "croix": {
+  "avant": [
+   [
+    2.82634764353434,
+    116.4945800374349
+   ],
+   [
+    6.812273729960121,
+    118.81970358784994
+   ]
+  ],
+  "apres": [
+   [
+    5.815792208353676,
+    117.65714181264242
+   ],
+   [
+    9.801718294779457,
+    119.98226536305746
+   ]
+  ]
+ },
+ "primitives": [
+  {
+   "type": "circle",
+   "plat": true,
+   "normale": [
+    -0.938,
+    0.139,
+    0.317
+   ]
+  },
+  {
+   "type": "rect",
+   "plat": true,
+   "normale": [
+    -0.936,
+    0.187,
+    0.297
+   ]
+  }
+ ],
+ "main_levee": {
+  "segments": 16,
+  "reglage": 16
+ },
+ "container": {
+  "nom": "plasma_container_01",
+  "maillage": [
+   "|plasma_quads_01"
+  ],
+  "message": "32 quads created on the scan, but the scan pokes 0.00583 above 2 edges (bumps between two vertices): raise the offset or the segments. Ctrl+Z to undo"
+ },
+ "termine": true
+}
