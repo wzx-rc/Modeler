@@ -39,8 +39,26 @@ PLANE_HALO = om.MColor((0.45, 0.86, 1.0, 0.40))
 PLANE_EDGE = om.MColor((0.62, 0.93, 1.0, 1.0))
 MODE_PLANE = om.MColor((0.55, 0.88, 1.0, 0.92))   # "FLAT PLANE" banner, same blue as the plane
 MODE_FREE = om.MColor((0.39, 0.89, 0.69, 1.0))
+MODE_FREE_BACK = om.MColor((0.08, 0.10, 0.12, 0.85))
 FIT_REGION = om.MColor((0.95, 0.75, 0.45, 0.8))   # scan region a fit captured (sand)
 UP = om.MVector(0.0, 1.0, 0.0)
+
+
+def _label(dm, pos, text, color, back, width, height):
+    """Centered text on a filled box. The box is the text's own background
+    (text2d backgroundSize / backgroundColor), drawn under the text: a filled
+    rect2d drawn first ends up OVER the text in VP2 (Maya 2027 showed the flat
+    plane banner as an empty light-blue box, and dimmed the free-draw one)."""
+    dm.setColor(color)
+    try:
+        dm.text2d(pos, _t(text), omr.MUIDrawManager.kCenter, [int(width), int(height)], back)
+        return
+    except Exception:  # noqa: BLE001 - older signature: outline box + bright text
+        pass
+    dm.setColor(back)
+    dm.rect2d(om.MPoint(pos.x, pos.y + height * 0.25), om.MVector(0, 1, 0), width * 0.5, height * 0.5, False)
+    dm.setColor(color if back.a < 0.5 or color.r + color.g + color.b > 1.5 else WHITE)
+    dm.text2d(pos, _t(text), omr.MUIDrawManager.kCenter)
 
 
 def _t(text):
@@ -331,12 +349,8 @@ class PreviewOverride(omr.MPxDrawOverride):
             s = px(p)
             if s is None:
                 continue
-            c = om.MPoint(s.x, s.y)
             half_w = 5.0 + 3.5 * len(text)
-            dm.setColor(DARK)
-            dm.rect2d(c, om.MVector(0, 1, 0), half_w, 9.0, True)
-            dm.setColor(WHITE)
-            dm.text2d(om.MPoint(c.x, c.y - 6), _t(text), omr.MUIDrawManager.kCenter)
+            _label(dm, om.MPoint(s.x, s.y - 6), text, WHITE, DARK, int(2 * half_w), 18)
 
         # Curseur : croix fine sur la grille, anneau sable sur un point existant.
         c = ov.cursor
@@ -377,10 +391,8 @@ class PreviewOverride(omr.MPxDrawOverride):
             dm.setFontSize(18)
             c = om.MPoint(vx + vw * 0.5, top - 2)
             half_w = 12.0 + 5.6 * len(mode)
-            dm.setColor(MODE_PLANE if plane_on else om.MColor((0.08, 0.10, 0.12, 0.85)))
-            dm.rect2d(om.MPoint(c.x, c.y + 6), om.MVector(0, 1, 0), half_w, 13.0, True)
-            dm.setColor(DARK if plane_on else MODE_FREE)
-            dm.text2d(c, _t(mode), omr.MUIDrawManager.kCenter)
+            _label(dm, c, mode, DARK if plane_on else MODE_FREE,
+                   MODE_PLANE if plane_on else MODE_FREE_BACK, int(2 * half_w), 26)
             dm.setFontSize(omr.MUIDrawManager.kDefaultFontSize)
 
         if xray:
@@ -508,7 +520,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.18.2", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.18.3", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

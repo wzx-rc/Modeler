@@ -55,6 +55,22 @@ def get():
     return _controller
 
 
+def _warm_up(surf):
+    """When Maya is idle after the scan is taken: what the first click would
+    otherwise pay (Maya's acceleration grid for the first ray, ~0.35 s on a
+    4.7 M face scan; numpy and the fits loaded, ~0.5 s the first time)."""
+    try:
+        surf.ray((1e7, 1e7, 1e7), (-1.0, -1.0, -1.0))
+        surf._poly_iter()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import numpy  # noqa: F401
+        from ..core import retopo_fit  # noqa: F401
+    except Exception:  # noqa: BLE001 - no numpy: the fits say so when clicked
+        pass
+
+
 def plane_cells(quad, n):
     """Grid lines inside the flat plane's rectangle (corners q0 q1 q2 q3):
     n cells along each side, the border itself left out."""
@@ -1066,6 +1082,10 @@ class Controller:
         self.scene.invalidate()
         self.session._warn("Source mesh: %s. Drawings lie on it, offset by %g"
                            % (node.split("|")[-1], self.scene.lifter.offset))
+        try:
+            cmds.evalDeferred(lambda: _warm_up(surf), lowestPriority=True)
+        except Exception:  # noqa: BLE001
+            pass
         return node
 
     def clear_source(self):

@@ -1,4 +1,13 @@
-# PLASMA · Force Lines (v0.18.2)
+# PLASMA · Force Lines (v0.18.3)
+
+Corrigé en v0.18.3 (banc v0.18.2 passé dans un Maya de test sur HEAD_BOSS, 5 déc 2026 vers 14 h 10) :
+- **Bandeau du mode lisible** : « FLAT PLANE: ON » était un pavé bleu vide et « FREE DRAW » terne. Dans VP2, un rectangle plein tracé avant un texte passe PAR-DESSUS ce texte : le fond est maintenant le fond du texte lui-même (text2d avec taille et couleur de fond). Même correction pour les étiquettes du nombre de segments (pavé sombre, chiffre clair).
+- **Fits plus rapides** : chaque face du scan rencontrée par un fit est lue une seule fois, en un appel (voisines, coins et normale avec un seul `setIndex` au lieu de trois), et gardée pour le clic suivant et les réglages en direct (Angle, Tolerance) tant que le scan ne bouge pas. Le cercle d'un flanc teste toutes ses faces d'un bloc (numpy) au lieu d'une boucle. Au repos, juste après le choix du scan, l'outil prépare ce que le premier clic payait (grille de Maya pour le 1er rayon, chargement de numpy).
+- **Tuyau cliqué du mauvais côté** : cliquer le dessus d'un cylindre couché disait « the border of this flat face is not round ». Si la surface autour tourne comme un tuyau, le refus donne maintenant l'axe à prendre (« set Projection to Front (+Z) »).
+- **Banc** : les gestes visent le scan tel que la vue le montre (pixel le plus proche dont le rayon touche la surface : en v0.18.2 la plupart tombaient à côté), Fit to scan coupé pour les outils à la main et sur le plan net, remplissage du plan limité à ses deux dessins, et **pièce de test aux réponses connues** posée à côté du scan (trou r 2,5 dans un bossage R 6, coin à 90°, tuyau couché ; `core/piece_essai.py`, mêmes clics que les tests hors Maya) : Circle, Arc et Bevel y sont jugés juste ou faux, avec le temps du 1er et du 2e clic et le nombre de faces lues.
+
+
+# Avant : v0.18.2
 
 Nouveau en v0.18.2 (Romain, 5 déc 2026, 12 h 27, avec une image de référence : « plus comme ça visuellement le plan ; ensuite fais des tests des outils pour optimisation, debug ») :
 - **Plan net comme la référence** : bleu clair translucide, une grille fine régulière sur toute sa surface, un bord cyan lumineux (halo large et doux, puis le trait net). Le plan et sa grille sont dessinés avec la profondeur de la scène (on voit où le scan passe devant), le bord reste toujours visible. Le bandeau « FLAT PLANE: ON » en haut de la vue est du même bleu (il était resté vert foncé depuis le passage en anglais : le mode n'était plus reconnu). Le bouton *Flat plane* de la palette est bleu quand il est choisi.

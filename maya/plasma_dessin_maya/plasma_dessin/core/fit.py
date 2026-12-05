@@ -196,6 +196,7 @@ def fit_round(surface, frame, origin, direction, angle=DEFAULT_ANGLE, tolerance=
     from . import retopo_fit as rf
     import numpy as np
     t0 = time.perf_counter()
+    surface = cached(surface)
     seed, why = _seed(surface, origin, direction)
     if seed is None:
         return None, why
@@ -217,10 +218,11 @@ def fit_round(surface, frame, origin, direction, angle=DEFAULT_ANGLE, tolerance=
             loop = _largest_loop(edges, where)
             pts = _rim_points(loop, where)
             if len(pts) < 6:
-                return None, "not enough round border here"
+                return None, _curved_hint(surface, seed, frame, angle, rf, np) or "not enough round border here"
             f = rf.fit_circle(pts)
             if f["rms"] > ROUND_MAX_RMS * f["radius"]:
-                return None, "the border of this flat face is not round"
+                return None, (_curved_hint(surface, seed, frame, angle, rf, np)
+                              or "the border of this flat face is not round")
             refuse = _tilt_refusal("this rim", f["normal"], w, frame.label)
             if refuse:
                 return None, refuse
@@ -241,6 +243,64 @@ def fit_round(surface, frame, origin, direction, angle=DEFAULT_ANGLE, tolerance=
     return {"where": "rim" if mode == "cap" else "side", "fit": f, "coverage": cov,
             "faces": len(faces), "outline": outline(surface, faces), "tilt": tilt,
             "ms": (time.perf_counter() - t0) * 1000.0}, ""
+
+
+class _Cached:
+    """The scan as one fit reads it: each face (neighbours, corners, normal) is
+    read once, in one call when the surface offers `face_info` (Maya: one
+    MItMeshPolygon.setIndex instead of three), and kept on the surface for the
+    next fits and live refits (Angle, Tolerance) until the scan moves.
+    Everything else goes to the surface itself."""
+
+    def __init__(self, surface):
+        self._s = surface
+        cache = getattr(surface, "fit_cache", None)
+        if cache is None:
+            cache = {}
+            try:
+                surface.fit_cache = cache
+            except AttributeError:
+                pass
+        if len(cache) > 300000:
+            cache.clear()
+        self._c = cache
+        self._info = getattr(surface, "face_info", None)
+
+    def __getattr__(self, name):
+        return getattr(self._s, name)
+
+    def _entry(self, f):
+        e = self._c.get(f)
+        if e is None:
+            if self._info is not None:
+                nb, pts, n = self._info(f)
+                e = [list(nb), [tuple(q) for q in pts], tuple(n)]
+            else:
+                e = [None, None, None]
+            self._c[f] = e
+        return e
+
+    def face_neighbours(self, f):
+        e = self._entry(f)
+        if e[0] is None:
+            e[0] = list(self._s.face_neighbours(f))
+        return e[0]
+
+    def face_points(self, f):
+        e = self._entry(f)
+        if e[1] is None:
+            e[1] = [tuple(q) for q in self._s.face_points(f)]
+        return e[1]
+
+    def face_normal(self, f):
+        e = self._entry(f)
+        if e[2] is None:
+            e[2] = tuple(self._s.face_normal(f))
+        return e[2]
+
+
+def cached(surface):
+    return surface if isinstance(surface, _Cached) else _Cached(surface)
 
 
 class _Faces:
@@ -342,7 +402,11 @@ def _wall(surface, seed, frame, angle, tol_fit, rf, np):
     The region comes from one click and may run into flat walls (a rounded
     corner flows into them): the faces nearest the click are fitted first, the
     region keeps the connected faces on that circle, the fit runs again on
-    them, until the region stops growing."""
+    them, until the region stops growing.
+
+    The corners of the region are read once into arrays (row -> face): every
+    later test (circle of a set of faces, faces on a circle) is one numpy
+    operation over them, not a loop over the faces."""
     w = frame.w()
     fc = _Faces(surface)
     region = rf.grow_region(seed, fc.neighbours, fc.smooth, max_angle=angle,
@@ -355,21 +419,36 @@ def _wall(surface, seed, frame, angle, tol_fit, rf, np):
         if len(local) >= 12 and _angle(fc.smooth(f), n0) >= SEED_SPREAD_DEG:
             break
 
-    def points(faces):
-        return np.asarray([q for f in faces for q in fc.points(f)], float)
+    index = {f: i for i, f in enumerate(region)}
+    flat, owner = [], []
+    for i, f in enumerate(region):
+        pts = fc.points(f)
+        flat.extend(pts)
+        owner.extend([i] * len(pts))
+    P3 = np.asarray(flat, float)
+    Q = P3[:, [frame.iu, frame.iv]]
+    owner = np.asarray(owner, int)
+    counts = np.maximum(np.bincount(owner, minlength=len(region)), 1)
+    q_unit = 1e-6 * float(getattr(surface, "size", 1.0) or 1.0)
 
-    def section(faces):
-        p3 = points(faces)
-        p2 = np.asarray([frame.to2d(q) for q in p3], float)
+    def rows_of(face_mask):
+        return face_mask[owner]
+
+    def prefix(k):
+        m = np.zeros(len(region), bool)
+        m[:k] = True
+        return m
+
+    def section(face_mask):
+        rows = rows_of(face_mask)
         # One sample per point seen from the axis (a straight wall puts its
         # top and bottom on the same point).
-        q = 1e-6 * float(getattr(surface, "size", 1.0) or 1.0)
-        p2 = np.unique(np.round(p2 / q), axis=0) * q
-        return p3, _section_fit(p2, tol_fit, np)
+        p2 = np.unique(np.round(Q[rows] / q_unit), axis=0) * q_unit
+        return rows, _section_fit(p2, tol_fit, np)
 
-    def as_fit(p3, sec):
+    def as_fit(rows, sec):
         (cx, cy), r, rms, mask = sec
-        depth = float(np.mean([frame.depth(q) for q in p3])) * frame.sign
+        depth = float(np.mean(P3[rows, frame.k] * frame.sign)) * frame.sign
         u = frame.to3d(1.0, 0.0, 0.0)
         v = frame.to3d(0.0, 1.0, 0.0)
         return dict(center=np.asarray(frame.to3d(cx, cy, depth), float), axis=np.asarray(w, float),
@@ -379,15 +458,7 @@ def _wall(surface, seed, frame, angle, tol_fit, rf, np):
     def tilted():
         """plasma_retopo's free-axis cylinder on the clicked region: a clean
         round side whose axis is not the view axis."""
-        p = points(region[:4000])
-        nn = np.asarray([fc.normal(f) for f in region[:4000] for _ in fc.points(f)], float)
-        try:
-            f = rf.robust_cylinder(p, nn)
-        except (ValueError, np.linalg.LinAlgError):
-            return None
-        if f["rms"] > ROUND_MAX_RMS * f["radius"]:
-            return None
-        return _tilt_refusal("the axis of this round side", f["axis"], w, frame.label)
+        return _cylinder_hint(fc, region[:4000], w, frame, rf, np)
 
     def good(sec):
         """A circle that explains most of the faces around the click (a band of a
@@ -399,12 +470,12 @@ def _wall(surface, seed, frame, angle, tol_fit, rf, np):
         return True
 
     # Faces around the click first, then twice as many, until the circle is sure.
-    k, sec, p3 = len(local), None, None
+    k, sec, rows = len(local), None, None
     while True:
-        p3, sec = section(region[:k])
+        rows, sec = section(prefix(k))
         if good(sec):
-            (cx, cy), r = sec[0], sec[1]
-            p2 = np.asarray([frame.to2d(q) for q in p3], float)
+            cx, cy = sec[0]
+            p2 = Q[rows]
             ang = np.sort(np.mod(np.arctan2(p2[:, 1] - cy, p2[:, 0] - cx), 2 * np.pi))
             gaps = np.diff(np.r_[ang, ang[0] + 2 * np.pi])
             if 2 * np.pi - gaps.max() >= math.radians(20.0) or k >= len(region):
@@ -412,50 +483,92 @@ def _wall(surface, seed, frame, angle, tol_fit, rf, np):
         if k >= len(region):
             return None, tilted() or "this surface is not round (seen from this axis)"
         k = min(len(region), 2 * k)
-    fit = as_fit(p3, sec)
-    inside = set(region)
+    fit = as_fit(rows, sec)
 
-    def on_circle(f, fit, tol):
-        q = np.asarray([frame.to2d(x) for x in fc.points(f)], float)
+    def deviation(fit):
+        """Mean distance of each region face to the circle of `fit` (the mean,
+        not every corner: on a noisy scan, keeping only the faces whose noise
+        points inward would pull the next fit inward)."""
         c = frame.to2d(fit["center"])
-        d = np.abs(np.hypot(q[:, 0] - c[0], q[:, 1] - c[1]) - fit["radius"])
-        # The mean, not every point: on a noisy scan, keeping only the faces
-        # whose noise points inward would pull the next fit inward.
-        return bool(d.mean() <= tol)
+        d = np.abs(np.hypot(Q[:, 0] - c[0], Q[:, 1] - c[1]) - fit["radius"])
+        return np.bincount(owner, weights=d, minlength=len(region)) / counts
 
     def consistent(fit):
-        """Connected faces of the region that lie on `fit`, from the clicked one."""
+        """Connected faces of the region that lie on `fit`, from the clicked one:
+        a boolean mask over the region, or None."""
         tol = tol_fit if tol_fit else max(3.0 * fit["rms"], 0.01 * fit["radius"])
-        if not on_circle(seed, fit, tol):
+        on = deviation(fit) <= tol
+        if not on[index[seed]]:
             return None
-        kept, seen = [seed], {seed}
-        for f in kept:
+        kept = np.zeros(len(region), bool)
+        kept[index[seed]] = True
+        queue = [seed]
+        for f in queue:
             for g in fc.neighbours(f):
-                if g in seen or g not in inside:
+                i = index.get(g)
+                if i is None or kept[i] or not on[i]:
                     continue
-                seen.add(g)
-                if on_circle(g, fit, tol):
-                    kept.append(g)
+                kept[i] = True
+                queue.append(g)
         return kept
 
     kept = consistent(fit)
     if kept is None:
         return None, "this surface is not round where you clicked"
     for _ in range(5):
-        p3, sec = section(kept)
+        rows, sec = section(kept)
         if sec is None:
             break
-        f1 = as_fit(p3, sec)
+        f1 = as_fit(rows, sec)
         more = consistent(f1)
         if more is None:
             break
         fit = f1
-        if len(more) <= len(kept):
+        if more.sum() <= kept.sum():
             break
         kept = more
     if fit["rms"] > ROUND_MAX_RMS * fit["radius"]:
         return None, tilted() or "this surface is not round (seen from this axis)"
-    return kept, fit
+    return [f for f, k_ in zip(region, kept) if k_], fit
+
+
+def _curved_hint(surface, seed, frame, angle, rf, np):
+    """The clicked face looks like a top, but its border is not round: when the
+    surface around it curves like a pipe seen from the side (a cylinder lying
+    across the view), say which projection shows it round."""
+    fc = _Faces(surface)
+    region = rf.grow_region(seed, fc.neighbours, fc.smooth, max_angle=angle,
+                            reference_angle=80.0, limit=4000)
+    return _cylinder_hint(fc, region, frame.w(), frame, rf, np)
+
+
+def _cylinder_hint(fc, faces, w, frame, rf, np):
+    """A clean round surface whose axis is off the view axis (a pipe clicked
+    from the wrong side): the refusal that names the projection to take, or
+    None. Flat faces (normals all alike) or a loose fit say nothing."""
+    faces = list(faces)
+    if len(faces) < 12:
+        return None
+    pts = [(q, fc.normal(f)) for f in faces for q in fc.points(f)]
+    p = np.asarray([a for a, _ in pts], float)
+    nn = np.asarray([b for _, b in pts], float)
+    mean = nn.mean(axis=0)
+    norm = float(np.linalg.norm(mean))
+    if norm < 1e-9:
+        return None
+    spread = float(np.degrees(np.arccos(np.clip(nn @ (mean / norm), -1.0, 1.0))).max())
+    if spread < 8.0:
+        return None
+    try:
+        f = rf.robust_cylinder(p, nn)
+    except (ValueError, np.linalg.LinAlgError):
+        return None
+    if f["rms"] > ROUND_MAX_RMS * f["radius"]:
+        return None
+    extent = float(np.ptp(p, axis=0).max())
+    if f["radius"] > 4.0 * max(extent, 1e-9):
+        return None      # nearly flat: no axis worth naming
+    return _tilt_refusal("the axis of this round surface", f["axis"], w, frame.label)
 
 
 def fit_side(surface, origin, direction, angle=DEFAULT_ANGLE, tolerance=0.0):
@@ -465,6 +578,7 @@ def fit_side(surface, origin, direction, angle=DEFAULT_ANGLE, tolerance=0.0):
     from . import retopo_fit as rf
     import numpy as np
     t0 = time.perf_counter()
+    surface = cached(surface)
     seed, why = _seed(surface, origin, direction)
     if seed is None:
         return None, why

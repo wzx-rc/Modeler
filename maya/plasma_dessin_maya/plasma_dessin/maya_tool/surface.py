@@ -5,6 +5,8 @@ Aucune boucle Python sur les sommets du scan : MFnMesh.closestIntersection
 avec une grille d'accélération (autoUniformGridParams) construite par Maya en
 C++ une fois, puis réutilisée. Le scan n'est ni sélectionné ni modifié.
 """
+import time
+
 import maya.api.OpenMaya as om
 from maya import cmds
 
@@ -34,6 +36,9 @@ class MayaMeshSurface:
         self._normals = {}   # face -> normale monde
         self._m = None
         self._moved = False
+        self.fit_cache = {}      # face -> [neighbours, corners, normal] read by the fits
+        self.face_reads = 0      # faces read by the fits (bench, diagnostics)
+        self.face_read_s = 0.0
         self._sync()
 
     def exists(self):
@@ -54,6 +59,7 @@ class MayaMeshSurface:
         self.margin = 0.01 * size + 1.0
         self.size = size
         self._normals.clear()
+        self.fit_cache.clear()
         return moved
 
     def moved(self):
@@ -163,6 +169,19 @@ class MayaMeshSurface:
             path.extendToShape()
             it = self._it = om.MItMeshPolygon(path)
         return it
+
+    def face_info(self, f):
+        """Neighbours, corners (world) and normal (world) of one face, read with
+        a single setIndex: what a fit needs of each face it meets."""
+        t0 = time.perf_counter()
+        it = self._poly_iter()
+        it.setIndex(int(f))
+        nb = list(it.getConnectedFaces())
+        pts = [(p.x, p.y, p.z) for p in it.getPoints(om.MSpace.kWorld)]
+        v = it.getNormal(om.MSpace.kWorld)
+        self.face_reads += 1
+        self.face_read_s += time.perf_counter() - t0
+        return nb, pts, (v.x, v.y, v.z)
 
     def face_neighbours(self, f):
         it = self._poly_iter()

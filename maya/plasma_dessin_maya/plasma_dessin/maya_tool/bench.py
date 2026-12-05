@@ -4,6 +4,10 @@ Circle / Arc / Bevel de plasma_retopo et leurs réglages, plan net, Bevel point,
 scan déplacé, redresser, annuler), chronométré. Rien n'est sauvegardé : à
 lancer dans un Maya de test, sur une copie ou une scène qu'on ne sauve pas.
 
+v0.18.3 : les gestes visent le scan tel que la vue le montre (pixel le plus
+proche dont le rayon touche la surface de dessin) ; les fits ont leurs réponses
+connues sur une pièce de test posée à côté du scan (core/piece_essai.py).
+
     import plasma_dessin.maya_tool.bench as b
     b.run(out_dir="C:/temp/plasma_bench")          # scan = le plus gros maillage de la scène
 
@@ -156,6 +160,46 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
         press(x, y)
         release(x, y)
 
+    # Gestures aim at the scan as the view shows it: a fraction of the box the
+    # scan covers on screen, moved to the nearest pixel whose ray touches the
+    # drawing surface (v0.18.2 clicked fixed screen fractions: most of them
+    # fell beside the scan, nothing was drawn nor fitted).
+    box = [None]
+
+    def scan_box():
+        bb = cmds.exactWorldBoundingBox(scan)
+        xs, ys = [], []
+        for i in (0, 3):
+            for j in (1, 4):
+                for k in (2, 5):
+                    r = view.worldToView(om.MPoint(bb[i], bb[j], bb[k]))
+                    xs.append(r[0])
+                    ys.append(r[1])
+        box[0] = (max(0.0, min(xs)), max(0.0, min(ys)), min(W - 1.0, max(xs)), min(H - 1.0, max(ys)))
+        return box[0]
+
+    def touches(x, y):
+        return pointer(x, y).world is not None
+
+    def SP(fx, fy):
+        """Pixel at (fx, fy) of the scan's box on screen, on the drawing surface."""
+        x0, y0, x1, y1 = box[0] or scan_box()
+        x, y = x0 + (x1 - x0) * fx, y0 + (y1 - y0) * fy
+        if touches(x, y):
+            return x, y
+        step = 0.006 * max(W, H)
+        for ring_ in range(1, 60):
+            r = ring_ * step
+            for k in range(24):
+                a = 2.0 * math.pi * k / 24.0
+                q = (x + r * math.cos(a), y + r * math.sin(a))
+                if 0 <= q[0] < W and 0 <= q[1] < H and touches(*q):
+                    return q
+        return x, y
+
+    def hit_rate(points):
+        return "%d / %d" % (sum(1 for q in points if touches(*q)), len(points))
+
     # ------------------------------------------------------------ le scan
     def find_scan():
         nonlocal scan
@@ -236,12 +280,11 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
 
     # ------------------------------------------------------------ main levée sur le scan
     def path_px(n):
+        """A wavy stroke across the middle of the scan, every point on it."""
         pts = []
         for i in range(n):
             t = i / float(n - 1)
-            x = W * (0.32 + 0.36 * t)
-            y = H * (0.5 + 0.16 * math.sin(t * 9.0) + 0.05 * math.sin(t * 31.0))
-            pts.append((x, y))
+            pts.append(SP(0.25 + 0.5 * t, 0.5 + 0.14 * math.sin(t * 9.0) + 0.04 * math.sin(t * 31.0)))
         return pts
 
     def freehand(label):
@@ -249,6 +292,7 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
         if s.pending is not None:
             s.on_key(S.CANCEL)
         pts = path_px(moves)
+        on_scan = hit_rate(pts)
         perf.reset()
         t_ptr, t_frame = [], []
         move(*pts[0])
@@ -277,7 +321,7 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
         t0 = time.perf_counter()
         ok = s.on_key(S.VALIDATE) if s.pending is not None else False
         valid = time.perf_counter() - t0
-        return {"points_du_trait": len(raw), "souris_par_mouvement": _stats(t_ptr),
+        return {"points_du_trait": len(raw), "geste_sur_le_scan": on_scan, "souris_par_mouvement": _stats(t_ptr),
                 "image_par_mouvement": _stats(t_frame),
                 "v014_relief_refait_par_image": _stats(old),
                 "vectorisation_s": round(vector, 3), "validation_s": round(valid, 3), "valide": bool(ok),
@@ -290,14 +334,11 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
         ts = []
         for x, y in path_px(120):
             t0 = time.perf_counter()
-            move(x, y + 30)
+            move(x, y + 8)
             cmds.refresh(force=True)
             ts.append(time.perf_counter() - t0)
         return {"points_d_accroche": len(c.scene.snap_points()), "survol_et_image": _stats(ts)}
     _step("survol", hover)
-
-    def P(fx, fy):
-        return W * fx, H * fy
 
     def drag(a, b, steps=12):
         def g():
@@ -330,17 +371,17 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
         fit_was = s.settings.scan_fit
         s.set_scan_fit(False)
         n0 = len(c.scene.components())
-        timed("segment", S.SEGMENT, [lambda: click(*P(.30, .30)), lambda: click(*P(.40, .34))])
-        timed("polyligne", S.TRACE, [lambda p=p: click(*P(*p))
+        timed("segment", S.SEGMENT, [lambda: click(*SP(.30, .30)), lambda: click(*SP(.40, .34))])
+        timed("polyligne", S.TRACE, [lambda p=p: click(*SP(*p))
                                      for p in ((.30, .45), (.40, .45), (.40, .55), (.30, .55), (.30, .45))])
-        timed("rectangle", S.RECT, [drag(P(.50, .30), P(.60, .40))])
+        timed("rectangle", S.RECT, [drag(SP(.50, .30), SP(.60, .40))])
         s.set_circle_from("center")
-        timed("cercle_centre", S.CIRCLE, [drag(P(.70, .35), P(.74, .35))])
+        timed("cercle_centre", S.CIRCLE, [drag(SP(.70, .35), SP(.74, .35))])
         s.set_circle_from("edge")
-        timed("cercle_bord", S.CIRCLE, [lambda: click(*P(.66, .55)), lambda: click(*P(.72, .55))])
+        timed("cercle_bord", S.CIRCLE, [lambda: click(*SP(.66, .55)), lambda: click(*SP(.72, .55))])
         s.set_circle_from("center")
-        timed("arc_main", S.ARC, [lambda p=p: click(*P(*p)) for p in ((.30, .65), (.40, .65), (.35, .70))])
-        timed("bevel_main", S.BEVEL, [lambda p=p: click(*P(*p)) for p in ((.50, .62), (.60, .62), (.60, .72))])
+        timed("arc_main", S.ARC, [lambda p=p: click(*SP(*p)) for p in ((.30, .65), (.40, .65), (.35, .70))])
+        timed("bevel_main", S.BEVEL, [lambda p=p: click(*SP(*p)) for p in ((.50, .62), (.60, .62), (.60, .72))])
         s.set_scan_fit(fit_was)
         cmds.refresh(force=True)
         _shot("outils_a_la_main")
@@ -360,13 +401,17 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
             for fx, fy in grid:
                 if s.pending is not None:
                     s.on_key(S.CANCEL)
+                xy = SP(fx, fy)
+                r0, rs0 = surf.face_reads, surf.face_read_s
                 t0 = time.perf_counter()
-                click(*P(fx, fy))
+                click(*xy)
                 dt = time.perf_counter() - t0
                 ctx = s._fit_live()
                 rows.append({"outil": kind, "px": [fx, fy], "ms": round(1000 * dt), "ok": s.pending is not None,
                              "faces": ctx["res"]["faces"] if ctx else None,
-                             "calcul_ms": round(ctx["res"]["ms"]) if ctx else None, "message": s.message})
+                             "calcul_ms": round(ctx["res"]["ms"]) if ctx else None,
+                             "faces_lues": surf.face_reads - r0,
+                             "lecture_ms": round(1000 * (surf.face_read_s - rs0)), "message": s.message})
                 if ctx is not None and ("capture_" + kind) not in out:
                     cmds.refresh(force=True)
                     _shot("fit_" + kind)
@@ -389,9 +434,9 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
             if s.pending is not None:
                 s.on_key(S.CANCEL)
             t0 = time.perf_counter()
-            click(*P(*a))
+            click(*SP(*a))
             side_a = s.message
-            click(*P(*b))
+            click(*SP(*b))
             rows.append({"outil": "bevel", "px": [a, b], "ms": round(1000 * (time.perf_counter() - t0)),
                          "ok": s.pending is not None, "cote_a": side_a, "message": s.message})
             if s.pending is not None and "capture_bevel" not in out:
@@ -406,15 +451,21 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
         out["reussis"] = "%d / %d" % (len(ok), len(rows))
         if ok:
             out["clic_ms"] = _stats([r["ms"] / 1000.0 for r in ok])
+        out["tous_clics_ms"] = _stats([r["ms"] / 1000.0 for r in rows])
+        s.set_scan_fit(False)
         return out
     _step("fits_scan", fits)
 
     # ------------------------------------------------------------ plan net
     def plane():
+        s.set_scan_fit(False)
+        if s.pending is not None:
+            s.on_key(S.CANCEL)
         if not c.set_plane_mode(True) and not c.picking_plane:
             raise RuntimeError(s.message)
+        at = SP(0.5, 0.5)
         if c.picking_plane:
-            c._pick_plane((W * 0.5, H * 0.5))
+            c._pick_plane(at)
         if lifter.plane is None:
             raise RuntimeError("plan non posé : " + s.message)
         cmds.refresh(force=True)
@@ -423,15 +474,23 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
         _grab(pal, "palette_plan_net_on")
         out = {"message": s.message, "mode": ov.mode, "coins": len(ov.plane_quad)}
         # un rectangle et un cercle sur le plan, remplis
+        # On the plane, around the pick: the plane surface answers the rays.
+        span = 0.05 * min(W, H)
+        ids0 = {cc["id"] for cc in c.scene.components()}
         c.select_tool(S.RECT)
-        move(W * 0.40, H * 0.40); press(W * 0.40, H * 0.40); move(W * 0.60, H * 0.60); release(W * 0.60, H * 0.60)
-        s.on_key(S.VALIDATE)
+        a, b = (at[0] - 2 * span, at[1] - 2 * span), (at[0] + 2 * span, at[1] + 2 * span)
+        move(*a); press(*a); move(*b); release(*b)
+        out["rectangle"] = bool(s.on_key(S.VALIDATE)) if s.pending is not None else s.message
         c.select_tool(S.CIRCLE)
-        move(W * 0.50, H * 0.50); press(W * 0.50, H * 0.50); move(W * 0.54, H * 0.50); release(W * 0.54, H * 0.50)
-        s.on_key(S.VALIDATE)
+        s.set_circle_from("center")
+        a, b = at, (at[0] + span, at[1])
+        move(*a); press(*a); move(*b); release(*b)
+        out["cercle"] = bool(s.on_key(S.VALIDATE)) if s.pending is not None else s.message
         cmds.select(clear=True)
+        new_ids = [cc["id"] for cc in c.scene.components() if cc["id"] not in ids0]
+        out["dessins_sur_le_plan"] = len(new_ids)
         t0 = time.perf_counter()
-        mesh = c.fill_quads()
+        mesh = c.fill_quads(only=new_ids) if new_ids else None
         out.update(remplissage=mesh, remplissage_s=round(time.perf_counter() - t0, 3), message_remplissage=s.message)
         if mesh:
             out["source"] = cmds.getAttr(mesh + ".plasmaSource")
@@ -475,16 +534,20 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
 
     # ------------------------------------------------------------ arc, bevel (composants)
     def arc_bevel():
+        c.set_plane_mode(False)
+        s.set_scan_fit(False)
+        if s.pending is not None:
+            s.on_key(S.CANCEL)
         c.select_tool(S.ARC)
         for fx, fy in ((0.30, 0.30), (0.42, 0.30), (0.36, 0.36)):
-            click(W * fx, H * fy)
-        a = s.on_key(S.VALIDATE)
+            click(*SP(fx, fy))
+        a = s.on_key(S.VALIDATE) if s.pending is not None else False
         c.select_tool(S.BEVEL)
         for fx, fy in ((0.62, 0.30), (0.72, 0.30), (0.72, 0.42)):
-            click(W * fx, H * fy)
+            click(*SP(fx, fy))
         cmds.refresh(force=True)
         _shot("bevel_en_cours")
-        b = s.on_key(S.VALIDATE)
+        b = s.on_key(S.VALIDATE) if s.pending is not None else False
         cmds.refresh(force=True)
         _shot("arc_et_bevel")
         return {"arc": bool(a), "bevel": bool(b), "message": s.message,
@@ -535,8 +598,8 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
             s.on_key(S.CANCEL)
         c.select_tool(S.SEGMENT)
         n0 = len(c.scene.components())
-        click(*P(.80, .80))
-        click(*P(.86, .84))
+        click(*SP(.70, .70))
+        click(*SP(.78, .74))
         s.on_key(S.VALIDATE)
         n1 = len(c.scene.components())
         c.scene.invalidate()
@@ -549,6 +612,107 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
         return {"avant": n0, "apres_W": n1, "apres_ctrl_z": n2, "apres_refaire": n3,
                 "ok": n1 == n0 + 1 and n2 == n0 and n3 == n1}
     _step("annuler_refaire", undo_redo)
+
+    # ------------------------------------------------------------ fits on a piece with known answers
+    def piece_fits():
+        """The fits of plasma_retopo through Maya (MayaMeshSurface, face reads,
+        the session, the view) on a test piece whose answers are known: a
+        blind hole r 2.5 in a boss R 6, a 90 deg corner, a pipe lying along Z.
+        HEAD_BOSS has no round shape seen from its axis where the bench can
+        aim: its clicks only time the refusals. Same clicks as the tests off
+        Maya (core/piece_essai.py): the click rays are given, not the pixels."""
+        from ..core import piece_essai as pe
+        from ..core.surface import mouse_ground
+        if s.pending is not None:
+            s.on_key(S.CANCEL)
+        c.set_plane_mode(False)
+        bb = cmds.exactWorldBoundingBox(scan)
+        size = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
+        ox, oy, oz = bb[3] + 0.5 * size + 30.0, bb[1], (bb[2] + bb[5]) * 0.5
+        t0 = time.perf_counter()
+        verts, tris = pe.build(n=256)
+        pts = om.MPointArray()
+        for x, y, z in verts:
+            pts.append(om.MPoint(x + ox, y + oy, z + oz))
+        obj = om.MFnMesh().create(pts, [3] * len(tris), [i for t in tris for i in t])
+        node = cmds.rename(om.MFnDagNode(obj).fullPathName(), "PLASMA_bench_piece")
+        try:
+            cmds.sets(node, edit=True, forceElement="initialShadingGroup")
+        except Exception:  # noqa: BLE001
+            pass
+        built = time.perf_counter() - t0
+        if not c.set_source(node):
+            raise RuntimeError(s.message)
+        c.set_projection("+Y")
+        psurf = c.scene.lifter.scan
+        psurf.ray((1e7, 1e7, 1e7), (-1.0, -1.0, -1.0))
+        cmds.select(node)
+        cmds.viewFit()
+        cmds.select(clear=True)
+        cmds.refresh(force=True)
+        s.set_scan_fit(True)
+        tools = {"circle": S.CIRCLE, "arc": S.ARC, "bevel": S.BEVEL}
+        project = pointer(W * 0.5, H * 0.5).project
+
+        def ptr(o, d):
+            world = mouse_ground(lifter, o, d, lambda o_, d_: None)
+            at = project(world) if world is not None else None
+            return Pointer(at or (W * 0.5, H * 0.5), world, project, ray=(o, d))
+
+        def shoot(rays):
+            r0, rs0 = psurf.face_reads, psurf.face_read_s
+            t0 = time.perf_counter()
+            for o, d in rays:
+                ev = ptr((o[0] + ox, o[1] + oy, o[2] + oz), d)
+                s.on_press(ev)
+                s.on_release(ev)
+            return (round(1000 * (time.perf_counter() - t0)), psurf.face_reads - r0,
+                    round(1000 * (psurf.face_read_s - rs0)))
+
+        rows = []
+        for name, tool, rays, expect in pe.CLICKS:
+            if s.pending is not None:
+                s.on_key(S.CANCEL)
+            s.fit_a = None
+            c.select_tool(tools[tool])
+            ms, reads, read_ms = shoot(rays)
+            ctx = s._fit_live()
+            radius = ctx["res"]["fit"]["radius"] if ctx and "res" in ctx else None
+            ok, detail = pe.check(name, expect, s.pending is not None, s.message, radius)
+            row = {"clic": name, "outil": tool, "ok": bool(ok), "detail": detail, "ms": ms,
+                   "faces_lues": reads, "lecture_ms": read_ms,
+                   "faces": ctx["res"]["faces"] if ctx and "res" in ctx else None,
+                   "calcul_ms": round(ctx["res"]["ms"]) if ctx and "res" in ctx else None,
+                   "message": s.message}
+            # The same click again: its faces are already read (fit_cache).
+            if s.pending is not None:
+                s.on_key(S.CANCEL)
+            s.fit_a = None
+            row["ms_2e_clic"], row["faces_lues_2e_clic"], _ = shoot(rays)
+            if name == "circle_boss_side" and s._fit_live() is not None:
+                times = {}
+                for key, val in (("angle", 30.0), ("tolerance", 0.05), ("phase", 45.0),
+                                 ("angle", 18.0), ("tolerance", 0.0), ("phase", 0.0)):
+                    t1 = time.perf_counter()
+                    s.set_fit_option(key, val)
+                    times["%s=%g" % (key, val)] = round(1000 * (time.perf_counter() - t1))
+                row["reglages_ms"] = times
+            if s.pending is not None and expect.get("refused") is None:
+                row["valide"] = bool(s.on_key(S.VALIDATE))
+            rows.append(row)
+        if s.pending is not None:
+            s.on_key(S.CANCEL)
+        s.fit_a = None
+        s.set_scan_fit(False)
+        c._refresh_views()
+        cmds.refresh(force=True)
+        _shot("piece_fits")
+        good = [r for r in rows if r["ok"]]
+        return {"piece": node, "triangles": len(tris), "creation_s": round(built, 3),
+                "reussis": "%d / %d" % (len(good), len(rows)), "clics": rows,
+                "clic_ms": _stats([r["ms"] / 1000.0 for r in rows]),
+                "clic_2e_ms": _stats([r["ms_2e_clic"] / 1000.0 for r in rows])}
+    _step("fits_piece", piece_fits)
 
     # ------------------------------------------------------------ icônes de l'Outliner
     def icons():
