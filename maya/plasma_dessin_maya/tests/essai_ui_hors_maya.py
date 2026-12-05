@@ -441,11 +441,12 @@ print("ESSAI UI OK : nœuds, chemin, remplissage lié, édition, Bevel point, Ar
 if OUT:
     os.makedirs(OUT, exist_ok=True)
     keys = [k for k in ("avant", "repos", "selection", "edition", "bevel") if k in shots]
-    titles = {"avant": "Avant (v0.14)", "repos": "v0.15 : au repos",
-              "selection": "v0.15 : 4 courbes sélectionnées", "edition": "v0.15 : édition d'un cercle",
-              "bevel": "v0.15 : Bevel point en cours"}
+    vtag = "v" + pal.windowTitle().rsplit("v", 1)[-1].strip()
+    titles = {"avant": "Avant (v0.14)", "repos": vtag + " : au repos",
+              "selection": vtag + " : 4 courbes sélectionnées", "edition": vtag + " : édition d'un cercle",
+              "bevel": vtag + " : Bevel point en cours"}
     w, h = 340, 860
-    W, H = 20 + len(keys) * (w + 20), h + 90
+    W, H = 20 + len(keys) * (w + 20), h + 112
     img = QtGui.QImage(W, H, QtGui.QImage.Format_ARGB32)
     img.fill(QtGui.QColor(14, 17, 21))
     g = QtGui.QPainter(img)
@@ -454,15 +455,20 @@ if OUT:
     f.setPointSize(13)
     g.setFont(f)
     g.setPen(QtGui.QColor(235, 235, 235))
-    g.drawText(20, 30, "Palette PLASMA, avant / après · RENDU HORS MAYA (Qt hors écran, faux Maya)")
+    g.drawText(20, 30, "Palette PLASMA %s · RENDU HORS MAYA (Qt hors écran, faux Maya)" % vtag)
     f.setPointSize(10)
     g.setFont(f)
     for i, k in enumerate(keys):
         x = 20 + i * (w + 20)
         g.setPen(QtGui.QColor(160, 170, 180))
         g.drawText(x, 62, titles[k])
-        g.drawPixmap(x, 72, shots[k].scaled(w, h, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
+        # Window title bar, as Maya shows it (the version is in the title).
+        g.fillRect(x, 72, w, 22, QtGui.QColor(43, 47, 54))
+        g.drawPixmap(x + 5, 75, pal.windowIcon().pixmap(16, 16))
+        g.setPen(QtGui.QColor(220, 225, 230))
+        g.drawText(x + 27, 88, pal.windowTitle())
+        g.drawPixmap(x, 94, shots[k].scaled(w, h, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
     g.end()
-    path = os.path.join(OUT, "30-palette-v015.png")
+    path = os.path.join(OUT, "30-palette-%s.png" % vtag.replace(".", ""))
     img.save(path)
     print(path)

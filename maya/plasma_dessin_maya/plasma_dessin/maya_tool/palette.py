@@ -407,6 +407,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             b.setCheckable(True)
             b.setToolTip(tips[kind])
             b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            b.setMinimumHeight(52)      # never squashed when a long message grows above
             b.clicked.connect(lambda _=False, k=kind: self._pick(k))
             self.tool_group.addButton(b)
             self.tool_buttons[kind] = b
