@@ -1,0 +1,768 @@
+{
+ "etapes": {
+  "scan": {
+   "scan": "|HEAD_GPT_Origin",
+   "faces": 4763002,
+   "triangles": 4763002,
+   "boite": [
+    -27.074,
+    60.298,
+    -36.886,
+    27.074,
+    134.111,
+    36.886
+   ]
+  },
+  "image_vue_scan_seul": {
+   "n": 10,
+   "moyenne_ms": 4.084,
+   "mediane_ms": 2.404,
+   "p95_ms": 4.95,
+   "max_ms": 16.242
+  },
+  "support": {
+   "axe": "-X",
+   "prise_s": 0.003,
+   "premier_rayon_s": 0.381
+  },
+  "rayons": {
+   "touches": 1500,
+   "v015_rayon": {
+    "n": 1500,
+    "moyenne_ms": 0.066,
+    "mediane_ms": 0.058,
+    "p95_ms": 0.131,
+    "max_ms": 0.281
+   },
+   "v014_rayon_et_normale": {
+    "n": 60,
+    "moyenne_ms": 143.253,
+    "mediane_ms": 142.764,
+    "p95_ms": 159.36,
+    "max_ms": 186.639
+   }
+  },
+  "main_levee_libre": {
+   "points_du_trait": 241,
+   "geste_sur_le_scan": "240 / 240",
+   "souris_par_mouvement": {
+    "n": 239,
+    "moyenne_ms": 2.408,
+    "mediane_ms": 2.188,
+    "p95_ms": 2.943,
+    "max_ms": 30.515
+   },
+   "image_par_mouvement": {
+    "n": 239,
+    "moyenne_ms": 2.391,
+    "mediane_ms": 2.192,
+    "p95_ms": 3.063,
+    "max_ms": 17.078
+   },
+   "v014_relief_refait_par_image": {
+    "n": 5,
+    "moyenne_ms": 7.155,
+    "mediane_ms": 3.759,
+    "p95_ms": 3.768,
+    "max_ms": 20.775
+   },
+   "vectorisation_s": 1.36,
+   "validation_s": 1.325,
+   "valide": true,
+   "message": "Freehand validated",
+   "detail": {
+    "apercu.dessiner": {
+     "n": 482,
+     "moyenne_ms": 6.512552903239572,
+     "max_ms": 2908.5358000011183,
+     "total_ms": 3139.050499361474
+    },
+    "apercu.preparer": {
+     "n": 482,
+     "moyenne_ms": 0.06099294531023849,
+     "max_ms": 3.7988999974913895,
+     "total_ms": 29.39859963953495
+    },
+    "palette.rafraichir": {
+     "n": 18,
+     "moyenne_ms": 0.333777787293204,
+     "max_ms": 2.193499996792525,
+     "total_ms": 6.008000171277672
+    },
+    "souris.survol": {
+     "n": 1,
+     "moyenne_ms": 2.8748000040650368,
+     "max_ms": 2.8748000040650368,
+     "total_ms": 2.8748000040650368
+    }
+   }
+  },
+  "survol": {
+   "points_d_accroche": 65,
+   "survol_et_image": {
+    "n": 120,
+    "moyenne_ms": 3.528,
+    "mediane_ms": 3.093,
+    "p95_ms": 3.898,
+    "max_ms": 43.684
+   }
+  },
+  "outils_a_la_main": {
+   "segment": {
+    "valide": true,
+    "message": "Segment validated",
+    "geste": {
+     "n": 2,
+     "moyenne_ms": 1.188,
+     "mediane_ms": 1.231,
+     "p95_ms": 1.146,
+     "max_ms": 1.231
+    },
+    "validation_ms": 5.5,
+    "total_s": 0.019
+   },
+   "polyligne": {
+    "valide": true,
+    "message": "Polyline validated",
+    "geste": {
+     "n": 5,
+     "moyenne_ms": 1.394,
+     "mediane_ms": 0.54,
+     "p95_ms": 0.682,
+     "max_ms": 4.79
+    },
+    "validation_ms": 5.8,
+    "total_s": 0.027
+   },
+   "rectangle": {
+    "valide": true,
+    "message": "Rectangle validated",
+    "geste": {
+     "n": 1,
+     "moyenne_ms": 67.446,
+     "mediane_ms": 67.446,
+     "p95_ms": 67.446,
+     "max_ms": 67.446
+    },
+    "validation_ms": 6.0,
+    "total_s": 0.087
+   },
+   "cercle_centre": {
+    "valide": true,
+    "message": "Circle validated",
+    "geste": {
+     "n": 1,
+     "moyenne_ms": 60.126,
+     "mediane_ms": 60.126,
+     "p95_ms": 60.126,
+     "max_ms": 60.126
+    },
+    "validation_ms": 6.1,
+    "total_s": 0.077
+   },
+   "cercle_bord": {
+    "valide": true,
+    "message": "Circle validated",
+    "geste": {
+     "n": 2,
+     "moyenne_ms": 3.06,
+     "mediane_ms": 5.394,
+     "p95_ms": 0.725,
+     "max_ms": 5.394
+    },
+    "validation_ms": 4.5,
+    "total_s": 0.025
+   },
+   "arc_main": {
+    "valide": true,
+    "message": "Arc validated",
+    "geste": {
+     "n": 3,
+     "moyenne_ms": 2.311,
+     "mediane_ms": 1.043,
+     "p95_ms": 1.043,
+     "max_ms": 5.274
+    },
+    "validation_ms": 5.7,
+    "total_s": 0.026
+   },
+   "bevel_main": {
+    "valide": true,
+    "message": "Bevel validated",
+    "geste": {
+     "n": 3,
+     "moyenne_ms": 2.197,
+     "mediane_ms": 0.744,
+     "p95_ms": 0.744,
+     "max_ms": 5.307
+    },
+    "validation_ms": 5.5,
+    "total_s": 0.025
+   },
+   "dessins_ajoutes": 7
+  },
+  "fits_scan": {
+   "essais": [
+    {
+     "outil": "circle",
+     "px": [
+      0.35,
+      0.35
+     ],
+     "ms": 628,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 13129,
+     "lecture_ms": 182,
+     "message": "Circle fit: the axis of this round surface is tilted 86 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.5,
+      0.35
+     ],
+     "ms": 367,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 12854,
+     "lecture_ms": 49,
+     "message": "Circle fit: the axis of this round surface is tilted 74 deg from the Left (-X) view: set Projection to Front (+Z)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.65,
+      0.35
+     ],
+     "ms": 360,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 15261,
+     "lecture_ms": 58,
+     "message": "Circle fit: the axis of this round surface is tilted 65 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.35,
+      0.5
+     ],
+     "ms": 332,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 6594,
+     "lecture_ms": 25,
+     "message": "Circle fit: the axis of this round surface is tilted 79 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.5,
+      0.5
+     ],
+     "ms": 357,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 15824,
+     "lecture_ms": 60,
+     "message": "Circle fit: the axis of this round surface is tilted 77 deg from the Left (-X) view: set Projection to Front (+Z)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.65,
+      0.5
+     ],
+     "ms": 32,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 10,
+     "lecture_ms": 0,
+     "message": "Circle fit: this surface is not round (seen from this axis)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.35,
+      0.65
+     ],
+     "ms": 1,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 1,
+     "lecture_ms": 0,
+     "message": "Circle fit: this face is slanted: click the flat top or the side of the round shape (or set Projection to Left (-X))"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.5,
+      0.65
+     ],
+     "ms": 1,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 1,
+     "lecture_ms": 0,
+     "message": "Circle fit: this face is slanted: click the flat top or the side of the round shape (or set Projection to Left (-X))"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.65,
+      0.65
+     ],
+     "ms": 130,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 4374,
+     "lecture_ms": 18,
+     "message": "Circle fit: the axis of this round surface is tilted 80 deg from the Left (-X) view: set Projection to Front (+Z)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.35,
+      0.35
+     ],
+     "ms": 237,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 86 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.5,
+      0.35
+     ],
+     "ms": 224,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 74 deg from the Left (-X) view: set Projection to Front (+Z)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.65,
+      0.35
+     ],
+     "ms": 376,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 65 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.35,
+      0.5
+     ],
+     "ms": 206,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 79 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.5,
+      0.5
+     ],
+     "ms": 284,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 77 deg from the Left (-X) view: set Projection to Front (+Z)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.65,
+      0.5
+     ],
+     "ms": 1,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: this surface is not round (seen from this axis)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.35,
+      0.65
+     ],
+     "ms": 1,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: this face is slanted: click the flat top or the side of the round shape (or set Projection to Left (-X))"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.5,
+      0.65
+     ],
+     "ms": 1,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: this face is slanted: click the flat top or the side of the round shape (or set Projection to Left (-X))"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.65,
+      0.65
+     ],
+     "ms": 103,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 80 deg from the Left (-X) view: set Projection to Front (+Z)"
+    },
+    {
+     "outil": "bevel",
+     "px": [
+      [
+       0.45,
+       0.5
+      ],
+      [
+       0.55,
+       0.5
+      ]
+     ],
+     "ms": 269,
+     "ok": false,
+     "cote_a": "Bevel: side A captured (2592 faces, RMS 0.02 cm, 66 ms). Click the second flat side",
+     "message": "Bevel fit: the two sides are parallel: no corner between them. Click side A again"
+    },
+    {
+     "outil": "bevel",
+     "px": [
+      [
+       0.5,
+       0.42
+      ],
+      [
+       0.5,
+       0.58
+      ]
+     ],
+     "ms": 553,
+     "ok": false,
+     "cote_a": "Bevel: side A captured (15000 faces, RMS 0.04 cm, 297 ms). Click the second flat side",
+     "message": "Bevel fit: the two sides are parallel: no corner between them. Click side A again"
+    },
+    {
+     "outil": "bevel",
+     "px": [
+      [
+       0.4,
+       0.4
+      ],
+      [
+       0.6,
+       0.6
+      ]
+     ],
+     "ms": 199,
+     "ok": false,
+     "cote_a": "Bevel: side A captured (4976 faces, RMS 0.02 cm, 119 ms). Click the second flat side",
+     "message": "Bevel fit: the edge between the two sides is tilted 89 deg from the Left (-X) view: set Projection to Top (+Y). Click side A again"
+    }
+   ],
+   "reussis": "0 / 21",
+   "tous_clics_ms": {
+    "n": 21,
+    "moyenne_ms": 222.0,
+    "mediane_ms": 224.0,
+    "p95_ms": 376.0,
+    "max_ms": 628.0
+   }
+  },
+  "bevel_point": {
+   "points_avant": 4,
+   "points_apres": 10,
+   "message": "Corner rounded, radius 2.86 cm (Ctrl+Z to undo) · mesh plasma_quads_01 updated",
+   "maillages": [
+    "plasma_quads_01"
+   ]
+  },
+  "arc_bevel": {
+   "arc": true,
+   "bevel": true,
+   "message": "Bevel validated",
+   "types": [
+    "arc",
+    "arc",
+    "bevel",
+    "bevel",
+    "circle",
+    "circle",
+    "circle",
+    "freehand",
+    "rect",
+    "rect",
+    "segment",
+    "trace"
+   ]
+  },
+  "scan_deplace": {
+   "avant": [
+    -23.772220611572266,
+    97.20466613769531,
+    0.0002765656099654734
+   ],
+   "deplace_de_5_en_x": [
+    -18.772220611572266,
+    97.20466613769531,
+    0.0002765656099654734
+   ],
+   "ecart": [
+    5.0,
+    0.0,
+    0.0
+   ],
+   "revenu": [
+    -23.772220611572266,
+    97.20466613769531,
+    0.0002765656099654734
+   ],
+   "ok": true
+  },
+  "redresser": {
+   "maillage": "|plasma_quads_01",
+   "fait": true,
+   "s": 0.017,
+   "message": "Straightened at 5 %: 1 planes (1 from the drawing), 16 straight edges, 0 sharp corners, mean move 0.0309, max 0.139. Ctrl+Z to undo"
+  },
+  "annuler_refaire": {
+   "avant": 12,
+   "apres_W": 13,
+   "apres_ctrl_z": 12,
+   "apres_refaire": 13,
+   "ok": true
+  },
+  "fits_piece": {
+   "piece": "PLASMA_bench_piece",
+   "triangles": 33536,
+   "creation_s": 0.041,
+   "reussis": "6 / 6",
+   "clics": [
+    {
+     "clic": "circle_hole_floor",
+     "outil": "circle",
+     "ok": true,
+     "detail": "radius 2.500 (expected 2.500, 0.0 %)",
+     "ms": 108,
+     "faces_lues": 4610,
+     "lecture_ms": 24,
+     "faces": 4352,
+     "calcul_ms": 106,
+     "message": "Circle fitted on the rim: radius 2.50 cm (4352 faces, RMS 0.01 cm, 106 ms). Drag the center or the rim to adjust, W to validate",
+     "ms_2e_clic": 84,
+     "faces_lues_2e_clic": 0,
+     "valide": true
+    },
+    {
+     "clic": "circle_boss_top",
+     "outil": "circle",
+     "ok": true,
+     "detail": "radius 6.000 (expected 6.000, 0.0 %)",
+     "ms": 172,
+     "faces_lues": 5121,
+     "lecture_ms": 17,
+     "faces": 4608,
+     "calcul_ms": 171,
+     "message": "Circle fitted on the rim: radius 6.00 cm (4608 faces, RMS 0.01 cm, 171 ms). Drag the center or the rim to adjust, W to validate",
+     "ms_2e_clic": 79,
+     "faces_lues_2e_clic": 0,
+     "valide": true
+    },
+    {
+     "clic": "circle_boss_side",
+     "outil": "circle",
+     "ok": true,
+     "detail": "radius 6.000 (expected 6.000, 0.0 %)",
+     "ms": 177,
+     "faces_lues": 7934,
+     "lecture_ms": 29,
+     "faces": 7679,
+     "calcul_ms": 175,
+     "message": "Circle fitted on the side: radius 6.00 cm (7679 faces, RMS 0.00 cm, 175 ms). Drag the center or the rim to adjust, W to validate",
+     "ms_2e_clic": 151,
+     "faces_lues_2e_clic": 0,
+     "reglages_ms": {
+      "angle=30": 154,
+      "tolerance=0.05": 225,
+      "phase=45": 0,
+      "angle=18": 145,
+      "tolerance=0": 141,
+      "phase=0": 0
+     },
+     "valide": true
+    },
+    {
+     "clic": "arc_boss_side",
+     "outil": "arc",
+     "ok": true,
+     "detail": "radius 6.000 (expected 6.000, 0.0 %)",
+     "ms": 141,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "faces": 7679,
+     "calcul_ms": 139,
+     "message": "Arc fitted on the side: radius 6.00 cm, 358 deg (7679 faces, RMS 0.00 cm, 139 ms). Drag its 3 points to adjust, W to validate",
+     "ms_2e_clic": 144,
+     "faces_lues_2e_clic": 0,
+     "valide": true
+    },
+    {
+     "clic": "bevel_corner",
+     "outil": "bevel",
+     "ok": true,
+     "detail": "corner 90 deg (expected 90)",
+     "ms": 117,
+     "faces_lues": 4488,
+     "lecture_ms": 18,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Bevel fitted: corner 90 deg, radius 0.17 cm (sides 2208 + 2208 faces, RMS 0.01 cm). Drag the sand handle or the points to adjust, W to validate",
+     "ms_2e_clic": 89,
+     "faces_lues_2e_clic": 0,
+     "valide": true
+    },
+    {
+     "clic": "circle_lying_cylinder",
+     "outil": "circle",
+     "ok": true,
+     "detail": "Circle fit: the axis of this round surface is tilted 90 deg from the Top (+Y) view: set Projection to Front (+Z)",
+     "ms": 75,
+     "faces_lues": 2360,
+     "lecture_ms": 8,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Circle fit: the axis of this round surface is tilted 90 deg from the Top (+Y) view: set Projection to Front (+Z)",
+     "ms_2e_clic": 62,
+     "faces_lues_2e_clic": 0
+    }
+   ],
+   "clic_ms": {
+    "n": 6,
+    "moyenne_ms": 131.667,
+    "mediane_ms": 141.0,
+    "p95_ms": 172.0,
+    "max_ms": 177.0
+   },
+   "clic_2e_ms": {
+    "n": 6,
+    "moyenne_ms": 101.5,
+    "mediane_ms": 89.0,
+    "p95_ms": 144.0,
+    "max_ms": 151.0
+   }
+  },
+  "icones": {
+   "PLASMA_lines": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_groupe.png",
+   "plasma_freehand_01": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_n_freehand.png",
+   "plasma_segment_02": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_n_segment.png",
+   "plasma_trace_03": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_n_trace.png",
+   "plasma_rect_04": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_n_rect.png",
+   "XBMLANGPATH_contient_icons": true
+  },
+  "fin": {
+   "boutons_sans_infobulle": [],
+   "journal": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/plasma_dessin_journal.txt",
+   "fluidite": {
+    "apercu.dessiner": {
+     "n": 667,
+     "moyenne_ms": 5.036213042789084,
+     "max_ms": 2908.5358000011183,
+     "total_ms": 3359.1540995403193
+    },
+    "apercu.preparer": {
+     "n": 670,
+     "moyenne_ms": 0.15987373050997283,
+     "max_ms": 25.547800003550947,
+     "total_ms": 107.1153994416818
+    },
+    "palette.rafraichir": {
+     "n": 282,
+     "moyenne_ms": 0.3368613481065853,
+     "max_ms": 2.193499996792525,
+     "total_ms": 94.99490016605705
+    },
+    "souris.survol": {
+     "n": 1,
+     "moyenne_ms": 2.8748000040650368,
+     "max_ms": 2.8748000040650368,
+     "total_ms": 2.8748000040650368
+    }
+   }
+  }
+ },
+ "erreurs": {
+  "plan_net": "Traceback (most recent call last):\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts\\plasma_dessin\\maya_tool\\bench.py\", line 44, in _step\n    REPORT[\"etapes\"][name] = fn()\n                             ~~^^\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts\\plasma_dessin\\maya_tool\\bench.py\", line 496, in plane\n    out[\"source\"] = cmds.getAttr(mesh + \".plasmaSource\")\n                                 ~~~~~^~~~~~~~~~~~~~~~~\nTypeError: can only concatenate list (not \"str\") to list\n"
+ },
+ "version": "0.18.3",
+ "maya": "2027",
+ "scene": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/scene/HEAD_BOSS_copie_essai.mb",
+ "date": "2026-12-05 14:24:12",
+ "vue": "3237x1764",
+ "durees_s": {
+  "scan": 1.196,
+  "image_vue_scan_seul": 0.071,
+  "support": 0.384,
+  "rayons": 8.696,
+  "main_levee_libre": 7.598,
+  "survol": 0.436,
+  "outils_a_la_main": 0.602,
+  "fits_scan": 4.667,
+  "plan_net": 0.424,
+  "bevel_point": 0.76,
+  "arc_bevel": 0.618,
+  "scan_deplace": 0.031,
+  "redresser": 0.018,
+  "annuler_refaire": 0.028,
+  "fits_piece": 2.401,
+  "icones": 0.064,
+  "fin": 0.016
+ },
+ "termine": true
+}
