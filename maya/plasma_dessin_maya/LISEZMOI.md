@@ -1,4 +1,12 @@
-# PLASMA · Force Lines (v0.18.3)
+# PLASMA · Force Lines (v0.18.4)
+
+Corrigé en v0.18.4 (banc v0.18.3 dans un Maya de test sur HEAD_BOSS, 5 déc 2026 vers 14 h 25 : 7 / 7 outils à la main, fits de la pièce de test 6 / 6 justes, main levée de 241 points validée) :
+- **Main levée plus rapide au relâché** : la mise en courbe d'un trait de 241 points prenait 1,36 s dans Maya. Les distances du trait à la courbe sont calculées d'un bloc (numpy) au lieu de 1,4 million d'appels Python ; même courbe exactement (les boucles d'avant restent pour un Maya sans numpy). Hors Maya : 1,6 s → 0,2 s.
+- **Premier W plus rapide** : le plug-in des dessins se charge quand Maya est au repos juste après l'activation de l'outil, plus au premier W (1,3 s mesurée pour la première validation).
+- **Banc** : profil Python (cProfile) du relâché, de la validation et de la première image qui suit chacun, pour trouver la cause du pic d'affichage isolé (2,9 s une fois) ; correction de l'étape plan net (le remplissage rend une liste).
+
+
+# Avant : v0.18.3
 
 Corrigé en v0.18.3 (banc v0.18.2 passé dans un Maya de test sur HEAD_BOSS, 5 déc 2026 vers 14 h 10) :
 - **Bandeau du mode lisible** : « FLAT PLANE: ON » était un pavé bleu vide et « FREE DRAW » terne. Dans VP2, un rectangle plein tracé avant un texte passe PAR-DESSUS ce texte : le fond est maintenant le fond du texte lui-même (text2d avec taille et couleur de fond). Même correction pour les étiquettes du nombre de segments (pavé sombre, chiffre clair).

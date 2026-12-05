@@ -216,15 +216,43 @@ def _fit_n(points, n, params, smooth):
     return [start] + list(zip(xs, zs)) + [end]
 
 
+def _np():
+    try:
+        import numpy
+        return numpy
+    except ImportError:          # Maya without numpy: the plain loops below
+        return None
+
+
+def _distances(points, dense_pts):
+    """Rows of distances from each point to every dense sample (lists of
+    floats), computed at once with numpy; None without numpy."""
+    np = _np()
+    if np is None:
+        return None
+    p = np.asarray(points, float)
+    q = np.asarray(dense_pts, float)
+    return np.hypot(p[:, None, 0] - q[None, :, 0], p[:, None, 1] - q[None, :, 1])
+
+
 def _reparam(ctrl, points, steps=32):
+    """Parameter (j, t) of each stroke point: the nearest dense sample, searched
+    forward from the previous one (the stroke runs along the curve).
+
+    The distances come from one numpy operation; the forward search is the
+    same walk as before, over plain floats (v0.18.2: 1.4 M distance calls for
+    a 241-point stroke, most of the 1.4 s of the release of a freehand)."""
     dense = sample(ctrl, steps)
+    rows = _distances(points, [d[0] for d in dense])
     out = []
     last = 0
-    for p in points:
+    m = len(dense)
+    for r, p in enumerate(points):
+        row = rows[r].tolist() if rows is not None else None
         best, bi = None, last
         lo = max(0, last - steps)
-        for i in range(lo, len(dense)):
-            d = dist(dense[i][0], p)
+        for i in range(lo, m):
+            d = row[i] if row is not None else dist(dense[i][0], p)
             if best is None or d < best:
                 best, bi = d, i
             elif i > bi + 2 * steps:
@@ -236,6 +264,9 @@ def _reparam(ctrl, points, steps=32):
 
 def max_error(ctrl, points, steps=32):
     dense = polyline(ctrl, steps)
+    rows = _distances(points, dense)
+    if rows is not None:
+        return float(rows.min(axis=1).max()) if len(points) else 0.0
     worst = 0.0
     for p in points:
         worst = max(worst, min(dist(p, q) for q in dense))

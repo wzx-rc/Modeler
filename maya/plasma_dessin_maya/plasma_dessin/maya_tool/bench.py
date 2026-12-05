@@ -57,6 +57,39 @@ def _stats(values):
             "max_ms": round(1000 * v[-1], 3)}
 
 
+def _profiled(store, name, fn, lines=22):
+    """Runs fn under cProfile (Python called back by Maya during a refresh
+    included) and keeps its heaviest calls, by cumulative time."""
+    import cProfile
+    import io
+    import pstats
+    pr = cProfile.Profile()
+    pr.enable()
+    try:
+        return fn()
+    finally:
+        pr.disable()
+        buf = io.StringIO()
+        st = pstats.Stats(pr, stream=buf)
+        st.sort_stats("cumulative").print_stats(lines)
+        text = buf.getvalue()
+        # The table only, file paths shortened (inside the package: from
+        # plasma_dessin/, elsewhere: the file name).
+        rows = []
+        for ln in text.splitlines():
+            parts = ln.replace("\\", "/").split(None, 5)
+            if len(parts) == 6 and parts[1].replace(".", "", 1).isdigit():
+                where = parts[5]
+                if "plasma_dessin/" in where:
+                    where = where[where.rindex("plasma_dessin/") + len("plasma_dessin/"):]
+                elif "/" in where.split(":")[0]:
+                    where = where[where.rindex("/", 0, where.index(":") if ":" in where[2:] else len(where)) + 1:]
+                rows.append("%s %s %s %s %s  %s" % tuple(parts[:5] + [where]))
+            elif parts[:1] == ["ncalls"] or "function calls" in ln:
+                rows.append(ln.strip())
+        store[name] = rows[:lines + 2]
+
+
 def _biggest_mesh():
     best = None
     for shape in cmds.ls(type="mesh", long=True, noIntermediate=True) or []:
@@ -246,6 +279,18 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
         surf.ray((1e5, 1e5, 1e5), (-1.0, -1.0, -1.0))     # 1er rayon : Maya construit sa grille
         return {"axe": axis, "prise_s": round(t1 - t0, 3), "premier_rayon_s": round(time.perf_counter() - t1, 3)}
     _step("support", take_source)
+
+    def idle():
+        """What Maya does when idle once the scan is taken (an artist looks at
+        the view before drawing): the warm-ups the tool schedules then."""
+        t0 = time.perf_counter()
+        try:
+            cmds.flushIdleQueue()
+        except Exception:  # noqa: BLE001
+            pass
+        return {"s": round(time.perf_counter() - t0, 3),
+                "plugin_noeuds": bool(cmds.pluginInfo("plasma_dessin_noeuds", q=True, loaded=True))}
+    _step("au_repos", idle)
     lifter = c.scene.lifter
     surf = lifter.scan
 
@@ -313,19 +358,27 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
             lifter.drape(raw, False)
             old.append(time.perf_counter() - t0)
         _shot("trait_%s_en_cours" % label)
+        prof = {}
         t0 = time.perf_counter()
-        release(*pts[-1])
+        _profiled(prof, "relacher", lambda: release(*pts[-1]))
         vector = time.perf_counter() - t0
-        cmds.refresh(force=True)
+        t0 = time.perf_counter()
+        _profiled(prof, "1re_image_apres_relacher", lambda: cmds.refresh(force=True))
+        first_frame = time.perf_counter() - t0
         _shot("trait_%s_vectorise" % label)
         t0 = time.perf_counter()
-        ok = s.on_key(S.VALIDATE) if s.pending is not None else False
+        ok = _profiled(prof, "valider", lambda: s.on_key(S.VALIDATE) if s.pending is not None else False)
         valid = time.perf_counter() - t0
+        t0 = time.perf_counter()
+        _profiled(prof, "1re_image_apres_valider", lambda: cmds.refresh(force=True))
+        frame_after = time.perf_counter() - t0
         return {"points_du_trait": len(raw), "geste_sur_le_scan": on_scan, "souris_par_mouvement": _stats(t_ptr),
                 "image_par_mouvement": _stats(t_frame),
                 "v014_relief_refait_par_image": _stats(old),
                 "vectorisation_s": round(vector, 3), "validation_s": round(valid, 3), "valide": bool(ok),
-                "message": s.message, "detail": perf.snapshot()}
+                "1re_image_apres_relacher_s": round(first_frame, 3),
+                "1re_image_apres_valider_s": round(frame_after, 3),
+                "message": s.message, "detail": perf.snapshot(), "profils": prof}
     _step("main_levee_libre", lambda: freehand("libre"))
 
     # ------------------------------------------------------------ survol (accroche) avec des dessins
@@ -493,7 +546,8 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
         mesh = c.fill_quads(only=new_ids) if new_ids else None
         out.update(remplissage=mesh, remplissage_s=round(time.perf_counter() - t0, 3), message_remplissage=s.message)
         if mesh:
-            out["source"] = cmds.getAttr(mesh + ".plasmaSource")
+            first = mesh[0] if isinstance(mesh, (list, tuple)) else mesh
+            out["source"] = cmds.getAttr(first + ".plasmaSource")
         cmds.refresh(force=True)
         _shot("plan_net_rect_cercle_rempli")
         # OFF : dessin libre, le plan disparaît ; ON : il revient

@@ -71,6 +71,13 @@ def _warm_up(surf):
         pass
 
 
+def _warm_nodes():
+    try:
+        ensure_nodes_plugin()
+    except Exception:  # noqa: BLE001 - loaded again (with its message) at the first W
+        pass
+
+
 def plane_cells(quad, n):
     """Grid lines inside the flat plane's rectangle (corners q0 q1 q2 q3):
     n cells along each side, the border itself left out."""
@@ -313,6 +320,12 @@ class Controller:
         self.session.message = ("Drawing in progress resumed" if self.session.pending is not None
                                 else "Tool active: click in a 3D view")
         self._on_change()
+        try:
+            # The drawing nodes' plug-in, loaded when Maya is idle rather than at the
+            # first W (the bench measured 1.3 s for the first validation).
+            cmds.evalDeferred(_warm_nodes, lowestPriority=True)
+        except Exception:  # noqa: BLE001
+            pass
         return accepted
 
     def _fail(self, label, exc):
