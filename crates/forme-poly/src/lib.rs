@@ -18,6 +18,7 @@ pub mod bevel;
 pub mod ops;
 pub mod edit;
 pub mod maya;
+pub mod history;
 pub mod scene;
 
 pub use boolean::{boolean, Op};

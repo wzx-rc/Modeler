@@ -59,9 +59,9 @@ fn layout(k: u64) -> (Scene, u32) {
     let bx = 25.0 + jit * rng.r(-8.0, 8.0);
     let bz = -10.0 + jit * rng.r(-8.0, 12.0);
     let boss = s.add("Cylinder", moved(mesh::cylinder(10.0 + jit * rng.r(-3.0, 3.0), 12.0, 32), DVec3::new(bx, 26.0, bz)));
-    let mut bools: Vec<BoolMod> = tools.iter().map(|&t| BoolMod { op: Op::Sub, tool: t, on: true, snap: 0.0 }).collect();
-    bools.push(BoolMod { op: Op::Sub, tool: slot, on: true, snap: 0.0 });
-    bools.push(BoolMod { op: Op::Union, tool: boss, on: true, snap: 0.0 });
+    let mut bools: Vec<BoolMod> = tools.iter().map(|&t| BoolMod { op: Op::Sub, tool: t, on: true, snap: 0.0, key: 0 }).collect();
+    bools.push(BoolMod { op: Op::Sub, tool: slot, on: true, snap: 0.0, key: 0 });
+    bools.push(BoolMod { op: Op::Union, tool: boss, on: true, snap: 0.0, key: 0 });
     for b in &bools {
         s.get_mut(b.tool).unwrap().tool_of = Some(base);
     }
@@ -187,7 +187,7 @@ fn battery(name: &str, layout: &dyn Fn(u64) -> (Scene, u32)) {
             for opt in opts {
                 total += 1;
                 let mut s2 = s.clone();
-                s2.get_mut(base).unwrap().bevels = vec![BevelMod { edges: pairs.clone(), opt, at: None, seam: None, mode: Default::default(), near: None }];
+                s2.get_mut(base).unwrap().bevels = vec![BevelMod { edges: pairs.clone(), opt, at: None, seam: None, mode: Default::default(), near: None, key: 0, on: true }];
                 let tag = format!("layout {k} {sname} ({} edges) w {} seg {}{}", edges.len(), opt.width, opt.segments, if opt.chamfer { " chamfer" } else { "" });
                 let r = std::panic::catch_unwind(|| s2.evaluate());
                 let ev2 = match r {

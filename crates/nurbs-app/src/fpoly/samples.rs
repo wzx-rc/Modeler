@@ -92,7 +92,7 @@ pub fn cube_asset(k: u64) -> Asset {
         }
         let id = s.add(name, m);
         tools.push((name.to_string(), id));
-        bools.push(BoolMod { op, tool: id, on: true, snap: 0.0 });
+        bools.push(BoolMod { op, tool: id, on: true, snap: 0.0, key: 0 });
     };
     add(&mut s, &mut rng, "Pocket", Op::Sub, [-32.0, 20.0, -15.0], [8.0, 30.0, 15.0], None);
     add(&mut s, &mut rng, "Boss", Op::Union, [-27.0, 18.0, -5.0], [-13.0, 27.0, 5.0], None);

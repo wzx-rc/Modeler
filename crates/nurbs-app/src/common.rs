@@ -23,18 +23,21 @@ use nurbs_kernel::mesh::MeshKind;
 use nurbs_kernel::{Feature, FeatureId, Prim};
 
 /// One thing in the scene's lists: a feature (an element, or an operation
-/// on one), or a shape inside an SDF object.
+/// on one), a shape inside an SDF object, or a step of a Poly object's
+/// history (its place in `Object::steps`: a boolean, a bevel, a component
+/// step).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Feature(FeatureId),
     Shape(FeatureId, NodeId),
+    Step(FeatureId, usize),
 }
 
 impl Item {
     /// The feature it is, or is in.
     pub fn feature(self) -> FeatureId {
         match self {
-            Item::Feature(id) | Item::Shape(id, _) => id,
+            Item::Feature(id) | Item::Shape(id, _) | Item::Step(id, _) => id,
         }
     }
 }
@@ -126,6 +129,7 @@ impl AppState {
     pub fn element_items(&self, el: FeatureId) -> Vec<Item> {
         match self.doc.feature(el) {
             Some(f) if crate::sdf::is_sdf(f) => crate::sdf::model_of(f).map(|m| m.shapes().into_iter().map(|n| Item::Shape(el, n)).collect()).unwrap_or_default(),
+            Some(f) if crate::fpoly::host::is_ngon(f) => self.poly_object(el).map(|o| (0..o.steps().len()).map(|i| Item::Step(el, i)).collect()).unwrap_or_default(),
             Some(_) => self.element_ops(el).into_iter().map(Item::Feature).collect(),
             None => vec![],
         }
@@ -135,7 +139,7 @@ impl AppState {
     /// object; an element: itself).
     pub fn item_element(&self, it: Item) -> Option<FeatureId> {
         match it {
-            Item::Shape(id, _) => Some(id),
+            Item::Shape(id, _) | Item::Step(id, _) => Some(id),
             Item::Feature(id) => {
                 let f = self.doc.feature(id)?;
                 if f.is_solid() || f.is_path() {
@@ -152,6 +156,7 @@ impl AppState {
         match it {
             Item::Feature(id) => self.doc.feature(id).map(|f| f.name.clone()).unwrap_or_default(),
             Item::Shape(id, n) => self.doc.feature(id).and_then(crate::sdf::scene_of).and_then(|s| s.node(n)).map(|x| x.name.clone()).unwrap_or_default(),
+            Item::Step(id, i) => self.poly_step(id, i).map(|(o, s)| o.step_name(s)).unwrap_or_default(),
         }
     }
 
@@ -168,7 +173,51 @@ impl AppState {
                 let info = if nd.combine.blend > 0.0 { format!("{} · {}", nd.combine.mode.label(), crate::widgets::fmt_mm(nd.combine.blend)) } else { nd.combine.mode.label().to_string() };
                 (kind, info)
             }
+            Item::Step(id, i) => {
+                use forme_poly::scene::Step;
+                let Some((o, s)) = self.poly_step(id, i) else { return (String::new(), String::new()) };
+                match s {
+                    Step::Bool(k) => ("Boolean".into(), o.bools.get(k).and_then(|b| self.doc.feature(b.tool)).map(|t| t.name.clone()).unwrap_or_default()),
+                    Step::Bevel(k) => ("Bevel".into(), o.bevels.get(k).map(|b| format!("{} edges · {}", b.edges.len(), crate::widgets::fmt_mm(b.opt.width as f32))).unwrap_or_default()),
+                    Step::Edit(_) => ("Step".into(), String::new()),
+                }
+            }
         }
+    }
+
+    /// A Poly object's step left out by its evaluation, with the reason
+    /// (its faces gone, a boolean that failed).
+    pub fn item_error(&self, it: Item) -> Option<String> {
+        let Item::Step(id, i) = it else { return None };
+        let (_, s) = self.poly_step(id, i)?;
+        self.fpoly.as_ref()?.evals.get(&id)?.failed.iter().find(|(x, _)| *x == s).map(|(_, m)| m.clone())
+    }
+
+    /// The Poly object of this feature as Forme Poly's editor has it (the
+    /// newest), else read from the document.
+    pub fn poly_object(&self, el: FeatureId) -> Option<std::borrow::Cow<'_, forme_poly::scene::Object>> {
+        if let Some(o) = self.fpoly.as_ref().and_then(|p| p.scene.get(el)) {
+            return Some(std::borrow::Cow::Borrowed(o));
+        }
+        self.doc.feature(el).and_then(crate::fpoly::host::object_of).map(std::borrow::Cow::Owned)
+    }
+
+    /// Step i of a Poly object's history, with the object.
+    fn poly_step(&self, el: FeatureId, i: usize) -> Option<(std::borrow::Cow<'_, forme_poly::scene::Object>, forme_poly::scene::Step)> {
+        let o = self.poly_object(el)?;
+        let s = *o.steps().get(i)?;
+        Some((o, s))
+    }
+
+    /// A change of a Poly object's history made in Forme Poly's editor
+    /// (brought up to date with the document first), then written back as
+    /// one undo step of the document.
+    fn with_poly(&mut self, f: impl FnOnce(&mut crate::fpoly::AppState)) {
+        crate::fpoly::host::sync_in(self);
+        let Some(p) = self.fpoly.as_mut() else { return };
+        f(p);
+        p.refresh();
+        crate::fpoly::host::sync_out(self);
     }
 
     /// Whether it is on (an operation or a shape turned off by hand is
@@ -177,6 +226,7 @@ impl AppState {
         match it {
             Item::Feature(id) => self.doc.feature(id).map(|f| f.visible).unwrap_or(false),
             Item::Shape(id, n) => self.doc.feature(id).and_then(crate::sdf::scene_of).and_then(|s| s.node(n)).map(|x| x.visible).unwrap_or(false),
+            Item::Step(id, i) => self.poly_step(id, i).map(|(o, s)| o.step_on(s)).unwrap_or(false),
         }
     }
 
@@ -194,6 +244,18 @@ impl AppState {
                 });
                 self.toast(&format!("{name} {}", if on { "off" } else { "on" }), false);
             }
+            Item::Step(id, i) => {
+                let Some((_, s)) = self.poly_step(id, i) else { return };
+                let on = self.item_on(it);
+                self.with_poly(|p| {
+                    p.checkpoint(if on { "Turn off" } else { "Turn on" });
+                    if let Some(o) = p.scene.get_mut(id) {
+                        o.set_step_on(s, !on);
+                    }
+                    p.last = None;
+                    p.changed();
+                });
+            }
         }
     }
 
@@ -202,6 +264,7 @@ impl AppState {
         match it {
             Item::Feature(id) => self.is_selected(id),
             Item::Shape(id, n) => self.sdf_sel == Some((id, n)),
+            Item::Step(..) => false,
         }
     }
 
@@ -219,6 +282,42 @@ impl AppState {
                 }
                 self.sdf_sel = Some((id, n));
                 self.selection = vec![id];
+            }
+            // the Poly tab with the object picked, and what a component
+            // step made picked in it (its faces, else its edges, points)
+            Item::Step(id, i) => {
+                use crate::fpoly::state::Mode;
+                use forme_poly::scene::Step;
+                let Some((o, s)) = self.poly_step(id, i) else { return };
+                let key = match s {
+                    Step::Edit(k) => o.edits.get(k).map(|e| e.key),
+                    _ => None,
+                };
+                if self.workspace != Workspace::Poly {
+                    self.set_workspace(Workspace::Poly);
+                }
+                self.selection = vec![id];
+                self.with_poly(|p| {
+                    p.sel_objs = vec![id];
+                    p.active = Some(id);
+                    match key.and_then(|k| p.edit_made(id, k).ok()) {
+                        Some(m) if !m.faces.is_empty() => {
+                            p.set_mode(Mode::Face);
+                            p.sel_faces = m.faces.clone();
+                        }
+                        Some(m) if !m.edges.is_empty() => {
+                            p.set_mode(Mode::Edge);
+                            p.sel_edges = m.edges.clone();
+                        }
+                        Some(m) if !m.verts.is_empty() => {
+                            p.set_mode(Mode::Vertex);
+                            p.sel_verts = m.verts.clone();
+                        }
+                        _ => p.set_mode(Mode::Object),
+                    }
+                });
+                self.fpoly_host.ed_sel = vec![id];
+                self.fpoly_host.main_sel = vec![id];
             }
         }
     }
@@ -256,6 +355,10 @@ impl AppState {
                 }
                 self.toast(&format!("{name} deleted"), false);
             }
+            Item::Step(id, i) => {
+                let Some((_, s)) = self.poly_step(id, i) else { return };
+                self.with_poly(|p| crate::fpoly::ui::remove_step(p, id, s));
+            }
         }
     }
 
@@ -263,6 +366,10 @@ impl AppState {
     /// built (those before it).
     pub fn item_marker(&self, el: FeatureId) -> usize {
         match self.doc.feature(el) {
+            Some(f) if crate::fpoly::host::is_ngon(f) => self.poly_object(el).map(|o| {
+                let n = o.steps().len();
+                o.marker.unwrap_or(n).min(n)
+            }).unwrap_or(0),
             Some(f) if crate::sdf::is_sdf(f) => {
                 let n = self.element_items(el).len();
                 crate::sdf::model_of(f).and_then(|m| m.marker).unwrap_or(n).min(n)
@@ -274,6 +381,21 @@ impl AppState {
     /// Moves the element's marker: its first `n` items built, the others
     /// kept past it (live while the strip is scrubbed, else one undo step).
     pub fn set_item_marker(&mut self, el: FeatureId, n: usize) {
+        if self.doc.feature(el).is_some_and(crate::fpoly::host::is_ngon) {
+            if self.item_marker(el) == n {
+                return;
+            }
+            self.with_poly(|p| {
+                p.checkpoint("History");
+                if let Some(o) = p.scene.get_mut(el) {
+                    let total = o.steps().len();
+                    o.marker = (n < total).then_some(n);
+                }
+                p.last = None;
+                p.changed();
+            });
+            return;
+        }
         let sdf = self.doc.feature(el).map(crate::sdf::is_sdf).unwrap_or(false);
         if !sdf {
             self.set_marker(el, n);
@@ -302,6 +424,7 @@ impl AppState {
     /// Points of it in the world: what F frames, where its window goes.
     pub fn item_points(&self, it: Item) -> Vec<DVec3> {
         match it {
+            Item::Step(id, _) => self.doc.feature(id).and_then(crate::meshes::world_bounds).map(|(lo, hi)| vec![lo.as_dvec3(), hi.as_dvec3()]).unwrap_or_default(),
             Item::Shape(id, n) => {
                 let Some(f) = self.doc.feature(id) else { return vec![] };
                 let Some(scene) = crate::sdf::scene_of(f) else { return vec![] };
@@ -327,6 +450,7 @@ impl AppState {
     pub fn item_material(&self, it: Item) -> u32 {
         match it {
             Item::Feature(id) => self.material_of(self.element_of(id)),
+            Item::Step(id, _) => self.material_of(id),
             Item::Shape(id, n) => {
                 let own = self.doc.feature(id).and_then(crate::sdf::scene_of).and_then(|s| s.node(n)).map(|x| x.material).unwrap_or(0);
                 if own > 0 {
@@ -356,7 +480,7 @@ impl AppState {
     /// Renames an item (one undo step).
     pub fn rename_item(&mut self, it: Item, name: &str) {
         let name = name.trim().to_string();
-        if name.is_empty() || name == self.item_name(it) {
+        if name.is_empty() || name == self.item_name(it) || matches!(it, Item::Step(..)) {
             return;
         }
         self.edit("Rename", |d| match it {
@@ -370,6 +494,7 @@ impl AppState {
                     x.name = name;
                 }
             }
+            Item::Step(..) => {}
         });
     }
 
@@ -378,6 +503,8 @@ impl AppState {
     pub fn reorder_item(&mut self, it: Item, delta: i32) {
         match it {
             Item::Feature(id) => self.reorder(id, delta),
+            // a Poly step's place is its history's
+            Item::Step(..) => {}
             Item::Shape(id, n) => self.edit("Reorder", |d| {
                 let Some(md) = sdf_model_mut(d, id) else { return };
                 let Some(parent) = md.scene.parent_of(n) else { return };

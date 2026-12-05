@@ -114,21 +114,23 @@ fn ratio(now: f64, then: f64) -> f64 {
 pub fn object_of(f: &Feature) -> Option<Object> {
     let n = f.mesh.as_ref()?.ngon.as_ref()?;
     let w = to_world(f, n);
-    let mut base = n.base.clone();
-    for p in &mut base.pos {
-        *p = w(*p);
-    }
-    let mut bevels = n.bevels.clone();
-    for b in &mut bevels {
-        if let Some(near) = &mut b.near {
-            for s in near.iter_mut() {
-                for q in s.iter_mut() {
-                    *q = w(DVec3::from(*q)).to_array();
-                }
-            }
-        }
-    }
-    Some(Object { id: f.id, name: f.name.clone(), base, bools: n.bools.clone(), bevels, visible: f.visible, tool_of: n.tool_of })
+    let mut o = Object {
+        id: f.id,
+        name: f.name.clone(),
+        base: n.base.clone(),
+        bools: n.bools.clone(),
+        bevels: n.bevels.clone(),
+        visible: f.visible,
+        tool_of: n.tool_of,
+        edits: n.edits.clone(),
+        next_key: n.next_key,
+        marker: n.marker,
+    };
+    let s = size3(f);
+    let k = DVec3::new(ratio(s.x, n.size[0]), ratio(s.y, n.size[1]), ratio(s.z, n.size[2]));
+    let lin = glam::DMat3::from_quat(f.rot) * glam::DMat3::from_diagonal(k);
+    o.transform(&w, lin);
+    Some(o)
 }
 
 /// The scene of the document's Poly objects (world), in the document's order.
@@ -164,20 +166,9 @@ fn put(f: &mut Feature, o: &Object, e: Option<&Eval>) {
     let size = hi - lo;
     let origin = f.origin + rot * base;
     let frame = |p: DVec3| inv * (p - origin);
-    let mut nb = o.base.clone();
-    for p in &mut nb.pos {
-        *p = frame(*p);
-    }
-    let mut bevels = o.bevels.clone();
-    for b in &mut bevels {
-        if let Some(near) = &mut b.near {
-            for s in near.iter_mut() {
-                for q in s.iter_mut() {
-                    *q = frame(DVec3::from(*q)).to_array();
-                }
-            }
-        }
-    }
+    // its points, steps and bevels' places in the frame
+    let mut local_o = o.clone();
+    local_o.transform(&frame, glam::DMat3::from_quat(inv));
     // the mesh shown, in the unit box (a flat side of no size: 1)
     let div = |v: f64| if v.abs() < 1e-9 { 1.0 } else { v };
     let unit = |p: DVec3| {
@@ -194,7 +185,16 @@ fn put(f: &mut Feature, o: &Object, e: Option<&Eval>) {
             faces.extend(tess::triangulate(shown, k).into_iter().map(|t| t.to_vec()));
         }
     }
-    let ngon = Ngon { base: nb, bools: o.bools.clone(), bevels, tool_of: o.tool_of, size: size.to_array() };
+    let ngon = Ngon {
+        base: local_o.base,
+        bools: local_o.bools,
+        bevels: local_o.bevels,
+        tool_of: o.tool_of,
+        size: size.to_array(),
+        edits: local_o.edits,
+        next_key: local_o.next_key,
+        marker: local_o.marker,
+    };
     let old = f.mesh.as_ref().map(|m| (m.smooth, m.angle)).unwrap_or((false, nurbs_kernel::mesh::DEFAULT_ANGLE));
     f.mesh = Some(MeshRef::new(MeshData { kind: MeshKind::Poly, verts, faces, smooth: old.0, angle: old.1, patch: None, sdf: None, ngon: Some(Box::new(ngon)) }));
     f.origin = origin;
@@ -261,7 +261,18 @@ pub fn convert_old(doc: &mut Doc) -> bool {
                 mesh.add_face(vec![face.clone()], 0);
             }
         }
-        let o = Object { id: f.id, name: f.name.clone(), base: mesh, bools: vec![], bevels: vec![], visible: f.visible, tool_of: None };
+        let o = Object {
+            id: f.id,
+            name: f.name.clone(),
+            base: mesh,
+            bools: vec![],
+            bevels: vec![],
+            visible: f.visible,
+            tool_of: None,
+            edits: vec![],
+            next_key: 0,
+            marker: None,
+        };
         put(f, &o, None);
         any = true;
     }

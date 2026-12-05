@@ -8,6 +8,7 @@
 //! des modifieurs ou de maintenir l'historique des ID").
 
 use crate::bevel::{bevel, BevelOptions};
+use crate::history::{band, EditMod, Made};
 use crate::mesh::{ekey, Mesh};
 use crate::{boolean, Op};
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,10 @@ pub struct BoolMod {
     /// (`crate::boolean::snap_to_tool`); 0 = off (files of before).
     #[serde(default)]
     pub snap: f64,
+    /// Its step's key: the band its new face ids come from (0: none,
+    /// files of before).
+    #[serde(default)]
+    pub key: u32,
 }
 
 /// What a new boolean's Snap starts at.
@@ -50,6 +55,12 @@ pub struct BevelMod {
     /// mm); None: all of the seam (taken at the next release).
     #[serde(default)]
     pub near: Option<Vec<[[f64; 3]; 2]>>,
+    /// Its step's key (see `BoolMod::key`).
+    #[serde(default)]
+    pub key: u32,
+    /// Off: left out of the evaluation (kept in the history).
+    #[serde(default = "yes")]
+    pub on: bool,
 }
 
 /// How a bevel takes a boolean's seam.
@@ -100,9 +111,220 @@ pub struct Object {
     /// A boolean's tool: drawn as a wire, the object it cuts.
     #[serde(default)]
     pub tool_of: Option<u32>,
+    /// Component edits after the modifiers (the dynamic history).
+    #[serde(default)]
+    pub edits: Vec<EditMod>,
+    /// The next step's key.
+    #[serde(default)]
+    pub next_key: u32,
+    /// The history's marker: the steps after the first `n` are left out
+    /// (kept); None: all of them (the Sub Outliner's "Back to here").
+    #[serde(default)]
+    pub marker: Option<usize>,
+}
+
+/// A step of an object's history, in order (`Object::steps`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Step {
+    Bool(usize),
+    Bevel(usize),
+    Edit(usize),
 }
 
 impl Object {
+    /// A key for a new step: past every key given and the base's ids.
+    pub fn new_key(&mut self) -> u32 {
+        let used = self.bools.iter().map(|b| b.key).chain(self.bevels.iter().map(|b| b.key)).chain(self.edits.iter().map(|e| e.key)).max().unwrap_or(0);
+        let k = self.next_key.max(used + 1).max((self.base.next_id >> crate::history::BAND) + 1).max(1);
+        self.next_key = k + 1;
+        k
+    }
+
+    /// Its steps in the history's order: at each boolean's place the
+    /// bevels and edits made there (an edit before the bevels made after
+    /// it), then the boolean.
+    pub fn steps(&self) -> Vec<Step> {
+        let nb = self.bools.len();
+        let places: Vec<usize> = self.bevels.iter().map(|b| b.place(&self.base, nb)).collect();
+        let mut out = Vec::new();
+        for step in 0..=nb {
+            // (time, kind, index): an edit made with k bevels there goes
+            // before bevel k
+            let mut here: Vec<(usize, u8, usize)> = Vec::new();
+            for (k, _) in self.bevels.iter().enumerate().filter(|(k, _)| places[*k] == step) {
+                here.push((k, 1, k));
+            }
+            for (i, e) in self.edits.iter().enumerate() {
+                if e.at.0.min(nb) == step {
+                    here.push((e.at.1.min(self.bevels.len()), 0, i));
+                }
+            }
+            here.sort_unstable();
+            for (_, kind, i) in here {
+                out.push(if kind == 1 { Step::Bevel(i) } else { Step::Edit(i) });
+            }
+            if step < nb {
+                out.push(Step::Bool(step));
+            }
+        }
+        out
+    }
+
+    /// A step's name in the history.
+    pub fn step_name(&self, s: Step) -> String {
+        match s {
+            Step::Bool(i) => self.bools.get(i).map(|b| format!("{:?}", b.op)).unwrap_or_default(),
+            Step::Bevel(k) => self.bevels.get(k).map(|b| if b.opt.chamfer { "Chamfer" } else { "Bevel" }).unwrap_or_default().to_string(),
+            Step::Edit(i) => self.edits.get(i).map(|e| e.op.name()).unwrap_or_default().to_string(),
+        }
+    }
+
+    pub fn step_on(&self, s: Step) -> bool {
+        match s {
+            Step::Bool(i) => self.bools.get(i).map(|b| b.on).unwrap_or(false),
+            Step::Bevel(k) => self.bevels.get(k).map(|b| b.on).unwrap_or(false),
+            Step::Edit(i) => self.edits.get(i).map(|e| e.on).unwrap_or(false),
+        }
+    }
+
+    pub fn set_step_on(&mut self, s: Step, on: bool) {
+        match s {
+            Step::Bool(i) => {
+                if let Some(b) = self.bools.get_mut(i) {
+                    b.on = on
+                }
+            }
+            Step::Bevel(k) => {
+                if let Some(b) = self.bevels.get_mut(k) {
+                    b.on = on
+                }
+            }
+            Step::Edit(i) => {
+                if let Some(e) = self.edits.get_mut(i) {
+                    e.on = on
+                }
+            }
+        }
+    }
+
+    /// A component step added: at the end of the history, or with the
+    /// marker back, at the marker (the steps left out stay after it, as an
+    /// operation made in the NURBS tab with its element's marker back).
+    /// `edits` is kept in the history's order. Returns its key.
+    pub fn add_edit(&mut self, op: crate::history::EditOp) -> u32 {
+        let key = self.new_key();
+        let order = self.steps();
+        let nb = self.bools.len();
+        let (at, idx) = match self.marker {
+            Some(m) if m < order.len() => {
+                let at = if m == 0 {
+                    (0, 0)
+                } else {
+                    match order[m - 1] {
+                        Step::Edit(j) => self.edits[j].at,
+                        Step::Bevel(k) => (self.bevels[k].place(&self.base, nb), k + 1),
+                        Step::Bool(i) => (i + 1, 0),
+                    }
+                };
+                let idx = order[..m].iter().filter(|s| matches!(s, Step::Edit(_))).count();
+                self.marker = Some(m + 1);
+                (at, idx)
+            }
+            _ => {
+                self.marker = None;
+                ((nb, self.bevels.len()), self.edits.len())
+            }
+        };
+        self.edits.insert(idx, EditMod { key, op, on: true, at });
+        key
+    }
+
+    /// The edit of this key (its place in `edits`).
+    pub fn edit_at(&self, key: u32) -> Option<usize> {
+        self.edits.iter().position(|e| e.key == key)
+    }
+
+    /// A step taken out of the history: the steps after it keep their
+    /// places (a bevel's `at`, an edit's `at`, the marker).
+    pub fn remove_step(&mut self, s: Step) {
+        let order = self.steps();
+        let pos = order.iter().position(|&x| x == s);
+        match s {
+            Step::Bool(i) => {
+                if i >= self.bools.len() {
+                    return;
+                }
+                self.bools.remove(i);
+                for bv in &mut self.bevels {
+                    if let Some(n) = bv.at.as_mut() {
+                        if *n > i {
+                            *n -= 1;
+                        }
+                    }
+                }
+                for e in &mut self.edits {
+                    if e.at.0 > i {
+                        e.at.0 -= 1;
+                    }
+                }
+            }
+            Step::Bevel(k) => {
+                if k >= self.bevels.len() {
+                    return;
+                }
+                self.bevels.remove(k);
+                for e in &mut self.edits {
+                    if e.at.1 > k {
+                        e.at.1 -= 1;
+                    }
+                }
+            }
+            Step::Edit(i) => {
+                if i < self.edits.len() {
+                    self.edits.remove(i);
+                }
+            }
+        }
+        if let (Some(m), Some(p)) = (self.marker, pos) {
+            if p < m {
+                self.marker = Some(m - 1);
+            }
+        }
+    }
+
+    /// A boolean whose tool is gone taken out (its place kept for the
+    /// steps after it, as `remove_step`).
+    pub fn drop_tools(&mut self, gone: &dyn Fn(u32) -> bool) {
+        while let Some(i) = self.bools.iter().position(|b| gone(b.tool)) {
+            self.remove_step(Step::Bool(i));
+        }
+    }
+
+    /// The whole object moved, turned or scaled (`f` a point, `lin` a
+    /// way): its base and the places its steps name.
+    pub fn transform(&mut self, f: &dyn Fn(glam::DVec3) -> glam::DVec3, lin: glam::DMat3) {
+        for q in &mut self.base.pos {
+            *q = f(*q);
+        }
+        for e in &mut self.edits {
+            e.op.transform(f, lin);
+        }
+        for b in &mut self.bevels {
+            if let Some(near) = &mut b.near {
+                for s in near.iter_mut() {
+                    for p in s.iter_mut() {
+                        *p = f(glam::DVec3::from_array(*p)).to_array();
+                    }
+                }
+            }
+        }
+    }
+
+    /// The edits (and modifiers) on: whether this object has any history.
+    pub fn has_history(&self) -> bool {
+        !self.bools.is_empty() || !self.bevels.is_empty() || !self.edits.is_empty()
+    }
+
     /// The last bevel (the one the middle button and the window change).
     pub fn bevel(&self) -> Option<&BevelMod> {
         self.bevels.last()
@@ -147,6 +369,16 @@ pub struct Eval {
     pub bevel_of: HashMap<u32, usize>,
     /// Each bevel's width made (clamped), by its place in the list.
     pub made_at: HashMap<usize, (f64, bool)>,
+    /// Each edit made (by its key): what it made, in the mesh it gave.
+    pub edit_made: HashMap<u32, Made>,
+    /// Each step that failed (left out, the steps after it made on what
+    /// was there): the step and why.
+    pub failed: Vec<(Step, String)>,
+    /// The mesh before the last step when that step is an edit (a change
+    /// of that edit alone makes it again from there: a drag is quick).
+    pub pre_last: Option<std::sync::Arc<Mesh>>,
+    /// The tools' faces by id (the booleans'), for the steps after.
+    pub tool_faces: HashMap<u32, u32>,
     /// Each face a boolean's tool brought whose tool made it by a bevel
     /// (a shared bevel): that tool object and its bevel's place.
     pub shared_bevel: HashMap<u32, (u32, usize)>,
@@ -160,7 +392,7 @@ impl Scene {
         self.next_obj += 1;
         let n = self.objects.iter().filter(|o| o.name.starts_with(name)).count();
         let name = if n == 0 { name.to_string() } else { format!("{name} {}", n + 1) };
-        self.objects.push(Object { id, name, base, bools: vec![], bevels: vec![], visible: true, tool_of: None });
+        self.objects.push(Object { id, name, base, bools: vec![], bevels: vec![], visible: true, tool_of: None, edits: vec![], next_key: 0, marker: None });
         id
     }
 
@@ -202,6 +434,14 @@ impl Scene {
                         kept.insert(o.id);
                         continue;
                     }
+                    // only its last edit changed: made again from the mesh before it
+                    let tools_kept = o.bools.iter().all(|b| kept.contains(&b.tool) || (self.get(b.tool).is_none() && ps.get(b.tool).is_none()));
+                    if let (true, Some(po), Some(e)) = (tools_kept, ps.get(o.id), pe.get(&o.id)) {
+                        if let Some(x) = self.eval_last(o, po, e) {
+                            out.insert(o.id, x);
+                            continue;
+                        }
+                    }
                 }
                 let e = self.eval_one(o, &out);
                 out.insert(o.id, e);
@@ -214,6 +454,7 @@ impl Scene {
         let t0 = std::time::Instant::now();
         let mut m = o.base.clone();
         let mut error = None;
+        let mut failed: Vec<(Step, String)> = Vec::new();
         let mut tool_faces: HashMap<u32, u32> = HashMap::new();
         let mut bevel_made = None;
         let mut left_sharp = 0;
@@ -221,121 +462,151 @@ impl Scene {
         let mut bevel_of: HashMap<u32, usize> = HashMap::new();
         let mut made_at: HashMap<usize, (f64, bool)> = HashMap::new();
         let mut shared_bevel: HashMap<u32, (u32, usize)> = HashMap::new();
+        let mut edit_made: HashMap<u32, Made> = HashMap::new();
+        let mut pre_last = None;
         // the last boolean's result before its snap
         let mut unsnapped: Option<Mesh> = None;
-        // the bevels in the history's order among the booleans
-        let nb = o.bools.len();
-        let places: Vec<usize> = o.bevels.iter().map(|b| b.place(&o.base, nb)).collect();
-        for step in 0..=nb {
-            for (k, bm) in o.bevels.iter().enumerate().filter(|(k, _)| places[*k] == step) {
-                if error.is_some() {
-                    break;
-                }
-                let name = if o.bevels.len() > 1 { format!("bevel {}", k + 1) } else { "bevel".to_string() };
-                let rule = bm.mode != SeamMode::Edges && bm.seam.is_some();
-                // the edges asked on a mesh: its own, and the seam's when it follows one
-                let edges_on = |m: &Mesh| -> (Vec<(u32, u32)>, Option<Vec<[[f64; 3]; 2]>>) {
-                    let mut edges = edges_of_pairs(m, &bm.edges);
-                    let mut used = None;
-                    if let (true, Some(tool)) = (rule, bm.seam) {
-                        let mut seam = seam_edges(m, &tool_faces, tool);
-                        // its own edges on the seam are the rule's to take
-                        let all: HashSet<(u32, u32)> = seam.iter().map(|&(a, b)| ekey(a, b)).collect();
-                        edges.retain(|&(a, b)| !all.contains(&ekey(a, b)));
-                        if bm.mode == SeamMode::Local {
-                            if let Some(near) = &bm.near {
-                                let half = done.get(&tool).and_then(|t| t.mesh.bounds()).map(|(l, h)| {
-                                    let e = (h - l) * 0.5;
-                                    e.x.min(e.y).min(e.z)
-                                });
-                                let reach = LOCAL_REACH * half.unwrap_or(1.0);
-                                seam.retain(|&(a, b)| {
-                                    let c = (m.pos[a as usize] + m.pos[b as usize]) * 0.5;
-                                    near.iter().any(|s| seg_dist(c, s) <= reach)
-                                });
-                            }
-                        }
-                        used = Some(seam.iter().map(|&(a, b)| [m.pos[a as usize].to_array(), m.pos[b as usize].to_array()]).collect());
-                        let have: HashSet<(u32, u32)> = edges.iter().map(|&(a, b)| ekey(a, b)).collect();
-                        edges.extend(seam.into_iter().filter(|&(a, b)| !have.contains(&ekey(a, b))));
+        let steps = o.steps();
+        let upto = o.marker.unwrap_or(steps.len()).min(steps.len());
+        let in_band = |m: &mut Mesh, key: u32| {
+            m.next_id = m.next_id.max(band(key));
+        };
+        for (si, &st) in steps.iter().enumerate().take(upto) {
+            match st {
+                Step::Bevel(k) => {
+                    let bm = &o.bevels[k];
+                    if !bm.on {
+                        continue;
                     }
-                    (edges, used)
-                };
-                let run_on = |m: &Mesh, edges: &[(u32, u32)]| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bevel(m, edges, bm.opt))).unwrap_or_else(|_| Err("the bevel crashed (internal error, see crash.log)".into()));
-                let (edges, used) = edges_on(&m);
-                if let Some(u) = used {
-                    seam_used.insert(k, u);
-                }
-                if rule && edges.is_empty() {
-                    // the seam moved away: the hole is cut sharp, no error
-                } else if !edges.is_empty() {
-                    let mut run = run_on(&m, &edges);
-                    // the boolean's snap is kept only when the bevel after it
-                    // does no worse than on the boolean as it came
-                    let worse = |r: &Result<crate::bevel::BevelOut, String>| r.as_ref().map(|r| r.left_sharp).unwrap_or(usize::MAX);
-                    if worse(&run) > 0 {
-                        if let Some(raw) = unsnapped.take() {
-                            let (e2, u2) = edges_on(&raw);
-                            if !e2.is_empty() {
-                                let r2 = run_on(&raw, &e2);
-                                if worse(&r2) < worse(&run) {
-                                    run = r2;
-                                    if let Some(u) = u2 {
-                                        seam_used.insert(k, u);
+                    in_band(&mut m, bm.key);
+                    let name = if o.bevels.len() > 1 { format!("bevel {}", k + 1) } else { "bevel".to_string() };
+                    let rule = bm.mode != SeamMode::Edges && bm.seam.is_some();
+                    // the edges asked on a mesh: its own, and the seam's when it follows one
+                    let edges_on = |m: &Mesh| -> (Vec<(u32, u32)>, Option<Vec<[[f64; 3]; 2]>>) {
+                        let mut edges = edges_of_pairs(m, &bm.edges);
+                        let mut used = None;
+                        if let (true, Some(tool)) = (rule, bm.seam) {
+                            let mut seam = seam_edges(m, &tool_faces, tool);
+                            // its own edges on the seam are the rule's to take
+                            let all: HashSet<(u32, u32)> = seam.iter().map(|&(a, b)| ekey(a, b)).collect();
+                            edges.retain(|&(a, b)| !all.contains(&ekey(a, b)));
+                            if bm.mode == SeamMode::Local {
+                                if let Some(near) = &bm.near {
+                                    let half = done.get(&tool).and_then(|t| t.mesh.bounds()).map(|(l, h)| {
+                                        let e = (h - l) * 0.5;
+                                        e.x.min(e.y).min(e.z)
+                                    });
+                                    let reach = LOCAL_REACH * half.unwrap_or(1.0);
+                                    seam.retain(|&(a, b)| {
+                                        let c = (m.pos[a as usize] + m.pos[b as usize]) * 0.5;
+                                        near.iter().any(|s| seg_dist(c, s) <= reach)
+                                    });
+                                }
+                            }
+                            used = Some(seam.iter().map(|&(a, b)| [m.pos[a as usize].to_array(), m.pos[b as usize].to_array()]).collect());
+                            let have: HashSet<(u32, u32)> = edges.iter().map(|&(a, b)| ekey(a, b)).collect();
+                            edges.extend(seam.into_iter().filter(|&(a, b)| !have.contains(&ekey(a, b))));
+                        }
+                        (edges, used)
+                    };
+                    let run_on = |m: &Mesh, edges: &[(u32, u32)]| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bevel(m, edges, bm.opt))).unwrap_or_else(|_| Err("the bevel crashed (internal error, see crash.log)".into()));
+                    let (edges, used) = edges_on(&m);
+                    if let Some(u) = used {
+                        seam_used.insert(k, u);
+                    }
+                    let mut fail = None;
+                    if rule && edges.is_empty() {
+                        // the seam moved away: the hole is cut sharp, no error
+                    } else if !edges.is_empty() {
+                        let mut run = run_on(&m, &edges);
+                        // the boolean's snap is kept only when the bevel after it
+                        // does no worse than on the boolean as it came
+                        let worse = |r: &Result<crate::bevel::BevelOut, String>| r.as_ref().map(|r| r.left_sharp).unwrap_or(usize::MAX);
+                        if worse(&run) > 0 {
+                            if let Some(raw) = unsnapped.take() {
+                                let (e2, u2) = edges_on(&raw);
+                                if !e2.is_empty() {
+                                    let r2 = run_on(&raw, &e2);
+                                    if worse(&r2) < worse(&run) {
+                                        run = r2;
+                                        if let Some(u) = u2 {
+                                            seam_used.insert(k, u);
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    match run {
-                        Ok(r) => {
-                            for id in &r.new_faces {
-                                bevel_of.insert(*id, k);
+                        match run {
+                            Ok(r) => {
+                                for id in &r.new_faces {
+                                    bevel_of.insert(*id, k);
+                                }
+                                bevel_made = Some((r.width, r.clamped));
+                                made_at.insert(k, (r.width, r.clamped));
+                                left_sharp += r.left_sharp;
+                                m = r.mesh;
                             }
-                            bevel_made = Some((r.width, r.clamped));
-                            made_at.insert(k, (r.width, r.clamped));
-                            left_sharp += r.left_sharp;
-                            m = r.mesh;
+                            Err(e) => fail = Some(format!("{name}: {e}")),
                         }
-                        Err(e) => error = Some(format!("{name}: {e}")),
+                    } else {
+                        fail = Some(format!("{name}: its edges are gone"));
                     }
-                } else {
-                    error = Some(format!("{name}: its edges are gone"));
-                }
-                unsnapped = None;
-            }
-            if error.is_some() || step == nb {
-                break;
-            }
-            let b = &o.bools[step];
-            if !b.on {
-                continue;
-            }
-            let Some(t) = done.get(&b.tool) else { continue };
-            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| boolean(&m, &t.mesh, b.op))).unwrap_or_else(|_| Err("the boolean crashed (internal error, see crash.log)".into()));
-            match run {
-                Ok(mut r) => {
-                    for id in &r.from_tool {
-                        tool_faces.insert(*id, b.tool);
-                    }
-                    for &(new, old) in &r.tool_id {
-                        let src = t.bevel_of.get(&old).map(|&k| (b.tool, k)).or_else(|| t.shared_bevel.get(&old).copied());
-                        if let Some(src) = src {
-                            shared_bevel.insert(new, src);
-                        }
+                    if let Some(f) = fail {
+                        error.get_or_insert(f.clone());
+                        failed.push((st, f));
                     }
                     unsnapped = None;
-                    if b.snap > 0.0 {
-                        let raw = r.mesh.clone();
-                        if crate::boolean::snap_to_tool(&mut r.mesh, &t.mesh, b.snap) > 0 {
-                            unsnapped = Some(raw);
+                }
+                Step::Bool(i) => {
+                    let b = &o.bools[i];
+                    if !b.on {
+                        continue;
+                    }
+                    let Some(t) = done.get(&b.tool) else { continue };
+                    in_band(&mut m, b.key);
+                    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| boolean(&m, &t.mesh, b.op))).unwrap_or_else(|_| Err("the boolean crashed (internal error, see crash.log)".into()));
+                    match run {
+                        Ok(mut r) => {
+                            for id in &r.from_tool {
+                                tool_faces.insert(*id, b.tool);
+                            }
+                            for &(new, old) in &r.tool_id {
+                                let src = t.bevel_of.get(&old).map(|&k| (b.tool, k)).or_else(|| t.shared_bevel.get(&old).copied());
+                                if let Some(src) = src {
+                                    shared_bevel.insert(new, src);
+                                }
+                            }
+                            unsnapped = None;
+                            if b.snap > 0.0 {
+                                let raw = r.mesh.clone();
+                                if crate::boolean::snap_to_tool(&mut r.mesh, &t.mesh, b.snap) > 0 {
+                                    unsnapped = Some(raw);
+                                }
+                            }
+                            m = r.mesh
+                        }
+                        Err(e) => {
+                            error.get_or_insert(e.clone());
+                            failed.push((st, e));
                         }
                     }
-                    m = r.mesh
                 }
-                Err(e) => {
-                    error = Some(e);
-                    break;
+                Step::Edit(i) => {
+                    let e = &o.edits[i];
+                    if si + 1 == upto {
+                        pre_last = Some(std::sync::Arc::new(m.clone()));
+                    }
+                    if !e.on {
+                        continue;
+                    }
+                    unsnapped = None;
+                    match run_edit(&m, e) {
+                        Ok((x, made)) => {
+                            m = x;
+                            edit_made.insert(e.key, made);
+                        }
+                        Err(err) => failed.push((st, format!("{}: {err}", e.op.name()))),
+                    }
                 }
             }
         }
@@ -343,7 +614,53 @@ impl Scene {
         let ids: HashSet<u32> = m.faces.iter().map(|f| f.id).collect();
         bevel_of.retain(|id, _| ids.contains(id));
         shared_bevel.retain(|id, _| ids.contains(id) && !bevel_of.contains_key(id));
-        Eval { mesh: m, error, bevel_made, left_sharp, origin, seam_used, bevel_of, made_at, shared_bevel, ms: t0.elapsed().as_secs_f64() * 1000.0 }
+        Eval { mesh: m, error, bevel_made, left_sharp, origin, seam_used, bevel_of, made_at, shared_bevel, edit_made, failed, pre_last, tool_faces, ms: t0.elapsed().as_secs_f64() * 1000.0 }
+    }
+
+    /// Only the object's last step changed (an edit made or set again: a
+    /// drag, the middle button), the rest as in `prev`: that step made
+    /// again from the mesh before it.
+    fn eval_last(&self, o: &Object, po: &Object, pe: &Eval) -> Option<Eval> {
+        if o.marker.is_some() || po.marker.is_some() || o.id != po.id || o.bools != po.bools || o.bevels != po.bevels || o.tool_of != po.tool_of {
+            return None;
+        }
+        let n = o.edits.len();
+        if n == 0 || o.steps().last() != Some(&Step::Edit(n - 1)) {
+            return None;
+        }
+        let from: std::sync::Arc<Mesh> = if po.edits.len() == n && o.edits[..n - 1] == po.edits[..n - 1] && o.edits[n - 1].key == po.edits[n - 1].key && po.steps().last() == Some(&Step::Edit(n - 1)) {
+            pe.pre_last.clone()?
+        } else if po.edits.len() + 1 == n && o.edits[..n - 1] == po.edits[..] && po.steps().last() != Some(&Step::Edit(n - 1)) {
+            std::sync::Arc::new(pe.mesh.clone())
+        } else {
+            return None;
+        };
+        if o.base != po.base {
+            return None;
+        }
+        let t0 = std::time::Instant::now();
+        let e = &o.edits[n - 1];
+        let mut out = pe.clone();
+        out.edit_made.remove(&e.key);
+        out.failed.retain(|(s, _)| *s != Step::Edit(n - 1));
+        out.mesh = (*from).clone();
+        if e.on {
+            match run_edit(&from, e) {
+                Ok((x, made)) => {
+                    out.mesh = x;
+                    out.edit_made.insert(e.key, made);
+                }
+                Err(err) => out.failed.push((Step::Edit(n - 1), format!("{}: {err}", e.op.name()))),
+            }
+        }
+        out.pre_last = Some(from);
+        out.origin = out.mesh.faces.iter().map(|f| (f.id, out.tool_faces.get(&f.id).copied().unwrap_or(o.id))).collect();
+        let ids: HashSet<u32> = out.mesh.faces.iter().map(|f| f.id).collect();
+        let (bo, sb) = (&mut out.bevel_of, &mut out.shared_bevel);
+        bo.retain(|id, _| ids.contains(id));
+        sb.retain(|id, _| ids.contains(id));
+        out.ms = t0.elapsed().as_secs_f64() * 1000.0;
+        Some(out)
     }
 
     /// The object's evaluated mesh made its base: modifiers applied, its
@@ -352,12 +669,14 @@ impl Scene {
         let Some(e) = evals.get(&id) else { return };
         let tools: Vec<u32> = self.get(id).map(|o| o.bools.iter().map(|b| b.tool).collect()).unwrap_or_default();
         if let Some(o) = self.get_mut(id) {
-            if o.bools.is_empty() && o.bevels.is_empty() {
+            if !o.has_history() {
                 return;
             }
             o.base = e.mesh.clone();
             o.bools.clear();
             o.bevels.clear();
+            o.edits.clear();
+            o.marker = None;
         }
         // a tool used by nothing else goes
         for t in tools {
@@ -367,6 +686,15 @@ impl Scene {
             }
         }
     }
+}
+
+/// An edit made on a copy of `m`, its new faces' ids from its band (a
+/// crash inside is an error, not the app's end).
+pub fn run_edit(m: &Mesh, e: &EditMod) -> Result<(Mesh, Made), String> {
+    let mut x = m.clone();
+    x.next_id = x.next_id.max(band(e.key));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::history::apply(&mut x, &e.op))).unwrap_or_else(|_| Err("crashed (internal error, see crash.log)".into()));
+    r.map(|made| (x, made))
 }
 
 /// Edges (vertex pairs) given as their faces' id pairs.

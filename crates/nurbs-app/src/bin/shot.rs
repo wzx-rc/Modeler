@@ -2031,6 +2031,9 @@ fn main() {
     if want("pmaya") {
         poly_maya(&mut h);
     }
+    if want("phist") {
+        poly_history(&mut h);
+    }
     if want("pbevel") {
         poly_bevel(&mut h);
     }
@@ -13845,6 +13848,245 @@ fn poly_maya(h: &mut Harness) {
     let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
     let _ = std::fs::write(format!("{}/pmaya.txt", h.out), text);
     eprintln!("pmaya: {} problem line(s)", log.bad);
+}
+
+/// The object's history as one line: each step, "off", "(left out)" past
+/// the marker, "FAILED" when the evaluation left it out.
+fn ph_steps(h: &Harness, obj: u32) -> String {
+    let p = h.st.fpoly.as_ref().unwrap();
+    let Some(o) = p.scene.get(obj) else { return String::new() };
+    let failed: Vec<_> = p.evals.get(&obj).map(|e| e.failed.iter().map(|(s, _)| *s).collect()).unwrap_or_default();
+    let steps = o.steps();
+    let marker = o.marker.unwrap_or(steps.len());
+    steps.iter().enumerate().map(|(i, &s)| {
+        let mut t = o.step_name(s);
+        if !o.step_on(s) {
+            t += " off";
+        }
+        if i >= marker {
+            t += " (left out)";
+        }
+        if failed.contains(&s) {
+            t += " FAILED";
+        }
+        t
+    }).collect::<Vec<_>>().join(" · ")
+}
+
+/// The highest face looking up and the middle of its hole (when it has one).
+fn ph_top(m: &forme_poly::Mesh) -> (f64, Option<DVec3>) {
+    let f = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.99).max_by(|&a, &b| m.face_centre(a).y.total_cmp(&m.face_centre(b).y).then(m.face_area(a).total_cmp(&m.face_area(b)))).unwrap();
+    let hole = m.faces[f].loops.get(1).map(|l| l.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / l.len() as f64);
+    (m.face_centre(f).y, hole)
+}
+
+/// Romain, 5 Dec., 18 h 37: "Re-Active l'historique dynamique pour Poly
+/// comme on avait fait pour NURBS". In the Poly tab by keys and pointer: a
+/// block holed by a cylinder (Sub), its top's outer edges bevelled, its top
+/// pulled up, then the cylinder moved by the gizmo (the hole moves, the
+/// extrusion is made again round it), the bevel made wider (the extrusion
+/// stays on it), a corner moved by the gizmo (a Move step), the history in
+/// the docked strip: back to a step, a step off, all back, Ctrl + Z / Y,
+/// the document read again. Logged in phist.txt, shots phist/NN-…
+fn poly_history(h: &mut Harness) {
+    use egui::Key;
+    h.reset(Doc::default(), "Poly history");
+    h.key(Key::F3);
+    h.steps(3);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "phist" };
+
+    // 1. a block 40 × 20 × 40 and a cylinder through it, Sub (live)
+    let (block, cyl) = {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.checkpoint("Create Cube");
+        let block = p.scene.add("Block", forme_poly::mesh::cube(40.0, 20.0, 40.0));
+        let mut c = forme_poly::mesh::cylinder(4.0, 40.0, 24);
+        c.translate(DVec3::new(-8.0, -10.0, 0.0));
+        let cyl = p.scene.add("Cylinder", c);
+        p.changed();
+        p.refresh();
+        p.sel_objs = vec![block, cyl];
+        p.active = Some(block);
+        p.boolean(forme_poly::Op::Sub);
+        (block, cyl)
+    };
+    pt_look(h, Vec3::new(0.0, 12.0, 0.0), 170.0, 0.6, 0.55);
+    log.note(h, &format!("a block holed by a cylinder (Sub) · history: {}", ph_steps(h, block)), block, Some(true), "01-sub");
+
+    // 2. Edge mode: the top's four outer edges, Ctrl + B, middle drag
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, block);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    let es = [DVec3::new(c.x, hi.y, hi.z), DVec3::new(c.x, hi.y, lo.z), DVec3::new(hi.x, hi.y, c.z), DVec3::new(lo.x, hi.y, c.z)];
+    for (i, &e) in es.iter().enumerate() {
+        pt_click_edge(h, block, pt_edge(&m, e), i > 0);
+    }
+    pt_keys(h, Modifiers::CTRL, Key::B);
+    pt_mid(h, 30.0, false);
+    h.key(Key::Enter);
+    log.note(h, &format!("the top's four outer edges bevelled (Ctrl + B, middle drag) · history: {}", ph_steps(h, block)), block, Some(true), "02-bevel");
+
+    // 3. Face mode: the top (with its hole) pulled up (Ctrl + E, middle drag)
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, block);
+    let top = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.99).max_by(|&a, &b| m.face_centre(a).y.total_cmp(&m.face_centre(b).y)).unwrap();
+    pt_click_face(h, block, top, false);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 60.0, false);
+    h.key(Key::Enter);
+    let (ty0, hole0) = ph_top(&pt_obj(h, block));
+    log.note(h, &format!("the top pulled up (Ctrl + E, middle drag): top at {ty0:.2}, hole at x {:.2} · history: {}", hole0.map(|p| p.x).unwrap_or(f64::NAN), ph_steps(h, block)), block, Some(true), "03-extrude");
+
+    // 4. Object mode: the cylinder picked and dragged along X by its gizmo
+    h.key_now(Key::Num4);
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.sel_objs = vec![cyl];
+        p.active = Some(cyl);
+    }
+    h.key(Key::W);
+    h.steps(2);
+    if let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let a = c + (ends[0] - c) * 0.8;
+        let d = (ends[0] - c).normalize();
+        h.drag(pos2(a.x, a.y), pos2(a.x + d.x * 70.0, a.y + d.y * 70.0), 14, true);
+        h.steps(2);
+    }
+    let (ty1, hole1) = ph_top(&pt_obj(h, block));
+    let followed = hole1.is_some() && (ty1 - ty0).abs() < 1e-6;
+    log.note(h, &format!("the cylinder dragged along X by the gizmo: the hole at x {:.2} (was {:.2}), top at {ty1:.2}{} · history: {}", hole1.map(|p| p.x).unwrap_or(f64::NAN), hole0.map(|p| p.x).unwrap_or(f64::NAN), if followed { ", the extrusion made again round it" } else { " !! the extrusion did not follow" }, ph_steps(h, block)), block, Some(true), "04-tool-moved");
+    if !followed {
+        log.bad += 1;
+    }
+
+    // 5. the bevel made wider (its width in the modifiers card): the
+    // extrusion stays on the top it named
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.sel_objs = vec![block];
+        p.active = Some(block);
+        p.checkpoint("Bevel width");
+        let o = p.scene.get_mut(block).unwrap();
+        let w = o.bevels[0].opt.width;
+        o.bevels[0].opt.width = w * 2.5;
+        p.changed();
+        p.refresh();
+    }
+    h.steps(2);
+    let (ty2, _) = ph_top(&pt_obj(h, block));
+    log.note(h, &format!("the bevel made 2.5 × wider under the extrusion: top at {ty2:.2} · history: {}", ph_steps(h, block)), block, Some(true), "05-bevel-wider");
+
+    // 6. Vertex mode: a corner of the extrusion's top moved up by the gizmo
+    h.key_now(Key::Num1);
+    let m = pt_obj(h, block);
+    let (_, hi) = m.bounds().unwrap();
+    let v = (0..m.pos.len() as u32).filter(|&v| (m.pos[v as usize].y - hi.y).abs() < 1e-6).max_by(|&a, &b| {
+        let (p, q) = (m.pos[a as usize], m.pos[b as usize]);
+        (p.x + p.z).total_cmp(&(q.x + q.z))
+    }).unwrap();
+    let p0 = m.pos[v as usize];
+    pt_click_vert(h, block, v, false);
+    h.key(Key::W);
+    h.steps(2);
+    let n_undo = h.st.undo_labels().len();
+    if let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let a = c + (ends[1] - c) * 0.8;
+        let d = (ends[1] - c).normalize();
+        h.drag(pos2(a.x, a.y), pos2(a.x + d.x * 40.0, a.y + d.y * 40.0), 12, true);
+        h.steps(2);
+    }
+    let m = pt_obj(h, block);
+    let up = m.pos.iter().map(|q| q.y).fold(f64::MIN, f64::max) - p0.y;
+    log.note(h, &format!("a top corner dragged up by the gizmo's Y arrow: {up:+.2} mm, {} undo step(s) · history: {}", h.st.undo_labels().len() - n_undo, ph_steps(h, block)), block, Some(true), "06-corner-moved");
+
+    // 7. the history in the docked strip (Object mode, the block picked)
+    h.key_now(Key::Num4);
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.sel_objs = vec![block];
+        p.active = Some(block);
+    }
+    h.key(Key::Q);
+    h.steps(3);
+    log.note(h, "the block picked in Object mode: its history in the docked strip", block, Some(true), "07-history");
+
+    // 8. the Sub Outliner (common): its rows are the block's steps; the
+    // Extrude's row clicked picks the faces it made; then back to the
+    // bevel (the steps after it left out, kept), as its menu's Back to here
+    let items = h.st.element_items(block);
+    eprintln!("phist: the Sub Outliner's rows: {:?}", items.iter().map(|&it| format!("{} ({})", h.st.item_name(it), h.st.item_info(it).1)).collect::<Vec<_>>());
+    if let Some(&ext) = items.get(2) {
+        h.st.select_item(ext);
+        h.steps(3);
+        let p = h.st.fpoly.as_ref().unwrap();
+        eprintln!("phist: the Extrude's row clicked: mode {:?}, {} faces picked", p.mode, p.sel_faces.len());
+        h.shot("phist/07b-step-picked");
+        h.key_now(Key::Num4);
+        h.steps(2);
+    }
+    h.st.set_item_marker(block, 2);
+    let n = o_steps_len(h.st.fpoly.as_ref().unwrap(), block);
+    h.steps(2);
+    let (ty3, _) = ph_top(&pt_obj(h, block));
+    log.note(h, &format!("back to the bevel ({n} steps): top at {ty3:.2} · history: {}", ph_steps(h, block)), block, Some(true), "08-back-to-bevel");
+
+    // 9. all steps back, the bevel turned off (its row's tick)
+    let total = h.st.element_items(block).len();
+    h.st.set_item_marker(block, total);
+    h.steps(2);
+    h.st.toggle_item(nurbs_app::common::Item::Step(block, 1));
+    h.steps(2);
+    let fails = h.st.fpoly.as_ref().unwrap().failed_steps(block);
+    log.note(h, &format!("all steps back, the bevel turned off · history: {} · left out: {fails:?}", ph_steps(h, block)), block, Some(true), "09-bevel-off");
+
+    // 10. Ctrl + Z twice (the bevel on, the marker back), Ctrl + Y twice
+    let f_off = pt_obj(h, block).faces.len();
+    pt_keys(h, Modifiers::CTRL, Key::Z);
+    pt_keys(h, Modifiers::CTRL, Key::Z);
+    let f_z = pt_obj(h, block).faces.len();
+    log.note(h, &format!("Ctrl + Z twice: {} faces · history: {}", f_z, ph_steps(h, block)), block, Some(true), "10-undo");
+    pt_keys(h, Modifiers::CTRL, Key::Y);
+    pt_keys(h, Modifiers::CTRL, Key::Y);
+    let f_y = pt_obj(h, block).faces.len();
+    log.note(h, &format!("Ctrl + Y twice: {} faces (was {f_off}) · history: {}", f_y, ph_steps(h, block)), block, Some(true), "11-redo");
+    if f_y != f_off {
+        log.bad += 1;
+    }
+    // turned on again
+    h.st.toggle_item(nurbs_app::common::Item::Step(block, 1));
+    h.steps(2);
+
+    // 11. the document read again: the same steps, the same mesh
+    let before = pt_obj(h, block);
+    let doc = h.st.doc.clone();
+    let json = serde_json::to_string(&doc).unwrap();
+    let back: Doc = serde_json::from_str(&json).unwrap();
+    let sc = nurbs_app::fpoly::host::read(&back);
+    let ev = sc.evaluate();
+    let again = ev.get(&block).map(|e| e.mesh.clone()).unwrap_or_default();
+    let same = again.faces.len() == before.faces.len() && (again.volume() - before.volume()).abs() < 1e-6 * before.volume().abs().max(1.0);
+    let line = format!("{} the document saved and read again: {} steps, {} faces (on screen {}), volume {:.1} (on screen {:.1})", if same { "  " } else { "!!" }, sc.get(block).map(|o| o.steps().len()).unwrap_or(0), again.faces.len(), before.faces.len(), again.volume(), before.volume());
+    eprintln!("phist: {line}");
+    log.lines.push(line);
+    if !same {
+        log.bad += 1;
+    }
+    h.key_now(Key::Num4);
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.sel_objs = vec![block];
+        p.active = Some(block);
+    }
+    h.steps(3);
+    h.shot("phist/12-end");
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/phist.txt", h.out), text);
+    eprintln!("phist: {} problem line(s)", log.bad);
+}
+
+fn o_steps_len(p: &nurbs_app::fpoly::AppState, obj: u32) -> usize {
+    p.scene.get(obj).map(|o| o.steps().len()).unwrap_or(0)
 }
 
 fn poly_tools(h: &mut Harness) {

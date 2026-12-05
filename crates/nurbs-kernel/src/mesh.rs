@@ -90,6 +90,19 @@ pub struct Ngon {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_of: Option<u32>,
     pub size: [f64; 3],
+    /// Its component steps (Romain, 5 Dec. 2026: "l'historique dynamique
+    /// pour Poly comme on avait fait pour NURBS"): made again on what the
+    /// booleans and bevels before them give.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<forme_poly::history::EditMod>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub next_key: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker: Option<usize>,
+}
+
+fn is_zero(k: &u32) -> bool {
+    *k == 0
 }
 
 /// An SDF object's shapes (Forme SDF's scene) and where they sit in the

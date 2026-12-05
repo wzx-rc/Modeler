@@ -4868,6 +4868,39 @@ pub fn item_look(st: &AppState, it: crate::common::Item) -> (Icon, Color32) {
             };
             (icon, c)
         }
+        // a Poly step: its tool's icon, in the Poly tab's colour (red when
+        // its evaluation left it out)
+        Item::Step(id, i) => {
+            use forme_poly::history::EditOp;
+            use forme_poly::scene::Step;
+            let c = if st.item_error(it).is_some() { crate::theme::ERROR } else { Workspace::Poly.swatch() };
+            let icon = st.poly_object(id).and_then(|o| {
+                let s = *o.steps().get(i)?;
+                Some(match s {
+                    Step::Bool(k) => match o.bools.get(k).map(|b| b.op) {
+                        Some(forme_poly::Op::Union) => Icon::BoolUnion,
+                        Some(forme_poly::Op::Intersect) => Icon::BoolIntersect,
+                        _ => Icon::BoolSubtract,
+                    },
+                    Step::Bevel(_) => Icon::PolyBevel,
+                    Step::Edit(k) => match o.edits.get(k).map(|e| &e.op) {
+                        Some(EditOp::Move { .. }) => Icon::Move,
+                        Some(EditOp::Inset { .. }) => Icon::Inset,
+                        Some(EditOp::Extrude { .. } | EditOp::ExtrudeEdges { .. }) => Icon::Extrude,
+                        Some(EditOp::Connect { .. }) => Icon::EdgePoint,
+                        Some(EditOp::Bridge { .. }) => Icon::EdgeLoop,
+                        Some(EditOp::Merge { .. } | EditOp::Weld { .. }) => Icon::ModeVertex,
+                        Some(EditOp::DeleteFaces { .. } | EditOp::DeleteEdges { .. } | EditOp::DeleteVerts { .. }) => Icon::Trash,
+                        Some(EditOp::FillHole { .. }) => Icon::ModeFace,
+                        Some(EditOp::Mirror { .. }) => Icon::Mirror,
+                        Some(EditOp::LoopCut { .. }) => Icon::EdgeLoop,
+                        Some(EditOp::Cut { .. }) => Icon::PolyCut,
+                        None => Icon::Frame,
+                    },
+                })
+            });
+            (icon.unwrap_or(Icon::Frame), c)
+        }
     }
 }
 
@@ -4875,15 +4908,16 @@ pub fn item_look(st: &AppState, it: crate::common::Item) -> (Icon, Color32) {
 /// an SDF shape's with the same look, switch and menu.
 fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
     use crate::common::Item;
-    let (id, n) = match it {
+    let id = match it {
         Item::Feature(id) => {
             if let Some(g) = st.doc.feature(id).cloned() {
                 tree_row(ui, st, &g, 0, false);
             }
             return;
         }
-        Item::Shape(id, n) => (id, n),
+        Item::Shape(id, _) | Item::Step(id, _) => id,
     };
+    let error = st.item_error(it);
     let w = ui.available_width();
     let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let selected = st.item_selected(it);
@@ -4901,8 +4935,8 @@ fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
     let br = Rect::from_min_size(pos2(x0, r.center().y - 8.0), vec2(16.0, 16.0));
     p.rect_filled(br, 4.0, tint(c, 0.16 * dim));
     icons::paint(p, br.shrink(2.0), icon, tint(c, dim));
-    let name_color = if selected { TEXT_STRONG() } else { tint(TEXT(), dim) };
-    let info = if past { "past the marker".to_string() } else { st.item_info(it).1 };
+    let name_color = if error.is_some() { crate::theme::ERROR } else if selected { TEXT_STRONG() } else { tint(TEXT(), dim) };
+    let info = if past { "past the marker".to_string() } else if error.is_some() { "left out".to_string() } else { st.item_info(it).1 };
     let info_g = p.layout_no_wrap(info, regular(12.0), tint(TEXT2(), dim));
     let info_x = r.max.x - 40.0 - info_g.size().x;
     p.galley(pos2(info_x, r.center().y - info_g.size().y * 0.5), info_g, Color32::WHITE);
@@ -4913,7 +4947,7 @@ fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
     ui.painter().galley(pos2(x0 + 24.0, r.center().y - name_g.size().y * 0.5), name_g, name_color);
     // on / off, as an operation's
     let er = Rect::from_center_size(pos2(r.max.x - 18.0, r.center().y), vec2(16.0, 16.0));
-    let eresp = ui.interact(er.expand(6.0), Id::new(("item-on", id, n)), Sense::click());
+    let eresp = ui.interact(er.expand(6.0), Id::new(("item-on", it)), Sense::click());
     let b = Rect::from_center_size(er.center(), vec2(13.0, 13.0));
     let p = ui.painter();
     if on {
@@ -4923,7 +4957,11 @@ fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
     } else {
         p.rect(b, 3.0, Color32::TRANSPARENT, Stroke::new(1.2, if eresp.hovered() { LABEL() } else { DIVIDER() }), StrokeKind::Inside);
     }
-    let eresp = eresp.on_hover_text("On / off: left out of the object, the shapes after it kept");
+    let eresp = eresp.on_hover_text(if matches!(it, Item::Step(..)) { "On / off: left out of the object's history, the steps after it kept" } else { "On / off: left out of the object, the shapes after it kept" });
+    let resp = match &error {
+        Some(e) => resp.on_hover_text(format!("Left out: {e}")),
+        None => resp,
+    };
     resp.context_menu(|ui| item_menu(ui, st, it));
     if eresp.clicked() {
         st.toggle_item(it);
@@ -4958,7 +4996,7 @@ fn item_menu(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
             st.set_item_marker(el, n);
             ui.close();
         }
-        if st.item_marker(el) < items.len() && ui.button("All shapes back").clicked() {
+        if st.item_marker(el) < items.len() && ui.button(if matches!(it, Item::Step(..)) { "All steps back" } else { "All shapes back" }).clicked() {
             st.set_item_marker(el, items.len());
             ui.close();
         }

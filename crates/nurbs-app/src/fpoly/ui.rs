@@ -790,7 +790,7 @@ fn outliner(ui: &mut egui::Ui, st: &mut AppState) {
 /// its bevel (width, segments, chamfer), Apply.
 pub fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
     let Some(o) = st.scene.get(obj).cloned() else { return };
-    if o.bools.is_empty() && o.bevels.is_empty() {
+    if !o.has_history() {
         return;
     }
     ui.add_space(6.0);
@@ -825,14 +825,32 @@ pub fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
     }
 }
 
-fn remove_bevel(st: &mut AppState, obj: u32, k: usize) {
-    st.checkpoint("Remove bevel");
+/// A step taken out of the object's history (a boolean's tool becomes an
+/// object of its own again when nothing else uses it).
+pub fn remove_step(st: &mut AppState, obj: u32, s: crate::fpoly::scene::Step) {
+    use crate::fpoly::scene::Step;
+    st.checkpoint("Remove step");
+    let tool = match s {
+        Step::Bool(k) => st.scene.get(obj).and_then(|o| o.bools.get(k)).map(|b| b.tool),
+        _ => None,
+    };
     if let Some(x) = st.scene.get_mut(obj) {
-        if k < x.bevels.len() {
-            x.bevels.remove(k);
+        x.remove_step(s);
+    }
+    if let Some(t) = tool {
+        let used = st.scene.objects.iter().any(|o| o.bools.iter().any(|b| b.tool == t));
+        if !used {
+            if let Some(o) = st.scene.get_mut(t) {
+                o.tool_of = None;
+            }
         }
     }
+    st.last = None;
     st.changed();
+}
+
+fn remove_bevel(st: &mut AppState, obj: u32, k: usize) {
+    remove_step(st, obj, crate::fpoly::scene::Step::Bevel(k));
 }
 
 /// Boolean k of `obj`: on / off, the operation, its tool's name (`name`),
@@ -1051,7 +1069,7 @@ pub fn dock_kind(st: &AppState) -> Option<&'static str> {
     if popup_subject(st).is_some() {
         return Some("Poly modifiers");
     }
-    if st.mode == Mode::Object && st.sel_objs.len() == 1 && st.scene.get(st.sel_objs[0]).is_some_and(|o| !o.bools.is_empty() || !o.bevels.is_empty()) {
+    if st.mode == Mode::Object && st.sel_objs.len() == 1 && st.scene.get(st.sel_objs[0]).is_some_and(|o| o.has_history()) {
         return Some("Poly modifiers");
     }
     if st.last_open() && !matches!(st.last, Some(Last::Bevel { .. })) {
@@ -1100,7 +1118,7 @@ fn last_card(ui: &mut egui::Ui, st: &mut AppState) {
                 st.redo_last(a, 0);
             }
         }
-        Last::Connect { ref edges, .. } if edges.is_empty() => {
+        Last::Connect { vertex: true, .. } => {
             // points joined: nothing to size
             widgets::section(ui, "Connect");
         }
@@ -1122,9 +1140,9 @@ fn last_card(ui: &mut egui::Ui, st: &mut AppState) {
                 st.redo_last(dv.round(), 0);
             }
         }
-        Last::Merge { tol, span, ref pieces, .. } => {
+        Last::Merge { tol, span, pieces, .. } => {
             widgets::section(ui, "Merge");
-            if pieces.is_empty() {
+            if !pieces {
                 let mut t = tol.max(span * 0.001);
                 if pslider(ui, "Threshold", &mut t, Scale::Log(span * 0.001, span * 1.0001 + 1e-9), "mm").0 {
                     st.redo_last(t, 0);
@@ -1419,7 +1437,7 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                             }
                         }
                         // the first point ringed: a click there closes
-                        if let Some(sf) = c.first.filter(|_| c.back.len() > 1).and_then(|v| st.mesh_of(c.obj).and_then(|m| m.pos.get(v as usize).copied())).and_then(|q| proj(q)) {
+                        if let Some(sf) = c.first.filter(|_| c.pts.len() > 1).and_then(|v| st.mesh_of(c.obj).and_then(|m| m.pos.get(v as usize).copied())).and_then(|q| proj(q)) {
                             painter.circle_stroke(sf, 8.0, Stroke::new(1.4, theme::HOT));
                         }
                     }

@@ -1,7 +1,8 @@
 //! The app's state: the scene, the selection, the gestures, undo.
 
 use crate::fpoly::pick::{pick_mesh, ray_hit, ray_hit_except, seg_dist, visible, PickMesh};
-use crate::fpoly::scene::{edges_of_pairs, pairs_of_edges, BevelMod, BoolMod, Eval, Scene};
+use crate::fpoly::scene::{edges_of_pairs, pairs_of_edges, BevelMod, BoolMod, Eval, Scene, Step};
+use forme_poly::history::{self as hist, CutPt, EditOp, Made};
 use forme_poly::bevel::BevelOptions;
 use forme_poly::mesh::{self, ekey, Mesh};
 use forme_poly::ops;
@@ -158,33 +159,48 @@ pub enum Hover {
 /// The last operation, still open to the middle button (Maya's in-view
 /// editor: a drag left / right sets its size, up / down its segments).
 #[derive(Clone, Debug)]
+///
+/// Each is a step of the object's history (`key`, `EditMod`): changing it
+/// sets that step again, the steps before it are not made again.
 pub enum Last {
     Bevel { obj: u32 },
-    Inset { obj: u32, before: Mesh, faces: Vec<u32>, t: f64 },
-    Extrude { obj: u32, before: Mesh, faces: Vec<u32>, d: f64 },
+    Inset { obj: u32, key: u32, t: f64 },
+    Extrude { obj: u32, key: u32, d: f64 },
     /// Border edges extruded (Ctrl + E or Shift + drag in Edge mode).
-    EdgeExtrude { obj: u32, before: Mesh, edges: Vec<(u32, u32)>, d: f64 },
-    /// Connect (Shift + C): the picked edges (or points) joined across
-    /// their faces; `only` the faces it may cut (Face mode).
-    Connect { obj: u32, before: Mesh, edges: Vec<(u32, u32)>, verts: Vec<u32>, only: Option<Vec<u32>>, segs: usize, slide: f64 },
+    EdgeExtrude { obj: u32, key: u32, d: f64 },
+    /// Connect (Shift + C): the picked edges (or points: `vertex`) joined
+    /// across their faces.
+    Connect { obj: u32, key: u32, vertex: bool, segs: usize, slide: f64 },
     /// Bridge (Shift + B): two faces, or two runs of border edges.
-    Bridge { obj: u32, before: Mesh, faces: Vec<u32>, edges: Vec<(u32, u32)>, div: usize },
+    Bridge { obj: u32, key: u32, div: usize },
     /// Merge (Shift + M): points within `tol` made one (Vertex mode), or
-    /// each connected piece of the picked edges or faces (`pieces`).
-    Merge { obj: u32, before: Mesh, verts: Vec<u32>, pieces: Vec<Vec<u32>>, tol: f64, span: f64 },
+    /// each connected piece of the picked edges or faces.
+    Merge { obj: u32, key: u32, tol: f64, span: f64, pieces: bool },
+}
+
+impl Last {
+    /// The object and the history step it is.
+    pub fn step(&self) -> Option<(u32, u32)> {
+        match *self {
+            Last::Bevel { .. } => None,
+            Last::Inset { obj, key, .. } | Last::Extrude { obj, key, .. } | Last::EdgeExtrude { obj, key, .. } | Last::Connect { obj, key, .. } | Last::Bridge { obj, key, .. } | Last::Merge { obj, key, .. } => Some((obj, key)),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum Drag {
     Marquee { start: Vec2 },
     /// The move gizmo's arrow `axis` (3: free in the view's plane).
-    /// `before` is the scene for undo, `work` the one the drag moves
-    /// from: after a modifier was baked for the edit, the picked points
-    /// name the baked mesh's (moved on `before`, they read past it: a
-    /// crash, 4 déc.).
-    Gizmo { axis: usize, start: Vec2, before: Scene, work: Scene, verts: Vec<(u32, Vec<u32>)>, objs: Vec<u32>, moved: DVec3, label: &'static str, rot: DQuat },
-    /// Shift + drag on faces: extruded along their normal.
-    Extrude { obj: u32, before: Mesh, faces: Vec<u32>, start: Vec2, per_mm: Vec2, scene_before: Scene },
+    /// `before` is the scene for undo, `orig` the whole objects moved as
+    /// they were. In a component mode the points (`verts`, at `from`) are moved
+    /// by a Move step of the object's history (`key`, made once the
+    /// pointer really moves: a click on the gizmo adds nothing); a whole
+    /// object is moved with its history (`Object::transform`).
+    Gizmo { axis: usize, start: Vec2, before: Scene, orig: Vec<crate::fpoly::scene::Object>, verts: Vec<(u32, Vec<u32>)>, objs: Vec<u32>, moved: DVec3, label: &'static str, rot: DQuat, from: Vec<DVec3>, refs: Vec<hist::VRef>, key: Option<u32>, pivot: DVec3 },
+    /// Shift + drag on faces: extruded along their normal (its step `key`,
+    /// turned off while the pointer is back where it began).
+    Extrude { obj: u32, key: u32, start: Vec2, per_mm: Vec2, scene_before: Scene, picked: Picked },
     /// The extrusion's arrow (Forme's) dragged: its depth from `d0`, the
     /// pointer's travel along the arrow on screen (`per_mm` points a mm).
     Arrow { start: Vec2, d0: f64, per_mm: Vec2, scene_before: Scene },
@@ -243,12 +259,14 @@ pub enum Gesture {
 
 pub struct CutState {
     pub obj: u32,
+    /// Its step in the object's history (one Multi-Cut, set again at each
+    /// click; Backspace takes its last point back).
+    pub key: u32,
+    /// Its points, each named on the mesh as it was when clicked.
+    pub pts: Vec<CutPt>,
     pub prev: Option<u32>,
     /// The chain's first point: a click back on it closes the chain.
     pub first: Option<u32>,
-    /// Before each point (Backspace takes the last one back): the base,
-    /// the point before, the picked edges' count.
-    pub back: Vec<(Mesh, Option<u32>, Option<u32>, usize)>,
 }
 
 /// Where a Multi-Cut click lands: a vertex (caught within 10 points, as
@@ -847,7 +865,10 @@ impl AppState {
                 o.tool_of = Some(base);
             }
             if let Some(b) = self.scene.get_mut(base) {
-                b.bools.push(BoolMod { op, tool: t, on: true, snap: crate::fpoly::scene::SNAP });
+                // made at the end of the history (its steps all back)
+                b.marker = None;
+                let key = b.new_key();
+                b.bools.push(BoolMod { op, tool: t, on: true, snap: crate::fpoly::scene::SNAP, key });
             }
         }
         self.sel_objs = vec![base];
@@ -862,7 +883,7 @@ impl AppState {
 
     /// Modifiers applied into the mesh (Maya's Delete History).
     pub fn apply(&mut self, obj: u32) {
-        let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || !o.bevels.is_empty()).unwrap_or(false);
+        let has = self.scene.get(obj).map(|o| o.has_history()).unwrap_or(false);
         if !has {
             return;
         }
@@ -876,25 +897,108 @@ impl AppState {
         self.refresh();
     }
 
-    /// Before a destructive edit of an object: its modifiers applied.
-    fn bake_for_edit(&mut self, obj: u32) {
-        let has = self.scene.get(obj).map(|o| !o.bools.is_empty() || !o.bevels.is_empty()).unwrap_or(false);
-        if has {
-            self.toast("Booleans and bevels applied into the mesh for this edit (Ctrl + Z brings them back)", false);
-            self.refresh();
-            let evals = std::mem::take(&mut self.evals);
-            self.scene.collapse(obj, &evals);
-            self.evals = evals;
-            self.changed();
-            self.refresh();
+    // ---- the dynamic history -------------------------------------------
+    //
+    // Romain, 5 Dec. 2026: "Re-Active l'historique dynamique pour Poly comme
+    // on avait fait pour NURBS". A component tool no longer applies the
+    // booleans and bevels into the mesh: it is a step of the object's
+    // history (`EditMod`), naming what it works on by faces' ids and
+    // places, made again on what the steps before it give (a cutter moved,
+    // a bevel resized: the extrusion after them follows).
+
+    /// A step added to the object's history and made; taken back when it
+    /// fails (its reason given).
+    fn push_edit(&mut self, obj: u32, op: EditOp) -> Result<(u32, Made), String> {
+        let Some(o) = self.scene.get_mut(obj) else { return Err("no object".into()) };
+        let key = o.add_edit(op);
+        self.changed();
+        self.refresh();
+        match self.edit_made(obj, key) {
+            Ok(m) => Ok((key, m)),
+            Err(e) => {
+                self.drop_edit(obj, key);
+                Err(e)
+            }
         }
     }
 
-    fn set_base(&mut self, obj: u32, m: Mesh) {
+    /// The step of this key taken out of the history.
+    fn drop_edit(&mut self, obj: u32, key: u32) {
         if let Some(o) = self.scene.get_mut(obj) {
-            o.base = m;
+            if let Some(i) = o.edit_at(key) {
+                o.remove_step(Step::Edit(i));
+            }
         }
         self.changed();
+        self.refresh();
+    }
+
+    /// A step set again (the last operation's size, a drag); left as it
+    /// was when the new one fails.
+    fn set_edit(&mut self, obj: u32, key: u32, op: EditOp) -> Result<Made, String> {
+        let old = {
+            let Some(o) = self.scene.get_mut(obj) else { return Err("no object".into()) };
+            let Some(i) = o.edit_at(key) else { return Err("its step is gone".into()) };
+            o.edits[i].on = true;
+            std::mem::replace(&mut o.edits[i].op, op)
+        };
+        self.changed();
+        self.refresh();
+        match self.edit_made(obj, key) {
+            Ok(m) => Ok(m),
+            Err(e) => {
+                if let Some(o) = self.scene.get_mut(obj) {
+                    if let Some(i) = o.edit_at(key) {
+                        o.edits[i].op = old;
+                    }
+                }
+                self.changed();
+                self.refresh();
+                Err(e)
+            }
+        }
+    }
+
+    /// The step's operation as it is in the history.
+    pub fn edit_op(&self, obj: u32, key: u32) -> Option<&EditOp> {
+        let o = self.scene.get(obj)?;
+        o.edits.get(o.edit_at(key)?).map(|e| &e.op)
+    }
+
+    /// What the step made in the last evaluation, or why it failed.
+    pub fn edit_made(&self, obj: u32, key: u32) -> Result<Made, String> {
+        let e = self.evals.get(&obj).ok_or_else(|| "not made".to_string())?;
+        if let Some(m) = e.edit_made.get(&key) {
+            return Ok(m.clone());
+        }
+        let i = self.scene.get(obj).and_then(|o| o.edit_at(key));
+        let why = e.failed.iter().find(|(s, _)| Some(*s) == i.map(Step::Edit)).map(|(_, m)| m.clone());
+        Err(why.unwrap_or_else(|| "it made nothing".into()))
+    }
+
+    /// The picked faces (by id) of the mesh shown, named for a step.
+    fn fref_ids(&self, obj: u32, ids: &[u32]) -> Vec<hist::FRef> {
+        self.mesh_of(obj).map(|m| hist::frefs_of_ids(m, ids)).unwrap_or_default()
+    }
+
+    fn eref_pairs(&self, obj: u32, es: &[(u32, u32)]) -> Vec<hist::ERef> {
+        self.mesh_of(obj).map(|m| hist::erefs(m, es)).unwrap_or_default()
+    }
+
+    fn vref_list(&self, obj: u32, vs: &[u32]) -> Vec<hist::VRef> {
+        self.mesh_of(obj).map(|m| hist::vrefs(m, vs)).unwrap_or_default()
+    }
+
+    /// A step's failure said: what was asked and why.
+    fn tell_failed(&mut self, what: &str, why: &str) {
+        let why = why.strip_prefix(what).and_then(|w| w.strip_prefix(": ")).unwrap_or(why);
+        self.toast(format!("{what}: {why}"), true);
+    }
+
+    /// The steps of the picked object's history that failed (left out),
+    /// said once after a change (a cutter moved off what a step names).
+    pub fn failed_steps(&self, obj: u32) -> Vec<String> {
+        self.evals.get(&obj).map(|e| e.failed.iter().map(|(_, m)| m.clone()).collect()).unwrap_or_default()
     }
 
     // ---- component tools -------------------------------------------------
@@ -961,7 +1065,9 @@ impl AppState {
         let segs = 3;
         if let Some(o) = self.scene.get_mut(obj) {
             let at = Some(o.bools.len());
-            o.bevels.push(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false, stop: true, support: false }, at, seam: None, mode: crate::fpoly::scene::SeamMode::Edges, near: None });
+            o.marker = None;
+            let key = o.new_key();
+            o.bevels.push(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false, stop: true, support: false }, at, seam: None, mode: crate::fpoly::scene::SeamMode::Edges, near: None, key, on: true });
         }
         self.changed();
         self.refresh();
@@ -1110,15 +1216,12 @@ impl AppState {
             self.toast("Pick faces to inset (3: Face mode)", true);
             return;
         }
-        self.checkpoint("Inset");
-        self.bake_for_edit(obj);
-        let Some(before) = self.mesh_of(obj).cloned() else { return };
-        let fs = Self::face_indices(&before, &self.sel_faces);
-        let size = fs.iter().map(|&f| before.face_area(f).sqrt()).fold(f64::MAX, f64::min);
+        let Some(m) = self.mesh_of(obj) else { return };
+        let fs = Self::face_indices(m, &self.sel_faces);
+        let size = fs.iter().map(|&f| m.face_area(f).sqrt()).fold(f64::MAX, f64::min);
         let t = nice((size * 0.1).max(0.05));
-        let faces = self.sel_faces.clone();
-        self.last = Some(Last::Inset { obj, before, faces, t });
-        self.redo_last(t, 0);
+        let faces = self.fref_ids(obj, &self.sel_faces);
+        self.make_step(obj, "Inset", EditOp::Inset { faces, t }, |key| Some(Last::Inset { obj, key, t }));
     }
 
     /// Ctrl + E: the picked faces extruded (out: added; in: taken away);
@@ -1133,17 +1236,13 @@ impl AppState {
             self.toast("Extrude: pick faces, or border edges", true);
             return;
         }
-        self.checkpoint("Extrude");
-        self.bake_for_edit(obj);
-        let Some(before) = self.mesh_of(obj).cloned() else { return };
-        let fs = Self::face_indices(&before, &self.sel_faces);
-        let size = fs.iter().map(|&f| before.face_area(f).sqrt()).fold(f64::MAX, f64::min);
+        let Some(m) = self.mesh_of(obj) else { return };
+        let fs = Self::face_indices(m, &self.sel_faces);
+        let size = fs.iter().map(|&f| m.face_area(f).sqrt()).fold(f64::MAX, f64::min);
         let d = nice((size * 0.25).max(0.1));
-        let faces = self.sel_faces.clone();
-        self.last = Some(Last::Extrude { obj, before, faces, d });
-        self.redo_last(d, 0);
+        let faces = self.fref_ids(obj, &self.sel_faces);
+        self.make_step(obj, "Extrude", EditOp::Extrude { faces, d, plain: false }, |key| Some(Last::Extrude { obj, key, d }));
     }
-
 
     /// Ctrl + E in Edge mode: the picked border edges copied out.
     fn extrude_edges(&mut self, obj: u32) {
@@ -1153,12 +1252,9 @@ impl AppState {
             return;
         }
         let len = self.sel_edges.iter().map(|&(a, b)| (m0.pos[a as usize] - m0.pos[b as usize]).length()).sum::<f64>() / self.sel_edges.len() as f64;
-        self.checkpoint("Extrude edges");
-        self.bake_for_edit(obj);
-        let Some(before) = self.mesh_of(obj).cloned() else { return };
         let d = nice((len * 0.5).max(0.1));
-        self.last = Some(Last::EdgeExtrude { obj, before, edges: self.sel_edges.clone(), d });
-        self.redo_last(d, 0);
+        let edges = self.eref_pairs(obj, &self.sel_edges);
+        self.make_step(obj, "Extrude edges", EditOp::ExtrudeEdges { edges, d }, |key| Some(Last::EdgeExtrude { obj, key, d }));
     }
 
     /// Connect (Shift + C, Maya's Connect): Edge mode, each picked edge
@@ -1171,15 +1267,15 @@ impl AppState {
             self.toast("Connect: pick edges, faces or points", true);
             return;
         };
-        let Some(m0) = self.mesh_of(obj).cloned() else { return };
+        let Some(m0) = self.mesh_of(obj) else { return };
         let (edges, verts, only) = match self.mode {
             Mode::Edge => (self.sel_edges.clone(), vec![], None),
             Mode::Face => {
                 let fs = m0.faces_of(&self.sel_faces);
-                let mut es: Vec<(u32, u32)> = fs.iter().flat_map(|&f| face_edges(&m0, f)).map(|(a, b)| ekey(a, b)).collect();
+                let mut es: Vec<(u32, u32)> = fs.iter().flat_map(|&f| face_edges(m0, f)).map(|(a, b)| ekey(a, b)).collect();
                 es.sort_unstable();
                 es.dedup();
-                (es, vec![], Some(self.sel_faces.clone()))
+                (es, vec![], Some(self.fref_ids(obj, &self.sel_faces)))
             }
             Mode::Vertex => (vec![], self.sel_verts.clone(), None),
             Mode::Object => (vec![], vec![], None),
@@ -1188,36 +1284,9 @@ impl AppState {
             self.toast("Connect: pick two edges of a face (an edge ring), faces, or two points of a face", true);
             return;
         }
-        let last = Last::Connect { obj, before: m0, edges, verts, only, segs: 1, slide: 0.5 };
-        if let Err(e) = Self::connect_made(&last) {
-            self.toast(format!("Connect: {e}"), true);
-            return;
-        }
-        self.checkpoint("Connect");
-        self.bake_for_edit(obj);
-        let Some(before) = self.mesh_of(obj).cloned() else { return };
-        self.last = Some(match last {
-            Last::Connect { edges, verts, only, segs, slide, .. } => Last::Connect { obj, before, edges, verts, only, segs, slide },
-            x => x,
-        });
-        self.redo_last(0.5, 1);
-    }
-
-    /// What a Connect gives: the mesh and the edges made.
-    fn connect_made(last: &Last) -> Result<(Mesh, Vec<(u32, u32)>), String> {
-        let Last::Connect { before, edges, verts, only, segs, slide, .. } = last else { return Err("no connect".into()) };
-        let mut m = before.clone();
-        let made = if !edges.is_empty() {
-            let only_det: Option<forme_poly::HashSet<u32>> = only.as_ref().map(|o| o.iter().copied().collect());
-            forme_poly::maya::connect_edges(&mut m, edges, *segs, *slide, only_det.as_ref())?.edges
-        } else {
-            let made = forme_poly::maya::connect_verts(&mut m, verts);
-            if made.is_empty() {
-                return Err("no two picked points share a face (neighbours along an edge are already joined)".into());
-            }
-            made
-        };
-        Ok((m, made))
+        let vertex = edges.is_empty();
+        let op = EditOp::Connect { edges: self.eref_pairs(obj, &edges), verts: self.vref_list(obj, &verts), only, segs: 1, slide: 0.5 };
+        self.make_step(obj, "Connect", op, |key| Some(Last::Connect { obj, key, vertex, segs: 1, slide: 0.5 }));
     }
 
     /// Bridge (Shift + B, Maya's): two picked faces (Face mode) or two
@@ -1228,7 +1297,7 @@ impl AppState {
             self.toast("Bridge: pick two faces, or two runs of border edges", true);
             return;
         };
-        let Some(m0) = self.mesh_of(obj).cloned() else { return };
+        let Some(m0) = self.mesh_of(obj) else { return };
         let (faces, edges) = match self.mode {
             Mode::Face if self.sel_faces.len() >= 2 => (self.sel_faces.clone(), vec![]),
             Mode::Edge if !self.sel_edges.is_empty() => (vec![], self.sel_edges.clone()),
@@ -1238,35 +1307,9 @@ impl AppState {
             }
         };
         // faces looking at each other: straight; else rows to bend round
-        let div = if !faces.is_empty() && !forme_poly::maya::bridge_facing(&m0, &m0.faces_of(&faces)) { 6 } else { 0 };
-        let last = Last::Bridge { obj, before: m0, faces, edges, div };
-        if let Err(e) = Self::bridge_made(&last) {
-            self.toast(format!("Bridge: {e}"), true);
-            return;
-        }
-        self.checkpoint("Bridge");
-        self.bake_for_edit(obj);
-        let Some(before) = self.mesh_of(obj).cloned() else { return };
-        self.last = Some(match last {
-            Last::Bridge { faces, edges, div, .. } => Last::Bridge { obj, before, faces, edges, div },
-            x => x,
-        });
-        self.redo_last(div as f64, 0);
-    }
-
-    fn bridge_made(last: &Last) -> Result<(Mesh, Vec<u32>), String> {
-        let Last::Bridge { before, faces, edges, div, .. } = last else { return Err("no bridge".into()) };
-        let mut m = before.clone();
-        let ids = if !faces.is_empty() {
-            let fs = m.faces_of(faces);
-            if fs.len() < 2 {
-                return Err("its faces are gone".into());
-            }
-            forme_poly::maya::bridge_regions(&mut m, &fs, *div)?
-        } else {
-            forme_poly::maya::bridge_edges(&mut m, edges, *div)?
-        };
-        Ok((m, ids))
+        let div = if !faces.is_empty() && !forme_poly::maya::bridge_facing(m0, &m0.faces_of(&faces)) { 6 } else { 0 };
+        let op = EditOp::Bridge { faces: self.fref_ids(obj, &faces), edges: self.eref_pairs(obj, &edges), div };
+        self.make_step(obj, "Bridge", op, |key| Some(Last::Bridge { obj, key, div }));
     }
 
     /// Merge (Shift + M, Maya's Merge / Merge to Center): Vertex mode, the
@@ -1278,12 +1321,12 @@ impl AppState {
             self.toast("Merge: pick two points or more (or edges, faces)", true);
             return;
         };
-        let Some(m0) = self.mesh_of(obj).cloned() else { return };
+        let Some(m0) = self.mesh_of(obj) else { return };
         let (verts, pieces) = match self.mode {
             Mode::Vertex => (self.sel_verts.clone(), vec![]),
             Mode::Edge => (vec![], forme_poly::maya::pieces(&self.sel_edges)),
             Mode::Face => {
-                let es: Vec<(u32, u32)> = m0.faces_of(&self.sel_faces).iter().flat_map(|&f| face_edges(&m0, f)).collect();
+                let es: Vec<(u32, u32)> = m0.faces_of(&self.sel_faces).iter().flat_map(|&f| face_edges(m0, f)).collect();
                 (vec![], forme_poly::maya::pieces(&es))
             }
             Mode::Object => (vec![], vec![]),
@@ -1294,12 +1337,102 @@ impl AppState {
         }
         // the threshold that takes them all: the farthest two
         let span = verts.iter().flat_map(|&a| verts.iter().map(move |&b| (a, b))).map(|(a, b)| (m0.pos[a as usize] - m0.pos[b as usize]).length()).fold(0.0, f64::max);
-        self.checkpoint("Merge");
-        self.bake_for_edit(obj);
-        let Some(before) = self.mesh_of(obj).cloned() else { return };
         let tol = span * 1.0001 + 1e-9;
-        self.last = Some(Last::Merge { obj, before, verts, pieces, tol, span: span.max(1e-6) });
-        self.redo_last(tol, 0);
+        let by_pieces = !pieces.is_empty();
+        let op = EditOp::Merge { verts: self.vref_list(obj, &verts), pieces: pieces.iter().map(|p| self.vref_list(obj, p)).collect(), tol };
+        self.make_step(obj, "Merge", op, |key| Some(Last::Merge { obj, key, tol, span: span.max(1e-6), pieces: by_pieces }));
+    }
+
+    /// A tool's step made (one undo step), the selection and its card set
+    /// from what it made (`last`: the operation the middle button and its
+    /// card then change). Said and taken back when it fails.
+    fn make_step(&mut self, obj: u32, label: &str, op: EditOp, last: impl FnOnce(u32) -> Option<Last>) -> Option<(u32, Made)> {
+        let before = self.scene.clone();
+        match self.push_edit(obj, op) {
+            Ok((key, made)) => {
+                self.push_undo(label, before);
+                self.active = Some(obj);
+                match last(key) {
+                    Some(l) => {
+                        self.took(l, &made);
+                        self.last_picked = Some(self.picked());
+                    }
+                    None => self.last = None,
+                }
+                Some((key, made))
+            }
+            Err(e) => {
+                self.tell_failed(label, &e);
+                None
+            }
+        }
+    }
+
+    /// What the last operation made picked (Maya's: the extruded faces,
+    /// the new edges…), its readout written, and it kept as the last.
+    fn took(&mut self, last: Last, made: &Made) {
+        let missing = if made.missing > 0 { format!(" · {} of what it names no longer there", made.missing) } else { String::new() };
+        let last = match last {
+            Last::Inset { obj, key, t } => {
+                let t = made.width.unwrap_or(t);
+                self.set_mode(Mode::Face);
+                self.sel_faces = made.faces.clone();
+                self.readout = Some(format!("Inset {} mm{}{missing}", fmt(t), if made.clamped { " (clamped)" } else { "" }));
+                Last::Inset { obj, key, t }
+            }
+            Last::Extrude { obj, key, d } => {
+                self.set_mode(Mode::Face);
+                self.sel_faces = made.faces.clone();
+                self.readout = Some(format!("Extrude {} mm{}{missing}", fmt(d), if d < 0.0 { " · into the part" } else { "" }));
+                Last::Extrude { obj, key, d }
+            }
+            Last::EdgeExtrude { obj, key, d } => {
+                self.set_mode(Mode::Edge);
+                self.sel_edges = made.edges.clone();
+                self.readout = Some(format!("Extrude edges {} mm{missing}", fmt(d)));
+                Last::EdgeExtrude { obj, key, d }
+            }
+            Last::Connect { obj, key, vertex, segs, slide } => {
+                if vertex {
+                    self.set_mode(Mode::Edge);
+                    self.sel_verts.clear();
+                }
+                self.sel_edges = made.edges.iter().map(|&(a, b)| ekey(a, b)).collect();
+                let n = format!("{} edge{}", made.edges.len(), if made.edges.len() > 1 { "s" } else { "" });
+                self.readout = Some(if vertex {
+                    format!("Connect · {n} between the points{missing}")
+                } else {
+                    format!("Connect · {n} · {} segment{} · slide {}{missing}", segs, if segs > 1 { "s" } else { "" }, fmt(slide))
+                });
+                Last::Connect { obj, key, vertex, segs, slide }
+            }
+            Last::Bridge { obj, key, div } => {
+                self.set_mode(Mode::Face);
+                self.sel_faces = made.faces.clone();
+                self.readout = Some(format!("Bridge · {} division{}{missing}", div, if div == 1 { "" } else { "s" }));
+                Last::Bridge { obj, key, div }
+            }
+            Last::Merge { obj, key, tol, span, pieces } => {
+                let n = match self.edit_op(obj, key) {
+                    Some(EditOp::Merge { verts, pieces, .. }) => verts.len() + pieces.iter().map(|p| p.len()).sum::<usize>(),
+                    _ => 0,
+                };
+                self.set_mode(Mode::Vertex);
+                self.sel_verts = made.verts.clone();
+                let open = if made.opened { " · the part is open there" } else { "" };
+                self.readout = Some(if pieces {
+                    format!("Merge · {} points into {}{open}{missing}", n, made.verts.len())
+                } else {
+                    format!("Merge · threshold {} mm · {} points into {}{open}{missing}", fmt(tol), n, made.verts.len())
+                });
+                Last::Merge { obj, key, tol, span, pieces }
+            }
+            Last::Bevel { obj } => Last::Bevel { obj },
+        };
+        if let Some((obj, _)) = last.step() {
+            self.active = Some(obj);
+        }
+        self.last = Some(last);
     }
 
     /// The last operation made again at another size (and segments).
@@ -1322,104 +1455,44 @@ impl AppState {
         self.readout.as_deref().filter(|_| live || self.last_open())
     }
 
+    /// The last operation's step set again at `v` (its size, slide,
+    /// divisions or threshold) and `seg` segments (0: as it is): only it
+    /// is made again, on what the steps before it gave.
     fn redo_last_inner(&mut self, v: f64, seg: usize) {
-        match self.last.clone() {
-            Some(Last::Bevel { obj }) => {
-                let opt = self.scene.get(obj).and_then(|o| o.bevel()).map(|b| b.opt).unwrap_or_default();
-                self.set_bevel(obj, v, if seg == 0 { opt.segments } else { seg }, opt.chamfer);
-            }
-            Some(Last::Inset { obj, before, faces, .. }) => {
-                let fs = Self::face_indices(&before, &faces);
-                let r = ops::inset(&before, &fs, v);
-                self.set_base(obj, r.mesh);
-                self.last = Some(Last::Inset { obj, before, faces, t: r.width });
-                self.readout = Some(format!("Inset {} mm{}", fmt(r.width), if r.clamped { " (clamped)" } else { "" }));
-                self.refresh();
-            }
-            Some(Last::Extrude { obj, before, faces, .. }) => {
-                let fs = Self::face_indices(&before, &faces);
-                let r = ops::extrude(&before, &fs, v);
-                self.set_base(obj, r.mesh);
-                self.last = Some(Last::Extrude { obj, before, faces, d: v });
-                self.readout = Some(format!("Extrude {} mm{}", fmt(v), if v < 0.0 { " · into the part" } else { "" }));
-                self.refresh();
-            }
-            Some(Last::EdgeExtrude { obj, before, edges, .. }) => {
-                if let Ok(r) = forme_poly::maya::extrude_edges(&before, &edges, v) {
-                    self.set_base(obj, r.mesh);
-                    self.active = Some(obj);
-                    self.sel_edges = r.edges;
-                    self.readout = Some(format!("Extrude edges {} mm", fmt(v)));
-                    self.last = Some(Last::EdgeExtrude { obj, before, edges, d: v });
-                    self.refresh();
-                }
-            }
-            Some(Last::Connect { obj, before, edges, verts, only, segs, .. }) => {
+        let Some(last) = self.last.clone() else { return };
+        if let Last::Bevel { obj } = last {
+            let opt = self.scene.get(obj).and_then(|o| o.bevel()).map(|b| b.opt).unwrap_or_default();
+            self.set_bevel(obj, v, if seg == 0 { opt.segments } else { seg }, opt.chamfer);
+            return;
+        }
+        let Some((obj, key)) = last.step() else { return };
+        let Some(op) = self.edit_op(obj, key).cloned() else {
+            // its step is gone (undone, taken out of the history)
+            self.last = None;
+            return;
+        };
+        let (op, last, what) = match (op, last) {
+            (EditOp::Inset { faces, .. }, Last::Inset { .. }) => (EditOp::Inset { faces, t: v }, Last::Inset { obj, key, t: v }, "Inset"),
+            (EditOp::Extrude { faces, plain, .. }, Last::Extrude { .. }) => (EditOp::Extrude { faces, d: v, plain }, Last::Extrude { obj, key, d: v }, "Extrude"),
+            (EditOp::ExtrudeEdges { edges, .. }, Last::EdgeExtrude { .. }) => (EditOp::ExtrudeEdges { edges, d: v }, Last::EdgeExtrude { obj, key, d: v }, "Extrude edges"),
+            (EditOp::Connect { edges, verts, only, segs, .. }, Last::Connect { vertex, .. }) => {
                 let segs = if seg == 0 { segs } else { seg };
-                let last = Last::Connect { obj, before, edges, verts, only, segs, slide: v.clamp(0.0, 1.0) };
-                match Self::connect_made(&last) {
-                    Ok((m, made)) => {
-                        self.set_base(obj, m);
-                        self.active = Some(obj);
-                        let vertex = matches!(&last, Last::Connect { edges, .. } if edges.is_empty());
-                        if vertex {
-                            self.set_mode(Mode::Edge);
-                            self.sel_verts.clear();
-                        }
-                        self.sel_edges = made.iter().map(|&(a, b)| ekey(a, b)).collect();
-                        let n = format!("{} edge{}", made.len(), if made.len() > 1 { "s" } else { "" });
-                        if vertex {
-                            self.readout = Some(format!("Connect · {n} between the points"));
-                        } else if let Last::Connect { segs, slide, .. } = &last {
-                            self.readout = Some(format!("Connect · {n} · {} segment{} · slide {}", segs, if *segs > 1 { "s" } else { "" }, fmt(*slide)));
-                        }
-                        self.last = Some(last);
-                        self.refresh();
-                    }
-                    Err(e) => self.toast(format!("Connect: {e}"), true),
-                }
+                let slide = v.clamp(0.0, 1.0);
+                (EditOp::Connect { edges, verts, only, segs, slide }, Last::Connect { obj, key, vertex, segs, slide }, "Connect")
             }
-            Some(Last::Bridge { obj, before, faces, edges, .. }) => {
-                let last = Last::Bridge { obj, before, faces, edges, div: v.round().clamp(0.0, 64.0) as usize };
-                match Self::bridge_made(&last) {
-                    Ok((m, ids)) => {
-                        self.set_base(obj, m);
-                        self.active = Some(obj);
-                        self.set_mode(Mode::Face);
-                        self.sel_faces = ids;
-                        if let Last::Bridge { div, .. } = &last {
-                            self.readout = Some(format!("Bridge · {} division{}", div, if *div == 1 { "" } else { "s" }));
-                        }
-                        self.last = Some(last);
-                        self.refresh();
-                    }
-                    Err(e) => self.toast(format!("Bridge: {e}"), true),
-                }
+            (EditOp::Bridge { faces, edges, .. }, Last::Bridge { .. }) => {
+                let div = v.round().clamp(0.0, 64.0) as usize;
+                (EditOp::Bridge { faces, edges, div }, Last::Bridge { obj, key, div }, "Bridge")
             }
-            Some(Last::Merge { obj, before, verts, pieces, span, .. }) => {
+            (EditOp::Merge { verts, pieces, .. }, Last::Merge { span, pieces: p, .. }) => {
                 let tol = v.max(0.0);
-                let groups = if pieces.is_empty() { forme_poly::maya::clusters(&before, &verts, tol) } else { pieces.clone() };
-                let mut m = before.clone();
-                let kept = forme_poly::maya::merge_groups(&mut m, &groups);
-                let at: Vec<DVec3> = kept.iter().map(|&k| m.pos[k as usize]).collect();
-                m.compact();
-                // the points kept, found again after the compaction
-                let keep: Vec<u32> = at.iter().filter_map(|p| (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - *p).length().total_cmp(&(m.pos[b as usize] - *p).length()))).collect();
-                let open = !forme_poly::mesh::check(&m).closed() && forme_poly::mesh::check(&before).closed();
-                let n: usize = groups.iter().map(|g| g.len()).sum();
-                self.set_base(obj, m);
-                self.active = Some(obj);
-                self.set_mode(Mode::Vertex);
-                self.sel_verts = keep;
-                self.readout = Some(if pieces.is_empty() {
-                    format!("Merge · threshold {} mm · {} points into {}{}", fmt(tol), n, groups.len(), if open { " · the part is open there" } else { "" })
-                } else {
-                    format!("Merge · {} points into {}{}", n, groups.len(), if open { " · the part is open there" } else { "" })
-                });
-                self.last = Some(Last::Merge { obj, before, verts, pieces, tol, span });
-                self.refresh();
+                (EditOp::Merge { verts, pieces, tol }, Last::Merge { obj, key, tol, span, pieces: p }, "Merge")
             }
-            None => {}
+            _ => return,
+        };
+        match self.set_edit(obj, key, op) {
+            Ok(made) => self.took(last, &made),
+            Err(e) => self.tell_failed(what, &e),
         }
     }
 
@@ -1430,7 +1503,7 @@ impl AppState {
             Some(Last::Inset { t, .. }) => Some((*t, 0)),
             Some(Last::Extrude { d, .. }) | Some(Last::EdgeExtrude { d, .. }) => Some((*d, 0)),
             // points joined: nothing for the middle button to size
-            Some(Last::Connect { edges, .. }) if edges.is_empty() => None,
+            Some(Last::Connect { vertex: true, .. }) => None,
             Some(Last::Connect { slide, segs, .. }) => Some((*slide, *segs)),
             Some(Last::Bridge { div, .. }) => Some((*div as f64, 0)),
             Some(Last::Merge { tol, .. }) => Some((*tol, 0)),
@@ -1439,78 +1512,54 @@ impl AppState {
     }
 
     pub fn delete(&mut self) {
+        let Some(obj) = self.active.filter(|_| self.mode != Mode::Object) else {
+            if self.sel_objs.is_empty() {
+                return;
+            }
+            self.checkpoint("Delete");
+            let gone: HashSet<u32> = self.sel_objs.iter().copied().collect();
+            self.scene.objects.retain(|o| !gone.contains(&o.id));
+            for o in &mut self.scene.objects {
+                // the steps after a boolean whose tool went keep their place
+                o.drop_tools(&|t| gone.contains(&t));
+                if o.tool_of.map(|t| gone.contains(&t)).unwrap_or(false) {
+                    o.tool_of = None;
+                }
+            }
+            self.sel_objs.clear();
+            self.active = None;
+            self.last = None;
+            self.changed();
+            self.refresh();
+            return;
+        };
         match self.mode {
-            Mode::Object => {
-                if self.sel_objs.is_empty() {
-                    return;
+            Mode::Face if !self.sel_faces.is_empty() => {
+                let faces = self.fref_ids(obj, &self.sel_faces);
+                if self.make_step(obj, "Delete faces", EditOp::DeleteFaces { faces }, |_| None).is_some() {
+                    self.sel_faces.clear();
+                    self.toast("Faces deleted: the part is open there (Fill Hole: the marking menu)", false);
                 }
-                self.checkpoint("Delete");
-                let gone: HashSet<u32> = self.sel_objs.iter().copied().collect();
-                self.scene.objects.retain(|o| !gone.contains(&o.id));
-                for o in &mut self.scene.objects {
-                    // the bevels keep their place among the booleans left
-                    let kept: Vec<bool> = o.bools.iter().map(|b| !gone.contains(&b.tool)).collect();
-                    for bv in &mut o.bevels {
-                        if let Some(n) = bv.at {
-                            bv.at = Some(kept.iter().take(n).filter(|&&k| k).count());
-                        }
-                    }
-                    o.bools.retain(|b| !gone.contains(&b.tool));
-                    if o.tool_of.map(|t| gone.contains(&t)).unwrap_or(false) {
-                        o.tool_of = None;
-                    }
-                }
-                self.sel_objs.clear();
-                self.active = None;
             }
-            Mode::Face => {
-                let Some(obj) = self.active else { return };
-                if self.sel_faces.is_empty() {
-                    return;
+            // Maya's Delete Edge: the faces on both sides made one
+            Mode::Edge if !self.sel_edges.is_empty() => {
+                let n = self.sel_edges.len();
+                let edges = self.eref_pairs(obj, &self.sel_edges);
+                if self.make_step(obj, "Delete edges", EditOp::DeleteEdges { edges }, |_| None).is_some() {
+                    self.sel_edges.clear();
+                    self.toast(format!("{n} edges deleted, their faces made one"), false);
                 }
-                self.checkpoint("Delete faces");
-                self.bake_for_edit(obj);
-                let Some(mut m) = self.mesh_of(obj).cloned() else { return };
-                let ids: HashSet<u32> = self.sel_faces.iter().copied().collect();
-                m.faces.retain(|f| !ids.contains(&f.id));
-                m.compact();
-                self.set_base(obj, m);
-                self.sel_faces.clear();
-                self.toast("Faces deleted: the part is open there (Fill Hole: the marking menu)", false);
             }
-            Mode::Edge => {
-                // Maya's Delete Edge: the faces on both sides made one
-                let Some(obj) = self.active else { return };
-                if self.sel_edges.is_empty() {
-                    return;
+            Mode::Vertex if !self.sel_verts.is_empty() => {
+                let n = self.sel_verts.len();
+                let verts = self.vref_list(obj, &self.sel_verts);
+                if self.make_step(obj, "Delete vertices", EditOp::DeleteVerts { verts }, |_| None).is_some() {
+                    self.sel_verts.clear();
+                    self.toast(format!("{n} vertices deleted, the faces round them made one"), false);
                 }
-                self.checkpoint("Delete edges");
-                self.bake_for_edit(obj);
-                let Some(mut m) = self.mesh_of(obj).cloned() else { return };
-                let n = forme_poly::edit::dissolve_edges(&mut m, &self.sel_edges);
-                m.compact();
-                self.set_base(obj, m);
-                self.sel_edges.clear();
-                self.toast(format!("{n} edges deleted, their faces made one"), n == 0);
             }
-            Mode::Vertex => {
-                let Some(obj) = self.active else { return };
-                if self.sel_verts.is_empty() {
-                    return;
-                }
-                self.checkpoint("Delete vertices");
-                self.bake_for_edit(obj);
-                let Some(mut m) = self.mesh_of(obj).cloned() else { return };
-                let n = forme_poly::edit::dissolve_verts(&mut m, &self.sel_verts);
-                m.compact();
-                self.set_base(obj, m);
-                self.sel_verts.clear();
-                self.toast(format!("{n} vertices deleted, the faces round them made one"), n == 0);
-            }
+            _ => {}
         }
-        self.last = None;
-        self.changed();
-        self.refresh();
     }
 
     pub fn duplicate(&mut self) {
@@ -1550,51 +1599,39 @@ impl AppState {
             self.toast("No open border there to fill", true);
             return;
         }
-        self.checkpoint("Fill hole");
-        self.bake_for_edit(obj);
-        let Some(mut m) = self.mesh_of(obj).cloned() else { return };
-        let made = forme_poly::edit::fill_holes(&mut m, only.as_deref());
-        self.set_base(obj, m);
-        self.active = Some(obj);
-        self.set_mode(Mode::Face);
-        self.sel_faces = made.clone();
-        self.toast(format!("{} hole{} filled", made.len(), if made.len() > 1 { "s" } else { "" }), false);
-        self.last = None;
-        self.changed();
-        self.refresh();
+        let only = only.map(|es| self.eref_pairs(obj, &es));
+        if let Some((_, made)) = self.make_step(obj, "Fill hole", EditOp::FillHole { only }, |_| None) {
+            self.set_mode(Mode::Face);
+            self.sel_faces = made.faces.clone();
+            self.toast(format!("{} hole{} filled", made.faces.len(), if made.faces.len() > 1 { "s" } else { "" }), false);
+        }
     }
 
     /// Mirror (Alt + M, Maya's Mesh > Mirror, the NURBS tab's Mirror): the
     /// side of the world's X plane holding most of each picked object kept,
-    /// its image added and made one with it.
+    /// its image added and made one with it (a step of its history).
     pub fn mirror(&mut self) {
         let ids: Vec<u32> = if self.mode == Mode::Object { self.sel_objs.clone() } else { self.active.into_iter().collect() };
         if ids.is_empty() {
             self.toast("Mirror: pick an object", true);
             return;
         }
-        self.checkpoint("Mirror");
+        let before = self.scene.clone();
         let mut done = 0;
         for id in ids {
-            self.bake_for_edit(id);
-            let Some(m) = self.mesh_of(id).cloned() else { continue };
-            match forme_poly::edit::mirror(&m, 0, 0.0) {
-                Ok(r) => {
-                    self.set_base(id, r);
-                    done += 1;
-                }
-                Err(e) => self.toast(format!("Mirror: {e}"), true),
+            match self.push_edit(id, EditOp::Mirror { p: [0.0; 3], n: [1.0, 0.0, 0.0] }) {
+                Ok(_) => done += 1,
+                Err(e) => self.tell_failed("Mirror", &e),
             }
         }
-        self.sel_faces.clear();
-        self.sel_edges.clear();
-        self.sel_verts.clear();
         if done > 0 {
+            self.push_undo("Mirror", before);
+            self.sel_faces.clear();
+            self.sel_edges.clear();
+            self.sel_verts.clear();
             self.toast("Mirrored across X (the world's plane): the side with most of it kept", false);
         }
         self.last = None;
-        self.changed();
-        self.refresh();
     }
 
     /// Duplicate faces (Ctrl + D in Face mode, as in the NURBS tab): the
@@ -1754,7 +1791,8 @@ impl AppState {
     /// A click of the Multi-Cut: a point there (a vertex caught, or on an
     /// edge), joined to the one before across the face they share; on the
     /// chain's first point, the chain closes and ends. Ctrl: a loop through
-    /// that place.
+    /// that place. The chain is one step of the object's history, set again
+    /// at each click (each point named on the mesh as it was clicked).
     pub fn cut_click(&mut self, p: Vec2, shift: bool, ctrl: bool) {
         let Some(at) = self.cut_target(p, shift) else {
             self.end_cut();
@@ -1769,87 +1807,76 @@ impl AppState {
                 self.toast("Ctrl + click on an edge: a loop through that place", true);
                 return;
             };
-            self.checkpoint("Edge loop");
-            self.bake_for_edit(obj);
-            let Some(mut m) = self.mesh_of(obj).cloned() else { return };
-            let made = ops::loop_cut(&mut m, (a, b), t);
-            self.set_base(obj, m);
-            self.sel_edges = made;
-            self.active = Some(obj);
+            let Some(edge) = self.eref_pairs(obj, &[(a, b)]).pop() else { return };
             self.cut = None;
-            self.changed();
-            self.refresh();
+            if let Some((_, made)) = self.make_step(obj, "Edge loop", EditOp::LoopCut { edge, t }, |_| None) {
+                self.sel_edges = made.edges.clone();
+            }
             return;
         }
-        if self.cut.is_none() {
-            self.checkpoint("Multi-Cut");
-        }
-        self.bake_for_edit(obj);
-        let Some(before) = self.mesh_of(obj).cloned() else { return };
-        let mut m = before.clone();
-        let (prev, first) = self.cut.as_ref().map(|c| (c.prev, c.first)).unwrap_or((None, None));
-        let n_sel = self.sel_edges.len();
-        let (a, b, t) = at.abt();
-        let mut closed = false;
-        let mut new_first = first;
-        if std::env::var("FORME_CUT_DEBUG").is_ok() {
-            eprintln!("cut at {at:?} prev {prev:?} first {first:?}");
-        }
-        let v = match prev {
-            None => {
-                let v = ops::split_edge(&mut m, a, b, t);
-                new_first = Some(v);
-                v
-            }
-            Some(pv) => {
-                let mut x = m.clone();
-                match ops::cut_between(&mut x, (pv, pv, 0.0), (a, b, t)) {
-                    Some((_, vb)) => {
-                        m = x;
-                        self.sel_edges.push((pv, vb));
-                        closed = first == Some(vb);
-                        vb
-                    }
-                    None => {
-                        let vb = ops::split_edge(&mut m, a, b, t);
-                        if vb == pv {
-                            return;
-                        }
-                        let joined = m.edges().contains(&ekey(pv, vb));
-                        if !joined {
-                            self.toast("Not on one face with the point before: a new start", true);
-                            new_first = Some(vb);
-                        }
-                        vb
-                    }
+        let prev = self.cut.as_ref().and_then(|c| c.prev);
+        let pt = match at {
+            CutAt::Vertex(_, v) => {
+                if Some(v) == prev {
+                    return;
                 }
+                let Some(r) = self.vref_list(obj, &[v]).pop() else { return };
+                CutPt::Vertex(r)
+            }
+            CutAt::Edge(_, a, b, t) => {
+                let Some(r) = self.eref_pairs(obj, &[(a, b)]).pop() else { return };
+                CutPt::Edge(r, t)
             }
         };
-        self.set_base(obj, m);
-        let mut back = self.cut.take().map(|c| c.back).unwrap_or_default();
-        back.push((before, prev, first, n_sel));
-        self.cut = if closed { None } else { Some(CutState { obj, prev: Some(v), first: new_first, back }) };
-        if closed {
-            self.toast("Multi-Cut closed on its first point", false);
+        if std::env::var("FORME_CUT_DEBUG").is_ok() {
+            eprintln!("cut at {at:?} prev {prev:?}");
         }
-        self.active = Some(obj);
-        self.changed();
-        self.refresh();
+        let result = match self.cut.as_ref().map(|c| (c.key, c.pts.clone())) {
+            None => {
+                let before = self.scene.clone();
+                self.push_edit(obj, EditOp::Cut { pts: vec![pt.clone()] }).map(|(key, made)| {
+                    self.push_undo("Multi-Cut", before);
+                    (key, vec![pt], made)
+                })
+            }
+            Some((key, mut pts)) => {
+                pts.push(pt);
+                self.set_edit(obj, key, EditOp::Cut { pts: pts.clone() }).map(|made| (key, pts, made))
+            }
+        };
+        match result {
+            Ok((key, pts, made)) => {
+                if made.restarted {
+                    self.toast("Not on one face with the point before: a new start", true);
+                }
+                self.sel_edges = made.edges.clone();
+                self.active = Some(obj);
+                if made.closed {
+                    self.cut = None;
+                    self.toast("Multi-Cut closed on its first point", false);
+                } else {
+                    self.cut = Some(CutState { obj, key, pts, prev: made.verts.last().copied(), first: made.first });
+                }
+            }
+            Err(e) => self.tell_failed("Multi-Cut", &e),
+        }
     }
 
     /// Backspace during a Multi-Cut: its last point taken back.
     pub fn cut_back(&mut self) -> bool {
-        let Some(c) = self.cut.as_mut() else { return false };
-        let Some((m, prev, first, n)) = c.back.pop() else { return false };
-        let obj = c.obj;
-        c.prev = prev;
-        c.first = first;
-        if c.back.is_empty() {
+        let Some(c) = self.cut.as_ref() else { return false };
+        let (obj, key, mut pts) = (c.obj, c.key, c.pts.clone());
+        pts.pop();
+        if pts.is_empty() {
+            self.drop_edit(obj, key);
             self.cut = None;
+            self.sel_edges.clear();
+            return true;
         }
-        self.sel_edges.truncate(n);
-        self.set_base(obj, m);
-        self.refresh();
+        if let Ok(made) = self.set_edit(obj, key, EditOp::Cut { pts: pts.clone() }) {
+            self.sel_edges = made.edges.clone();
+            self.cut = Some(CutState { obj, key, pts, prev: made.verts.last().copied(), first: made.first });
+        }
         true
     }
 
@@ -1911,24 +1938,14 @@ impl AppState {
                 return;
             }
         };
-        self.checkpoint("Target Weld");
-        self.bake_for_edit(obj);
-        let Some(mut m) = self.mesh_of(obj).cloned() else { return };
-        if m.pos.len() != m0.pos.len() {
-            return;
-        }
-        let kept = forme_poly::maya::target_weld(&mut m, &pairs);
-        let at: Vec<DVec3> = kept.iter().map(|&k| m.pos[k as usize]).collect();
-        m.compact();
-        let keep: Vec<u32> = at.iter().filter_map(|p| (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - *p).length().total_cmp(&(m.pos[b as usize] - *p).length()))).collect();
-        let open = !forme_poly::mesh::check(&m).closed() && forme_poly::mesh::check(&m0).closed();
-        self.set_base(obj, m);
-        self.active = Some(obj);
+        let refs: Vec<(hist::VRef, hist::VRef)> = {
+            let vf = hist::vert_faces(&m0);
+            pairs.iter().map(|&(a, b)| (hist::vref(&m0, &vf, a), hist::vref(&m0, &vf, b))).collect()
+        };
+        let Some((_, made)) = self.make_step(obj, "Target Weld", EditOp::Weld { pairs: refs }, |_| None) else { return };
         self.sel_edges.clear();
-        self.sel_verts = if self.mode == Mode::Vertex { keep } else { Vec::new() };
-        self.last = None;
-        self.toast(format!("Target Weld: {} point{} welded{}", pairs.len(), if pairs.len() == 1 { "" } else { "s" }, if open { " · the part is open there" } else { "" }), false);
-        self.refresh();
+        self.sel_verts = if self.mode == Mode::Vertex { made.verts.clone() } else { Vec::new() };
+        self.toast(format!("Target Weld: {} point{} welded{}", pairs.len(), if pairs.len() == 1 { "" } else { "s" }, if made.opened { " · the part is open there" } else { "" }), false);
     }
 
     /// Ctrl + right button › To Edge Loop: the loop of each picked edge.
@@ -2460,9 +2477,10 @@ impl AppState {
         if !self.last_open() {
             return None;
         }
-        let Some(Last::Extrude { obj, faces, .. }) = &self.last else { return None };
+        let Some(Last::Extrude { obj, key, .. }) = &self.last else { return None };
+        let made = self.evals.get(obj)?.edit_made.get(key)?;
         let m = self.mesh_of(*obj)?;
-        let fs = m.faces_of(faces);
+        let fs = m.faces_of(&made.faces);
         let area: f64 = fs.iter().map(|&f| m.face_area(f)).sum();
         if fs.is_empty() || area < 1e-12 {
             return None;
@@ -2565,17 +2583,34 @@ impl AppState {
 
     pub fn begin_gizmo(&mut self, axis: usize, start: Vec2) {
         let before = self.scene.clone();
-        let (verts, objs) = if self.mode == Mode::Object {
-            (vec![], self.sel_objs.clone())
-        } else {
-            let Some(obj) = self.active else { return };
-            // its modifiers are applied only once the pointer really moves
-            // (update_gizmo): a click on the gizmo keeps the booleans live
-            (vec![(obj, self.picked_verts())], vec![])
-        };
-        let work = self.scene.clone();
         let rot = self.gizmo_rot();
-        self.drag = Some(Drag::Gizmo { axis, start, before, work, verts, objs, moved: DVec3::ZERO, label: "Move", rot });
+        if self.mode == Mode::Object {
+            let objs = self.sel_objs.clone();
+            let orig: Vec<crate::fpoly::scene::Object> = objs.iter().filter_map(|id| self.scene.get(*id).cloned()).collect();
+            let from: Vec<DVec3> = objs.iter().filter_map(|id| self.mesh_of(*id)).flat_map(|m| m.pos.iter().copied()).collect();
+            let Some(pivot) = self.pivot() else { return };
+            self.drag = Some(Drag::Gizmo { axis, start, before, orig, verts: vec![], objs, moved: DVec3::ZERO, label: "Move", rot, from, refs: vec![], key: None, pivot });
+            return;
+        }
+        let Some(obj) = self.active else { return };
+        // the points as the history gives them; their Move step is made
+        // only once the pointer really moves (update_gizmo): a click on
+        // the gizmo adds nothing
+        let vs = self.picked_verts();
+        self.begin_points_drag(axis, start, before, obj, vs, "Move", rot);
+    }
+
+    /// A drag of points (`vs`, of the mesh shown) by the gizmo.
+    fn begin_points_drag(&mut self, axis: usize, start: Vec2, before: Scene, obj: u32, vs: Vec<u32>, label: &'static str, rot: DQuat) {
+        let Some(m) = self.mesh_of(obj) else { return };
+        let vs: Vec<u32> = vs.into_iter().filter(|&v| (v as usize) < m.pos.len()).collect();
+        if vs.is_empty() {
+            return;
+        }
+        let from: Vec<DVec3> = vs.iter().map(|&v| m.pos[v as usize]).collect();
+        let refs = hist::vrefs(m, &vs);
+        let pivot = from.iter().sum::<DVec3>() / from.len() as f64;
+        self.drag = Some(Drag::Gizmo { axis, start, before, orig: vec![], verts: vec![(obj, vs)], objs: vec![], moved: DVec3::ZERO, label, rot, from, refs, key: None, pivot });
     }
 
     /// The drag goes on, free (Romain, 4 déc.: in half millimetres it went
@@ -2583,21 +2618,16 @@ impl AppState {
     /// square moves by half millimetres, a ring turns by 15°, a cube scales
     /// by 0.01.
     pub fn update_gizmo(&mut self, p: Vec2, snap: bool) {
-        let Some(Drag::Gizmo { axis, start, mut work, verts, objs, rot, .. }) = self.drag.clone() else { return };
-        if let Some(&(obj, _)) = verts.first() {
-            let live = self.scene.get(obj).map(|o| !o.bools.is_empty() || !o.bevels.is_empty()).unwrap_or(false);
-            if live {
-                if (p - start).length() < DRAG_START {
-                    return;
-                }
-                self.bake_for_edit(obj);
-                work = self.scene.clone();
-                if let Some(Drag::Gizmo { work: w, .. }) = &mut self.drag {
-                    *w = work.clone();
-                }
-            }
+        let Some((axis, start, verts, objs, rot, key, pv)) = (match &self.drag {
+            Some(Drag::Gizmo { axis, start, verts, objs, rot, key, pivot, .. }) => Some((*axis, *start, verts.clone(), objs.clone(), *rot, *key, *pivot)),
+            _ => None,
+        }) else {
+            return;
+        };
+        // a press with a hand's tremor moves nothing (no Move step)
+        if key.is_none() && (p - start).length() < DRAG_START {
+            return;
         }
-        let Some(pv) = self.pivot_of(&work, &verts, &objs) else { return };
         let view = self.view();
         let dist = (view.eye.as_dvec3() - pv).length() as f32;
         let len = crate::gizmo::length_at(&view, pv, crate::gizmo::ARROW);
@@ -2694,8 +2724,12 @@ impl AppState {
             // a side square (Forme's): that side along its axis, the side
             // across staying
             let (a, pos) = ((axis - H_SIDE) / 2, (axis - H_SIDE) % 2 == 1);
-            let pts: Vec<DVec3> = objs.iter().filter_map(|id| work.get(*id)).flat_map(|o| o.base.pos.iter().copied()).chain(verts.iter().flat_map(|(id, vs)| work.get(*id).map(|o| vs.iter().filter_map(|&v| o.base.pos.get(v as usize).copied()).collect::<Vec<_>>()).unwrap_or_default())).collect();
-            let Some((lo, hi)) = crate::gizmo::box_of(&pts, rot) else { return };
+            let Some((lo, hi)) = (match &self.drag {
+                Some(Drag::Gizmo { from, .. }) => crate::gizmo::box_of(from, rot),
+                _ => None,
+            }) else {
+                return;
+            };
             let ax = rot * AXES[a];
             let mid = (lo + hi) * 0.5;
             let (mut grip, mut stay) = (mid, mid);
@@ -2723,56 +2757,53 @@ impl AppState {
             self.readout = Some(format!("Scale {} along {}", fmt(f), ["X", "Y", "Z"][(axis - H_SCALE).min(2)]));
             (Box::new(move |x| x + ax * ((f - 1.0) * (x - pv).dot(ax))), (f - 1.0).abs())
         };
-        let mut sc = work.clone();
-        for id in &objs {
-            if let Some(o) = sc.get_mut(*id) {
-                for q in &mut o.base.pos {
-                    *q = xf(*q);
+        // whole objects: moved with their history (its steps' places too)
+        if !objs.is_empty() {
+            let o0 = xf(DVec3::ZERO);
+            let lin = DMat3::from_cols(xf(DVec3::X) - o0, xf(DVec3::Y) - o0, xf(DVec3::Z) - o0);
+            let orig = match &self.drag {
+                Some(Drag::Gizmo { orig, .. }) => orig.clone(),
+                _ => vec![],
+            };
+            for o in orig {
+                let mut x = o;
+                x.transform(&*xf, lin);
+                if let Some(slot) = self.scene.get_mut(x.id) {
+                    *slot = x;
                 }
             }
+            self.changed();
+            self.refresh();
         }
-        for (obj, vs) in &verts {
-            if let Some(o) = sc.get_mut(*obj) {
-                for &v in vs {
-                    if let Some(q) = o.base.pos.get_mut(v as usize) {
-                        *q = xf(*q);
+        // points: one Move step of the object's history, its moves from
+        // where they were when the drag began
+        if let Some((obj, _)) = verts.first() {
+            let op = match &self.drag {
+                Some(Drag::Gizmo { from, refs, .. }) => EditOp::Move { pts: refs.iter().zip(from).map(|(r, q)| (r.clone(), (xf(*q) - *q).to_array())).collect() },
+                _ => return,
+            };
+            match key {
+                Some(k) => {
+                    if let Err(e) = self.set_edit(*obj, k, op) {
+                        self.tell_failed("Move", &e);
                     }
                 }
+                None => match self.push_edit(*obj, op) {
+                    Ok((k, _)) => {
+                        if let Some(Drag::Gizmo { key, .. }) = &mut self.drag {
+                            *key = Some(k);
+                        }
+                    }
+                    Err(e) => {
+                        self.tell_failed("Move", &e);
+                        return;
+                    }
+                },
             }
         }
-        self.scene = sc;
         if let Some(Drag::Gizmo { moved, .. }) = &mut self.drag {
             *moved = DVec3::X * amount;
         }
-        self.changed();
-        self.refresh();
-    }
-
-    fn pivot_of(&self, sc: &Scene, verts: &[(u32, Vec<u32>)], objs: &[u32]) -> Option<DVec3> {
-        if let Some((obj, vs)) = verts.first() {
-            let m = &sc.get(*obj)?.base;
-            if vs.is_empty() {
-                return None;
-            }
-            // a pick made on the mesh before an undo or a bevel may name
-            // points past the base's: only those still there count (a
-            // stale one crashed the gizmo, 4 déc.)
-            let ps: Vec<DVec3> = vs.iter().filter_map(|&v| m.pos.get(v as usize).copied()).collect();
-            if ps.is_empty() {
-                return None;
-            }
-            return Some(ps.iter().sum::<DVec3>() / ps.len() as f64);
-        }
-        let mut acc: Option<(DVec3, DVec3)> = None;
-        for id in objs {
-            if let Some((l, h)) = sc.get(*id).and_then(|o| o.base.bounds()) {
-                acc = Some(match acc {
-                    None => (l, h),
-                    Some((a, b)) => (a.min(l), b.max(h)),
-                });
-            }
-        }
-        acc.map(|(l, h)| (l + h) * 0.5)
     }
 
     pub fn end_drag(&mut self) {
@@ -2789,11 +2820,23 @@ impl AppState {
                     self.refresh();
                 }
             }
-            Some(Drag::Extrude { scene_before, .. }) => {
-                // the last operation already holds the size reached
-                if scene_before != self.scene {
+            Some(Drag::Extrude { obj, key, scene_before, picked, .. }) => {
+                // the last operation already holds the size reached; let go
+                // where it began (its step off), nothing was made
+                let on = self.scene.get(obj).and_then(|o| o.edit_at(key).map(|i| o.edits[i].on)).unwrap_or(false);
+                if !on {
+                    self.scene = scene_before;
+                    self.last = None;
+                    self.changed();
+                    self.refresh();
+                    self.put_picked(picked);
+                } else {
                     let label = if matches!(self.last, Some(Last::EdgeExtrude { .. })) { "Extrude edges" } else { "Extrude" };
+                    let now = self.picked();
+                    self.put_picked(picked);
                     self.push_undo(label, scene_before);
+                    self.put_picked(now);
+                    self.last_picked = Some(self.picked());
                 }
             }
             Some(Drag::Arrow { scene_before, .. }) => {
@@ -2821,14 +2864,12 @@ impl AppState {
         if !(self.mode == Mode::Face && !self.sel_faces.is_empty()) && !(edges && !self.sel_edges.is_empty()) {
             return false;
         }
-        if edges && self.mesh_of(obj).map(|m| forme_poly::maya::extrude_edges(m, &self.sel_edges, 0.0).is_err()).unwrap_or(true) {
+        let Some(before) = self.mesh_of(obj) else { return false };
+        if edges && forme_poly::maya::extrude_edges(before, &self.sel_edges, 0.0).is_err() {
             return false;
         }
-        let scene_before = self.scene.clone();
-        self.bake_for_edit(obj);
-        let Some(before) = self.mesh_of(obj).cloned() else { return false };
         let (n, c) = if edges {
-            let Ok(r) = forme_poly::maya::extrude_edges(&before, &self.sel_edges, 1.0) else { return false };
+            let Ok(r) = forme_poly::maya::extrude_edges(before, &self.sel_edges, 1.0) else { return false };
             // the copies' middle against the edges' middle: the way out
             let k = r.verts.len().max(1) as f64;
             let moved = r.verts.iter().map(|&v| r.mesh.pos[v as usize]).sum::<DVec3>() / k;
@@ -2845,12 +2886,19 @@ impl AppState {
         };
         let (Some(a), Some(b)) = (self.screen_of(c), self.screen_of(c + n)) else { return false };
         let per_mm = b - a;
-        self.drag = Some(Drag::Extrude { obj, before: before.clone(), faces: self.sel_faces.clone(), start, per_mm, scene_before });
-        self.last = Some(if edges {
-            Last::EdgeExtrude { obj, before, edges: self.sel_edges.clone(), d: 0.0 }
-        } else {
-            Last::Extrude { obj, before, faces: self.sel_faces.clone(), d: 0.0 }
-        });
+        let scene_before = self.scene.clone();
+        let picked = self.picked();
+        // its step, off until the pointer leaves where it began
+        let op = if edges { EditOp::ExtrudeEdges { edges: self.eref_pairs(obj, &self.sel_edges), d: 0.0 } } else { EditOp::Extrude { faces: self.fref_ids(obj, &self.sel_faces), d: 0.0, plain: false } };
+        let Some(o) = self.scene.get_mut(obj) else { return false };
+        let key = o.add_edit(op);
+        if let Some(i) = o.edit_at(key) {
+            o.edits[i].on = false;
+        }
+        self.changed();
+        self.refresh();
+        self.drag = Some(Drag::Extrude { obj, key, start, per_mm, scene_before, picked });
+        self.last = Some(if edges { Last::EdgeExtrude { obj, key, d: 0.0 } } else { Last::Extrude { obj, key, d: 0.0 } });
         true
     }
 
@@ -2869,29 +2917,32 @@ impl AppState {
             return false;
         }
         let before = self.scene.clone();
-        self.bake_for_edit(obj);
-        let Some(m) = self.mesh_of(obj).cloned() else { return false };
+        let rot = self.gizmo_rot();
+        // extruded in place (a step), then the copy moved (a Move step)
+        let op = if faces { EditOp::Extrude { faces: self.fref_ids(obj, &self.sel_faces), d: 0.0, plain: true } } else { EditOp::ExtrudeEdges { edges: self.eref_pairs(obj, &self.sel_edges), d: 0.0 } };
+        let (_, made) = match self.push_edit(obj, op) {
+            Ok(x) => x,
+            Err(e) => {
+                self.tell_failed("Extrude", &e);
+                return false;
+            }
+        };
+        let Some(m) = self.mesh_of(obj) else { return false };
         let verts: Vec<u32> = if faces {
-            let fs = m.faces_of(&self.sel_faces);
-            let r = forme_poly::ops::extrude_plain(&m, &fs, 0.0);
-            let mut vs: Vec<u32> = r.mesh.faces_of(&r.tops).iter().flat_map(|&f| r.mesh.faces[f].corners().collect::<Vec<u32>>()).collect();
+            let mut vs: Vec<u32> = m.faces_of(&made.faces).iter().flat_map(|&f| m.faces[f].corners().collect::<Vec<u32>>()).collect();
             vs.sort_unstable();
             vs.dedup();
-            self.set_base(obj, r.mesh);
+            self.sel_faces = made.faces.clone();
             vs
         } else {
-            let Ok(r) = forme_poly::maya::extrude_edges(&m, &self.sel_edges, 0.0) else { return false };
-            self.set_base(obj, r.mesh);
-            self.sel_edges = r.edges;
-            r.verts
+            self.sel_edges = made.edges.clone();
+            made.verts.clone()
         };
-        self.refresh();
         self.last = None;
-        let work = self.scene.clone();
         let label = if faces { "Extrude" } else { "Extrude edges" };
-        let rot = self.gizmo_rot();
-        self.drag = Some(Drag::Gizmo { axis, start, before, work, verts: vec![(obj, verts)], objs: vec![], moved: DVec3::ZERO, label, rot });
-        true
+        self.begin_points_drag(axis, start, before, obj, verts, label, rot);
+        // a press let go without moving takes the copy back (`end_drag`)
+        self.drag.is_some()
     }
 
     pub fn update_shift_extrude(&mut self, p: Vec2, fine: bool) {
@@ -2899,10 +2950,17 @@ impl AppState {
         let mut d = ((p - start).dot(per_mm) / per_mm.length_squared().max(1e-9)) as f64;
         d = if fine { (d * 10.0).round() / 10.0 } else { (d * 2.0).round() / 2.0 };
         if d.abs() < 1e-9 {
-            if let Some(Last::Extrude { obj, before, .. } | Last::EdgeExtrude { obj, before, .. }) = &self.last {
-                let (o, b) = (*obj, before.clone());
-                self.set_base(o, b);
-                self.refresh();
+            // back where it began: its step off
+            if let Some(Drag::Extrude { obj, key, .. }) = self.drag.clone() {
+                if let Some(o) = self.scene.get_mut(obj) {
+                    if let Some(i) = o.edit_at(key) {
+                        if o.edits[i].on {
+                            o.edits[i].on = false;
+                            self.changed();
+                            self.refresh();
+                        }
+                    }
+                }
             }
             return;
         }
