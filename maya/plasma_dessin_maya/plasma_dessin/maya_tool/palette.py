@@ -1153,6 +1153,36 @@ def _on_selection_changed(*_):
         _PALETTE[0] = None
 
 
+def release_at_exit():
+    """Maya is quitting (v0.19.4): the palette, a widget made by Python inside
+    Maya's workspace control, is deleted now, while Qt and Python are both
+    there. Left alive, its wrapper (and its parent's) went on to shiboken's
+    own clean-up at the very end of the process, which crashed reading a null
+    pointer (test Maya, 0.18.4-0.18.5 and 0.19.2-0.19.3)."""
+    _kill_selection_job()
+    pal = _PALETTE[0]
+    _PALETTE[0] = None
+    if pal is None:
+        return False
+    try:
+        pal.ctrl.remove_listener(pal.refresh)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        t = getattr(pal, "_fit_timer", None)
+        if t is not None:
+            t.stop()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from .qt import qt_delete, shiboken
+        if shiboken.isValid(pal):
+            qt_delete(pal)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _kill_selection_job():
     job = _SEL_JOB[0]
     _SEL_JOB[0] = None

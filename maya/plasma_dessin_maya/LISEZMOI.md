@@ -1,4 +1,12 @@
-# PLASMA · Force Lines (v0.19.3)
+# PLASMA · Force Lines (v0.19.4)
+
+Corrigé en v0.19.4 (essais 0.19.2 et 0.19.3 dans le Maya de test, 5 déc 2026 vers 19 h) :
+- **Plantage à la fermeture de Maya** revenu (banc et fermeture seule) : lecture à l'adresse 0 dans `shiboken6.abi3.dll`, tout à la fin du processus, quand shiboken parcourt les objets Qt encore enveloppés par Python (même signature qu'en 0.18.4-0.18.5). Quand Maya quitte (kMayaExiting), la palette (widget fait par Python dans le workspace control de Maya) est maintenant supprimée tant que Qt et Python sont là, son scriptJob tué et son minuteur arrêté ; puis un passage du ramasse-miettes libère les cycles qui tiennent encore des objets de Maya.
+- L'aperçu VP2 ne garde plus le dernier dessin d'une image à l'autre (ses données VP2 ne contiennent plus rien) : l'aperçu est demandé au moment de dessiner.
+- Diagnostic : avec `PLASMA_EXIT_DIAG=<fichier.json>` (posé par `bench.run` et `bench.quit_check`), les objets Qt encore enveloppés par Python avant / après ce nettoyage sont écrits dans ce fichier.
+
+
+# Avant : v0.19.3
 
 Fait en v0.19.3 (Romain, 5 déc 2026 18 h 16 : « grouper dans un Path Container un ensemble de Draw pour savoir ce qui doit être pris en compte dans un Fill ; sélectionner ce Path Container pour faire un Fill ; si déjà un path, ça l'update ») :
 - **Path Container** : bouton « Container » (Selection) : les dessins sélectionnés passent sous un nouveau groupe `plasma_container_NN` dans `PLASMA_lines` (Outliner). Un container sélectionné avec des dessins : ils le rejoignent. On peut aussi glisser des dessins dans ou hors du container dans l'Outliner.

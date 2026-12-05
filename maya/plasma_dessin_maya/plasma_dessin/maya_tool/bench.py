@@ -193,6 +193,7 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False, idle="real", profi
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
         _OUT[0] = out_dir
+        os.environ["PLASMA_EXIT_DIAG"] = os.path.join(out_dir, "sortie_qt.json")   # v0.19.4
     REPORT.update(version=plasma_dessin.__version__, maya=cmds.about(version=True),
                   scene=cmds.file(q=True, sceneName=True), date=time.strftime("%Y-%m-%d %H:%M:%S"),
                   options={"idle": idle, "profile": bool(profile)})
@@ -915,6 +916,8 @@ def quit_check(out_dir=None, scan=None, quit_after=True):
     path = os.path.join(out_dir, "fermeture.json") if out_dir else None
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
+        # v0.19.4: the Qt wrappers left at kMayaExiting, before / after the clean-up.
+        os.environ["PLASMA_EXIT_DIAG"] = os.path.join(out_dir, "sortie_qt.json")
 
     def note(what):
         out["etapes"].append([round(time.perf_counter() - t0, 3), what])

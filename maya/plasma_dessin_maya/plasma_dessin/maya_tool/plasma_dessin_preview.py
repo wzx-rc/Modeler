@@ -111,12 +111,17 @@ class PreviewNode(omui.MPxLocatorNode):
 
 
 class PreviewData(om.MUserData):
+    """Kept by VP2 from frame to frame (deleteAfterUse False, as in Maya's
+    footPrintNode sample) and released by Maya when the node goes, possibly
+    when Maya quits after Python. It holds nothing (v0.19.4): the overlay,
+    whose functions reach the controller, the scan and the session, is asked
+    for in addUIDrawables and dropped at the end of the frame."""
+
     def __init__(self):
         try:
             om.MUserData.__init__(self, False)
         except TypeError:
             om.MUserData.__init__(self)
-        self.overlay = None
 
 
 class PreviewOverride(omr.MPxDrawOverride):
@@ -140,12 +145,10 @@ class PreviewOverride(omr.MPxDrawOverride):
         return True
 
     def prepareForDraw(self, objPath, cameraPath, frameContext, oldData):
-        data = oldData if isinstance(oldData, PreviewData) else PreviewData()
-        data.overlay = _overlay()
-        return data
+        return oldData if isinstance(oldData, PreviewData) else PreviewData()
 
     def addUIDrawables(self, objPath, dm, frameContext, data):
-        ov = getattr(data, "overlay", None)
+        ov = _overlay()
         if ov is None or not ov.active:
             return
         import time
@@ -577,7 +580,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.19.3", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.19.4", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

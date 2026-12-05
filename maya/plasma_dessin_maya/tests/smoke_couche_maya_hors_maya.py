@@ -434,9 +434,20 @@ cmds.ls.side_effect = ls
 # accroché à Qt ni au scan, et l'outil repart si Maya ne quittait pas.
 c.activate()
 assert c.active and c._hover_timer is not None
+import os as _os, tempfile as _tf
+_diag = _os.path.join(_tf.mkdtemp(), "sortie_qt.json")
+_os.environ["PLASMA_EXIT_DIAG"] = _diag
 ctl._on_maya_exit()
 assert not c.active and c._hover_timer is None and c._app_filter is None and c._ui_timer is None
 assert c.scene.lifter.scan is None and c._jobs == []
+# v0.19.4: the palette is deleted while Qt is there; the wrappers left are written down.
+from plasma_dessin.maya_tool import palette as _palmod, qt as _qt
+assert _palmod._PALETTE[0] is None and not _qt.shiboken.isValid(pal)
+_d = _json.load(open(_diag))
+assert _d["palette_supprimee"] is True and _d["avant"]["total"] > _d["apres"]["total"], (_d["avant"]["total"], _d["apres"]["total"])
+assert not any(e["type"].startswith("plasma") for e in _d["apres"]["created_by_python"]), _d["apres"]["created_by_python"]
+del _os.environ["PLASMA_EXIT_DIAG"]
+ctl._EXITING[0] = False
 c.activate()
 assert c.active and c._app_filter is not None
 c.deactivate()

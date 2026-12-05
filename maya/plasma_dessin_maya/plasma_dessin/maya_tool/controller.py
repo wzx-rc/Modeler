@@ -65,6 +65,7 @@ def _deferred(code, lowest=False):
 
 
 _EXIT_CALLBACK = []
+_EXITING = [False]     # Maya is quitting: no more overlay for the preview
 
 
 def _watch_exit():
@@ -78,8 +79,21 @@ def _watch_exit():
 
 def _on_maya_exit(*_):
     """Maya is quitting: the tool lets go of what ties it to Maya and Qt while
-    both still exist (event filter, timers, scriptJobs, the scan's API
-    objects), rather than leaving them to Python's own teardown."""
+    both still exist (event filter, timers, scriptJobs, the palette, the
+    scan's API objects), rather than leaving them to Python's or shiboken's
+    own teardown at the end of the process.
+
+    PLASMA_EXIT_DIAG=<file.json> (test Maya): the Qt wrappers still alive
+    before and after are written there."""
+    diag_path = os.environ.get("PLASMA_EXIT_DIAG")
+    diag = {}
+    if diag_path:
+        try:
+            from .qt import wrappers_report
+            diag["avant"] = wrappers_report()
+        except Exception:  # noqa: BLE001
+            diag["avant"] = traceback.format_exc()
+    _EXITING[0] = True
     if _controller is not None:
         try:
             _controller.shutdown()
@@ -87,9 +101,28 @@ def _on_maya_exit(*_):
             traceback.print_exc()
     try:
         from . import palette
-        palette._kill_selection_job()
+        diag["palette_supprimee"] = palette.release_at_exit()
+    except Exception:  # noqa: BLE001
+        diag["palette_supprimee"] = traceback.format_exc()
+    # Cycles that still hold Maya API objects (the scan's MFnMesh, paths...)
+    # or Qt wrappers are freed now, while Maya is there.
+    try:
+        import gc
+        diag["gc"] = gc.collect()
     except Exception:  # noqa: BLE001
         pass
+    if diag_path:
+        try:
+            from .qt import wrappers_report
+            diag["apres"] = wrappers_report()
+        except Exception:  # noqa: BLE001
+            diag["apres"] = traceback.format_exc()
+        try:
+            import json
+            with open(diag_path, "w", encoding="utf-8") as f:
+                json.dump(diag, f, indent=1, ensure_ascii=False, default=str)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _warm_up_source():
@@ -161,7 +194,7 @@ def plane_cells(quad, n):
 def current_overlay():
     """Appelé par le plug-in d'aperçu à chaque rafraîchissement."""
     c = _controller
-    if c is None or not c.active:
+    if c is None or not c.active or _EXITING[0]:
         return None
     t0 = time.perf_counter()
     c._check_source()
