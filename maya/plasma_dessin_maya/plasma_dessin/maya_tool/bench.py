@@ -4,6 +4,10 @@ Circle / Arc / Bevel de plasma_retopo et leurs réglages, plan net, Bevel point,
 scan déplacé, redresser, annuler), chronométré. Rien n'est sauvegardé : à
 lancer dans un Maya de test, sur une copie ou une scène qu'on ne sauve pas.
 
+v0.18.5 : une 2e main levée dans une vue qui regarde le long de l'axe de
+projection (viewSet), profils cProfile du relâché, de la validation et des
+premières images.
+
 v0.18.3 : les gestes visent le scan tel que la vue le montre (pixel le plus
 proche dont le rayon touche la surface de dessin) ; les fits ont leurs réponses
 connues sur une pièce de test posée à côté du scan (core/piece_essai.py).
@@ -283,6 +287,8 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
     def idle():
         """What Maya does when idle once the scan is taken (an artist looks at
         the view before drawing): the warm-ups the tool schedules then."""
+        if not c.active:
+            c.activate()
         t0 = time.perf_counter()
         try:
             cmds.flushIdleQueue()
@@ -380,6 +386,33 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
                 "1re_image_apres_valider_s": round(frame_after, 3),
                 "message": s.message, "detail": perf.snapshot(), "profils": prof}
     _step("main_levee_libre", lambda: freehand("libre"))
+
+    # The same stroke in a view that looks along the projection axis, as the
+    # tool asks ("Draw in a view looking along this axis"): the 3/4 view above
+    # folds the stroke seen from the axis (its curve can run off the scan).
+    VIEWS = {"+X": "rightSide", "-X": "leftSide", "+Y": "top", "-Y": "bottom", "+Z": "front", "-Z": "back"}
+
+    def freehand_on_axis():
+        cam = view.getCamera()
+        shape = cam.fullPathName()
+        xf = cmds.listRelatives(shape, parent=True, fullPath=True)[0]
+        keep = (cmds.xform(xf, q=True, matrix=True, worldSpace=True), cmds.getAttr(shape + ".centerOfInterest"))
+        try:
+            cmds.viewSet(shape, **{VIEWS.get(lifter.frame.name, "front"): True})
+            cmds.select(scan)
+            cmds.viewFit()
+            cmds.select(clear=True)
+            cmds.refresh(force=True)
+            box[0] = None
+            out = freehand("dans_l_axe")
+            out["vue"] = VIEWS.get(lifter.frame.name)
+            return out
+        finally:
+            cmds.xform(xf, matrix=keep[0], worldSpace=True)
+            cmds.setAttr(shape + ".centerOfInterest", keep[1])
+            box[0] = None
+            cmds.refresh(force=True)
+    _step("main_levee_dans_l_axe", freehand_on_axis)
 
     # ------------------------------------------------------------ survol (accroche) avec des dessins
     def hover():

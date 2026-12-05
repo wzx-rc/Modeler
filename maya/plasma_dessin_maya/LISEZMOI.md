@@ -1,4 +1,12 @@
-# PLASMA · Force Lines (v0.18.4)
+# PLASMA · Force Lines (v0.18.5)
+
+Corrigé en v0.18.5 (profils du banc v0.18.4 sur HEAD_BOSS, 5 déc 2026 vers 14 h 35) :
+- **Plus de gel après une main levée qui part hors du scan** : la 1re image après le relâché prenait 4,8 s et le W 2 s de plus. La courbe d'un trait dessiné dans une vue de trois quarts (pas dans l'axe de projection) peut se replier vue depuis l'axe ; sa mise en courbe partait alors loin du scan, et chaque point hors du scan cherchait 48 rayons autour de lui : 400 000 rayons. Maintenant un point hors de la boîte du scan vue dans l'axe ne lance aucun rayon (sur un essai : 144 000 → 200 rayons), le point manquant prend la profondeur de son voisin en un seul passage, et la mise en courbe ne garde jamais une courbe dont les points de contrôle partent loin du trait (s'il le faut : la plus proche du trait parmi celles essayées, plus la dernière).
+- **Première icône** : la 1re icône posée dans une session Maya coûtait ~2 s au premier W ; elle est posée au repos sur le nœud d'aperçu caché, juste après l'activation. Le plug-in des dessins est chargé au repos sans toucher à son chargement automatique (qui reste fait au premier W, comme avant).
+- **Banc** : l'outil est activé avant l'étape au repos, et une 2e main levée est faite dans une vue qui regarde le long de l'axe de projection, comme l'outil le demande.
+
+
+# Avant : v0.18.4
 
 Corrigé en v0.18.4 (banc v0.18.3 dans un Maya de test sur HEAD_BOSS, 5 déc 2026 vers 14 h 25 : 7 / 7 outils à la main, fits de la pièce de test 6 / 6 justes, main levée de 241 points validée) :
 - **Main levée plus rapide au relâché** : la mise en courbe d'un trait de 241 points prenait 1,36 s dans Maya. Les distances du trait à la courbe sont calculées d'un bloc (numpy) au lieu de 1,4 million d'appels Python ; même courbe exactement (les boucles d'avant restent pour un Maya sans numpy). Hors Maya : 1,6 s → 0,2 s.

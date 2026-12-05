@@ -279,8 +279,18 @@ def fit_stroke(points, tolerance, max_controls=40):
     if len(d) < 2 or sum(dist(d[i], d[i + 1]) for i in range(len(d) - 1)) < 1e-9:
         return None
     d = smooth_stroke(d)
-    span = math.hypot(*(max(p[i] for p in d) - min(p[i] for p in d) for i in (0, 1)))
-    best = None
+    lo = [min(p[i] for p in d) for i in (0, 1)]
+    hi = [max(p[i] for p in d) for i in (0, 1)]
+    span = math.hypot(hi[0] - lo[0], hi[1] - lo[1])
+    # A control point far outside the stroke: a fit that ran wild (a stroke
+    # that folds back on itself, seen from another axis than the one drawn in).
+    reach = 0.25 * span + tolerance
+
+    def tame(ctrl):
+        return all(lo[i] - reach <= c[i] <= hi[i] + reach for c in ctrl for i in (0, 1))
+
+    best, best_err = None, None
+    wild, wild_err = None, None
     for n in range(1, max_controls + 1):
         if n * 2 > len(d) + 2:
             break
@@ -293,7 +303,14 @@ def fit_stroke(points, tolerance, max_controls=40):
             params = _reparam(ctrl, d)
         if ctrl is None:
             continue
-        best = ctrl
-        if max_error(ctrl, d) <= tolerance or span < tolerance:
-            break
-    return best
+        err = max_error(ctrl, d)
+        if not tame(ctrl):
+            if wild_err is None or err < wild_err:
+                wild, wild_err = ctrl, err
+            continue
+        if err <= tolerance or span < tolerance:
+            return ctrl
+        # Tolerance never met: the closest curve tried, not the last one.
+        if best_err is None or err < best_err:
+            best, best_err = ctrl, err
+    return best if best is not None else wild

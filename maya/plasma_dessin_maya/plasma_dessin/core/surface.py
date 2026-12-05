@@ -503,9 +503,25 @@ class Lifter:
         if hit is False:
             if len(self._cache) > 50000:
                 self._cache.clear()
-            hit = self.surface.lift(self.frame, p[0], p[1])
+            if self._outside(p):
+                hit = None      # beside the scan's box seen from the axis: no ray can touch it
+            else:
+                hit = self.surface.lift(self.frame, p[0], p[1])
             self._cache[key] = hit
         return hit
+
+    def _outside(self, p):
+        """(u, v) outside the box of the source mesh seen along the axis.
+        v0.18.4 bench: a freehand curve gone far off the scan cost 400 000 rays
+        (sample_near searches 48 points around each miss), 4.8 s for one image."""
+        s = self.surface
+        lo, hi = getattr(s, "lo", None), getattr(s, "hi", None)
+        if lo is None or hi is None:
+            return False
+        fr = self.frame
+        eps = 1e-9 * (getattr(s, "size", 1.0) or 1.0)
+        return (p[0] < lo[fr.iu] - eps or p[0] > hi[fr.iu] + eps
+                or p[1] < lo[fr.iv] - eps or p[1] > hi[fr.iv] + eps)
 
     def to3d(self, p, fallback=None):
         """Point 3D décalé. Hors du mesh : profondeur `fallback` (ou 0), sans décalage."""
@@ -561,14 +577,32 @@ class Lifter:
                 d = self.offset
                 out[i] = (q[0] + n[0] * d, q[1] + n[1] * d, q[2] + n[2] * d)
                 known.append(i)
+        # A point off the scan takes the depth of the nearest lifted point in the
+        # list (the earlier one on a tie): one pass each way, not a search of
+        # every lifted point for each missing one.
+        n = len(points)
+        prev, nxt = [None] * n, [None] * n
+        last = None
+        for i in range(n):
+            if out[i] is not None:
+                last = i
+            prev[i] = last
+        last = None
+        for i in range(n - 1, -1, -1):
+            if out[i] is not None:
+                last = i
+            nxt[i] = last
+        k = self.frame.k
+        filled = list(out)
         for i, p in enumerate(points):
             if out[i] is None:
                 w = 0.0
-                if known:
-                    j = min(known, key=lambda k: abs(k - i))
-                    w = out[j][self.frame.k]
-                out[i] = self.frame.to3d(p[0], p[1], w)
-        return out
+                a, b = prev[i], nxt[i]
+                j = a if b is None or (a is not None and i - a <= b - i) else b
+                if j is not None:
+                    w = out[j][k]
+                filled[i] = self.frame.to3d(p[0], p[1], w)
+        return filled
 
     def to2d(self, p3):
         """Point 3D -> (u, v) du repère courant (sol : (x, z))."""

@@ -29,7 +29,7 @@ from ..core.surface import fit_plane, mouse_ground
 from . import surface as msurf
 from . import perf
 from .qt import QtCore, QtGui, QtWidgets, wrapInstance
-from .scene import MayaScene, ensure_nodes_plugin
+from .scene import NODES_PLUGIN, NODES_PLUGIN_PATH, MayaScene, ensure_nodes_plugin, set_icon
 
 CTX = "plasmaDessinCtx"
 PLUGIN = "plasma_dessin_preview"
@@ -72,9 +72,19 @@ def _warm_up(surf):
 
 
 def _warm_nodes():
+    """When Maya is idle after the tool starts: what the first W paid in the
+    v0.18.4 bench. The drawing nodes' plug-in is loaded (not marked autoload:
+    that stays for the first W, as before), and an icon is set once on the
+    hidden preview node: the first setIcon of a Maya session took ~2 s."""
     try:
-        ensure_nodes_plugin()
+        if not cmds.pluginInfo(NODES_PLUGIN, q=True, loaded=True):
+            cmds.loadPlugin(NODES_PLUGIN_PATH, quiet=True)
     except Exception:  # noqa: BLE001 - loaded again (with its message) at the first W
+        pass
+    try:
+        if cmds.objExists(PREVIEW_NODE):
+            set_icon(PREVIEW_NODE, "plasma_groupe.png")
+    except Exception:  # noqa: BLE001
         pass
 
 
