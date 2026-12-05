@@ -176,8 +176,16 @@ class PreviewOverride(omr.MPxDrawOverride):
                              vy + (q.y / q.w + 1.0) * 0.5 * vh)
 
         drape = getattr(ov, "drape", None)
+        prim_map = getattr(ov, "prim_map", None)   # circle / rectangle kept flat on the scan
 
-        def strip(points, closed):
+        def strip(points, closed, flat=False):
+            if flat and prim_map is not None and len(points) >= 2:
+                pts3 = prim_map(points)
+                arr = om.MPointArray([om.MPoint(*q) for q in pts3])
+                if closed:
+                    arr.append(om.MPoint(*pts3[0]))
+                dm.lineStrip(arr, False)
+                return
             if drape is not None and len(points) >= 2:  # la ligne épouse le scan
                 pts3 = drape(points, closed)
                 arr = om.MPointArray([om.MPoint(*q) for q in pts3])
@@ -271,7 +279,7 @@ class PreviewOverride(omr.MPxDrawOverride):
                 else:  # posé sur le scan : cercle relevé point par point
                     c, r = circ
                     strip([(c[0] + r * math.cos(2 * math.pi * k / 64), c[1] + r * math.sin(2 * math.pi * k / 64))
-                           for k in range(64)], True)
+                           for k in range(64)], True, flat=True)
         dm.setColor(accent)
         dm.setLineWidth(3.0)
         for a, b in ov.ghost_lines:
@@ -294,6 +302,14 @@ class PreviewOverride(omr.MPxDrawOverride):
                         lifted.setdefault((p[0], p[1]), q)
                 except Exception:
                     lifted = {}
+        if prim_map is not None and ov.handles:
+            # Handles of a flat circle / rectangle: on its plane, with its outline.
+            try:
+                hs = [p for p, _role in ov.handles]
+                for p, q in zip(hs, prim_map(hs)):
+                    lifted[(p[0], p[1])] = q
+            except Exception:
+                pass
 
         def w3c(p):
             q = lifted.get((p[0], p[1]))
@@ -329,7 +345,7 @@ class PreviewOverride(omr.MPxDrawOverride):
         if len(ov.pending_line) >= 2:
             if guide:  # ligne guide : violette et en tirets, pour ne pas la confondre avec un bord
                 dm.setLineStyle(omr.MUIDrawManager.kDashed)
-            strip(ov.pending_line, ov.pending_closed)
+            strip(ov.pending_line, ov.pending_closed, flat=True)
             dm.setLineStyle(omr.MUIDrawManager.kSolid)
 
         # Centre du cercle.
@@ -549,7 +565,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.19.0", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.19.1", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

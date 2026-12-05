@@ -189,6 +189,22 @@ assert abs(pts3[0][0] - (a0[0] + nrm[0] * 0.5)) < 1e-9 and abs(pts3[0][2] - a0[1
 pal.fill_btn.click()
 payload3 = _json.loads(cmds.plasmaQuadFill.call_args[0][0])
 assert all(len(v) == 3 for v in payload3["vertices"]) and any(v[1] > 1 for v in payload3["vertices"])
+# v0.19.1: a circle on the scan stays a flat circle turned onto the scan's
+# plane (26.6 degrees here), not draped; the preview uses the same plane.
+pal.tool_buttons["circle"].click()
+_fit = s.settings.scan_fit
+c.session.set_scan_fit(False)      # drawn by hand, not fitted on a round face
+mouse(child, P, 150, 150); mouse(child, M, 180, 150); mouse(child, M, 200, 150); mouse(child, R, 200, 150)
+ov = ctl.current_overlay()
+assert ov.prim_map is not None
+key(QtCore.Qt.Key_W)
+d = last_data()
+assert d["type"] == "circle" and "primitive" in d["surface"], d.get("surface")
+cen = ov.prim_map([tuple(d["center"])])[0]
+rr = [_m.sqrt(sum((q[i] - cen[i]) ** 2 for i in range(3))) for q in d["draw3d"]]
+assert max(rr) - min(rr) < 1e-9 and abs(rr[0] - d["radius"]) < 1e-9, (min(rr), max(rr), d["radius"])
+c.session.set_scan_fit(_fit)
+pal.tool_buttons["segment"].click()
 # projection axis: combo switches frame; refused while drawing
 assert pal.projection.isEnabled()
 pal.projection.setCurrentIndex(pal.projection.findData("+Z"))

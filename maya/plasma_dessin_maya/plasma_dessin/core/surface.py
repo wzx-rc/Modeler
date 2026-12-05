@@ -424,6 +424,225 @@ def fit_plane(surface, frame, center, radius, samples=11):
     return plane, info
 
 
+def _turn(w, n):
+    """Smallest rotation taking the unit vector w onto the unit vector n
+    (Rodrigues), as a function of a 3D vector."""
+    c = max(-1.0, min(1.0, _dot(w, n)))
+    k = _cross(w, n)
+    s = math.sqrt(_dot(k, k))
+    if s < 1e-12:
+        if c > 0:
+            return lambda d: tuple(d)
+        a = (1.0, 0.0, 0.0) if abs(w[0]) < 0.9 else (0.0, 0.0, 1.0)
+        k, s, c = _unit(_cross(w, a)), 0.0, -1.0
+    else:
+        k = (k[0] / s, k[1] / s, k[2] / s)
+
+    def turn(d):
+        kd = _cross(k, d)
+        e = _dot(k, d) * (1.0 - c)
+        return tuple(d[i] * c + kd[i] * s + k[i] * e for i in range(3))
+    return turn
+
+
+class Primitive:
+    """A circle or a rectangle on the scan kept as it was drawn (v0.19, Romain:
+    "conserver leur forme primitive et juste s'aligner sur le scan en restant
+    bien droit"): its plane is the scan's mean plane around it, through the
+    scan under its centre, snapped to the projection axis under `snap` degrees;
+    the 2D shape is turned onto that plane around its centre, so a circle stays
+    a circle and a rectangle a rectangle, flat, instead of following each bump."""
+
+    SNAP_DEG = 8.0
+
+    def __init__(self, point, normal, frame, center, offset=0.0):
+        self.point = tuple(map(float, point))
+        self.n = _unit(tuple(map(float, normal)))
+        self.frame = frame
+        self.center = (float(center[0]), float(center[1]))
+        self.offset = float(offset)
+        self._turn = _turn(frame.w(), self.n)
+
+    def map(self, points):
+        """2D points of the shape -> 3D points on its plane, offset along its normal."""
+        fr, c = self.frame, self.center
+        base = tuple(self.point[i] + self.n[i] * self.offset for i in range(3))
+        out = []
+        for p in points:
+            r = self._turn(fr.to3d(p[0] - c[0], p[1] - c[1], 0.0))
+            out.append((base[0] + r[0], base[1] + r[1], base[2] + r[2]))
+        return out
+
+    @classmethod
+    def from_fit(cls, d, frame, center, offset=0.0):
+        """From a scan fit's plane {"point", "normal"} (Circle fitted on a round
+        face): through the fit's centre, normal turned toward the viewer."""
+        n = _unit(tuple(map(float, d["normal"])))
+        if _dot(n, frame.w()) < 0:
+            n = (-n[0], -n[1], -n[2])
+        if abs(_dot(n, frame.w())) < 0.2:
+            return None          # seen edge-on: draped as before
+        return cls(d["point"], n, frame, center, offset)
+
+    @classmethod
+    def from_dict(cls, d, frame):
+        return cls(d["point"], d["normal"], frame, d["center"], d.get("offset", 0.0))
+
+    def tilt(self):
+        return math.degrees(math.acos(max(-1.0, min(1.0, _dot(self.n, self.frame.w())))))
+
+    def to_dict(self):
+        return {"point": list(self.point), "normal": list(self.n), "center": list(self.center),
+                "offset": self.offset}
+
+
+def primitive_on(lifter, center, extent, points=(), snap_deg=Primitive.SNAP_DEG, samples=11):
+    """Primitive for a circle / rectangle drawn on the scan (not on a flat
+    plane, not on the ground), or None (then it is draped as before).
+
+    center, extent: the shape's centre (u, v) and the radius of the disc the
+    scan is read in. points: the shape's own 2D points; the plane is raised so
+    that most of the scan under them stays below it (a mean plane alone sinks
+    into a rounded face)."""
+    if lifter.surface is None or lifter.plane is not None or lifter.scan is None:
+        return None
+    plane, info = fit_plane(lifter.scan, lifter.frame, center, max(float(extent), 1e-6), samples)
+    if plane is None:
+        return None
+    w = lifter.frame.w()
+    n = plane.n
+    if math.degrees(math.acos(max(-1.0, min(1.0, abs(_dot(n, w)))))) < snap_deg:
+        n = w
+        plane = PlaneSurface(plane.point, n, plane.size)
+    # Move the plane so that the outline sits on the scan, not in it nor
+    # floating over it (90th percentile of the scan's heights under the
+    # outline: a speck of noise does not lift the whole shape).
+    ups = []
+    pts = list(points)
+    step = max(1, len(pts) // 64)
+    for p in (pts[::step] or [center]):
+        hit = lifter.scan.lift(lifter.frame, p[0], p[1])
+        if hit is not None:
+            ups.append(_dot(n, _sub(hit[0], plane.point)))
+    point = plane.point
+    if ups:
+        ups.sort()
+        up = ups[min(len(ups) - 1, int(0.9 * len(ups)))]
+        point = tuple(point[i] + n[i] * up for i in range(3))
+    return Primitive(point, n, lifter.frame, center, lifter.offset)
+
+
+def primitive_extent(kind, points2d, data=None):
+    """(centre, radius of the disc to read the scan in) of a circle or a
+    rectangle, from its data or its points."""
+    data = data or {}
+    if kind == "circle" and "center" in data and "radius" in data:
+        return tuple(data["center"]), float(data["radius"])
+    pts = [tuple(p) for p in (data.get("corners") or points2d)]
+    if not pts:
+        return None
+    lo = (min(p[0] for p in pts), min(p[1] for p in pts))
+    hi = (max(p[0] for p in pts), max(p[1] for p in pts))
+    c = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0)
+    return c, 0.5 * math.hypot(hi[0] - lo[0], hi[1] - lo[1])
+
+
+PRIMITIVE_KINDS = ("circle", "rect")
+
+
+def _seg_dist2(p, a, b):
+    ab = (b[0] - a[0], b[1] - a[1])
+    l2 = ab[0] * ab[0] + ab[1] * ab[1]
+    t = 0.0 if l2 < 1e-24 else max(0.0, min(1.0, ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2))
+    return math.hypot(p[0] - a[0] - ab[0] * t, p[1] - a[1] - ab[1] * t)
+
+
+def _in_loop(p, loop):
+    inside = False
+    j = len(loop) - 1
+    for i in range(len(loop)):
+        a, b = loop[i], loop[j]
+        if (a[1] > p[1]) != (b[1] > p[1]):
+            x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+            if p[0] < x:
+                inside = not inside
+        j = i
+    return inside
+
+
+def _loop_area(loop):
+    return abs(sum(loop[k - 1][0] * loop[k][1] - loop[k][0] * loop[k - 1][1]
+                   for k in range(len(loop)))) / 2.0
+
+
+def primitive_vertices(components, vertices, frame, lift=None):
+    """{index: 3D point} for the fill vertices that belong to a flat circle /
+    rectangle (its data keeps its plane).
+
+    On its outline: on that plane, exactly where the drawing is. Inside it
+    (and on no other drawing): turned like the outline, so the rows follow it
+    in the view, then put back on the scan by lift(list of (u, v)) -> list of
+    3D points (the patch still lies on the scan; on a flat face it is flat).
+    Without lift, inner vertices stay on the plane too.
+
+    A vertex on the outline of a drawing that follows the scan is left to the
+    scan (it must meet that drawing); inside nested primitives, the smallest
+    one wins."""
+    prims, others = [], []
+    for comp in components:
+        loop = [tuple(p[:2]) for p in comp.get("points") or ()]
+        if len(loop) < 2:
+            continue
+        data = comp.get("data") or {}
+        d = (data.get("surface") or {}).get("primitive")
+        prim = None
+        if d and comp.get("closed") and len(loop) >= 3:
+            try:
+                prim = Primitive.from_dict(d, frame)
+            except (KeyError, TypeError, ValueError):
+                prim = None
+        size = max(max(p[0] for p in loop) - min(p[0] for p in loop),
+                   max(p[1] for p in loop) - min(p[1] for p in loop), 1e-9)
+        tol = 1e-5 * size
+        if prim is None:
+            others.append((loop, bool(comp.get("closed")), tol))
+            continue
+        circle = None
+        if comp.get("type") == "circle" and "center" in data and "radius" in data:
+            circle = (tuple(data["center"]), float(data["radius"]))
+        prims.append((_loop_area(loop), prim, loop, circle, tol))
+    if not prims:
+        return {}
+    prims.sort(key=lambda e: e[0])
+
+    def on_line(v, loop, closed, tol):
+        ks = range(len(loop)) if closed else range(1, len(loop))
+        return any(_seg_dist2(v, loop[k - 1], loop[k]) <= tol for k in ks)
+
+    out, inner = {}, []
+    for i, v in enumerate(vertices):
+        v = (v[0], v[1])
+        for _area, prim, loop, circle, tol in prims:
+            if circle is not None:
+                on = abs(math.hypot(v[0] - circle[0][0], v[1] - circle[0][1]) - circle[1]) <= tol
+            else:
+                on = on_line(v, loop, True, tol)
+            if on:
+                out[i] = prim.map([v])[0]
+                break
+            if _in_loop(v, loop):
+                if not any(on_line(v, lp, cl, t) for lp, cl, t in others):
+                    out[i] = prim.map([v])[0]
+                    inner.append(i)
+                break
+    if inner and lift is not None:
+        lifted = lift([frame.to2d(out[i]) for i in inner])
+        for i, q in zip(inner, lifted):
+            if q is not None:
+                out[i] = tuple(q)
+    return out
+
+
 def heightfield(fn, x0, x1, z0, z1, nx, nz):
     """Grille triangulée y = fn(x, z) : un « scan » de test."""
     verts = []
@@ -458,6 +677,7 @@ class Lifter:
         self.frame = frame or Frame("+Y")
         self._cache = {}
         self._drapes = {}   # aperçu : lignes déjà relevées
+        self._prims = {}    # circles / rectangles kept flat (scene.primitive)
 
     @property
     def active(self):
@@ -471,6 +691,7 @@ class Lifter:
         self.surface = self.plane or surface
         self._cache.clear()
         self._drapes.clear()
+        self._prims.clear()
 
     def set_plane(self, plane):
         """Plan de dessin : le dessin se pose sur ce plan, plus sur le scan."""
@@ -478,21 +699,25 @@ class Lifter:
         self.surface = plane or self.scan
         self._cache.clear()
         self._drapes.clear()
+        self._prims.clear()
 
     def forget(self):
         """Lifted points kept so far: dropped (the scan moved)."""
         self._cache.clear()
         self._drapes.clear()
+        self._prims.clear()
 
     def set_offset(self, offset):
         self.offset = max(0.0, float(offset))
         self._cache.clear()
         self._drapes.clear()
+        self._prims.clear()
 
     def set_frame(self, name):
         self.frame = Frame(name)
         self._cache.clear()
         self._drapes.clear()
+        self._prims.clear()
 
     def sample(self, p):
         """(point du scan, normale) sous p, ou None hors du mesh."""

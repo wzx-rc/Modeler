@@ -1,4 +1,13 @@
-# PLASMA · Force Lines (v0.19.0)
+# PLASMA · Force Lines (v0.19.1)
+
+Fait en v0.19.1 (Romain, 5 déc 2026 18 h 16 : « le cercle et le carré … doivent conserver leur forme primitive et juste s'aligner sur le scan en restant bien droit ») :
+- **Cercle et rectangle sur un scan** : ils ne suivent plus chaque bosse. Le plan moyen du scan autour de la forme est lu (redressé dans l'axe de projection sous 8°), la forme dessinée y est tournée autour de son centre (un cercle reste un vrai cercle, un rectangle garde ses angles droits et ses côtés), et le plan est posé là où le scan passe sous le contour (90 % du scan sous le contour reste dessous). Même chose dans l'aperçu pendant le dessin et pour les poignées.
+- **Cercle ajusté (Fit to scan)** : il prend directement le plan de l'ajustement (centre et axe du rond trouvé).
+- **Remplissage** : les sommets du contour d'un cercle / rectangle tombent exactement sur le dessin ; ceux de l'intérieur suivent la même rotation puis reviennent sur le scan (sur une face plate, le patch est plat). Un sommet sur un autre dessin qui suit le scan reste sur le scan.
+- Sur le sol ou sur un plan net, rien ne change ; une forme vue dans un autre axe que celui où elle a été dessinée est relevée comme avant.
+
+
+# Avant : v0.19.0
 
 Fait en v0.19.0 (retours de Romain, 5 déc 2026 18 h 16) :
 - **Segment courbé** : dès qu'on le courbe, il prend la valeur de « Segments » et le tracé suit la courbe (il restait à 1 segment, donc droit). Retour arrière : de nouveau droit, 1 segment.

@@ -11,6 +11,7 @@ import maya.api.OpenMaya as om
 from maya import cmds
 
 from ..core.session import LABELS, SnapPoint
+from ..core import surface as surf_core
 from ..core.surface import Lifter
 
 GROUP = "PLASMA_lines"
@@ -334,7 +335,7 @@ class MayaScene:
             pts.pop()
         return pts, closed
 
-    def create_mesh(self, vertices, faces, planes=None, source=None, name=None):
+    def create_mesh(self, vertices, faces, planes=None, source=None, name=None, fixed=None):
         """Maillage de quads via la commande annulable du plug-in.
 
         Avec un mesh source, les sommets sont relevés sur le scan et décalés.
@@ -349,6 +350,8 @@ class MayaScene:
                 name = "plasma_quads_%02d" % count
         verts = self.lifter.lift_all(vertices) if self.lifter.active else \
             [(v[0], 0.0, v[1]) for v in vertices]
+        for i, q in (fixed or {}).items():
+            verts[i] = q   # on the outline of a flat circle / rectangle
         data = {"name": name, "vertices": [list(v) for v in verts], "faces": [list(f) for f in faces]}
         if planes:
             data["planes"] = planes
@@ -428,9 +431,18 @@ class MayaScene:
         data = {k: v for k, v in data.items() if k not in ("surface", "draw3d")}
         pts2 = [tuple(p) for p in data["points"]]
         if self.lifter.active:
-            draw = self.lifter.drape(pts2, closed=data["closed"])
-            surf = {"mesh": self.lifter.name, "offset": self.lifter.offset, "axis": self.lifter.frame.name,
-                    "points3d": [list(q) for q in self.lifter.lift_all(pts2)]}
+            prim = self.primitive(data["type"], pts2, data)
+            if prim is not None:
+                # Circle / rectangle on the scan: flat, turned onto the scan's
+                # plane under it (v0.19), not draped over each bump.
+                pts3 = prim.map(pts2)
+                draw = pts3
+                surf = {"mesh": self.lifter.name, "offset": self.lifter.offset, "axis": self.lifter.frame.name,
+                        "points3d": [list(q) for q in pts3], "primitive": prim.to_dict()}
+            else:
+                draw = self.lifter.drape(pts2, closed=data["closed"])
+                surf = {"mesh": self.lifter.name, "offset": self.lifter.offset, "axis": self.lifter.frame.name,
+                        "points3d": [list(q) for q in self.lifter.lift_all(pts2)]}
             if self.lifter.plane is not None:
                 surf["plane"] = self.lifter.plane.to_dict()  # tracé sur le plan de dessin
             data["surface"] = surf
@@ -438,6 +450,33 @@ class MayaScene:
             draw = [(x, 0.0, z) for x, z in pts2]
         data["draw3d"] = [list(q) for q in draw]
         return data
+
+    def primitive(self, kind, pts2, data=None):
+        """Primitive (flat circle / rectangle on the scan) or None: on the
+        ground, on a flat plane, or for another kind, the drawing is draped."""
+        lf = self.lifter
+        if kind not in surf_core.PRIMITIVE_KINDS or not lf.active or lf.plane is not None or len(pts2) < 3:
+            return None
+        ext = surf_core.primitive_extent(kind, pts2, data)
+        if ext is None:
+            return None
+        if data and data.get("fit_plane"):
+            try:
+                return surf_core.Primitive.from_fit(data["fit_plane"], lf.frame, ext[0], lf.offset)
+            except (KeyError, TypeError, ValueError):
+                pass
+        key = (kind, lf.frame.name, lf.offset, tuple((round(p[0], 6), round(p[1], 6)) for p in pts2))
+        cache = lf._prims   # emptied with the lifter's own caches (scan moved, offset...)
+        hit = cache.get(key, False)
+        if hit is False:
+            if len(cache) > 64:
+                cache.clear()
+            try:
+                hit = surf_core.primitive_on(lf, ext[0], ext[1], pts2)
+            except Exception:  # noqa: BLE001 - draped as before
+                hit = None
+            cache[key] = hit
+        return hit
 
     def _name(self, kind, guide):
         count = len(self._items()) + 1

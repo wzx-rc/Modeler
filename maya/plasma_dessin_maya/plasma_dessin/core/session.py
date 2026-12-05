@@ -1418,6 +1418,16 @@ class Session:
                 "phase": p.phase(),
                 "segments": p.segments,
             })
+            ctx = self.fit_ctx
+            if ctx is not None and ctx["pending"] is p and ctx["kind"] == CIRCLE:
+                # Fitted on a round face: its own plane (centre and axis of the
+                # fit) keeps the circle flat on it, v0.19.1.
+                f = ctx["res"]["fit"]
+                u, v = f["u"], f["v"]
+                data["fit_plane"] = {"point": [float(x) for x in f["center"]],
+                                     "normal": [float(u[1] * v[2] - u[2] * v[1]),
+                                                float(u[2] * v[0] - u[0] * v[2]),
+                                                float(u[0] * v[1] - u[1] * v[0])]}
         if p.kind == RECT:
             data["corners"] = [list(q) for q in rect_corners(p.points[0], p.points[1])]
             if p.bevel_radius() > 0 or p.fillets:

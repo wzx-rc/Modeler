@@ -187,6 +187,7 @@ def current_overlay():
             ov.mode = "FLAT PLANE: ON"
         else:
             ov.mode = "FREE DRAW (follows the scan)"
+            ov.prim_map = c._pending_primitive()
     if c.picking_plane:
         ov.mode = "FLAT PLANE: click a flat face"
         ov.hint = "Click a flat face of the scan: the drawing plane fits it (Esc: cancel)"
@@ -466,6 +467,19 @@ class Controller:
             cmds.setToolTo("selectSuperContext")
         # Le composant en cours n'est pas perdu : il réapparaît à la réactivation.
         self._on_change()
+
+    def _pending_primitive(self):
+        """The circle / rectangle being drawn on the scan, kept flat: the
+        function that places its 2D points (None for the other drawings)."""
+        p = self.session.pending
+        if p is None or p.kind not in surf_core.PRIMITIVE_KINDS:
+            return None
+        try:
+            data = self.session.export(p)
+            prim = self.scene.primitive(p.kind, [tuple(q) for q in data["points"]], data)
+        except Exception:  # noqa: BLE001
+            return None
+        return prim.map if prim is not None else None
 
     def shutdown(self):
         """Maya is quitting (kMayaExiting): no scene change, no tool switch;
@@ -1035,7 +1049,15 @@ class Controller:
                   "groups": [{"start": 0, "end": len(res.vertices), "exact": exact}]}
         source = {"ids": [c["id"] for c in comps], "rings": int(rings), "respect": bool(respect_segments),
                   "axis": lifter.frame.name if lifter.active else "+Y", "vertices": len(res.vertices)}
-        name = self.scene.create_mesh(res.vertices, faces, planes=planes, source=source, name=name)
+        fixed = {}
+        if lifter.active and lifter.plane is None:
+            try:
+                fixed = surf_core.primitive_vertices(comps, res.vertices, lifter.frame,
+                                                       lift=lifter.lift_all)
+            except Exception:  # noqa: BLE001 - lifted on the scan as before
+                log(traceback.format_exc())
+        name = self.scene.create_mesh(res.vertices, faces, planes=planes, source=source, name=name,
+                                      fixed=fixed)
         q = res.info
         parts = q.get("regions", 1)
         if missing:
