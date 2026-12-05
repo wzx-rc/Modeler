@@ -23,6 +23,7 @@ path = "src/bin/mcp.rs"
 
 [dependencies]
 nurbs-kernel = { path = "../nurbs-kernel" }
+forme-poly = { path = "../forme-poly" }
 forme-core = { path = "../forme-core" }
 rectify-core = { path = "../rectify-core" }
 glam.workspace = true

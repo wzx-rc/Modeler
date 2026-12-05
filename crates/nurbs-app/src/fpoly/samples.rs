@@ -1,6 +1,6 @@
 //! Test assets shared by the capture harness and the batteries.
 
-use crate::scene::{BoolMod, Scene};
+use crate::fpoly::scene::{BoolMod, Scene};
 use forme_poly::mesh::{self, Mesh};
 use forme_poly::Op;
 use glam::DVec3;

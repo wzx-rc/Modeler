@@ -1,14 +1,14 @@
 //! The app's state: the scene, the selection, the gestures, undo.
 
-use crate::pick::{pick_mesh, ray_hit, ray_hit_except, seg_dist, visible, PickMesh};
-use crate::scene::{edges_of_pairs, pairs_of_edges, BevelMod, BoolMod, Eval, Scene};
+use crate::fpoly::pick::{pick_mesh, ray_hit, ray_hit_except, seg_dist, visible, PickMesh};
+use crate::fpoly::scene::{edges_of_pairs, pairs_of_edges, BevelMod, BoolMod, Eval, Scene};
 use forme_poly::bevel::BevelOptions;
 use forme_poly::mesh::{self, ekey, Mesh};
 use forme_poly::ops;
 use forme_poly::Op;
 use glam::{DVec3, Vec2, Vec3};
-use nurbs_app::camera::OrbitCamera;
-use nurbs_app::view::View;
+use crate::camera::OrbitCamera;
+use crate::view::View;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,6 +249,19 @@ pub struct AppState {
     pub isolate: Option<HashSet<u32>>,
     /// The Multi-Cut's loop shown under the pointer with Ctrl.
     pub loop_cache: Option<((u32, u32, u32, i64, u64), Vec<(DVec3, DVec3)>)>,
+    /// Run inside the main app's Poly tab (`crate::fpoly::host`): its
+    /// scene is the document's, its undo the document's.
+    pub embedded: bool,
+    /// Embedded: an undo step asked (its label, what was picked before),
+    /// taken by the host when it writes the scene into the document.
+    pub pending: Option<(String, Picked)>,
+    /// Embedded: Ctrl + Z (true) or Ctrl + Y (false) asked of the host.
+    pub host_undo: Option<bool>,
+    /// The islands' top (points): under the main app's tabs when embedded.
+    pub top: f32,
+    /// Embedded: the main app's view centre, so the view does not jump
+    /// from one tab to the next.
+    pub principal: Option<[f32; 2]>,
 }
 
 impl AppState {
@@ -292,13 +305,18 @@ impl AppState {
             stopped: false,
             loop_cache: None,
             isolate: None,
+            embedded: false,
+            pending: None,
+            host_undo: None,
+            top: 12.0,
+            principal: None,
         };
         st.refresh();
         st
     }
 
     pub fn view(&self) -> View {
-        self.camera.view(self.screen, [self.screen[0] * 0.5, self.screen[1] * 0.5])
+        self.camera.view(self.screen, self.principal.unwrap_or([self.screen[0] * 0.5, self.screen[1] * 0.5]))
     }
 
     pub fn changed(&mut self) {
@@ -353,9 +371,17 @@ impl AppState {
     }
 
     pub fn push_undo(&mut self, label: &str, before: Scene) {
-        crate::journal::before(&before);
-        crate::journal::note(format!("op {label} · mode {:?} tool {:?} · {} faces {} edges {} verts picked", self.mode, self.tool, self.sel_faces.len(), self.sel_edges.len(), self.sel_verts.len()));
+        crate::fpoly::journal::before(&before);
+        crate::fpoly::journal::note(format!("op {label} · mode {:?} tool {:?} · {} faces {} edges {} verts picked", self.mode, self.tool, self.sel_faces.len(), self.sel_edges.len(), self.sel_verts.len()));
         let p = self.picked();
+        if self.embedded {
+            // the document keeps the step (`host::write_back`); the first
+            // label of a frame wins
+            if self.pending.is_none() {
+                self.pending = Some((label.to_string(), p));
+            }
+            return;
+        }
         self.undo.push((label.to_string(), before, p));
         if self.undo.len() > 200 {
             self.undo.remove(0);
@@ -369,6 +395,10 @@ impl AppState {
     }
 
     pub fn undo(&mut self) {
+        if self.embedded {
+            self.host_undo = Some(true);
+            return;
+        }
         if let Some((label, s, p)) = self.undo.pop() {
             let now = std::mem::replace(&mut self.scene, s);
             let q = self.picked();
@@ -380,6 +410,10 @@ impl AppState {
     }
 
     pub fn redo(&mut self) {
+        if self.embedded {
+            self.host_undo = Some(false);
+            return;
+        }
         if let Some((label, s, p)) = self.redo.pop() {
             let now = std::mem::replace(&mut self.scene, s);
             let q = self.picked();
@@ -395,7 +429,7 @@ impl AppState {
     }
 
     /// What was picked at an undo step, back (only what still exists).
-    fn put_picked(&mut self, p: Picked) {
+    pub fn put_picked(&mut self, p: Picked) {
         if let Some(m) = p.mode {
             self.mode = m;
         }
@@ -407,7 +441,7 @@ impl AppState {
         self.prune_picked();
     }
 
-    fn after_history(&mut self) {
+    pub fn after_history(&mut self) {
         self.last = None;
         self.cut = None;
         self.drag = None;
@@ -654,7 +688,7 @@ impl AppState {
                 return;
             }
         };
-        let groups = crate::obj::parse(&text);
+        let groups = crate::fpoly::obj::parse(&text);
         if groups.is_empty() {
             self.toast(format!("No faces in {}", path.display()), true);
             return;
@@ -686,7 +720,7 @@ impl AppState {
                 o.tool_of = Some(base);
             }
             if let Some(b) = self.scene.get_mut(base) {
-                b.bools.push(BoolMod { op, tool: t, on: true, snap: crate::scene::SNAP });
+                b.bools.push(BoolMod { op, tool: t, on: true, snap: crate::fpoly::scene::SNAP });
             }
         }
         self.sel_objs = vec![base];
@@ -800,7 +834,7 @@ impl AppState {
         let segs = 3;
         if let Some(o) = self.scene.get_mut(obj) {
             let at = Some(o.bools.len());
-            o.bevels.push(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false, stop: true, support: false }, at, seam: None, mode: crate::scene::SeamMode::Edges, near: None });
+            o.bevels.push(BevelMod { edges: pairs, opt: BevelOptions { width, segments: segs, chamfer: false, stop: true, support: false }, at, seam: None, mode: crate::fpoly::scene::SeamMode::Edges, near: None });
         }
         self.changed();
         self.refresh();
@@ -817,7 +851,7 @@ impl AppState {
         for o in &mut self.scene.objects {
             let Some(e) = self.evals.get(&o.id) else { continue };
             for (k, b) in o.bevels.iter_mut().enumerate() {
-                if b.mode != crate::scene::SeamMode::Local {
+                if b.mode != crate::fpoly::scene::SeamMode::Local {
                     continue;
                 }
                 let now = e.seam_used.get(&k).cloned().unwrap_or_default();
@@ -836,14 +870,14 @@ impl AppState {
     /// The last bevel set to take a boolean's seam by rule (or back to its
     /// own edges). Its edges on one boolean's seam name that boolean; they
     /// leave its edge list, the rule covers them.
-    pub fn set_seam_mode(&mut self, obj: u32, mode: crate::scene::SeamMode) {
+    pub fn set_seam_mode(&mut self, obj: u32, mode: crate::fpoly::scene::SeamMode) {
         let Some(k) = self.scene.get(obj).and_then(|o| o.bevels.len().checked_sub(1)) else { return };
         self.set_seam_mode_at(obj, k, mode);
     }
 
     /// The same for the object's bevel at place k.
-    pub fn set_seam_mode_at(&mut self, obj: u32, k: usize, mode: crate::scene::SeamMode) {
-        use crate::scene::SeamMode;
+    pub fn set_seam_mode_at(&mut self, obj: u32, k: usize, mode: crate::fpoly::scene::SeamMode) {
+        use crate::fpoly::scene::SeamMode;
         let Some(o) = self.scene.get(obj) else { return };
         let Some(b) = o.bevels.get(k) else { return };
         if b.mode == mode {
@@ -1283,7 +1317,7 @@ impl AppState {
 
     /// Shown on screen: visible, and in the isolated set when there is one
     /// (a cutter with what it cuts).
-    pub fn shown(&self, o: &crate::scene::Object) -> bool {
+    pub fn shown(&self, o: &crate::fpoly::scene::Object) -> bool {
         o.visible && self.isolate.as_ref().map(|s| s.contains(&o.id) || o.tool_of.map(|t| s.contains(&t)).unwrap_or(false)).unwrap_or(true)
     }
 
@@ -1651,8 +1685,8 @@ impl AppState {
             Hover::Edge(o, a, b, _) => {
                 let Some(m) = self.mesh_of(o) else { return };
                 // a hard edge: its run (a hole's rim whole); else the loop
-                let hard = crate::select::edge_angles(m).get(&ekey(a, b)).map(|x| *x > self.hard_angle).unwrap_or(false);
-                let lp = if hard { crate::select::hard_run(m, (a, b), self.hard_angle) } else { edge_loop(m, (a, b)) };
+                let hard = crate::fpoly::select::edge_angles(m).get(&ekey(a, b)).map(|x| *x > self.hard_angle).unwrap_or(false);
+                let lp = if hard { crate::fpoly::select::hard_run(m, (a, b), self.hard_angle) } else { edge_loop(m, (a, b)) };
                 for e in lp {
                     if !self.sel_edges.contains(&e) {
                         self.sel_edges.push(e);
@@ -1717,7 +1751,7 @@ impl AppState {
     pub fn select_hard(&mut self, add: bool) {
         let Some(obj) = self.edge_target() else { return };
         let Some(m) = self.mesh_of(obj) else { return };
-        let es = crate::select::hard_edges(m, self.hard_angle);
+        let es = crate::fpoly::select::hard_edges(m, self.hard_angle);
         self.put_edges(es, &format!("Hard edges past {:.0}°", self.hard_angle), add);
     }
 
@@ -1726,7 +1760,7 @@ impl AppState {
     pub fn select_seams(&mut self, tool: Option<u32>, add: bool) {
         let Some(obj) = self.edge_target() else { return };
         let Some(e) = self.evals.get(&obj) else { return };
-        let es = crate::select::boolean_edges(&e.mesh, &e.origin, tool);
+        let es = crate::fpoly::select::boolean_edges(&e.mesh, &e.origin, tool);
         let what = match tool.and_then(|t| self.scene.get(t)) {
             Some(t) => format!("{}'s seams", t.name),
             None => "Boolean seams".to_string(),
@@ -1738,7 +1772,7 @@ impl AppState {
     pub fn grow_edges(&mut self, grow: bool) {
         let Some(obj) = self.active else { return };
         let Some(m) = self.mesh_of(obj) else { return };
-        let es = if grow { crate::select::grow(m, &self.sel_edges, self.hard_angle) } else { crate::select::shrink(&self.sel_edges) };
+        let es = if grow { crate::fpoly::select::grow(m, &self.sel_edges, self.hard_angle) } else { crate::fpoly::select::shrink(&self.sel_edges) };
         self.sel_edges = es;
     }
 

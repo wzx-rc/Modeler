@@ -28,7 +28,7 @@ pub fn note(line: impl Into<String>) {
 }
 
 /// The scene as it was before the operation now made (an undo point).
-pub fn before(scene: &crate::scene::Scene) {
+pub fn before(scene: &crate::fpoly::scene::Scene) {
     if let Ok(data) = serde_json::to_vec(scene) {
         if let Ok(mut b) = BEFORE.lock() {
             *b = Some(data);
@@ -41,9 +41,9 @@ pub fn before(scene: &crate::scene::Scene) {
 pub fn install() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let dir = crate::documents_dir();
+        let dir = crate::fpoly::documents_dir();
         let lines: Vec<String> = LINES.try_lock().map(|l| l.iter().cloned().collect()).unwrap_or_default();
-        let text = format!("---- panic · {} · unix {}\n{info}\n{}\n-- last actions\n{}\n", crate::version_title(), stamp(), std::backtrace::Backtrace::force_capture(), lines.join("\n"));
+        let text = format!("---- panic · {} · unix {}\n{info}\n{}\n-- last actions\n{}\n", crate::fpoly::version_title(), stamp(), std::backtrace::Backtrace::force_capture(), lines.join("\n"));
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("crash.log")) {
             use std::io::Write;
             let _ = f.write_all(text.as_bytes());

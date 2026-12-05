@@ -10,6 +10,7 @@ serde.workspace = true
 serde_json.workspace = true
 # the SDF tab's engine (Forme SDF's scene, compiler and dual contouring)
 forme-core = { path = "../forme-core" }
+forme-poly = { path = "../forme-poly" }
 forme-occt = { path = "../forme-occt", default-features = false, optional = true }
 
 [features]

@@ -21,8 +21,8 @@ const EDGE: f32 = 14.0;
 /// Height of the top islands.
 const ISLAND_H: f32 = 40.0;
 /// The tabs at the very top (Forme, Sculpt, Poly), then the islands' row.
-const TABS_H: f32 = 30.0;
-const TOP: f32 = 8.0 + TABS_H + 6.0;
+pub const TABS_H: f32 = 30.0;
+pub const TOP: f32 = 8.0 + TABS_H + 6.0;
 /// Width of the left inspector.
 const LEFT_W: f32 = 296.0;
 /// Width of the tool cards.
@@ -829,7 +829,7 @@ fn card(ui: &mut Ui, icon: Option<Icon>, name: &str, sub: &str, on: bool, sub_co
 /// The tabs at the very top (Romain, 20 nov.: "tout en haut, créer des
 /// jolis tabs avec marqué Forme, Sculpt, Poly"): each one its icon, its
 /// name and a dot of its colour; the current one filled with it.
-fn tabs(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
+pub fn tabs(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
     let cx = st.principal()[0];
     egui::Area::new(Id::new("isl-tabs")).order(Order::Middle).pivot(Align2::CENTER_TOP).fixed_pos(pos2(cx, screen.min.y + 8.0)).show(ctx, |ui| {
         island().inner_margin(Margin::same(3)).corner_radius(egui::CornerRadius::same(12)).show(ui, |ui| {

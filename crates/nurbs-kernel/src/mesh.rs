@@ -66,6 +66,30 @@ pub struct MeshData {
     /// moteur SDF… la couleur serait le vert"): its shapes, combined.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sdf: Option<SdfModel>,
+    /// A Forme Poly object (Romain, 5 Dec. 2026: "mettre à jour toutes les
+    /// nouvelles features dev dans Forme Poly dans l'app principale"): its
+    /// n-gons with holes, its live booleans and bevels. `verts` / `faces`
+    /// are then what it gives once evaluated, kept for the other tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ngon: Option<Box<Ngon>>,
+}
+
+/// A Forme Poly object kept in the document. Its points are millimetres in
+/// the feature's frame (its origin and turn); `size` is the box's sizes
+/// when it was last written, so a scale of the box since (Object mode in
+/// another tab) is taken into the points when it is read again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ngon {
+    pub base: forme_poly::mesh::Mesh,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bools: Vec<forme_poly::scene::BoolMod>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bevels: Vec<forme_poly::scene::BevelMod>,
+    /// The object it cuts (a boolean's tool): drawn as a wire in the Poly
+    /// tab, hidden elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_of: Option<u32>,
+    pub size: [f64; 3],
 }
 
 /// An SDF object's shapes (Forme SDF's scene) and where they sit in the
@@ -1086,7 +1110,7 @@ mod tests {
 
     #[test]
     fn smoothing_angle() {
-        let data = |p: &[Vec3], f: Vec<Vec<u32>>| MeshData { kind: MeshKind::Poly, verts: p.iter().map(|v| v.to_array()).collect(), faces: f, smooth: false, angle: DEFAULT_ANGLE, patch: None, sdf: None };
+        let data = |p: &[Vec3], f: Vec<Vec<u32>>| MeshData { kind: MeshKind::Poly, verts: p.iter().map(|v| v.to_array()).collect(), faces: f, smooth: false, angle: DEFAULT_ANGLE, patch: None, sdf: None, ngon: None };
         // a cube: hard at 30 (each corner its face's normal), soft at 180
         let (p, f) = poly_cube(20.0);
         let m = data(&p, f);
@@ -1162,7 +1186,7 @@ mod tests {
         assert!((top.y - 30.0).abs() < 1e-4);
         inset_faces(&mut p, &mut f, &[3], 0.25);
         assert!(closed(&f) && outward(&p, &f));
-        let mut m = MeshData { kind: MeshKind::Poly, verts: p.iter().map(|v| v.to_array()).collect(), faces: f, smooth: false, angle: DEFAULT_ANGLE, patch: None, sdf: None };
+        let mut m = MeshData { kind: MeshKind::Poly, verts: p.iter().map(|v| v.to_array()).collect(), faces: f, smooth: false, angle: DEFAULT_ANGLE, patch: None, sdf: None, ngon: None };
         delete_faces(&mut m, &[3]);
         assert_eq!(m.faces.len(), 13);
         assert_eq!(m.verts.len(), 16);

@@ -4,7 +4,7 @@
 use forme_poly::mesh::Mesh;
 use forme_poly::tess;
 use glam::{Vec2, Vec3};
-use nurbs_app::view::View;
+use crate::view::View;
 
 /// One object's triangles for picking (f32, world).
 pub struct PickMesh {

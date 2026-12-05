@@ -175,7 +175,7 @@ fn layer_edges(f: &Feature, p: &Patch, solids: &[Solid], only_off: bool, picked:
 fn linked_vertices(f: &Feature, m: &MeshData, p: &Patch, base: u32, solids: &[Solid], out: &mut Vec<MeshVertex>) -> usize {
     // smooth shading, a normal per point (the clay)
     let smooth_out = |pts: &[Vec3], faces: &[Vec<u32>], out: &mut Vec<MeshVertex>| {
-        let tmp = MeshData { kind: MeshKind::Sculpt, verts: vec![], faces: faces.to_vec(), smooth: false, angle: 0.0, patch: None, sdf: None };
+        let tmp = MeshData { kind: MeshKind::Sculpt, verts: vec![], faces: faces.to_vec(), smooth: false, angle: 0.0, patch: None, sdf: None, ngon: None };
         let n = tmp.vertex_normals(pts);
         for q in faces {
             for t in patch::triangulate(pts, q) {
@@ -223,7 +223,7 @@ fn linked_vertices(f: &Feature, m: &MeshData, p: &Patch, base: u32, solids: &[So
         return 2;
     }
     let (lp, lf, parent) = layer_polys(f, p, solids, false);
-    let tmp = MeshData { kind: MeshKind::Poly, verts: vec![], faces: lf.clone(), smooth: false, angle: m.angle, patch: None, sdf: None };
+    let tmp = MeshData { kind: MeshKind::Poly, verts: vec![], faces: lf.clone(), smooth: false, angle: m.angle, patch: None, sdf: None, ngon: None };
     let cn = tmp.corner_normals(&lp, m.angle);
     for (i, (q, ns)) in lf.iter().zip(&cn).enumerate() {
         for t in patch::triangulate(&lp, q) {
@@ -337,7 +337,7 @@ pub fn mesh_vertices(f: &Feature, base: u32, solids: &[Solid], sdf_mats: Option<
         MeshKind::Poly => {
             if m.smooth {
                 let (p, fs, parent) = smoothed(&pts, &m.faces, 2);
-                let tmp = MeshData { kind: MeshKind::Poly, verts: vec![], faces: fs.clone(), smooth: false, angle: m.angle, patch: None, sdf: None };
+                let tmp = MeshData { kind: MeshKind::Poly, verts: vec![], faces: fs.clone(), smooth: false, angle: m.angle, patch: None, sdf: None, ngon: None };
                 let n = tmp.vertex_normals(&p);
                 for (i, q) in fs.iter().enumerate() {
                     for k in 1..q.len().saturating_sub(1) {
@@ -522,9 +522,25 @@ pub fn world_bounds(f: &Feature) -> Option<(Vec3, Vec3)> {
 
 impl AppState {
     /// The meshes shown (visible, and kept by Isolate).
+    /// Forme Poly's editor when it runs the Poly tab (`fpoly::host`): not
+    /// while a linked surface is selected (the tab's tools of before edit
+    /// its Poly layer).
+    pub fn fpoly_editor(&self) -> Option<&crate::fpoly::AppState> {
+        let linked = self.selection.len() == 1 && self.doc.feature(self.selection[0]).is_some_and(|f| crate::linked::patch_of(f).is_some());
+        self.fpoly.as_deref().filter(|_| self.workspace == crate::workspace::Workspace::Poly && !linked)
+    }
+
     pub fn shown_meshes(&self) -> Vec<&Feature> {
         let iso = self.isolate.as_ref().map(|_| self.isolated_ids());
-        self.doc.features.iter().filter(|f| f.is_mesh() && f.visible && iso.as_ref().map(|k| k.contains(&f.id)).unwrap_or(true)).collect()
+        // Forme Poly's objects: a boolean's tool is not shown; in the Poly
+        // tab its editor draws them all (`fpoly::host`)
+        let editor = self.fpoly_editor().is_some();
+        self.doc
+            .features
+            .iter()
+            .filter(|f| f.is_mesh() && f.visible && iso.as_ref().map(|k| k.contains(&f.id)).unwrap_or(true))
+            .filter(|f| !crate::fpoly::host::is_tool(f) && !(editor && crate::fpoly::host::is_ngon(f)))
+            .collect()
     }
 
     /// The mesh under the pointer, nearest (of `kind` when given).
@@ -570,6 +586,9 @@ impl AppState {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.mesh_gen.hash(&mut h);
         self.workspace.index().hash(&mut h);
+        if self.workspace == crate::workspace::Workspace::Poly {
+            self.fpoly.as_ref().map(|p| p.rev).hash(&mut h);
+        }
         for f in self.shown_meshes() {
             f.id.hash(&mut h);
             f.mesh.as_ref().map(|m| (m.ptr(), m.smooth)).hash(&mut h);

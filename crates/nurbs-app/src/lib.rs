@@ -46,6 +46,7 @@ pub mod workspace;
 pub mod meshes;
 pub mod sculpt;
 pub mod poly;
+pub mod fpoly;
 pub mod linked;
 pub mod tab_anim;
 pub mod sdf;
@@ -84,6 +85,17 @@ pub fn run(ctx: &egui::Context, st: &mut AppState) {
     if let Some(p) = files::picked_scan() {
         st.import_reference(&p);
     }
+    // the Poly tab is Forme Poly's editor on the document's objects; a
+    // linked surface (or object) selected keeps the tab's tools of before,
+    // which edit its Poly layer
+    let linked = st.selection.len() == 1 && st.doc.feature(st.selection[0]).is_some_and(|f| linked::patch_of(f).is_some());
+    if st.workspace == workspace::Workspace::Poly && !linked {
+        fpoly::host::frame(ctx, st);
+        if st.workspace == workspace::Workspace::Poly {
+            return;
+        }
+    }
+    fpoly::host::refresh_results(st);
     viewport::show(ctx, st);
     ui::show(ctx, st);
     // the camera on its way: the next frame soon

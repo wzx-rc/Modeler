@@ -1466,6 +1466,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "forme-core",
+ "forme-poly",
  "glam",
  "image",
  "log",
@@ -1486,6 +1487,7 @@ version = "0.1.0"
 dependencies = [
  "forme-core",
  "forme-occt",
+ "forme-poly",
  "glam",
  "serde",
  "serde_json",

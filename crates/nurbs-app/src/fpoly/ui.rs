@@ -1,16 +1,15 @@
 //! The interface: the view's gestures and keys (Maya's), the top bar, the
 //! outliner with each object's live modifiers, the marking menu, the help
-//! box. The islands are Forme's (`nurbs_app::widgets`).
+//! box. The islands are Forme's (`crate::widgets`).
 
-use crate::state::{fmt, AppState, Gesture, Hover, Last, Marking, Mode, Press, Prim, Tool, H_FREE, H_PLANE};
+use crate::fpoly::state::{fmt, AppState, Gesture, Hover, Last, Marking, Mode, Press, Prim, Tool, H_FREE, H_PLANE};
 use egui::{pos2, vec2, Align2, Color32, Event, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind};
 use forme_poly::Op;
 use glam::Vec2;
-use nurbs_app::icons::Icon;
-use nurbs_app::theme::{self, medium, regular, semibold, DIVIDER, LABEL, PANEL, PANEL_BORDER, TEXT, TEXT2, TEXT_STRONG};
-use nurbs_app::widgets;
+use crate::icons::Icon;
+use crate::theme::{self, medium, regular, semibold, DIVIDER, LABEL, PANEL, PANEL_BORDER, TEXT, TEXT2, TEXT_STRONG};
+use crate::widgets;
 
-const TOP: f32 = 12.0;
 const LEFT_W: f32 = 250.0;
 
 pub fn run(ctx: &egui::Context, st: &mut AppState) {
@@ -247,7 +246,7 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
             _ => key,
         };
         let ctrl = m.ctrl || m.command;
-        crate::journal::note(format!("key {k:?}{}{}{}", if ctrl { " ctrl" } else { "" }, if m.shift { " shift" } else { "" }, if m.alt { " alt" } else { "" }));
+        crate::fpoly::journal::note(format!("key {k:?}{}{}{}", if ctrl { " ctrl" } else { "" }, if m.shift { " shift" } else { "" }, if m.alt { " alt" } else { "" }));
         match (k, ctrl, m.shift) {
             (Key::Num1, false, _) | (Key::F9, false, _) => st.set_mode(Mode::Vertex),
             (Key::Num2, false, _) | (Key::F10, false, _) => st.set_mode(Mode::Edge),
@@ -408,7 +407,7 @@ fn marking_menu(ui: &egui::Painter, st: &AppState) {
 // ---- islands -------------------------------------------------------------
 
 fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
-    egui::Area::new(egui::Id::new("poly-top")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, TOP)).show(ctx, |ui| {
+    egui::Area::new(egui::Id::new("poly-top")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, st.top)).show(ctx, |ui| {
         let _ = screen;
         widgets::island().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -476,7 +475,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
 }
 
 fn left_panel(ctx: &egui::Context, st: &mut AppState) {
-    egui::Area::new(egui::Id::new("poly-left")).order(egui::Order::Foreground).fixed_pos(pos2(12.0, TOP)).show(ctx, |ui| {
+    egui::Area::new(egui::Id::new("poly-left")).order(egui::Order::Foreground).fixed_pos(pos2(12.0, st.top)).show(ctx, |ui| {
         widgets::island().show(ui, |ui| {
             ui.set_width(LEFT_W);
             ui.horizontal(|ui| {
@@ -588,7 +587,7 @@ fn outliner(ui: &mut egui::Ui, st: &mut AppState) {
         let col = if depth == 1 { Color32::from_rgb(0xE8, 0x8A, 0x4A) } else if picked { theme::accent_text() } else { TEXT() };
         p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, medium(12.5), col);
         let eye = Rect::from_center_size(pos2(r.max.x - 14.0, r.center().y), vec2(16.0, 16.0));
-        nurbs_app::icons::paint(p, eye, if vis { Icon::Eye } else { Icon::EyeOff }, TEXT2());
+        crate::icons::paint(p, eye, if vis { Icon::Eye } else { Icon::EyeOff }, TEXT2());
         if resp.clicked() {
             let on_eye = resp.interact_pointer_pos().map(|q| eye.expand(4.0).contains(q)).unwrap_or(false);
             if on_eye {
@@ -700,7 +699,7 @@ fn bool_controls(ui: &mut egui::Ui, st: &mut AppState, obj: u32, k: usize, name:
         if r.clicked() {
             st.checkpoint("Boolean snap");
             if let Some(x) = st.scene.get_mut(obj) {
-                x.bools[k].snap = if on { 0.0 } else { crate::scene::SNAP };
+                x.bools[k].snap = if on { 0.0 } else { crate::fpoly::scene::SNAP };
             }
             st.changed();
         }
@@ -741,7 +740,7 @@ fn bevel_controls(ui: &mut egui::Ui, st: &mut AppState, obj: u32, k: usize) {
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        use crate::scene::SeamMode;
+        use crate::fpoly::scene::SeamMode;
         for (mode, l, tip) in [
             (SeamMode::Edges, "Edges", "Its own edges, named by their faces: a boolean moved away from them loses them"),
             (SeamMode::Follow, "Follow seam", "The whole seam of its boolean, read again at every change: moved, scaled, anywhere, the seam stays bevelled"),
@@ -833,7 +832,7 @@ fn modifier_popup(ctx: &egui::Context, st: &mut AppState) {
     }
     let Some((bool_of, bevels)) = popup_subject(st) else { return };
     let name = |st: &AppState, id: u32| st.scene.get(id).map(|o| o.name.clone()).unwrap_or_default();
-    egui::Area::new(egui::Id::new("poly-modpop")).order(egui::Order::Foreground).fade_in(false).anchor(Align2::RIGHT_TOP, vec2(-12.0, TOP + 56.0)).show(ctx, |ui| {
+    egui::Area::new(egui::Id::new("poly-modpop")).order(egui::Order::Foreground).fade_in(false).anchor(Align2::RIGHT_TOP, vec2(-12.0, st.top + 56.0)).show(ctx, |ui| {
         widgets::island().show(ui, |ui| {
             ui.set_width(LEFT_W);
             if let Some((base, k)) = bool_of {
@@ -1060,7 +1059,7 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 let Some(s) = proj(m.pos[v as usize]) else { continue };
                 let picked = st.sel_verts.contains(&v);
                 let hov = st.hover == Hover::Vertex(st.active.unwrap(), v);
-                let seen = crate::pick::visible(&st.picks, &view, m.pos[v as usize].as_vec3());
+                let seen = crate::fpoly::pick::visible(&st.picks, &view, m.pos[v as usize].as_vec3());
                 if !seen && !picked {
                     continue;
                 }
@@ -1089,10 +1088,10 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             }
             if let Some(s) = st.cut_point(at).and_then(|q| proj(q)) {
                 match at {
-                    crate::state::CutAt::Vertex(..) => {
+                    crate::fpoly::state::CutAt::Vertex(..) => {
                         painter.rect_filled(Rect::from_center_size(s, vec2(9.0, 9.0)), 1.5, theme::HOT);
                     }
-                    crate::state::CutAt::Edge(_, _, _, t) => {
+                    crate::fpoly::state::CutAt::Edge(_, _, _, t) => {
                         painter.circle_filled(s, 4.5, theme::HOT);
                         if mods.shift {
                             painter.text(s + vec2(12.0, -14.0), egui::Align2::LEFT_BOTTOM, format!("{:.0} %", t * 100.0), egui::FontId::proportional(12.0), theme::HOT);
@@ -1146,7 +1145,7 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             for k in 0..3 {
                 let ring: Vec<Pos2> = st.gizmo_ring(k).into_iter().map(p2).collect();
                 if ring.len() > 2 {
-                    let on = over == Some(crate::state::H_ROT + k);
+                    let on = over == Some(crate::fpoly::state::H_ROT + k);
                     painter.add(egui::Shape::line(ring, Stroke::new(if on { 3.0 } else { 2.0 }, lit(cols[k], on))));
                 }
             }
@@ -1154,11 +1153,11 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
         Tool::Scale => {
             if let Some((c, ends)) = st.gizmo_axes() {
                 for k in 0..3 {
-                    let col = lit(cols[k], over == Some(crate::state::H_SCALE + k));
+                    let col = lit(cols[k], over == Some(crate::fpoly::state::H_SCALE + k));
                     painter.line_segment([p2(c), p2(ends[k])], Stroke::new(2.6, col));
                     painter.rect_filled(Rect::from_center_size(p2(ends[k]), vec2(10.0, 10.0)), 1.5, col);
                 }
-                painter.rect_filled(Rect::from_center_size(p2(c), vec2(12.0, 12.0)), 2.0, lit(Color32::from_gray(230), over == Some(crate::state::H_SCALE_ALL)));
+                painter.rect_filled(Rect::from_center_size(p2(c), vec2(12.0, 12.0)), 2.0, lit(Color32::from_gray(230), over == Some(crate::fpoly::state::H_SCALE_ALL)));
             }
         }
         _ => {}

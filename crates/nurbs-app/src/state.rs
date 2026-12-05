@@ -1030,6 +1030,10 @@ pub struct AppState {
     /// Bumped when a mesh changes without a new document version (a
     /// sculpt stroke): the renderer uploads the meshes again.
     pub mesh_gen: u64,
+    /// Forme Poly's editor in the Poly tab (`fpoly::host`), made when the
+    /// tab is first shown, and what it knows of the document.
+    pub fpoly: Option<Box<crate::fpoly::AppState>>,
+    pub fpoly_host: crate::fpoly::host::Host,
 }
 
 impl AppState {
@@ -1195,6 +1199,8 @@ impl AppState {
             sdf_meshed: Default::default(),
             sdf_jobs: vec![],
             sdf_mats: Default::default(),
+            fpoly: None,
+            fpoly_host: Default::default(),
             poly_loop: vec![],
             mesh_gen: 0,
         }

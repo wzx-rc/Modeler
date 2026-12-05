@@ -1987,6 +1987,9 @@ fn main() {
     if want("pgun") {
         pgun(&mut h);
     }
+    if want("fpoly") {
+        fpoly_tab(&mut h);
+    }
     if want("pbevel") {
         poly_bevel(&mut h);
     }
@@ -13135,4 +13138,125 @@ fn pgun_end(h: &mut Harness, log: PLog) {
     if let Ok(path) = std::env::var("FORME_SAVE") {
         std::fs::write(&path, serde_json::to_string(&h.st.doc).unwrap_or_default()).ok();
     }
+}
+
+/// Forme Poly in the main app's Poly tab (5 Dec. 2026): its objects are the
+/// document's. An old Poly mesh converted, a cube cut live by a cylinder
+/// and bevelled, Ctrl + Z / Y through the document, the Forme tab drawing
+/// them (the tool hidden), the tool moved there, saved and read again.
+fn fpoly_tab(h: &mut Harness) {
+    use egui::Key;
+    use nurbs_app::fpoly::host;
+    use nurbs_app::fpoly::state::{Mode, Prim};
+    h.reset(test_part(), "Poly objects");
+    // a Poly mesh of the tab before, beside the part
+    h.st.add_poly(nurbs_app::poly::PolyShape::Cube);
+    let old = *h.st.selection.last().unwrap();
+    h.st.edit("place", |d| d.feature_mut(old).unwrap().origin = DVec3::new(-50.0, 0.0, 0.0));
+    h.st.camera.target = Vec3::new(10.0, 8.0, 0.0);
+    h.st.camera.dist = 200.0;
+    h.st.camera.yaw = 0.55;
+    h.st.camera.pitch = 0.42;
+    h.key(Key::F3);
+    h.steps(3);
+    let converted = h.st.doc.feature(old).map(host::is_ngon).unwrap_or(false);
+    eprintln!("fpoly: the old Poly cube converted: {converted}");
+    h.shot("fpoly/01-poly-tab");
+    // a cube and a cylinder through it, Sub, live
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.create_at_origin(Prim::Cube);
+    let cube = p.sel_objs[0];
+    p.checkpoint("Move");
+    p.scene.get_mut(cube).unwrap().base.translate(glam::DVec3::new(50.0, 0.0, 0.0));
+    p.changed();
+    p.create_at_origin(Prim::Cylinder);
+    let cyl = p.sel_objs[0];
+    p.checkpoint("Move");
+    p.scene.get_mut(cyl).unwrap().base.translate(glam::DVec3::new(50.0, -5.0, 0.0));
+    p.changed();
+    p.refresh();
+    h.steps(2);
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.sel_objs = vec![cube, cyl];
+    p.active = Some(cube);
+    p.boolean(forme_poly::Op::Sub);
+    h.steps(2);
+    h.shot("fpoly/02-sub");
+    // its hard edges bevelled
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.sel_objs = vec![cube];
+    p.active = Some(cube);
+    p.set_mode(Mode::Edge);
+    p.select_hard(false);
+    h.steps(1);
+    h.key(Key::B);
+    h.key(Key::Enter);
+    h.steps(2);
+    let bevels = |h: &Harness| h.st.doc.feature(cube).and_then(|f| f.mesh.as_ref()).and_then(|m| m.ngon.as_ref()).map(|n| n.bevels.len()).unwrap_or(0);
+    eprintln!("fpoly: undo list {:?}", h.st.undo_labels());
+    eprintln!("fpoly: bevels on the cube {}", bevels(h));
+    h.shot("fpoly/03-bevel");
+    h.hold(Modifiers::CTRL);
+    h.key(Key::Z);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("fpoly: after Ctrl + Z, bevels {} · edges picked {}", bevels(h), h.st.fpoly.as_ref().unwrap().sel_edges.len());
+    h.shot("fpoly/04-undo");
+    h.hold(Modifiers::CTRL);
+    h.key(Key::Y);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("fpoly: after Ctrl + Y, bevels {}", bevels(h));
+    // the old cube moved by its gizmo's X arrow, at the pointer (W, Object mode)
+    h.key(Key::Num4);
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.sel_objs = vec![old];
+    p.active = Some(old);
+    h.key(Key::W);
+    h.steps(2);
+    let x0 = host::read(&h.st.doc).get(old).map(|o| o.base.pos[0].x).unwrap_or(0.0);
+    let (c, ends) = h.st.fpoly.as_ref().unwrap().gizmo_axes().unwrap();
+    let a = c + (ends[0] - c) * 0.8;
+    let n_undo = h.st.undo_labels().len();
+    h.drag(pos2(a.x, a.y), pos2(a.x + (ends[0] - c).normalize().x * 60.0, a.y + (ends[0] - c).normalize().y * 60.0), 12, true);
+    h.steps(2);
+    let x1 = host::read(&h.st.doc).get(old).map(|o| o.base.pos[0].x).unwrap_or(0.0);
+    eprintln!("fpoly: the old cube dragged on its X arrow: {:.2} mm in the document, {} undo step(s) ({:?})", x1 - x0, h.st.undo_labels().len() - n_undo, h.st.undo_labels().last());
+    h.shot("fpoly/04b-moved");
+    // a bevel face picked: its pop-up
+    h.key(Key::Num3);
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.active = Some(cube);
+    let m = p.mesh_of(cube).unwrap().clone();
+    let e = p.evals.get(&cube).unwrap();
+    let bf = (0..m.faces.len()).find(|&f| e.bevel_of.contains_key(&m.faces[f].id) && m.face_normal(f).y > 0.3 && m.face_normal(f).z > 0.3);
+    if let Some(f) = bf {
+        let at = m.face_centre(f).as_vec3();
+        let q = h.st.fpoly.as_ref().unwrap().view().project(at).unwrap();
+        h.click(pos2(q[0], q[1]));
+        h.steps(2);
+        eprintln!("fpoly: a bevel face clicked: pop-up {:?}", nurbs_app::fpoly::ui::popup_subject(h.st.fpoly.as_ref().unwrap()).map(|x| x.1));
+        h.shot("fpoly/04c-popup");
+    }
+    // the Forme tab: the objects drawn with the part, the tool hidden
+    h.key(Key::F1);
+    h.settle();
+    h.shot("fpoly/05-forme-tab");
+    // the tool moved there: the result made again
+    let n0 = h.st.doc.feature(cube).and_then(|f| f.mesh.as_ref()).map(|m| m.verts.len()).unwrap_or(0);
+    h.st.edit("Move", |d| d.feature_mut(cyl).unwrap().origin.z += 6.0);
+    h.steps(3);
+    let n1 = h.st.doc.feature(cube).and_then(|f| f.mesh.as_ref()).map(|m| m.verts.len()).unwrap_or(0);
+    let c0 = h.st.doc.feature(cube).and_then(|f| f.mesh.as_ref()).map(|m| m.ptr());
+    eprintln!("fpoly: tool moved in the Forme tab: the cube's result {n0} → {n1} points ({c0:?})");
+    h.shot("fpoly/06-tool-moved");
+    // saved and read again: the same scene
+    let text = serde_json::to_string(&h.st.doc).unwrap();
+    let back: Doc = serde_json::from_str(&text).unwrap();
+    let (a, b) = (host::read(&h.st.doc), host::read(&back));
+    let same = a.objects.len() == b.objects.len() && a.objects.iter().zip(&b.objects).all(|(x, y)| x.base.pos.len() == y.base.pos.len() && x.base.pos.iter().zip(&y.base.pos).all(|(p, q)| (*p - *q).length() < 1e-9) && x.bools == y.bools && x.bevels.len() == y.bevels.len());
+    eprintln!("fpoly: saved ({} kB) and read again: same scene {same}", text.len() / 1024);
+    h.key(Key::F3);
+    h.steps(3);
+    h.shot("fpoly/07-back-in-poly");
 }
