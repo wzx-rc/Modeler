@@ -1,4 +1,5 @@
-//! Booleans: Union, Sub, Intersect between two closed meshes.
+//! Booleans: Union, Sub, Intersect between two meshes, closed or open
+//! (an open surface: see `open_boolean`).
 //!
 //! The intersection itself is Manifold's (the same core Blender 4.5 uses for
 //! its Manifold solver): exact topology by symbolic perturbation, so faces
@@ -92,6 +93,16 @@ fn to_manifold(m: &Mesh, base: usize) -> Result<Manifold, String> {
 /// A Manifold back to faces: triangles joined by their source face.
 /// `src(k)` gives the id and material of source face k.
 fn from_manifold(man: &Manifold, src: &dyn Fn(usize) -> (u32, u16)) -> Mesh {
+    let (mut m, keys) = keyed(man);
+    for (f, k) in m.faces.iter_mut().zip(keys) {
+        (f.id, f.mat) = src(k);
+    }
+    m
+}
+
+/// A Manifold back to faces, each with the source face it came from
+/// (its key: `to_manifold`'s face index plus base), ids not set yet.
+fn keyed(man: &Manifold) -> (Mesh, Vec<usize>) {
     let gl = man.to_meshgl64();
     let np = gl.num_prop();
     let props = gl.vert_properties();
@@ -127,13 +138,14 @@ fn from_manifold(man: &Manifold, src: &dyn Fn(usize) -> (u32, u16)) -> Mesh {
         g.push(tri);
     }
     order.sort_unstable();
+    let mut keys = Vec::new();
     for key in order {
-        let (id, mat) = src(key);
         for loops in faces_of_triangles(&out.pos, &groups[&key]) {
-            out.faces.push(Face { loops, id, mat });
+            out.faces.push(Face { loops, id: 0, mat: 0 });
+            keys.push(key);
         }
     }
-    out
+    (out, keys)
 }
 
 /// Triangles of one face joined into outlines with their holes.
@@ -277,6 +289,9 @@ pub fn faces_of_triangles(pos: &[DVec3], tris: &[[u32; 3]]) -> Vec<Vec<Vec<u32>>
 /// caller gives the tool ids of its own, `Mesh::append`-style, or calls
 /// `boolean` which renumbers them).
 pub fn boolean_keep(a: &Mesh, b: &Mesh, op: Op) -> Result<Mesh, String> {
+    if open_edges(a) > 0 || open_edges(b) > 0 {
+        return open_boolean(a, b, op);
+    }
     let ma = to_manifold(a, 0).map_err(|e| format!("the part is {e}"))?;
     let mb = to_manifold(b, a.faces.len()).map_err(|e| format!("the tool is {e}"))?;
     let r = match op {
@@ -299,6 +314,259 @@ pub fn boolean_keep(a: &Mesh, b: &Mesh, op: Op) -> Result<Mesh, String> {
     let size = m.bounds().map(|(l, h)| (h - l).length()).unwrap_or(1.0);
     m.dissolve_collinear(1e-9 * size.max(1.0));
     Ok(m)
+}
+
+// ---- open surfaces ------------------------------------------------------
+
+/// How many edges have a face on one side only (an open surface's border).
+pub fn open_edges(m: &Mesh) -> usize {
+    let mut half: crate::HashSet<(u32, u32)> = crate::HashSet::default();
+    for f in &m.faces {
+        for l in &f.loops {
+            for i in 0..l.len() {
+                half.insert((l[i], l[(i + 1) % l.len()]));
+            }
+        }
+    }
+    half.iter().filter(|&&(a, b)| !half.contains(&(b, a))).count()
+}
+
+/// The mesh with every face turned the other way.
+fn flipped(m: &Mesh) -> Mesh {
+    let mut r = m.clone();
+    for f in &mut r.faces {
+        for l in &mut f.loops {
+            l.reverse();
+        }
+    }
+    r
+}
+
+/// An open surface made a thin closed solid, `eps` thick behind it: its
+/// faces as they are (keys 0..n, n its face count), their copies moved
+/// `eps` behind along the points' normals and turned (n..2n), and a wall
+/// along each open edge (2n..). Its own faces lie exactly where the
+/// surface is, so what a boolean leaves of them is the surface trimmed.
+fn slab(m: &Mesh, eps: f64) -> Mesh {
+    let n = m.pos.len() as u32;
+    let mut nrm = vec![DVec3::ZERO; m.pos.len()];
+    let mut first = vec![DVec3::ZERO; m.pos.len()];
+    for (fi, f) in m.faces.iter().enumerate() {
+        let a: DVec3 = f.loops.iter().map(|l| m.loop_normal(l)).sum();
+        for v in f.corners() {
+            nrm[v as usize] += a;
+            if first[v as usize] == DVec3::ZERO {
+                first[v as usize] = m.face_normal(fi);
+            }
+        }
+    }
+    let mut out = Mesh::new();
+    for &p in &m.pos {
+        out.add_vert(p);
+    }
+    for i in 0..m.pos.len() {
+        let d = nrm[i].try_normalize().unwrap_or(first[i]);
+        out.add_vert(m.pos[i] - d * eps);
+    }
+    for f in &m.faces {
+        out.faces.push(Face { loops: f.loops.clone(), id: 0, mat: 0 });
+    }
+    for f in &m.faces {
+        let loops = f.loops.iter().map(|l| l.iter().rev().map(|v| v + n).collect()).collect();
+        out.faces.push(Face { loops, id: 0, mat: 0 });
+    }
+    let mut half: crate::HashSet<(u32, u32)> = crate::HashSet::default();
+    for f in &m.faces {
+        for l in &f.loops {
+            for i in 0..l.len() {
+                half.insert((l[i], l[(i + 1) % l.len()]));
+            }
+        }
+    }
+    for f in &m.faces {
+        for l in &f.loops {
+            for i in 0..l.len() {
+                let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                if !half.contains(&(b, a)) {
+                    out.faces.push(Face { loops: vec![vec![b, a, a + n, b + n]], id: 0, mat: 0 });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The connected pieces of a mesh: each face's piece (faces joined across
+/// the edges they share).
+fn pieces(m: &Mesh) -> Vec<usize> {
+    let mut parent: Vec<usize> = (0..m.faces.len()).collect();
+    fn root(p: &mut [usize], i: usize) -> usize {
+        let mut r = i;
+        while p[r] != r {
+            r = p[r];
+        }
+        let mut j = i;
+        while p[j] != r {
+            let n = p[j];
+            p[j] = r;
+            j = n;
+        }
+        r
+    }
+    let t = m.topo();
+    for (&(a, b), c) in &t.half {
+        if let Some(d) = t.half.get(&(b, a)) {
+            let (x, y) = (root(&mut parent, c.face as usize), root(&mut parent, d.face as usize));
+            if x != y {
+                parent[x] = y;
+            }
+        }
+    }
+    (0..m.faces.len()).map(|f| root(&mut parent, f)).collect()
+}
+
+/// A boolean where one side or both are open surfaces (Romain, 5 Dec.:
+/// "Boolean possible sur surface ouverte"; a plane, a part whose faces
+/// were deleted). An open surface has no inside, so:
+/// - an open part with a closed tool: the surface trimmed, Sub keeping
+///   what lies outside the tool (a plane with a hole), Intersect what lies
+///   inside;
+/// - an open tool: it cuts what it crosses and takes away what lies behind
+///   it (against its faces' normals: Blender's convention for a plane
+///   cutter), Sub keeping the pieces in front, Intersect the pieces behind
+///   (untouched pieces kept by Sub only); it must cut all the way through
+///   each piece it crosses;
+/// - Union: the open one trimmed outside the closed one, both kept, their
+///   coincident points made one (two open ones: put together, as Mirror
+///   on a surface needs).
+/// The open side is made a thin closed solid behind its faces (`slab`)
+/// so that Manifold can make the boolean; what is kept of it is only its
+/// own faces, which lie exactly where the surface is.
+pub fn open_boolean(a: &Mesh, b: &Mesh, op: Op) -> Result<Mesh, String> {
+    let (ao, bo) = (open_edges(a) > 0, open_edges(b) > 0);
+    let size = match (a.bounds(), b.bounds()) {
+        (Some((l1, h1)), Some((l2, h2))) => (h1.max(h2) - l1.min(l2)).length(),
+        (Some((l, h)), None) | (None, Some((l, h))) => (h - l).length(),
+        _ => 1.0,
+    }
+    .max(1e-6);
+    let eps = 1e-5 * size;
+    let mut m = match op {
+        Op::Union => open_union(a, b, ao, bo, eps)?,
+        Op::Sub => open_cut(a, b, ao, bo, eps, false)?,
+        Op::Intersect => open_cut(a, b, ao, bo, eps, true)?,
+    };
+    m.next_id = a.next_id.max(b.next_id).max(m.faces.iter().map(|f| f.id + 1).max().unwrap_or(1));
+    m.compact();
+    m.dissolve_collinear(1e-9 * size.max(1.0));
+    Ok(m)
+}
+
+/// Sub (or Intersect) with an open side.
+fn open_cut(a: &Mesh, b: &Mesh, ao: bool, bo: bool, eps: f64, inter: bool) -> Result<Mesh, String> {
+    let na = a.faces.len();
+    if !bo {
+        // an open part, a closed tool: the surface trimmed by the solid
+        let sa = slab(a, eps);
+        let ma = to_manifold(&sa, 0).map_err(|e| format!("the surface is not a clean surface ({e})"))?;
+        let mb = to_manifold(b, sa.faces.len()).map_err(|e| format!("the tool is {e}"))?;
+        let r = if inter { ma.intersection(&mb) } else { ma.difference(&mb) };
+        r.status().map_err(|e| format!("boolean failed ({e:?})"))?;
+        let (mut m, keys) = keyed(&r);
+        let mut faces = Vec::new();
+        for (mut f, k) in m.faces.drain(..).zip(keys) {
+            if k < na {
+                (f.id, f.mat) = (a.faces[k].id, a.faces[k].mat);
+                faces.push(f);
+            }
+        }
+        m.faces = faces;
+        return Ok(m);
+    }
+    // an open tool: Intersect keeps what lies behind it, which is what the
+    // tool turned the other way leaves in front of it
+    let tool = if inter { flipped(b) } else { b.clone() };
+    let nb = tool.faces.len();
+    let part = if ao { slab(a, eps) } else { a.clone() };
+    let pa = part.faces.len();
+    let mp = to_manifold(&part, 0).map_err(|e| if ao { format!("the surface is not a clean surface ({e})") } else { format!("the part is {e}") })?;
+    let st = slab(&tool, eps);
+    let mt = to_manifold(&st, pa).map_err(|e| format!("the tool's surface is not a clean surface ({e})"))?;
+    let r = mp.difference(&mt);
+    r.status().map_err(|e| format!("boolean failed ({e:?})"))?;
+    let (mut m, keys) = keyed(&r);
+    // each piece: does it touch the tool's front (its own faces) or its back
+    let piece = pieces(&m);
+    let mut front: crate::HashSet<usize> = crate::HashSet::default();
+    let mut back: crate::HashSet<usize> = crate::HashSet::default();
+    for (f, &k) in keys.iter().enumerate() {
+        if k >= pa && k < pa + nb {
+            front.insert(piece[f]);
+        } else if k >= pa + nb {
+            back.insert(piece[f]);
+        }
+    }
+    if front.iter().any(|p| back.contains(p)) {
+        return Err("the open surface does not cut all the way through the part".into());
+    }
+    let kept = |p: usize| front.contains(&p) || (!inter && !back.contains(&p));
+    let mut faces = Vec::new();
+    for (f, (mut face, k)) in m.faces.drain(..).zip(keys).enumerate() {
+        if !kept(piece[f]) {
+            continue;
+        }
+        if k < na {
+            (face.id, face.mat) = (a.faces[k].id, a.faces[k].mat);
+        } else if !ao && k >= pa && k < pa + nb {
+            // the cut through a solid: the tool's face
+            (face.id, face.mat) = (tool.faces[k - pa].id, tool.faces[k - pa].mat);
+        } else {
+            continue;
+        }
+        faces.push(face);
+    }
+    if inter && faces.is_empty() {
+        return Err("nothing of the part lies behind the open surface".into());
+    }
+    m.faces = faces;
+    Ok(m)
+}
+
+/// Union with an open side: the open one trimmed outside the closed one,
+/// both kept; two open ones put together. Points that coincide made one.
+fn open_union(a: &Mesh, b: &Mesh, ao: bool, bo: bool, eps: f64) -> Result<Mesh, String> {
+    let trim = |s: &Mesh, solid: &Mesh| -> Result<Mesh, String> {
+        let ss = slab(s, eps);
+        let ms = to_manifold(&ss, 0).map_err(|e| format!("the surface is not a clean surface ({e})"))?;
+        let mb = to_manifold(solid, ss.faces.len()).map_err(|e| format!("the part is {e}"))?;
+        let r = ms.difference(&mb);
+        r.status().map_err(|e| format!("boolean failed ({e:?})"))?;
+        let (mut m, keys) = keyed(&r);
+        let n = s.faces.len();
+        let mut faces = Vec::new();
+        for (mut f, k) in m.faces.drain(..).zip(keys) {
+            if k < n {
+                (f.id, f.mat) = (s.faces[k].id, s.faces[k].mat);
+                faces.push(f);
+            }
+        }
+        m.faces = faces;
+        Ok(m)
+    };
+    let (x, y) = match (ao, bo) {
+        (true, false) => (trim(a, b)?, b.clone()),
+        (false, true) => (a.clone(), trim(b, a)?),
+        _ => (a.clone(), b.clone()),
+    };
+    let mut out = x;
+    let base = out.pos.len() as u32;
+    out.pos.extend_from_slice(&y.pos);
+    for f in &y.faces {
+        let loops = f.loops.iter().map(|l| l.iter().map(|v| v + base).collect()).collect();
+        out.faces.push(Face { loops, id: f.id, mat: f.mat });
+    }
+    out.weld(eps * 1e-3);
+    Ok(out)
 }
 
 /// a − b₁ − b₂ …, in one go: every mesh's faces keep their ids (the

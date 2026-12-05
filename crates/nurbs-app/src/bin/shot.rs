@@ -2034,6 +2034,9 @@ fn main() {
     if want("phist") {
         poly_history(&mut h);
     }
+    if want("popen") {
+        poly_open(&mut h);
+    }
     if want("pbevel") {
         poly_bevel(&mut h);
     }
@@ -14083,6 +14086,162 @@ fn poly_history(h: &mut Harness) {
     let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
     let _ = std::fs::write(format!("{}/phist.txt", h.out), text);
     eprintln!("phist: {} problem line(s)", log.bad);
+}
+
+/// Booleans with open surfaces in the Poly tab (Romain, 5 Dec.: "Boolean
+/// possible sur surface ouverte"): a plane holed by a cylinder (live, the
+/// cylinder moved), a cube cut by a slanted plane (Sub, then Intersect),
+/// a box whose top was deleted holed through its walls, a plane mirrored.
+/// Logged in popen.txt, shots popen/NN-…
+fn poly_open(h: &mut Harness) {
+    use egui::Key;
+    use nurbs_app::fpoly::state::Prim;
+    h.reset(Doc::default(), "Poly open");
+    h.key(Key::F3);
+    h.steps(3);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "popen" };
+    let area = |m: &forme_poly::Mesh| (0..m.faces.len()).map(|f| m.face_area(f)).sum::<f64>();
+    let add = |h: &mut Harness, prim: Prim, f: &dyn Fn(&mut forme_poly::Mesh)| -> u32 {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.create_at_origin(prim);
+        let id = p.sel_objs[0];
+        f(&mut p.scene.get_mut(id).unwrap().base);
+        p.changed();
+        p.refresh();
+        id
+    };
+    let pick = |h: &mut Harness, objs: &[u32]| {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.sel_objs = objs.to_vec();
+        p.active = objs.first().copied();
+    };
+
+    // 1. a plane (30 mm) and a cylinder through it: Sub
+    let sheet = add(h, Prim::Plane, &|_| {});
+    let cyl = add(h, Prim::Cylinder, &|m| {
+        for v in &mut m.pos {
+            *v = DVec3::new(v.x * 0.4, v.y * 1.5 - 15.0, v.z * 0.4);
+        }
+    });
+    pick(h, &[sheet, cyl]);
+    h.st.fpoly.as_mut().unwrap().boolean(forme_poly::Op::Sub);
+    pt_look(h, Vec3::new(0.0, 0.0, 0.0), 110.0, 0.6, 0.75);
+    let a1 = area(&pt_obj(h, sheet));
+    log.note(h, &format!("a plane 30 × 30 holed by a cylinder r 4 (Sub, live): area {a1:.1} (900 less the hole)"), sheet, Some(false), "01-plane-holed");
+    if (a1 - 900.0).abs() < 1.0 {
+        log.bad += 1;
+    }
+
+    // 2. the cylinder dragged along X by its gizmo: the hole follows, half off
+    pick(h, &[cyl]);
+    h.key_now(Key::Num4);
+    h.key(Key::W);
+    h.steps(2);
+    if let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let a = c + (ends[0] - c) * 0.8;
+        let d = (ends[0] - c).normalize();
+        h.drag(pos2(a.x, a.y), pos2(a.x + d.x * 220.0, a.y + d.y * 220.0), 20, true);
+        h.steps(2);
+    }
+    let a2 = area(&pt_obj(h, sheet));
+    let cx = h.st.fpoly.as_ref().unwrap().mesh_of(cyl).and_then(|m| m.bounds()).map(|(l, h)| (l.x + h.x) * 0.5).unwrap_or(f64::NAN);
+    log.note(h, &format!("the cylinder dragged along X: its centre at x {cx:.2}, the plane's area {a2:.1} (was {a1:.1})"), sheet, Some(false), "02-hole-moved");
+
+    // 3. a cube cut by a plane slanted 20° through it: Sub takes away what
+    // lies behind the plane (under it)
+    let cube = add(h, Prim::Cube, &|m| m.translate(DVec3::new(60.0, 0.0, 0.0)));
+    let cut = add(h, Prim::Plane, &|m| {
+        let q = glam::DQuat::from_rotation_x(20f64.to_radians());
+        for v in &mut m.pos {
+            *v = q * (*v * 1.6) + DVec3::new(60.0, 10.0, 0.0);
+        }
+    });
+    pick(h, &[cube, cut]);
+    h.st.fpoly.as_mut().unwrap().boolean(forme_poly::Op::Sub);
+    pt_look(h, Vec3::new(60.0, 10.0, 0.0), 120.0, 0.7, 0.45);
+    let v3 = pt_obj(h, cube).volume();
+    log.note(h, &format!("a cube 20 cut by a plane slanted 20° (Sub): volume {v3:.1} of 8000, the part above kept"), cube, Some(true), "03-cube-cut");
+
+    // 4. the same boolean made Intersect: the part under the plane
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.checkpoint("Boolean op");
+        if let Some(b) = p.scene.get_mut(cube).and_then(|o| o.bools.last_mut()) {
+            b.op = forme_poly::Op::Intersect;
+        }
+        p.changed();
+        p.refresh();
+    }
+    let v4 = pt_obj(h, cube).volume();
+    log.note(h, &format!("made Intersect: volume {v4:.1}, with Sub's {:.1} in all", v3 + v4), cube, Some(true), "04-cube-intersect");
+    if (v3 + v4 - 8000.0).abs() > 1e-3 {
+        log.bad += 1;
+    }
+
+    // 5. a cube whose top face is deleted (Face mode, Del), then a cylinder
+    // through its walls along X: Sub, the walls holed
+    let boxo = add(h, Prim::Cube, &|m| m.translate(DVec3::new(0.0, 0.0, 60.0)));
+    pt_look(h, Vec3::new(0.0, 10.0, 60.0), 110.0, 0.6, 0.6);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, boxo);
+    let top = (0..m.faces.len()).find(|&f| m.face_normal(f).y > 0.99).unwrap();
+    pt_click_face(h, boxo, top, false);
+    h.key(Key::Delete);
+    h.steps(2);
+    log.note(h, "a cube's top deleted (Face mode, Del): an open box", boxo, Some(false), "05-box-open");
+    let bar = add(h, Prim::Cylinder, &|m| {
+        let q = glam::DQuat::from_rotation_z(90f64.to_radians());
+        for v in &mut m.pos {
+            let w = DVec3::new(v.x * 0.3, (v.y - 10.0) * 1.6, v.z * 0.3);
+            *v = q * w + DVec3::new(0.0, 9.0, 60.0);
+        }
+    });
+    h.key_now(Key::Num4);
+    pick(h, &[boxo, bar]);
+    h.st.fpoly.as_mut().unwrap().boolean(forme_poly::Op::Sub);
+    pt_look(h, Vec3::new(0.0, 10.0, 60.0), 110.0, 0.9, 0.6);
+    let m = pt_obj(h, boxo);
+    log.note(h, &format!("a cylinder r 3 through its walls (Sub): {} open edges (the top's 4 and the two holes)", forme_poly::boolean::open_edges(&m)), boxo, Some(false), "06-box-holed");
+
+    // 6. a plane across X = 0 mirrored (Alt + M, across the world's X): the
+    // side holding most of it kept, its image added, the two made one
+    let half = add(h, Prim::Plane, &|m| m.translate(DVec3::new(6.0, 0.0, -60.0)));
+    pick(h, &[half]);
+    pt_look(h, Vec3::new(0.0, 0.0, -60.0), 110.0, 0.4, 0.8);
+    let before = area(&pt_obj(h, half));
+    pt_keys(h, Modifiers::ALT, Key::M);
+    h.steps(2);
+    let after = area(&pt_obj(h, half));
+    log.note(h, &format!("a plane mirrored (Alt + M): area {after:.1} (was {before:.1})"), half, Some(false), "07-plane-mirrored");
+
+    // 7. Ctrl + Z back to before the box's boolean, then Ctrl + Y as many times
+    h.key_now(Key::Num4);
+    pick(h, &[boxo]);
+    pt_look(h, Vec3::new(0.0, 10.0, 60.0), 110.0, 0.9, 0.6);
+    let open = |h: &Harness| forme_poly::boolean::open_edges(&pt_obj(h, boxo));
+    let o0 = open(h);
+    let mut k = 0;
+    while open(h) != 4 && k < 12 {
+        pt_keys(h, Modifiers::CTRL, Key::Z);
+        k += 1;
+    }
+    let o1 = open(h);
+    for _ in 0..k {
+        pt_keys(h, Modifiers::CTRL, Key::Y);
+    }
+    let o2 = open(h);
+    log.note(h, &format!("Ctrl + Z {k} times (to before the box's Sub), Ctrl + Y as many: {o0} → {o1} → {o2} open edges"), boxo, Some(false), "08-undo-redo");
+    if o1 != 4 || o2 != o0 {
+        log.bad += 1;
+    }
+    h.steps(2);
+    pt_look(h, Vec3::new(0.0, 0.0, 20.0), 220.0, 0.6, 0.55);
+    pick(h, &[]);
+    h.steps(2);
+    h.shot("popen/09-all");
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/popen.txt", h.out), text);
+    eprintln!("popen: {} problem line(s)", log.bad);
 }
 
 fn o_steps_len(p: &nurbs_app::fpoly::AppState, obj: u32) -> usize {
