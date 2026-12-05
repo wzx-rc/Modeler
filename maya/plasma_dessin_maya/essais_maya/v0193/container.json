@@ -1,0 +1,81 @@
+{
+ "version": "0.19.3",
+ "etapes": [
+  {
+   "etape": "support sol",
+   "message": "Fit to scan off: Circle, Arc and Bevel are drawn by hand",
+   "lifter_active": false
+  },
+  {
+   "etape": "rectangle",
+   "valide": true,
+   "message": "Rectangle validated",
+   "noeuds": [
+    "|PLASMA_lines|plasma_rect_20"
+   ],
+   "monde": "(137.93241779548703, -11.968555307160813)"
+  },
+  {
+   "etape": "cercle",
+   "valide": true,
+   "message": "Circle validated",
+   "noeuds": [
+    "|PLASMA_lines|plasma_circle_21"
+   ],
+   "monde": "(149.99387505969435, -0.009431580983033427)"
+  },
+  {
+   "etape": "selection des dessins",
+   "selection": [
+    "|PLASMA_lines|plasma_rect_20",
+    "|PLASMA_lines|plasma_circle_21"
+   ],
+   "info": "{'drawings': ['7E20E951-4B48-8F67-257D-C8A23E6792C3', '079CD547-4DA5-E333-A876-8D89422935E7'], 'open': 0, 'closed': 2, 'guides': 0, 'meshes': [], 'curves': [], 'scans': [], 'other': 0, 'containers': []}"
+  },
+  {
+   "etape": "group_selected",
+   "retour": "'88924F01-4AC9-3AF2-7AA6-FCACF0A4725D'",
+   "message": "plasma_container_01: 2 drawings. Fill with it selected makes (or updates) its mesh. Ctrl+Z to undo",
+   "nouveaux": [
+    "|PLASMA_lines|plasma_container_01"
+   ],
+   "selection": [
+    "|PLASMA_lines|plasma_container_01"
+   ]
+  },
+  {
+   "etape": "fill_selected(0, True)",
+   "retour": "['|plasma_quads_02']",
+   "message": "32 quads created (16 points x 2 rings, min angle 45 deg): Ctrl+Z to undo",
+   "nouveaux_maillages": [
+    "|plasma_quads_02"
+   ],
+   "plasmaSource": {
+    "|plasma_quads_02": {
+     "|plasma_quads_02": "{\"ids\": [\"079CD547-4DA5-E333-A876-8D89422935E7\", \"7E20E951-4B48-8F67-257D-C8A23E6792C3\"], \"rings\": 0, \"respect\": true, \"axis\": \"+Y\", \"vertices\": 48, \"container\": \"88924F01-4AC9-3AF2-7AA6-FCACF0A4725D\"}"
+    }
+   },
+   "faces": {
+    "|plasma_quads_02": 32
+   }
+  },
+  {
+   "etape": "fill_selected(2, True)",
+   "retour": "'plasma_quads_02'",
+   "message": "plasma_quads_02 updated (plasma_container_01). 32 quads created (16 points x 2 rings, min angle 45 deg): Ctrl+Z to undo",
+   "maillages_apparus": [],
+   "maillages_disparus": [],
+   "meme_nom": true,
+   "plasmaSource": {
+    "|plasma_quads_02": {
+     "|plasma_quads_02": "{\"ids\": [\"079CD547-4DA5-E333-A876-8D89422935E7\", \"7E20E951-4B48-8F67-257D-C8A23E6792C3\"], \"rings\": 2, \"respect\": true, \"axis\": \"+Y\", \"vertices\": 48, \"container\": \"88924F01-4AC9-3AF2-7AA6-FCACF0A4725D\"}"
+    }
+   },
+   "faces": {
+    "|plasma_quads_02": 32
+   }
+  }
+ ],
+ "erreurs": [],
+ "container": "|PLASMA_lines|plasma_container_01"
+}
