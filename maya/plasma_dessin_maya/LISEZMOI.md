@@ -1,4 +1,13 @@
-# PLASMA · Force Lines (v0.19.2)
+# PLASMA · Force Lines (v0.19.3)
+
+Fait en v0.19.3 (Romain, 5 déc 2026 18 h 16 : « grouper dans un Path Container un ensemble de Draw pour savoir ce qui doit être pris en compte dans un Fill ; sélectionner ce Path Container pour faire un Fill ; si déjà un path, ça l'update ») :
+- **Path Container** : bouton « Container » (Selection) : les dessins sélectionnés passent sous un nouveau groupe `plasma_container_NN` dans `PLASMA_lines` (Outliner). Un container sélectionné avec des dessins : ils le rejoignent. On peut aussi glisser des dessins dans ou hors du container dans l'Outliner.
+- **Fill** : container sélectionné → remplissage de ses dessins, exactement ; s'il a déjà son maillage, celui-ci est refait (même nom) avec les réglages actuels (Rings, Keep curve segments). Des dessins sélectionnés avec lui le rejoignent d'abord. Dessins sélectionnés sans container → un container est fait avec eux, puis rempli. Rien de sélectionné → les dessins du côté courant qui ne sont dans aucun container sont groupés et remplis ; s'il n'y en a pas, la palette demande un container.
+- Le maillage garde son container (attribut plasmaSource) : modifier un dessin du container (Edit, Bevel point) le refait tout seul, avec les dessins du container.
+- Boutons de la sélection sur deux rangées : Path · Container · Fill, puis Thickness · Straighten.
+
+
+# Avant : v0.19.2
 
 Fait en v0.19.2 (Romain, 5 déc 2026 18 h 16 : « il faut pouvoir manipuler et déplacer une forme comme les cercles ») :
 - **Croix de déplacement** au centre de chaque forme en cours ou en édition (rectangle, main levée, polyligne fermée ou éditée, arc, bevel) : la glisser déplace toute la forme, avec ses poignées de tangente, ses coins arrondis et son bevel. Ses raccords à d'autres dessins sont lâchés. Le cercle garde son centre (qui le déplace déjà) ; le segment n'en a pas (saisir son milieu le courbe).

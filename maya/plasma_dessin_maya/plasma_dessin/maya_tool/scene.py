@@ -18,6 +18,7 @@ GROUP = "PLASMA_lines"
 OLD_GROUPS = ("PLASMA_lignes",)   # name used before v0.16: still found and used
 DATA_ATTR = "plasmaData"
 SOURCE_ATTR = "plasmaSource"   # sur un remplissage : ses dessins et ses réglages
+CONTAINER_ATTR = "plasmaContainer"   # Path Container: the drawings a fill takes (v0.19.3)
 NODE_TYPE = "plasmaDessin"
 NODES_PLUGIN = "plasma_dessin_noeuds"
 NODES_PLUGIN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), NODES_PLUGIN + ".py")
@@ -271,7 +272,7 @@ class MayaScene:
         items = {t: h for t, h in self._items()}
         shapes = {h: t for t, h in items.items() if h != t}
         info = {"drawings": [], "open": 0, "closed": 0, "guides": 0, "meshes": [], "curves": [], "scans": [],
-                "other": 0}
+                "other": 0, "containers": []}
         src = set(cmds.ls(self.lifter.name, long=True) or []) if self.lifter.active else set()
         seen = set()
         for n in sel:
@@ -290,6 +291,9 @@ class MayaScene:
                 continue
             if cmds.objectType(node) != "transform" or node in src:
                 info["other"] += 1
+                continue
+            if self.is_container(node):
+                info["containers"].append(cmds.ls(node, uuid=True)[0])
                 continue
             kids = cmds.listRelatives(node, shapes=True, fullPath=True, noIntermediate=True) or []
             types = {cmds.objectType(k) for k in kids}
@@ -369,6 +373,103 @@ class MayaScene:
             except Exception:  # noqa: BLE001
                 continue
             if comp_id in (src.get("ids") or []):
+                out.append((node, src))
+        return out
+
+    # ---------------------------------------------------------- Path Containers
+    @staticmethod
+    def is_container(node):
+        try:
+            return cmds.attributeQuery(CONTAINER_ATTR, node=node, exists=True) is True
+        except Exception:  # noqa: BLE001
+            return False
+
+    @staticmethod
+    def _node_of(uuid):
+        found = cmds.ls(uuid, long=True) or []
+        return found[0] if found else None
+
+    def make_container(self, comp_ids):
+        """Path Container (v0.19.3, Romain: "grouper dans un path container un
+        ensemble de Draw pour savoir ce qui doit etre pris en compte dans un
+        Fill"): a transform under the PLASMA group, the drawings comp_ids moved
+        under it (a drawing already in another container leaves it). Returns
+        its uuid. Its transform is locked like the drawings' (world data)."""
+        group = group_name()
+        if not cmds.objExists(group):
+            group = cmds.group(empty=True, name=group)
+            set_icon(group, "plasma_groupe.png")
+        count = 1
+        name = "plasma_container_%02d" % count
+        while cmds.objExists(name):
+            count += 1
+            name = "plasma_container_%02d" % count
+        xform = cmds.createNode("transform", name=name, parent=group, skipSelect=True)
+        cmds.addAttr(xform, longName=CONTAINER_ATTR, dataType="string")
+        cmds.setAttr("%s.%s" % (xform, CONTAINER_ATTR), json.dumps({"version": 1}), type="string")
+        set_icon(xform, "plasma_groupe.png")
+        for attr in ("translate", "rotate", "scale", "shear"):
+            try:
+                cmds.setAttr("%s.%s" % (xform, attr), lock=True)
+            except Exception:  # noqa: BLE001
+                pass
+        uuid = cmds.ls(xform, uuid=True)[0]
+        self.add_to_container(uuid, comp_ids)
+        return uuid
+
+    def add_to_container(self, cont_uuid, comp_ids):
+        cont = self._node_of(cont_uuid)
+        if cont is None:
+            return 0
+        moved = 0
+        for cid in comp_ids:
+            found = self.find(cid)
+            if found is None:
+                continue
+            node = found[0]
+            parent = (cmds.listRelatives(node, parent=True, fullPath=True) or [None])[0]
+            if parent == cont:
+                continue
+            # Relative: nothing to compensate (every PLASMA transform is identity).
+            cmds.parent(node, cont, relative=True)
+            moved += 1
+        self.invalidate()
+        return moved
+
+    def container_of(self, comp_id):
+        """uuid of the Path Container holding the drawing comp_id, or None."""
+        found = self.find(comp_id)
+        if found is None:
+            return None
+        parent = (cmds.listRelatives(found[0], parent=True, fullPath=True) or [None])[0]
+        if parent and self.is_container(parent):
+            return cmds.ls(parent, uuid=True)[0]
+        return None
+
+    def container_members(self, cont_uuid):
+        """Drawings (uuids) under the Path Container."""
+        cont = self._node_of(cont_uuid)
+        if cont is None:
+            return []
+        out = []
+        for node, _holder in self._items():
+            if node.startswith(cont + "|"):
+                out.append(cmds.ls(node, uuid=True)[0])
+        return out
+
+    def container_name(self, cont_uuid):
+        node = self._node_of(cont_uuid)
+        return node.split("|")[-1] if node else "?"
+
+    def container_meshes(self, cont_uuid):
+        """[(mesh, source)] of the fills made from the Path Container."""
+        out = []
+        for node in cmds.ls("*.%s" % SOURCE_ATTR, objectsOnly=True, recursive=True, long=True) or []:
+            try:
+                src = json.loads(cmds.getAttr("%s.%s" % (node, SOURCE_ATTR)) or "{}")
+            except Exception:  # noqa: BLE001
+                continue
+            if src.get("container") == cont_uuid:
                 out.append((node, src))
         return out
 

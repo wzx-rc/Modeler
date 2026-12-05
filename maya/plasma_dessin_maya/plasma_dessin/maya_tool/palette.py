@@ -713,20 +713,28 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         acts.setSpacing(2)
         self.path_btn = QtWidgets.QPushButton("Path")
         self.path_btn.clicked.connect(lambda: self._act(self.ctrl.make_path_selected, self.close_path.isChecked()))
+        self.group_btn = QtWidgets.QPushButton("Container")
+        self.group_btn.clicked.connect(lambda: self._act(self.ctrl.group_selected))
         self.fill_btn = QtWidgets.QPushButton("Fill")
         self.fill_btn.clicked.connect(
-            lambda: self._act(self.ctrl.fill_quads, self.rings.value(), self.respect.isChecked()))
+            lambda: self._act(self.ctrl.fill_selected, self.rings.value(), self.respect.isChecked()))
         self.connect_btn = QtWidgets.QPushButton("Thickness")
         self.connect_btn.clicked.connect(lambda: self._act(self.ctrl.connect_selected, self.rings.value()))
         self.straighten_btn = QtWidgets.QPushButton("Straighten")
         self.straighten_btn.clicked.connect(
             lambda: self._act(self.ctrl.straighten_selected, self.tolerance.value()))
-        for b in (self.path_btn, self.fill_btn, self.connect_btn, self.straighten_btn):
-            b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-            b.setMinimumWidth(10)
-            b.setStyleSheet("padding: 0 2px;")
-            acts.addWidget(b, 1)
+        # Two rows: build (path, container, fill), then finish (thickness, straighten).
+        acts2 = QtWidgets.QHBoxLayout()
+        acts2.setSpacing(2)
+        for row, buttons in ((acts, (self.path_btn, self.group_btn, self.fill_btn)),
+                             (acts2, (self.connect_btn, self.straighten_btn))):
+            for b in buttons:
+                b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+                b.setMinimumWidth(10)
+                b.setStyleSheet("padding: 0 2px;")
+                row.addWidget(b, 1)
         c.addLayout(acts)
+        c.addLayout(acts2)
         self.close_path = Check("Close with a straight segment")
         self.close_path.setToolTip("Closes the path with a straight segment if its two ends do not touch")
         self.close_row = _row("Path", self.close_path, stretch=True)
@@ -911,6 +919,9 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         if loose and not sel["closed"]:
             return "3", ("Make a path with %s" %
                          ("the selected curve" if loose == 1 else "the %d selected curves" % loose)), "path"
+        conts = sel.get("containers") or []
+        if len(conts) == 1:
+            return "3", "Fill the selected Path Container (or update its mesh)", "fill"
         if sel["closed"] >= 2:
             return "3", "Fill with quads between the %d selected closed shapes" % sel["closed"], "fill"
         if drawings == 1:
@@ -1071,19 +1082,31 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             parts.append("%d Maya curve%s" % (len(sel["curves"]), "s" * (len(sel["curves"]) > 1)))
         if sel["meshes"]:
             parts.append("%d mesh%s" % (len(sel["meshes"]), "es" * (len(sel["meshes"]) > 1)))
+        conts = sel.get("containers") or []
+        if conts:
+            parts.append("%d container%s" % (len(conts), "s" * (len(conts) > 1)))
         self.sec_build.set_summary(", ".join(parts) if parts else "nothing selected")
         self._enable(self.path_btn, loose >= 1 and p is None,
                      "Path: joins the selected curves end to end (drawings or Maya curves).\n"
                      "Closed, the path becomes an outline to fill. Ctrl+Z undoes.",
                      "Select one or more open curves (PLASMA drawings or Maya curves).")
-        self.fill_btn.setEnabled(p is None)
-        fill_what = "Fill the selection with quads" if sel["drawings"] else "Fill with quads (all drawings)"
+        self._enable(self.group_btn, bool(sel["drawings"]) and p is None,
+                     "Path Container: groups the selected drawings. Select the container and Fill:\n"
+                     "the fill takes exactly its drawings; Fill again updates its mesh.\n"
+                     "Drag drawings in or out of it in the Outliner. Ctrl+Z undoes.",
+                     "Select the drawings to group (in the view or the Outliner).")
+        self.fill_btn.setEnabled(p is None and len(conts) <= 1)
+        if conts:
+            fill_what = "Fill the selected Path Container (updates its mesh if it has one)"
+        elif sel["drawings"]:
+            fill_what = "Group the selected drawings in a Path Container and fill it"
+        else:
+            fill_what = "Group the drawings that are in no container yet, and fill them"
         self.fill_btn.setToolTip(
-            fill_what + ": between a closed outline and a closed shape inside it (e.g. rectangle + circle).\n"
-            "Selected drawings: only them. Otherwise: all those of the current side.\n"
-            "Nested shapes: several welded parts. Guides steer the edges.\n"
-            "The mesh stays linked to its drawings: when you change one (Edit, Bevel point),\n"
-            "it is rebuilt by itself.")
+            fill_what + ".\nQuads between a closed outline and a closed shape inside it (e.g. rectangle +\n"
+            "circle). Nested shapes: several welded parts. Guides steer the edges.\n"
+            "The mesh stays linked to its container: when you change a drawing (Edit, Bevel\n"
+            "point) it is rebuilt by itself; select the container and Fill to update it.")
         self._enable(self.connect_btn, len(sel["meshes"]) >= 2,
                      "Thickness: links two fills facing each other (e.g. top and bottom)\n"
                      "with bands of quads on the sides and in the holes.\n"

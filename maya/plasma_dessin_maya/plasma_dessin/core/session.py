@@ -1506,7 +1506,9 @@ class Session:
     def hint(self):
         text = self._hint()
         p = self.pending
-        if p is not None and p.move_handle(self.editing is not None) is not None:
+        g = self.gesture
+        if (p is not None and self.tool != FILLET and not (g and g.get("mode") == "fillet")
+                and p.move_handle(self.editing is not None) is not None):
             text += "  ·  drag the center cross to move it"
         if self.editing is not None:
             text = "Editing  ·  " + text
@@ -1690,7 +1692,7 @@ class Session:
                                        else "radius " + self._fmt(p.radius()))
                 elif isinstance(i, int) and i > 0:
                     ov.cursor_label = self._fmt(geo.dist(p.points[i - 1], p.points[i]))
-        if p is not None and not (g is not None and g["mode"] == "stroke"):
+        if p is not None and not (g is not None and g["mode"] in ("stroke", "fillet")):
             mh = p.move_handle(self.editing is not None)
             if mh is not None:
                 ov.handles.append((mh, "move_hot" if hot == ("move", 0) else "move"))

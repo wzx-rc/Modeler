@@ -160,6 +160,7 @@ def parent(child, grp, **k):
     for d in NODES.values():
         if d["parent"] == n:
             d["parent"] = new
+    SELECTION[:] = [new + x[len(n):] if (x == n or x.startswith(n + "|")) else x for x in SELECTION]
     return [new]
 
 
@@ -169,7 +170,21 @@ for fn, impl in (("createNode", create_node), ("group", group), ("objExists", ob
                  ("parent", parent), ("rename", rename)):
     getattr(cmds, fn).side_effect = impl
 cmds.objExists.return_value = None
-cmds.attributeQuery.return_value = False
+
+
+def add_attr(node, longName=None, **k):
+    n = _long(node)
+    if n is not None:
+        NODES[n]["attrs"].setdefault(longName, None)
+
+
+def attribute_query(attr, node=None, exists=False, **k):
+    n = _long(node)
+    return n is not None and attr in NODES[n]["attrs"]
+
+
+cmds.addAttr.side_effect = add_attr
+cmds.attributeQuery.side_effect = attribute_query
 
 # Commande du plug-in simulée : le remplissage devient un vrai nœud du magasin,
 # avec ses attributs (plasmaSource : les dessins dont il dépend).
@@ -320,12 +335,30 @@ c.deactivate()
 select([NODES[n]["parent"] for n in ls(type="plasmaDessin")])
 pal.refresh_selection()
 assert pal.next_step()[0] == "3" and "2 selected closed shapes" in pal.next_step()[1], pal.next_step()
-assert pal.fill_btn.toolTip().startswith("Fill the selection with quads")
+assert pal.fill_btn.toolTip().startswith("Group the selected drawings"), pal.fill_btn.toolTip()
 pal.fill_btn.click()
 fill = json.loads(cmds.plasmaQuadFill.call_args[0][0])
 assert all(len(f) == 4 for f in fill["faces"]) and len(fill["faces"]) >= 8, s.message
 src = json.loads(fill["attrs"]["plasmaSource"])     # v0.15 : le maillage garde ses dessins
 assert len(src["ids"]) == 2 and src["respect"] is True, src
+# v0.19.3: the two drawings went into a Path Container, the fill is tied to it.
+conts = [n for n, d in NODES.items() if "plasmaContainer" in d["attrs"]]
+assert len(conts) == 1 and conts[0].endswith("|plasma_container_01"), conts
+assert src["container"] == NODES[conts[0]]["uuid"], src
+assert all(NODES[NODES[n]["parent"]]["parent"] == conts[0] for n in ls(type="plasmaDessin")), NODES
+assert "plasma_container_01 made with 2 drawings" in s.message, s.message
+# Fill again with the container selected: same mesh, rebuilt (updated), 8 -> rings 2.
+select([conts[0]])
+pal.refresh_selection()
+assert pal.sec_build.summary.text() == "1 container" and pal.next_step()[2] == "fill", pal.next_step()
+assert pal.fill_btn.toolTip().startswith("Fill the selected Path Container")
+pal.rings.setValue(2)
+pal.fill_btn.click()
+assert len(FILLS) == 2 and FILLS[1]["name"] == FILLS[0]["name"], [f["name"] for f in FILLS]
+assert "updated (plasma_container_01)" in s.message, s.message
+assert not obj_exists(FILLS[0]["name"] + "_ancien")
+pal.rings.setValue(0)
+FILLS.pop(0)
 fill_name = fill["name"]
 assert obj_exists(fill_name) and len(FILLS) == 1
 corners = {(0, 0), (6, 0), (6, 4), (0, 4)}
@@ -371,6 +404,7 @@ for k in range(1, 6):
 shot(pal, "bevel")
 s.on_release(ptr(5, 4))
 assert s.pending is None and s.editing is None and s.tool == "fillet"
+paths = [n for n in ls(type="plasmaDessin") if json.loads(get_attr(n + ".plasmaData"))["type"] == "path"]
 dpath = json.loads(get_attr(paths[0] + ".plasmaData"))
 assert dpath["type"] == "path" and dpath["closed"] and "base_points" in dpath, dpath.keys()
 assert len(dpath["base_points"]) == 8 and len(dpath["fillets"]) == 1 and len(dpath["points"]) == 8 + 4

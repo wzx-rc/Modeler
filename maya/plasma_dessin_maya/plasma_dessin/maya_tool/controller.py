@@ -1009,7 +1009,130 @@ class Controller:
         return True
 
     # ---------------------------------------------------------- remplissage
-    def fill_quads(self, rings=0, respect_segments=True, only=None, name=None):
+    def group_selected(self):
+        """« Container » : the selected drawings go into a new Path Container
+        (v0.19.3). Fill on the container then takes exactly them."""
+        sel = self.selection_info()
+        ids = list(sel["drawings"])
+        conts = list(sel.get("containers") or [])
+        if not ids:
+            self.session._warn("Select the drawings to group into a Path Container")
+            return None
+        if len(conts) > 1:
+            self.session._warn("Select a single Path Container to add the drawings to")
+            return None
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA: Path Container")
+        try:
+            if conts:
+                # A container and drawings selected: they join it.
+                cont = conts[0]
+                self.scene.add_to_container(cont, ids)
+            else:
+                cont = self.scene.make_container(ids)
+        finally:
+            cmds.undoInfo(closeChunk=True)
+        name = self.scene.container_name(cont)
+        if conts:
+            self.session._warn("%d drawing%s added to %s. Fill with it selected updates its mesh. Ctrl+Z to undo"
+                               % (len(ids), "s" * (len(ids) > 1), name))
+            return cont
+        try:
+            cmds.select(self.scene._node_of(cont), replace=True)
+        except Exception:  # noqa: BLE001
+            pass
+        self.session._warn("%s: %d drawing%s. Fill with it selected makes (or updates) its mesh. Ctrl+Z to undo"
+                           % (name, len(ids), "s" * (len(ids) > 1)))
+        return cont
+
+    def fill_selected(self, rings=0, respect_segments=True):
+        """Fill button (v0.19.3, Romain: "il faut selectionner ce Path Container
+        pour pouvoir faire un fill (si deja un path ca l'update)").
+
+        - A Path Container selected: its drawings are filled; if it already has
+          a fill, that mesh is rebuilt (same name) with the current settings.
+        - Drawings selected (no container): they are put in a new container,
+          then filled.
+        - Nothing selected: the drawings of the current side that are in no
+          container yet are grouped and filled; if there are none, ask for a
+          container."""
+        sel = self.selection_info()
+        conts = list(sel.get("containers") or [])
+        if len(conts) > 1:
+            self.session._warn("Select a single Path Container to fill")
+            return None
+        lifter = self.scene.lifter
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA: fill")
+        try:
+            note = ""
+            if not conts and sel["drawings"]:
+                # Drawings all from one container: that container.
+                owners = {self.scene.container_of(i) for i in sel["drawings"]}
+                if len(owners) == 1 and None not in owners:
+                    conts = list(owners)
+            if conts:
+                cont = conts[0]
+                extra = [i for i in sel["drawings"] if self.scene.container_of(i) != cont]
+                if extra:
+                    # Drawings selected with the container: they join it first.
+                    self.scene.add_to_container(cont, extra)
+                    note = "%d drawing%s added to %s. " % (len(extra), "s" * (len(extra) > 1),
+                                                           self.scene.container_name(cont))
+            else:
+                ids = list(sel["drawings"])
+                if not ids:
+                    axis = lifter.frame.name if lifter.active else "+Y"
+                    ids = [c["id"] for c in self.scene.components()
+                           if (c.get("axis", "+Y") == axis or not lifter.active)
+                           and self.scene.container_of(c["id"]) is None]
+                if not ids:
+                    self.session._warn("Select a Path Container to fill it (or update its mesh), "
+                                       "or the drawings to group into one")
+                    return None
+                cont = self.scene.make_container(ids)
+                note = "%s made with %d drawing%s. " % (self.scene.container_name(cont), len(ids),
+                                                         "s" * (len(ids) > 1))
+            ids = self.scene.container_members(cont)
+            if not ids:
+                self.session._warn("%s is empty: put drawings in it first" % self.scene.container_name(cont))
+                return None
+            linked = self.scene.container_meshes(cont)
+            if not linked:
+                made = self.fill_quads(rings, respect_segments, only=ids, container=cont)
+                if made and note:
+                    self.session._warn(note + self.session.message)
+                return made
+            done = self._rebuild(linked, ids, rings, respect_segments, cont)
+        finally:
+            cmds.undoInfo(closeChunk=True)
+        if done:
+            self.session._warn("%s%s updated (%s). %s" % (note, ", ".join(done), self.scene.container_name(cont),
+                                                           self.session.message))
+        return done[0] if done else None
+
+    def _rebuild(self, linked, ids, rings, respect, cont):
+        """Fills rebuilt with the same name; the old mesh stays if it fails."""
+        done = []
+        for node, _src in linked:
+            short = node.split("|")[-1]
+            made, old = None, None
+            try:
+                old = cmds.rename(node, short + "_ancien")
+                made = self.fill_quads(rings=rings, respect_segments=respect, only=ids, name=short,
+                                       container=cont)
+            except Exception:  # noqa: BLE001
+                log(traceback.format_exc())
+            try:
+                if made and old:
+                    self.scene.delete_nodes([old])
+                elif old:
+                    cmds.rename(old, short)
+            except Exception:  # noqa: BLE001
+                log(traceback.format_exc())
+            if made:
+                done.append(short)
+        return done
+
+    def fill_quads(self, rings=0, respect_segments=True, only=None, name=None, container=None):
         """Remplit en quads entre les composants validés (Ctrl+Z annule).
 
         Le maillage garde la liste de ses dessins (attribut plasmaSource) : quand
@@ -1049,6 +1172,8 @@ class Controller:
                   "groups": [{"start": 0, "end": len(res.vertices), "exact": exact}]}
         source = {"ids": [c["id"] for c in comps], "rings": int(rings), "respect": bool(respect_segments),
                   "axis": lifter.frame.name if lifter.active else "+Y", "vertices": len(res.vertices)}
+        if container:
+            source["container"] = container
         fixed = {}
         if lifter.active and lifter.plane is None:
             try:
@@ -1102,10 +1227,15 @@ class Controller:
             self.session.message = ""
             made, old = None, None
             try:
-                ids = [i for i in src.get("ids", []) if self.scene.find(i) is not None]
+                cont = src.get("container")
+                if cont and self.scene._node_of(cont) is not None:
+                    ids = self.scene.container_members(cont)
+                else:
+                    cont = None
+                    ids = [i for i in src.get("ids", []) if self.scene.find(i) is not None]
                 old = cmds.rename(node, short + "_ancien")   # l'ancien reste si le nouveau échoue
                 made = self.fill_quads(rings=src.get("rings", 0), respect_segments=src.get("respect", True),
-                                       only=ids, name=short)
+                                       only=ids, name=short, container=cont)
             except Exception:  # noqa: BLE001
                 log(traceback.format_exc())
             try:
@@ -1277,7 +1407,7 @@ class Controller:
         except Exception:  # noqa: BLE001 - la palette reste utilisable
             log(traceback.format_exc())
             return {"drawings": [], "open": 0, "closed": 0, "guides": 0, "meshes": [], "curves": [], "scans": [],
-                    "other": 0}
+                    "other": 0, "containers": []}
 
     def edit_selected(self):
         """Reprend le dessin PLASMA sélectionné : ses points, sa courbe, ses

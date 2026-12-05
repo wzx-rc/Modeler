@@ -125,6 +125,25 @@ def _rec(data):
 c.scene.create = _rec
 c.session.scene = c.scene
 c.scene.components = lambda: [dict(d, id=str(i)) for i, d in enumerate(recorded)]
+# v0.19.3: Path Containers kept in memory (this fake Maya has no node graph).
+_conts = {}
+def _make_container(ids):
+    k = "K%d" % len(_conts)
+    for v in _conts.values():
+        v[:] = [i for i in v if i not in ids]
+    _conts[k] = list(ids)
+    return k
+c.scene.make_container = _make_container
+c.scene.container_of = lambda cid: next((k for k, v in _conts.items() if cid in v), None)
+c.scene.container_members = lambda k: list(_conts.get(k, []))
+c.scene.container_name = lambda k: "plasma_container_" + k
+c.scene.container_meshes = lambda k: []
+c.scene.add_to_container = lambda k, ids: _conts[k].extend(i for i in ids if i not in _conts[k])
+_sel0 = c.scene.selection
+def _select(drawings=(), containers=()):
+    """Fake Maya selection for the palette buttons (None: back to the real one)."""
+    c.scene.selection = lambda: {"drawings": list(drawings), "open": 0, "closed": 0, "guides": 0, "meshes": [],
+                                 "curves": [], "scans": [], "other": 0, "containers": list(containers)}
 pal.tool_buttons["rect"].click()
 mouse(child, P, 100, 60); mouse(child, M, 200, 160); mouse(child, M, 300, 260); mouse(child, R, 300, 260)
 key(QtCore.Qt.Key_W)
@@ -139,7 +158,12 @@ assert call, s.message
 payload = _json.loads(call[0][0])
 assert len(payload["faces"]) % 20 == 0 and all(len(f) == 4 for f in payload["faces"]), len(payload["faces"])
 assert "quads created" in pal.message.text(), pal.message.text()
+assert _conts == {"K0": ["0", "1"]}, _conts      # v0.19.3: Fill grouped the loose drawings
+n_fill = cmds.plasmaQuadFill.call_count
 pal.respect.setChecked(False); pal.fill_btn.click()
+assert cmds.plasmaQuadFill.call_count == n_fill and "Path Container" in pal.message.text(), pal.message.text()
+_select(containers=["K0"]); pal.refresh_selection()
+pal.fill_btn.click()
 payload2 = _json.loads(cmds.plasmaQuadFill.call_args[0][0])
 assert len(payload2["faces"]) > 0 and "quads created" in pal.message.text()
 # G -> guide line; segment from the right edge to the circle, then fill follows it
@@ -152,8 +176,14 @@ key(QtCore.Qt.Key_W)
 assert recorded[-1].get("role") == "guide" and created[-1].startswith("plasma_guide_segment"), created
 pal.border.click()                 # either/or: Border takes the line back
 assert not s.guide and not pal.guide.isChecked()
+# the guide joins the container (selected with it), then Fill
+_select(drawings=["2"], containers=["K0"]); pal.refresh_selection()
+pal.group_btn.click()
+assert _conts["K0"] == ["0", "1", "2"] and "added to" in pal.message.text(), (_conts, pal.message.text())
+_select(containers=["K0"]); pal.refresh_selection()
 pal.respect.setChecked(True); pal.fill_btn.click()
 assert "1 guide line" in pal.message.text(), pal.message.text()
+c.scene.selection = _sel0; pal.refresh_selection()
 # Mesh source (scan): select, offset, draw on it, fill lifted above it
 from plasma_dessin.maya_tool import surface as msurf
 from plasma_dessin.core.surface import heightfield
@@ -186,7 +216,9 @@ for x, y, z in pts3:
     assert abs(y - (0.5 * x0 + 1.0 + nrm[1] * 0.5)) < 1e-9, (x, y, z)
 a0 = recorded[-1]["points"][0]
 assert abs(pts3[0][0] - (a0[0] + nrm[0] * 0.5)) < 1e-9 and abs(pts3[0][2] - a0[1]) < 1e-9
+_select(containers=["K0"]); pal.refresh_selection()
 pal.fill_btn.click()
+c.scene.selection = _sel0; pal.refresh_selection()
 payload3 = _json.loads(cmds.plasmaQuadFill.call_args[0][0])
 assert all(len(v) == 3 for v in payload3["vertices"]) and any(v[1] > 1 for v in payload3["vertices"])
 # v0.19.1: a circle on the scan stays a flat circle turned onto the scan's
