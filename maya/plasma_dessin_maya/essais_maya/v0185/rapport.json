@@ -1,0 +1,1049 @@
+{
+ "etapes": {
+  "scan": {
+   "scan": "|HEAD_GPT_Origin",
+   "faces": 4763002,
+   "triangles": 4763002,
+   "boite": [
+    -27.074,
+    60.298,
+    -36.886,
+    27.074,
+    134.111,
+    36.886
+   ]
+  },
+  "image_vue_scan_seul": {
+   "n": 10,
+   "moyenne_ms": 4.076,
+   "mediane_ms": 2.281,
+   "p95_ms": 5.2,
+   "max_ms": 16.675
+  },
+  "support": {
+   "axe": "-X",
+   "prise_s": 0.003,
+   "premier_rayon_s": 0.379
+  },
+  "au_repos": {
+   "s": 0.322,
+   "plugin_noeuds": true
+  },
+  "rayons": {
+   "touches": 1500,
+   "v015_rayon": {
+    "n": 1500,
+    "moyenne_ms": 0.064,
+    "mediane_ms": 0.055,
+    "p95_ms": 0.125,
+    "max_ms": 0.307
+   },
+   "v014_rayon_et_normale": {
+    "n": 60,
+    "moyenne_ms": 140.005,
+    "mediane_ms": 138.311,
+    "p95_ms": 155.615,
+    "max_ms": 167.462
+   }
+  },
+  "main_levee_libre": {
+   "points_du_trait": 241,
+   "geste_sur_le_scan": "240 / 240",
+   "souris_par_mouvement": {
+    "n": 239,
+    "moyenne_ms": 2.264,
+    "mediane_ms": 2.204,
+    "p95_ms": 2.783,
+    "max_ms": 4.788
+   },
+   "image_par_mouvement": {
+    "n": 239,
+    "moyenne_ms": 2.494,
+    "mediane_ms": 2.194,
+    "p95_ms": 2.919,
+    "max_ms": 29.065
+   },
+   "v014_relief_refait_par_image": {
+    "n": 5,
+    "moyenne_ms": 7.547,
+    "mediane_ms": 3.795,
+    "p95_ms": 3.916,
+    "max_ms": 22.478
+   },
+   "vectorisation_s": 0.957,
+   "validation_s": 0.016,
+   "valide": true,
+   "1re_image_apres_relacher_s": 0.099,
+   "1re_image_apres_valider_s": 0.016,
+   "message": "Freehand validated",
+   "detail": {
+    "apercu.dessiner": {
+     "n": 483,
+     "moyenne_ms": 0.5688852991852871,
+     "max_ms": 77.68669998040423,
+     "total_ms": 274.77159950649366
+    },
+    "apercu.preparer": {
+     "n": 483,
+     "moyenne_ms": 0.07768302269407218,
+     "max_ms": 9.654299996327609,
+     "total_ms": 37.520899961236864
+    },
+    "palette.rafraichir": {
+     "n": 19,
+     "moyenne_ms": 0.3251368394366613,
+     "max_ms": 2.44020001264289,
+     "total_ms": 6.177599949296564
+    },
+    "souris.survol": {
+     "n": 1,
+     "moyenne_ms": 3.22239997331053,
+     "max_ms": 3.22239997331053,
+     "total_ms": 3.22239997331053
+    }
+   },
+   "profils": {
+    "relacher": [
+     "1237088 function calls in 0.944 seconds",
+     "ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+     "1 0.000 0.000 0.944 0.944  maya_tool/bench.py:369(<lambda>)",
+     "1 0.000 0.000 0.944 0.944  maya_tool/bench.py:189(release)",
+     "1 0.000 0.000 0.944 0.944  core/session.py:1249(on_release)",
+     "1 0.000 0.000 0.941 0.941  core/session.py:1223(_finish_stroke)",
+     "1 0.009 0.009 0.941 0.941  core/spline.py:276(fit_stroke)",
+     "120 0.205 0.002 0.608 0.005  core/spline.py:238(_reparam)",
+     "120 0.066 0.001 0.216 0.002  core/spline.py:182(_fit_n)",
+     "160 0.194 0.001 0.214 0.001  core/spline.py:227(_distances)",
+     "160 0.039 0.000 0.161 0.001  core/spline.py:61(sample)",
+     "28560 0.114 0.000 0.114 0.000  {method 'tolist' of 'numpy.ndarray' objects}",
+     "104960 0.037 0.000 0.112 0.000  core/spline.py:35(point)",
+     "40 0.000 0.000 0.095 0.002  core/spline.py:265(max_error)",
+     "240 0.070 0.000 0.092 0.000  core/spline.py:151(_solve)",
+     "104960 0.048 0.000 0.074 0.000  core/spline.py:18(_span)",
+     "28560 0.027 0.000 0.040 0.000  core/spline.py:42(weights)",
+     "40 0.001 0.000 0.040 0.001  core/spline.py:72(polyline)",
+     "252110 0.025 0.000 0.025 0.000  {method 'get' of 'dict' objects}",
+     "33485 0.011 0.000 0.024 0.000  {built-in method builtins.max}",
+     "199680 0.020 0.000 0.020 0.000  core/spline.py:27(_mid)",
+     "320 0.018 0.000 0.018 0.000  {built-in method numpy.asarray}",
+     "152757 0.016 0.000 0.016 0.000  {method 'append' of 'list' objects}",
+     "68880 0.009 0.000 0.013 0.000  core/spline.py:156(<lambda>)"
+    ],
+    "1re_image_apres_relacher": [
+     "106933 function calls in 0.098 seconds",
+     "ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+     "1 0.000 0.000 0.098 0.098  maya_tool/bench.py:372(<lambda>)",
+     "1 0.010 0.010 0.098 0.098  {built-in method maya.cmds.refresh}",
+     "1 0.000 0.000 0.078 0.078  maya_tool/plasma_dessin_preview.py:145(addUIDrawables)",
+     "1 0.000 0.000 0.078 0.078  maya_tool/plasma_dessin_preview.py:156(_draw)",
+     "2 0.001 0.001 0.071 0.035  maya_tool/plasma_dessin_preview.py:178(strip)",
+     "2 0.000 0.000 0.069 0.035  maya_tool/controller.py:122(<lambda>)",
+     "2 0.000 0.000 0.069 0.035  core/surface.py:637(drape_preview)",
+     "2 0.001 0.000 0.069 0.034  core/surface.py:615(drape)",
+     "1444 0.002 0.000 0.058 0.000  core/surface.py:497(sample)",
+     "2 0.001 0.000 0.057 0.028  core/surface.py:562(lift_all)",
+     "1264 0.000 0.000 0.056 0.000  core/surface.py:537(sample_near)",
+     "1297 0.002 0.000 0.054 0.000  maya_tool/surface.py:113(lift)",
+     "1297 0.008 0.000 0.050 0.000  maya_tool/surface.py:75(_hit)",
+     "1297 0.042 0.000 0.042 0.000  {method 'closestIntersection' of 'OpenMaya.MFnMesh' objects}",
+     "2 0.008 0.004 0.011 0.006  core/surface.py:658(smooth_over)",
+     "1 0.000 0.000 0.010 0.010  maya_tool/plasma_dessin_preview.py:140(prepareForDraw)",
+     "1 0.000 0.000 0.010 0.010  maya_tool/plasma_dessin_preview.py:74(_overlay)",
+     "1 0.000 0.000 0.010 0.010  maya_tool/controller.py:107(current_overlay)",
+     "1 0.000 0.000 0.010 0.010  core/session.py:1477(overlay)",
+     "2 0.001 0.001 0.008 0.004  core/spline.py:76(resample)",
+     "3 0.000 0.000 0.007 0.002  core/spline.py:72(polyline)",
+     "3 0.002 0.001 0.007 0.002  core/spline.py:61(sample)"
+    ],
+    "valider": [
+     "30875 function calls in 0.022 seconds",
+     "ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+     "1 0.008 0.008 0.012 0.012  maya_tool/scene.py:55(set_icon)",
+     "1 0.000 0.000 0.004 0.004  maya_tool/scene.py:425(_with_surface)",
+     "1 0.000 0.000 0.004 0.004  core/session.py:1359(export)",
+     "1 0.000 0.000 0.004 0.004  core/surface.py:615(drape)",
+     "1 0.000 0.000 0.004 0.004  core/session.py:250(polyline)",
+     "1 0.001 0.001 0.004 0.004  core/spline.py:76(resample)",
+     "1 0.002 0.002 0.003 0.003  core/surface.py:658(smooth_over)",
+     "1 0.000 0.000 0.003 0.003  core/spline.py:72(polyline)",
+     "1 0.001 0.001 0.003 0.003  core/spline.py:61(sample)",
+     "1776 0.001 0.000 0.002 0.000  core/spline.py:35(point)",
+     "1776 0.001 0.000 0.001 0.000  core/spline.py:18(_span)",
+     "2 0.000 0.000 0.001 0.001  maya_tool/scene.py:44(_fn_api1)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/scene.py:442(_name)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/scene.py:125(ensure_nodes_plugin)",
+     "3 0.001 0.000 0.001 0.000  {built-in method maya.cmds.ls}",
+     "2 0.001 0.001 0.001 0.001  {built-in method maya.cmds.pluginInfo}",
+     "1 0.000 0.000 0.001 0.001  maya_tool/scene.py:152(_items)",
+     "2 0.000 0.000 0.001 0.000  core/surface.py:562(lift_all)",
+     "1 0.001 0.001 0.001 0.001  {built-in method maya.cmds.group}",
+     "1 0.000 0.000 0.001 0.001  core/session.py:559(_changed)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/controller.py:246(_on_change)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/controller.py:267(_notify)"
+    ],
+    "1re_image_apres_valider": [
+     "4501 function calls (4498 primitive calls) in 0.015 seconds",
+     "ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+     "1 0.000 0.000 0.015 0.015  maya_tool/bench.py:379(<lambda>)",
+     "1 0.007 0.007 0.015 0.015  {built-in method maya.cmds.refresh}",
+     "1 0.000 0.000 0.003 0.003  maya_tool/plasma_dessin_noeuds.py:149(boundingBox)",
+     "1 0.000 0.000 0.003 0.003  maya_tool/plasma_dessin_noeuds.py:93(_bounds)",
+     "3 0.000 0.000 0.002 0.001  maya_tool/plasma_dessin_noeuds.py:35(_vue)",
+     "6 0.000 0.000 0.002 0.000  <frozen importlib._bootstrap>:1390(_handle_fromlist)",
+     "4/1 0.000 0.000 0.002 0.002  <frozen importlib._bootstrap>:480(_call_with_frames_removed)",
+     "1 0.000 0.000 0.002 0.002  {built-in method builtins.__import__}",
+     "1 0.000 0.000 0.002 0.002  <frozen importlib._bootstrap>:1349(_find_and_load)",
+     "1 0.000 0.000 0.002 0.002  <frozen importlib._bootstrap>:1304(_find_and_load_unlocked)",
+     "1 0.000 0.000 0.002 0.002  maya_tool/plasma_dessin_noeuds.py:178(addUIDrawables)",
+     "1 0.000 0.000 0.002 0.002  maya_tool/dessin_vue.py:99(draw)",
+     "1 0.000 0.000 0.002 0.002  <frozen importlib._bootstrap>:911(_load_unlocked)",
+     "1 0.000 0.000 0.002 0.002  maya_tool/plasma_dessin_preview.py:140(prepareForDraw)",
+     "1 0.000 0.000 0.002 0.002  <frozen importlib._bootstrap_external>:1021(exec_module)",
+     "1 0.000 0.000 0.002 0.002  <frozen importlib._bootstrap_external>:1094(get_code)",
+     "1 0.000 0.000 0.002 0.002  maya_tool/plasma_dessin_preview.py:74(_overlay)",
+     "1 0.000 0.000 0.002 0.002  maya_tool/controller.py:107(current_overlay)",
+     "1 0.000 0.000 0.001 0.001  core/session.py:1477(overlay)",
+     "1 0.000 0.000 0.001 0.001  core/session.py:580(_snaps)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/scene.py:171(snap_points)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/scene.py:206(_read_points)"
+    ]
+   }
+  },
+  "main_levee_dans_l_axe": {
+   "points_du_trait": 224,
+   "geste_sur_le_scan": "240 / 240",
+   "souris_par_mouvement": {
+    "n": 239,
+    "moyenne_ms": 3.002,
+    "mediane_ms": 2.955,
+    "p95_ms": 3.492,
+    "max_ms": 5.124
+   },
+   "image_par_mouvement": {
+    "n": 239,
+    "moyenne_ms": 3.08,
+    "mediane_ms": 2.956,
+    "p95_ms": 3.815,
+    "max_ms": 7.736
+   },
+   "v014_relief_refait_par_image": {
+    "n": 5,
+    "moyenne_ms": 3.016,
+    "mediane_ms": 1.893,
+    "p95_ms": 1.973,
+    "max_ms": 7.485
+   },
+   "vectorisation_s": 0.201,
+   "validation_s": 0.01,
+   "valide": true,
+   "1re_image_apres_relacher_s": 0.055,
+   "1re_image_apres_valider_s": 0.011,
+   "message": "Freehand validated",
+   "detail": {
+    "apercu.dessiner": {
+     "n": 482,
+     "moyenne_ms": 1.0177404550918574,
+     "max_ms": 41.854599956423044,
+     "total_ms": 490.5508993542753
+    },
+    "apercu.preparer": {
+     "n": 482,
+     "moyenne_ms": 0.06893941858702211,
+     "max_ms": 4.689800029154867,
+     "total_ms": 33.22879975894466
+    },
+    "palette.rafraichir": {
+     "n": 22,
+     "moyenne_ms": 0.2927454532420432,
+     "max_ms": 1.997700019273907,
+     "total_ms": 6.4403999713249505
+    }
+   },
+   "profils": {
+    "relacher": [
+     "311651 function calls in 0.201 seconds",
+     "ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+     "1 0.000 0.000 0.201 0.201  maya_tool/bench.py:369(<lambda>)",
+     "1 0.000 0.000 0.201 0.201  maya_tool/bench.py:189(release)",
+     "1 0.000 0.000 0.200 0.200  core/session.py:1249(on_release)",
+     "1 0.000 0.000 0.198 0.198  core/session.py:1223(_finish_stroke)",
+     "1 0.001 0.001 0.198 0.198  core/spline.py:276(fit_stroke)",
+     "51 0.058 0.001 0.125 0.002  core/spline.py:238(_reparam)",
+     "51 0.024 0.000 0.052 0.001  core/spline.py:182(_fit_n)",
+     "68 0.007 0.000 0.030 0.000  core/spline.py:61(sample)",
+     "68 0.024 0.000 0.029 0.000  core/spline.py:227(_distances)",
+     "19584 0.007 0.000 0.021 0.000  core/spline.py:35(point)",
+     "11475 0.020 0.000 0.020 0.000  {method 'tolist' of 'numpy.ndarray' objects}",
+     "11475 0.010 0.000 0.015 0.000  core/spline.py:42(weights)",
+     "17 0.000 0.000 0.015 0.001  core/spline.py:265(max_error)",
+     "19584 0.009 0.000 0.014 0.000  core/spline.py:18(_span)",
+     "98818 0.009 0.000 0.009 0.000  {method 'get' of 'dict' objects}",
+     "17 0.000 0.000 0.008 0.000  core/spline.py:72(polyline)",
+     "102 0.005 0.000 0.007 0.000  core/spline.py:151(_solve)",
+     "136 0.005 0.000 0.005 0.000  {built-in method numpy.asarray}",
+     "17 0.002 0.000 0.004 0.000  core/spline.py:169(_params)",
+     "38916 0.004 0.000 0.004 0.000  {method 'append' of 'list' objects}",
+     "34816 0.004 0.000 0.004 0.000  core/spline.py:27(_mid)",
+     "12398 0.002 0.000 0.003 0.000  {built-in method builtins.max}"
+    ],
+    "1re_image_apres_relacher": [
+     "53182 function calls in 0.055 seconds",
+     "ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+     "1 0.000 0.000 0.055 0.055  maya_tool/bench.py:372(<lambda>)",
+     "1 0.007 0.007 0.055 0.055  {built-in method maya.cmds.refresh}",
+     "1 0.000 0.000 0.042 0.042  maya_tool/plasma_dessin_preview.py:145(addUIDrawables)",
+     "1 0.000 0.000 0.042 0.042  maya_tool/plasma_dessin_preview.py:156(_draw)",
+     "2 0.001 0.000 0.039 0.019  maya_tool/plasma_dessin_preview.py:178(strip)",
+     "2 0.000 0.000 0.038 0.019  maya_tool/controller.py:122(<lambda>)",
+     "2 0.000 0.000 0.038 0.019  core/surface.py:637(drape_preview)",
+     "2 0.001 0.000 0.038 0.019  core/surface.py:615(drape)",
+     "794 0.001 0.000 0.033 0.000  core/surface.py:497(sample)",
+     "2 0.000 0.000 0.032 0.016  core/surface.py:562(lift_all)",
+     "646 0.000 0.000 0.032 0.000  core/surface.py:537(sample_near)",
+     "660 0.001 0.000 0.031 0.000  maya_tool/surface.py:113(lift)",
+     "660 0.004 0.000 0.028 0.000  maya_tool/surface.py:75(_hit)",
+     "660 0.024 0.000 0.024 0.000  {method 'closestIntersection' of 'OpenMaya.MFnMesh' objects}",
+     "2 0.004 0.002 0.005 0.003  core/surface.py:658(smooth_over)",
+     "1 0.000 0.000 0.005 0.005  maya_tool/plasma_dessin_preview.py:140(prepareForDraw)",
+     "1 0.000 0.000 0.005 0.005  maya_tool/plasma_dessin_preview.py:74(_overlay)",
+     "1 0.000 0.000 0.005 0.005  maya_tool/controller.py:107(current_overlay)",
+     "1 0.000 0.000 0.005 0.005  core/session.py:1477(overlay)",
+     "2 0.001 0.000 0.004 0.002  core/spline.py:76(resample)",
+     "3 0.000 0.000 0.003 0.001  core/spline.py:72(polyline)",
+     "3 0.001 0.000 0.003 0.001  core/spline.py:61(sample)"
+    ],
+    "valider": [
+     "16375 function calls in 0.011 seconds",
+     "ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+     "2 0.000 0.000 0.008 0.004  maya_tool/scene.py:44(_fn_api1)",
+     "1 0.001 0.001 0.006 0.006  maya_tool/scene.py:55(set_icon)",
+     "1 0.000 0.000 0.003 0.003  maya_tool/scene.py:425(_with_surface)",
+     "1 0.000 0.000 0.002 0.002  core/surface.py:615(drape)",
+     "1 0.000 0.000 0.002 0.002  core/session.py:1359(export)",
+     "1 0.000 0.000 0.002 0.002  core/session.py:250(polyline)",
+     "1 0.000 0.000 0.002 0.002  core/spline.py:76(resample)",
+     "1 0.001 0.001 0.002 0.002  core/surface.py:658(smooth_over)",
+     "1 0.000 0.000 0.001 0.001  core/spline.py:72(polyline)",
+     "1 0.000 0.000 0.001 0.001  core/spline.py:61(sample)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/scene.py:442(_name)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/scene.py:152(_items)",
+     "3 0.001 0.000 0.001 0.000  {built-in method maya.cmds.ls}",
+     "1 0.000 0.000 0.001 0.001  maya_tool/scene.py:125(ensure_nodes_plugin)",
+     "2 0.001 0.001 0.001 0.001  {built-in method maya.cmds.pluginInfo}",
+     "1 0.000 0.000 0.001 0.001  core/session.py:559(_changed)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/controller.py:246(_on_change)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/controller.py:267(_notify)",
+     "816 0.000 0.000 0.001 0.000  core/spline.py:35(point)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/palette.py:922(refresh)",
+     "2 0.000 0.000 0.001 0.000  core/surface.py:562(lift_all)",
+     "816 0.000 0.000 0.001 0.000  core/spline.py:18(_span)"
+    ],
+    "1re_image_apres_valider": [
+     "3441 function calls in 0.010 seconds",
+     "ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+     "1 0.000 0.000 0.010 0.010  maya_tool/bench.py:379(<lambda>)",
+     "1 0.006 0.006 0.010 0.010  {built-in method maya.cmds.refresh}",
+     "1 0.000 0.000 0.002 0.002  maya_tool/plasma_dessin_preview.py:140(prepareForDraw)",
+     "1 0.000 0.000 0.002 0.002  maya_tool/plasma_dessin_preview.py:74(_overlay)",
+     "1 0.000 0.000 0.002 0.002  maya_tool/controller.py:107(current_overlay)",
+     "1 0.000 0.000 0.002 0.002  core/session.py:1477(overlay)",
+     "1 0.000 0.000 0.002 0.002  core/session.py:580(_snaps)",
+     "1 0.000 0.000 0.002 0.002  maya_tool/scene.py:171(snap_points)",
+     "1 0.000 0.000 0.002 0.002  maya_tool/scene.py:206(_read_points)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/plasma_dessin_preview.py:145(addUIDrawables)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/plasma_dessin_preview.py:156(_draw)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/scene.py:152(_items)",
+     "4 0.001 0.000 0.001 0.000  {built-in method maya.cmds.ls}",
+     "3 0.000 0.000 0.001 0.000  C:/Program Files/Autodesk/Maya2027/Python/Lib/json/__init__.py:299(loads)",
+     "3 0.000 0.000 0.001 0.000  C:/Program Files/Autodesk/Maya2027/Python/Lib/json/decoder.py:340(decode)",
+     "3 0.001 0.000 0.001 0.000  C:/Program Files/Autodesk/Maya2027/Python/Lib/json/decoder.py:351(raw_decode)",
+     "2 0.000 0.000 0.001 0.000  maya_tool/scene.py:167(_data)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/plasma_dessin_noeuds.py:149(boundingBox)",
+     "1 0.000 0.000 0.001 0.001  maya_tool/plasma_dessin_noeuds.py:93(_bounds)",
+     "1 0.000 0.000 0.000 0.000  maya_tool/dessin_vue.py:57(bounds)",
+     "1 0.000 0.000 0.000 0.000  maya_tool/dessin_vue.py:67(_bounds)",
+     "94 0.000 0.000 0.000 0.000  maya_tool/plasma_dessin_preview.py:169(px)"
+    ]
+   },
+   "vue": "leftSide"
+  },
+  "survol": {
+   "points_d_accroche": 93,
+   "survol_et_image": {
+    "n": 120,
+    "moyenne_ms": 3.631,
+    "mediane_ms": 3.441,
+    "p95_ms": 4.815,
+    "max_ms": 8.678
+   }
+  },
+  "outils_a_la_main": {
+   "segment": {
+    "valide": true,
+    "message": "Segment validated",
+    "geste": {
+     "n": 2,
+     "moyenne_ms": 1.25,
+     "mediane_ms": 1.485,
+     "p95_ms": 1.014,
+     "max_ms": 1.485
+    },
+    "validation_ms": 5.7,
+    "total_s": 0.021
+   },
+   "polyligne": {
+    "valide": true,
+    "message": "Polyline validated",
+    "geste": {
+     "n": 5,
+     "moyenne_ms": 1.075,
+     "mediane_ms": 0.703,
+     "p95_ms": 0.837,
+     "max_ms": 2.694
+    },
+    "validation_ms": 9.3,
+    "total_s": 0.029
+   },
+   "rectangle": {
+    "valide": true,
+    "message": "Rectangle validated",
+    "geste": {
+     "n": 1,
+     "moyenne_ms": 56.525,
+     "mediane_ms": 56.525,
+     "p95_ms": 56.525,
+     "max_ms": 56.525
+    },
+    "validation_ms": 6.0,
+    "total_s": 0.074
+   },
+   "cercle_centre": {
+    "valide": true,
+    "message": "Circle validated",
+    "geste": {
+     "n": 1,
+     "moyenne_ms": 66.174,
+     "mediane_ms": 66.174,
+     "p95_ms": 66.174,
+     "max_ms": 66.174
+    },
+    "validation_ms": 5.8,
+    "total_s": 0.084
+   },
+   "cercle_bord": {
+    "valide": true,
+    "message": "Circle validated",
+    "geste": {
+     "n": 2,
+     "moyenne_ms": 1.99,
+     "mediane_ms": 3.009,
+     "p95_ms": 0.971,
+     "max_ms": 3.009
+    },
+    "validation_ms": 4.4,
+    "total_s": 0.024
+   },
+   "arc_main": {
+    "valide": true,
+    "message": "Arc validated",
+    "geste": {
+     "n": 3,
+     "moyenne_ms": 1.644,
+     "mediane_ms": 0.891,
+     "p95_ms": 0.891,
+     "max_ms": 3.302
+    },
+    "validation_ms": 7.3,
+    "total_s": 0.027
+   },
+   "bevel_main": {
+    "valide": true,
+    "message": "Bevel validated",
+    "geste": {
+     "n": 3,
+     "moyenne_ms": 1.995,
+     "mediane_ms": 1.367,
+     "p95_ms": 1.367,
+     "max_ms": 3.652
+    },
+    "validation_ms": 5.8,
+    "total_s": 0.026
+   },
+   "dessins_ajoutes": 7
+  },
+  "fits_scan": {
+   "essais": [
+    {
+     "outil": "circle",
+     "px": [
+      0.35,
+      0.35
+     ],
+     "ms": 572,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 16184,
+     "lecture_ms": 196,
+     "message": "Circle fit: the axis of this round surface is tilted 87 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.5,
+      0.35
+     ],
+     "ms": 446,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 15724,
+     "lecture_ms": 60,
+     "message": "Circle fit: the axis of this round surface is tilted 89 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.65,
+      0.35
+     ],
+     "ms": 1,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 1,
+     "lecture_ms": 0,
+     "message": "Circle fit: this face is slanted: click the flat top or the side of the round shape (or set Projection to Left (-X))"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.35,
+      0.5
+     ],
+     "ms": 122,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 4369,
+     "lecture_ms": 16,
+     "message": "Circle fit: the axis of this round surface is tilted 87 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.5,
+      0.5
+     ],
+     "ms": 354,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 14244,
+     "lecture_ms": 54,
+     "message": "Circle fit: the axis of this round surface is tilted 83 deg from the Left (-X) view: set Projection to Front (+Z)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.65,
+      0.5
+     ],
+     "ms": 123,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 4188,
+     "lecture_ms": 17,
+     "message": "Circle fit: the axis of this round surface is tilted 83 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.35,
+      0.65
+     ],
+     "ms": 496,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 17439,
+     "lecture_ms": 160,
+     "message": "Circle fit: the axis of this round surface is tilted 24 deg from the Left (-X) view: set Projection to Right (+X)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.5,
+      0.65
+     ],
+     "ms": 121,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 4208,
+     "lecture_ms": 18,
+     "message": "Circle fit: the axis of this round surface is tilted 78 deg from the Left (-X) view: set Projection to Front (+Z)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.65,
+      0.65
+     ],
+     "ms": 498,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 16642,
+     "lecture_ms": 187,
+     "message": "Circle fit: the axis of this round surface is tilted 28 deg from the Left (-X) view: set Projection to Right (+X)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.35,
+      0.35
+     ],
+     "ms": 273,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 87 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.5,
+      0.35
+     ],
+     "ms": 276,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 89 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.65,
+      0.35
+     ],
+     "ms": 1,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: this face is slanted: click the flat top or the side of the round shape (or set Projection to Left (-X))"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.35,
+      0.5
+     ],
+     "ms": 103,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 87 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.5,
+      0.5
+     ],
+     "ms": 284,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 83 deg from the Left (-X) view: set Projection to Front (+Z)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.65,
+      0.5
+     ],
+     "ms": 103,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 83 deg from the Left (-X) view: set Projection to Top (+Y)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.35,
+      0.65
+     ],
+     "ms": 296,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 24 deg from the Left (-X) view: set Projection to Right (+X)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.5,
+      0.65
+     ],
+     "ms": 99,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 78 deg from the Left (-X) view: set Projection to Front (+Z)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.65,
+      0.65
+     ],
+     "ms": 303,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "message": "Arc fit: the axis of this round surface is tilted 28 deg from the Left (-X) view: set Projection to Right (+X)"
+    },
+    {
+     "outil": "bevel",
+     "px": [
+      [
+       0.45,
+       0.5
+      ],
+      [
+       0.55,
+       0.5
+      ]
+     ],
+     "ms": 16,
+     "ok": false,
+     "cote_a": "Bevel: side A captured (63 faces, RMS 0.00 cm, 7 ms). Click the second flat side",
+     "message": "Bevel fit: the edge between the two sides is tilted 77 deg from the Left (-X) view: set Projection to Back (-Z). Click side A again"
+    },
+    {
+     "outil": "bevel",
+     "px": [
+      [
+       0.5,
+       0.42
+      ],
+      [
+       0.5,
+       0.58
+      ]
+     ],
+     "ms": 708,
+     "ok": false,
+     "cote_a": "Bevel: side A captured (15000 faces, RMS 0.04 cm, 424 ms). Click the second flat side",
+     "message": "Bevel fit: the edge between the two sides is tilted 85 deg from the Left (-X) view: set Projection to Bottom (-Y). Click side A again"
+    },
+    {
+     "outil": "bevel",
+     "px": [
+      [
+       0.4,
+       0.4
+      ],
+      [
+       0.6,
+       0.6
+      ]
+     ],
+     "ms": 92,
+     "ok": false,
+     "cote_a": "Bevel: side A captured (1649 faces, RMS 0.01 cm, 42 ms). Click the second flat side",
+     "message": "Bevel fit: the edge between the two sides is tilted 84 deg from the Left (-X) view: set Projection to Front (+Z). Click side A again"
+    }
+   ],
+   "reussis": "0 / 21",
+   "tous_clics_ms": {
+    "n": 21,
+    "moyenne_ms": 251.762,
+    "mediane_ms": 273.0,
+    "p95_ms": 498.0,
+    "max_ms": 708.0
+   }
+  },
+  "plan_net": {
+   "message": "Flat plane placed (68 scan points, gap 0.0386, tilted 12.4 deg from the axis): drawings now lie on this flat plane",
+   "mode": "FLAT PLANE: ON",
+   "coins": 4,
+   "rectangle": true,
+   "cercle": true,
+   "dessins_sur_le_plan": 2,
+   "remplissage": [
+    "|plasma_quads_01"
+   ],
+   "remplissage_s": 0.04,
+   "message_remplissage": "32 quads created on the scan, but the scan pokes 1.53 above 10 edges (bumps between two vertices): raise the offset or the segments. Ctrl+Z to undo",
+   "source": "{\"ids\": [\"2AC3CF58-4EDC-E701-1D0A-08ADFA32798B\", \"42FF8114-4CA8-8E44-907B-76A0E4010692\"], \"rings\": 0, \"respect\": true, \"axis\": \"-X\", \"vertices\": 48}",
+   "mode_off": "FREE DRAW (follows the scan)",
+   "plan_remis": true
+  },
+  "bevel_point": {
+   "points_avant": 4,
+   "points_apres": 10,
+   "message": "Corner rounded, radius 4.19 cm (Ctrl+Z to undo) · mesh plasma_quads_01 updated",
+   "maillages": [
+    "plasma_quads_01"
+   ]
+  },
+  "arc_bevel": {
+   "arc": true,
+   "bevel": true,
+   "message": "Bevel validated",
+   "types": [
+    "arc",
+    "arc",
+    "bevel",
+    "bevel",
+    "circle",
+    "circle",
+    "circle",
+    "freehand",
+    "freehand",
+    "rect",
+    "rect",
+    "segment",
+    "trace"
+   ]
+  },
+  "scan_deplace": {
+   "avant": [
+    -23.772220611572266,
+    97.20466613769531,
+    0.0002765656099654734
+   ],
+   "deplace_de_5_en_x": [
+    -18.772220611572266,
+    97.20466613769531,
+    0.0002765656099654734
+   ],
+   "ecart": [
+    5.0,
+    0.0,
+    0.0
+   ],
+   "revenu": [
+    -23.772220611572266,
+    97.20466613769531,
+    0.0002765656099654734
+   ],
+   "ok": true
+  },
+  "redresser": {
+   "maillage": "|plasma_quads_01",
+   "fait": true,
+   "s": 0.016,
+   "message": "Straightened at 5 %: 1 planes (1 from the drawing), 16 straight edges, 0 sharp corners, mean move 0.0375, max 0.157. Ctrl+Z to undo"
+  },
+  "annuler_refaire": {
+   "avant": 13,
+   "apres_W": 14,
+   "apres_ctrl_z": 13,
+   "apres_refaire": 14,
+   "ok": true
+  },
+  "fits_piece": {
+   "piece": "PLASMA_bench_piece",
+   "triangles": 33536,
+   "creation_s": 0.039,
+   "reussis": "6 / 6",
+   "clics": [
+    {
+     "clic": "circle_hole_floor",
+     "outil": "circle",
+     "ok": true,
+     "detail": "radius 2.500 (expected 2.500, 0.0 %)",
+     "ms": 112,
+     "faces_lues": 4610,
+     "lecture_ms": 21,
+     "faces": 4352,
+     "calcul_ms": 110,
+     "message": "Circle fitted on the rim: radius 2.50 cm (4352 faces, RMS 0.01 cm, 110 ms). Drag the center or the rim to adjust, W to validate",
+     "ms_2e_clic": 72,
+     "faces_lues_2e_clic": 0,
+     "valide": true
+    },
+    {
+     "clic": "circle_boss_top",
+     "outil": "circle",
+     "ok": true,
+     "detail": "radius 6.000 (expected 6.000, 0.0 %)",
+     "ms": 103,
+     "faces_lues": 5121,
+     "lecture_ms": 17,
+     "faces": 4608,
+     "calcul_ms": 101,
+     "message": "Circle fitted on the rim: radius 6.00 cm (4608 faces, RMS 0.01 cm, 101 ms). Drag the center or the rim to adjust, W to validate",
+     "ms_2e_clic": 78,
+     "faces_lues_2e_clic": 0,
+     "valide": true
+    },
+    {
+     "clic": "circle_boss_side",
+     "outil": "circle",
+     "ok": true,
+     "detail": "radius 6.000 (expected 6.000, 0.0 %)",
+     "ms": 176,
+     "faces_lues": 7934,
+     "lecture_ms": 29,
+     "faces": 7679,
+     "calcul_ms": 174,
+     "message": "Circle fitted on the side: radius 6.00 cm (7679 faces, RMS 0.00 cm, 174 ms). Drag the center or the rim to adjust, W to validate",
+     "ms_2e_clic": 150,
+     "faces_lues_2e_clic": 0,
+     "reglages_ms": {
+      "angle=30": 179,
+      "tolerance=0.05": 156,
+      "phase=45": 1,
+      "angle=18": 150,
+      "tolerance=0": 149,
+      "phase=0": 0
+     },
+     "valide": true
+    },
+    {
+     "clic": "arc_boss_side",
+     "outil": "arc",
+     "ok": true,
+     "detail": "radius 6.000 (expected 6.000, 0.0 %)",
+     "ms": 148,
+     "faces_lues": 0,
+     "lecture_ms": 0,
+     "faces": 7679,
+     "calcul_ms": 146,
+     "message": "Arc fitted on the side: radius 6.00 cm, 358 deg (7679 faces, RMS 0.00 cm, 146 ms). Drag its 3 points to adjust, W to validate",
+     "ms_2e_clic": 140,
+     "faces_lues_2e_clic": 0,
+     "valide": true
+    },
+    {
+     "clic": "bevel_corner",
+     "outil": "bevel",
+     "ok": true,
+     "detail": "corner 90 deg (expected 90)",
+     "ms": 203,
+     "faces_lues": 4488,
+     "lecture_ms": 17,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Bevel fitted: corner 90 deg, radius 0.17 cm (sides 2208 + 2208 faces, RMS 0.01 cm). Drag the sand handle or the points to adjust, W to validate",
+     "ms_2e_clic": 87,
+     "faces_lues_2e_clic": 0,
+     "valide": true
+    },
+    {
+     "clic": "circle_lying_cylinder",
+     "outil": "circle",
+     "ok": true,
+     "detail": "Circle fit: the axis of this round surface is tilted 90 deg from the Top (+Y) view: set Projection to Front (+Z)",
+     "ms": 82,
+     "faces_lues": 2360,
+     "lecture_ms": 9,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Circle fit: the axis of this round surface is tilted 90 deg from the Top (+Y) view: set Projection to Front (+Z)",
+     "ms_2e_clic": 61,
+     "faces_lues_2e_clic": 0
+    }
+   ],
+   "clic_ms": {
+    "n": 6,
+    "moyenne_ms": 137.333,
+    "mediane_ms": 148.0,
+    "p95_ms": 176.0,
+    "max_ms": 203.0
+   },
+   "clic_2e_ms": {
+    "n": 6,
+    "moyenne_ms": 98.0,
+    "mediane_ms": 87.0,
+    "p95_ms": 140.0,
+    "max_ms": 150.0
+   }
+  },
+  "icones": {
+   "PLASMA_lines": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_groupe.png",
+   "plasma_freehand_01": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_n_freehand.png",
+   "plasma_freehand_02": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_n_freehand.png",
+   "plasma_segment_03": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_n_segment.png",
+   "plasma_trace_04": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_n_trace.png",
+   "XBMLANGPATH_contient_icons": true
+  },
+  "fin": {
+   "boutons_sans_infobulle": [],
+   "journal": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/plasma_dessin_journal.txt",
+   "fluidite": {
+    "apercu.dessiner": {
+     "n": 672,
+     "moyenne_ms": 1.1417066959568598,
+     "max_ms": 41.854599956423044,
+     "total_ms": 767.2268996830098
+    },
+    "apercu.preparer": {
+     "n": 676,
+     "moyenne_ms": 0.14882322396330822,
+     "max_ms": 27.826499950606376,
+     "total_ms": 100.60449939919636
+    },
+    "palette.rafraichir": {
+     "n": 288,
+     "moyenne_ms": 0.3402451388360027,
+     "max_ms": 2.3952999617904425,
+     "total_ms": 97.99059998476878
+    }
+   }
+  }
+ },
+ "erreurs": {},
+ "version": "0.18.5",
+ "maya": "2027",
+ "scene": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/scene/HEAD_BOSS_copie_essai.mb",
+ "date": "2026-12-05 14:41:54",
+ "vue": "3237x1764",
+ "durees_s": {
+  "scan": 1.196,
+  "image_vue_scan_seul": 0.076,
+  "support": 0.382,
+  "au_repos": 0.501,
+  "rayons": 8.497,
+  "main_levee_libre": 2.867,
+  "main_levee_dans_l_axe": 2.308,
+  "survol": 0.446,
+  "outils_a_la_main": 0.561,
+  "fits_scan": 5.293,
+  "plan_net": 0.935,
+  "bevel_point": 0.661,
+  "arc_bevel": 0.556,
+  "scan_deplace": 0.031,
+  "redresser": 0.017,
+  "annuler_refaire": 0.019,
+  "fits_piece": 2.421,
+  "icones": 0.065,
+  "fin": 0.021
+ },
+ "termine": true
+}
