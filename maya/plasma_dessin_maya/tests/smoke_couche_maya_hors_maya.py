@@ -95,6 +95,18 @@ key(QtCore.Qt.Key_W)
 assert s.classic.empty() and created[-1].startswith("plasma_classic"), created
 key(QtCore.Qt.Key_Z, CT)     # nothing left in the contour: the key goes to Maya, not to the tool
 assert s.classic.empty()
+# v0.20.1: what captures.keys_check reads in Maya (no QtTest there): the
+# ShortcutOverride is accepted only while the contour has a step to undo.
+def override(k, mods=QtCore.Qt.NoModifier):
+    ev = QtGui.QKeyEvent(QtCore.QEvent.ShortcutOverride, k, mods)
+    ev.ignore()
+    QtWidgets.QApplication.sendEvent(child, ev)
+    return ev.isAccepted()
+assert not override(QtCore.Qt.Key_Z, CT)
+mouse(child, M, 40, 40, QtCore.Qt.NoButton); mouse(child, P, 40, 40); mouse(child, R, 40, 40)
+assert override(QtCore.Qt.Key_Z, CT) and override(QtCore.Qt.Key_Delete)
+assert not override(QtCore.Qt.Key_Y, CT)
+key(QtCore.Qt.Key_Escape)
 pal.tool_buttons["segment"].click()
 assert s.tool == "segment"
 # circle + shift drag

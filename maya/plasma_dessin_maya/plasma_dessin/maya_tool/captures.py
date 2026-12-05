@@ -472,9 +472,11 @@ def run(out_dir=None, scan=None, quit_after=True, only=None):
         REPORT["classic"]["valide"] = s.message
         cmds.refresh(force=True)
         shot("07d_classic_valide")
-        # Linear mode, a second open curve
+        # Linear mode, a second open curve, alone and inside the frame (v0.20.1:
+        # it was drawn above the frame of 07).
+        show(ids(), False)
         s.set_classic_mode(classic_core.LINEAR)
-        for du, dv in ((-1.8, 1.7), (-0.4, 2.0), (0.9, 1.6), (2.0, 2.1)):
+        for du, dv in ((-1.4, -0.6), (-0.5, 0.6), (0.4, -0.7), (1.2, 0.5)):
             press(lifter.to3d(at(du, dv)))
         shot("07e_classic_linear")
         s.on_key(VALIDATE)
@@ -485,41 +487,63 @@ def run(out_dir=None, scan=None, quit_after=True, only=None):
         s.set_tool(SEGMENT)
 
     def keys_check(press, pts3, vroot):
-        """Real key events (QTest) through Maya's hotkeys: Ctrl+Z and Delete go to
-        the Classic contour while it has steps, and to Maya after that."""
-        from .qt import QtCore, QtGui
-        try:
-            from PySide6.QtTest import QTest
-        except ImportError:
-            REPORT["classic_touches"] = "QtTest absent"
-            return
+        """Key events through PLASMA's application filter: Ctrl+Z and Delete go to
+        the Classic contour while it has steps, and to Maya after that.
+
+        No QtTest in Maya's PySide6 (0.20.0 run): the events are sent with
+        QApplication.sendEvent like Qt does it, a ShortcutOverride first (accepted
+        = the key is the tool's, Maya's hotkey does not run), then the KeyPress.
+        The real cursor is not moved: "cursor over a view" is answered yes for
+        the time of the check. Maya's own hotkey table is not reached this way:
+        "ctrl_z_vers_maya" only says whether the filter let the key go."""
+        from .qt import QtCore, QtGui, QtWidgets
+        Q = QtCore.QEvent
+        app = QtWidgets.QApplication.instance()
         out = {}
+
+        def send(key, mods=QtCore.Qt.NoModifier):
+            target = QtWidgets.QApplication.focusWidget() or vroot
+            ov = QtGui.QKeyEvent(Q.ShortcutOverride, key, mods)
+            ov.ignore()
+            app.sendEvent(target, ov)
+            took = ov.isAccepted()
+            if took:
+                app.sendEvent(target, QtGui.QKeyEvent(Q.KeyPress, key, mods))
+                app.sendEvent(target, QtGui.QKeyEvent(Q.KeyRelease, key, mods))
+            _settle(100)
+            return took
+
         cube = cmds.polyCube(name="plasma_essai_touches")[0]     # one Maya undo step
         cmds.select(cube, replace=True)
         for p3 in pts3[:3]:
             press(p3)
         cmds.select(cube, replace=True)
         try:
-            QtGui.QCursor.setPos(vroot.mapToGlobal(vroot.rect().center()))
+            vroot.setFocus()
         except Exception:  # noqa: BLE001
             pass
-        _settle(150)
-        out["avant"] = len(s.classic.c.points)
-        QTest.keyClick(vroot, QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
-        _settle(150)
-        out["ctrl_z"] = {"points": len(s.classic.c.points), "cube": cmds.objExists(cube)}
-        QTest.keyClick(vroot, QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier)
-        _settle(150)
-        out["ctrl_shift_z"] = {"points": len(s.classic.c.points), "cube": cmds.objExists(cube)}
-        QTest.keyClick(vroot, QtCore.Qt.Key_Delete)
-        _settle(150)
-        out["suppr"] = {"points": len(s.classic.c.points), "cube": cmds.objExists(cube)}
-        s._classic_reset()                                         # no step left in the contour
-        _settle(50)
-        QTest.keyClick(vroot, QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
-        _settle(150)
-        out["ctrl_z_vers_maya"] = {"points": len(s.classic.c.points), "cube": cmds.objExists(cube)}
-        out["attendu"] = "avant 3, ctrl_z 2 + cube, ctrl_shift_z 3 + cube, suppr 2 + cube, puis Maya defait le cube"
+        c._cursor_over_view = lambda: True
+        try:
+            out["focus"] = type(QtWidgets.QApplication.focusWidget()).__name__
+            out["avant"] = len(s.classic.c.points)
+            ctrl = QtCore.Qt.ControlModifier
+            took = send(QtCore.Qt.Key_Z, ctrl)
+            out["ctrl_z"] = {"pris": took, "points": len(s.classic.c.points), "cube": cmds.objExists(cube)}
+            took = send(QtCore.Qt.Key_Z, ctrl | QtCore.Qt.ShiftModifier)
+            out["ctrl_shift_z"] = {"pris": took, "points": len(s.classic.c.points), "cube": cmds.objExists(cube)}
+            took = send(QtCore.Qt.Key_Delete)
+            out["suppr"] = {"pris": took, "points": len(s.classic.c.points), "cube": cmds.objExists(cube)}
+            took = send(QtCore.Qt.Key_Y, ctrl)
+            out["ctrl_y_apres_suppr"] = {"pris": took, "points": len(s.classic.c.points)}
+            s._classic_reset()                                     # no step left in the contour
+            _settle(50)
+            took = send(QtCore.Qt.Key_Z, ctrl)
+            out["ctrl_z_vers_maya"] = {"pris": took, "points": len(s.classic.c.points)}
+        finally:
+            del c._cursor_over_view          # the class method again
+        out["attendu"] = ("avant 3 ; ctrl_z pris, 2 points, cube ; ctrl_shift_z pris, 3 points, cube ; "
+                          "suppr pris, 2 points, cube ; ctrl_y apres suppr pas pris (plus rien a refaire) ; "
+                          "ctrl_z_vers_maya pas pris (la touche va a Maya)")
         REPORT["classic_touches"] = out
         if cmds.objExists(cube):
             cmds.delete(cube)

@@ -439,7 +439,9 @@ class PreviewOverride(omr.MPxDrawOverride):
                     continue
                 c2 = om.MPoint(sx, sy)
                 hot = h.get("hot")
-                r_in, r_out = (6.0, 7.5) if hot else (4.5, 6.0)
+                # v0.20.1: bigger (seen at 4K in Maya, 4.5 px was hardly wider
+                # than the 4 px curve).
+                r_in, r_out = (9.0, 11.0) if hot else (7.0, 9.0)
                 fill = WHITE if hot else accent
                 if h.get("sharp"):
                     dm.setColor(DARK)
@@ -452,9 +454,9 @@ class PreviewOverride(omr.MPxDrawOverride):
                     dm.setColor(fill)
                     dm.circle2d(c2, r_in, True)
                 if h.get("first"):
-                    dm.setLineWidth(1.5)
+                    dm.setLineWidth(2.0)
                     dm.setColor(CLASSIC_FIRST)
-                    dm.circle2d(c2, r_in + 3.0, False)
+                    dm.circle2d(c2, r_out + 3.5, False)
 
         # Étiquettes du nombre de segments (pavé sombre, chiffre clair).
         dm.setFontSize(omr.MUIDrawManager.kDefaultFontSize)
@@ -633,7 +635,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.20.0", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.20.1", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

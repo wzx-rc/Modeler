@@ -26,7 +26,7 @@ Vec3 = Tuple[float, float, float]
 
 SMOOTH = "smooth"
 LINEAR = "linear"
-PICK_PX = 12.0       # a press this close to a point takes it
+PICK_PX = 14.0       # a press this close to a point takes it (handles: 9 px, v0.20.1)
 CLOSE_PX = 5.0       # a press on the first point that moves less: closes the loop
 FIRST_SAMPLES = 12   # smooth span: first intervals before the adaptive split
 MAX_SAMPLES = 64     # per span (SplitIt: 513; glued samples cost a ray each)

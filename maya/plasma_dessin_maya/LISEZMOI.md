@@ -1,4 +1,11 @@
-# PLASMA · Force Lines (v0.20.0)
+# PLASMA · Force Lines (v0.20.1)
+
+Corrigé en v0.20.1 (essai de la 0.20.0 dans le Maya de test, 5 déc 2026 20 h) :
+- Outil Classic : poignées plus grosses (disque 7 px sur liseré 9 px, 9 / 11 px au survol, anneau du 1er point plus large) ; en 4K elles étaient à peine plus larges que le trait. Prise d'un point à 14 px (12 avant).
+- Captures : la courbe Linear est cadrée (elle sortait de l'image) ; le contrôle des touches (Ctrl + Z, Ctrl + Maj + Z, Suppr, Ctrl + Y) passe par le filtre de touches de PLASMA sans QtTest (absent du PySide6 de Maya), sans bouger la souris.
+
+
+# Avant : v0.20.0
 
 Fait en v0.20.0 (Romain, 5 déc 2026 18 h 16 : « un mode pour scan où on peut poser simplement des points, draw, sans la détection automatique de trajectoire, un mode plus classique, on doit avoir le même feeling que le draw de SplitIt V2 ») :
 - **Outil Classic** (1er bouton de Draw), d'après le dessin de SplitIt V2 lu sur le PC de Romain (son code n'a pas été copié) :
