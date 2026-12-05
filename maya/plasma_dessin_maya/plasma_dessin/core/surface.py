@@ -515,21 +515,40 @@ def primitive_on(lifter, center, extent, points=(), snap_deg=Primitive.SNAP_DEG,
         n = w
         plane = PlaneSurface(plane.point, n, plane.size)
     # Move the plane so that the outline sits on the scan, not in it nor
-    # floating over it (90th percentile of the scan's heights under the
-    # outline: a speck of noise does not lift the whole shape).
+    # floating over it: the scan is read all along the outline (not only at
+    # its points: a rectangle has four, and the middle of its sides went into
+    # a rounded face, v0.19.1 captures), and the plane goes to the 95th
+    # percentile of those heights (a speck of noise does not lift the shape).
     ups = []
-    pts = list(points)
-    step = max(1, len(pts) // 64)
-    for p in (pts[::step] or [center]):
+    for p in _along(list(points), samples=96) or [center]:
         hit = lifter.scan.lift(lifter.frame, p[0], p[1])
         if hit is not None:
             ups.append(_dot(n, _sub(hit[0], plane.point)))
     point = plane.point
     if ups:
         ups.sort()
-        up = ups[min(len(ups) - 1, int(0.9 * len(ups)))]
+        up = ups[min(len(ups) - 1, int(0.95 * len(ups)))]
         point = tuple(point[i] + n[i] * up for i in range(3))
     return Primitive(point, n, lifter.frame, center, lifter.offset)
+
+
+def _along(points, samples=96, closed=True):
+    """About `samples` points spread evenly along the polyline (closed)."""
+    if len(points) < 2:
+        return list(points)
+    loop = points + [points[0]] if closed else points
+    lens = [math.hypot(loop[k + 1][0] - loop[k][0], loop[k + 1][1] - loop[k][1]) for k in range(len(loop) - 1)]
+    total = sum(lens)
+    if total <= 0:
+        return list(points)
+    out = []
+    for k, L in enumerate(lens):
+        n = max(1, int(round(samples * L / total)))
+        a, b = loop[k], loop[k + 1]
+        for i in range(n):
+            t = i / float(n)
+            out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+    return out
 
 
 def primitive_extent(kind, points2d, data=None):

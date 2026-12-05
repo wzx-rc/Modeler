@@ -1,4 +1,11 @@
-# PLASMA · Force Lines (v0.19.4)
+# PLASMA · Force Lines (v0.19.5)
+
+Corrigé en v0.19.5 (captures de suivi de la 0.19.4, 5 déc 2026 19 h 20) :
+- **Rectangle à plat sur une zone bombée** : seuls ses 4 coins étaient lus sur le scan pour poser son plan, le milieu de ses côtés passait dessous (et le bord du remplissage avec). Le scan est maintenant lu tout le long du contour (96 points répartis), le plan est posé au 95e centile de ces hauteurs.
+- Captures de suivi cadrées : `maya_tool/captures.py` (`captures.run(out_dir)`), une vue serrée par nouveauté, les dessins des étapes précédentes cachés.
+
+
+# Avant : v0.19.4
 
 Corrigé en v0.19.4 (essais 0.19.2 et 0.19.3 dans le Maya de test, 5 déc 2026 vers 19 h) :
 - **Plantage à la fermeture de Maya** revenu (banc et fermeture seule) : lecture à l'adresse 0 dans `shiboken6.abi3.dll`, tout à la fin du processus, quand shiboken parcourt les objets Qt encore enveloppés par Python (même signature qu'en 0.18.4-0.18.5). Quand Maya quitte (kMayaExiting), la palette (widget fait par Python dans le workspace control de Maya) est maintenant supprimée tant que Qt et Python sont là, son scriptJob tué et son minuteur arrêté ; puis un passage du ramasse-miettes libère les cycles qui tiennent encore des objets de Maya.

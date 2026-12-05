@@ -196,6 +196,16 @@ def run(out_dir=None, scan=None, quit_after=True):
     def ids():
         return {comp["id"] for comp in c.scene.components()}
 
+    def show(comp_ids, on):
+        """Drawings of an earlier step hidden, so each capture shows its own."""
+        for cid in comp_ids:
+            found_ = c.scene.find(cid)
+            if found_:
+                try:
+                    cmds.setAttr(found_[0] + ".visibility", bool(on))
+                except Exception:  # noqa: BLE001
+                    pass
+
     def step(name, fn):
         try:
             fn()
@@ -234,6 +244,7 @@ def run(out_dir=None, scan=None, quit_after=True):
         new = ids() - before
         REPORT["segments_enchaines"] = {"dessins": len(new), "message": s.message}
         look(drawn3d(new), name="02_segments_enchaines")
+        show(new, False)
     step("segments_enchaines", chained)
 
     # ------------------------------------------------------------ 3. move cross
@@ -300,6 +311,8 @@ def run(out_dir=None, scan=None, quit_after=True):
 
     # ------------------------------------------------------------ 5. freehand + tangents
     def freehand():
+        show(prim_ids, False)
+        before = ids()
         s.set_tool(FREEHAND)
         pts = [at(-1.8 + 3.6 * k / 30.0, 2.2 + 0.5 * math.sin(k / 30.0 * math.pi * 2.0)) for k in range(31)]
         stroke(pts)
@@ -308,15 +321,19 @@ def run(out_dir=None, scan=None, quit_after=True):
                                 "reglage": s.settings.circle_segments}
         look(pts3_of_pending(), name="05_main_levee_tangentes")
         s.on_key(VALIDATE)
+        show(ids() - before, False)
+        show(prim_ids, True)
     step("main_levee", freehand)
 
     # ------------------------------------------------------------ 6. Path Container + Fill
     def container():
         if not prim_ids:
             raise RuntimeError("pas de cercle / rectangle")
-        nodes = [c.scene.find(cid)[0] for cid in prim_ids]
-        cmds.select(nodes, replace=True)
+        show(prim_ids, True)
+        cmds.select([c.scene.find(cid)[0] for cid in prim_ids], replace=True)
         cont = c.group_selected()
+        # The drawings moved under the container: their long names changed.
+        nodes = [c.scene.find(cid)[0] for cid in prim_ids]
         cmds.select(c.scene._node_of(cont), replace=True)
         mesh = c.fill_selected(0, True)
         REPORT["container"] = {"nom": c.scene.container_name(cont), "maillage": mesh, "message": s.message}

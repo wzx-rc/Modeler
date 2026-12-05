@@ -242,3 +242,21 @@ class MoveHandle(unittest.TestCase):
                 click(s, x, y)
             self.assertIsNone(s.pending.move_handle(), tool)
             s.on_key(CANCEL)
+
+
+class OutlineOnTheScan(unittest.TestCase):
+    """v0.19.5: a flat rectangle on a rounded face is not buried in the middle
+    of its sides (v0.19.4 captures: only its four corners were read)."""
+
+    def test_rectangle_on_a_dome_stays_above(self):
+        h = lambda x, z: 3.0 - 0.15 * (x * x + z * z)   # noqa: E731
+        lf = Lifter(heightfield(h, -4, 4, -4, 4, 80, 80))
+        rect = [(-1.5, -1.0), (1.5, -1.0), (1.5, 1.0), (-1.5, 1.0)]
+        prim = S.primitive_on(lf, (0.0, 0.0), math.hypot(1.5, 1.0), rect)
+        side = S._along(rect, 200)
+        p3 = prim.map(side)
+        below = sum(1 for (u, v), q in zip(side, p3) if q[1] < h(u, v) - 1e-3)
+        self.assertLessEqual(below, 0.05 * len(side))
+        # ... and it still sits on it (not floating high above the sides).
+        gaps = [q[1] - h(u, v) for (u, v), q in zip(side, p3)]
+        self.assertLess(min(gaps), 0.05)
