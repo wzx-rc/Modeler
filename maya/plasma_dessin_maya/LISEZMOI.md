@@ -1,4 +1,11 @@
-# PLASMA · Force Lines (v0.18.0)
+# PLASMA · Force Lines (v0.18.1)
+
+Corrigé en v0.18.1 (vu en montrant le plan net dans le Maya de Romain, 5 déc 2026 vers 12 h 30) :
+- **Un scan déplacé par son transform (sans Freeze Transformations) est touché là où on le voit.** Le rayon de la souris est maintenant lancé dans l'espace du scan, puis le point touché revient en espace monde. Avant, un clic en plein sur un scan déplacé pouvait répondre « The click misses the scan ». Si le scan bouge pendant que PLASMA est ouvert, ses bornes et ses normales sont relues et les lignes sont relevées à sa nouvelle place.
+- **Les curseurs (sliders) ont l'infobulle de leur ligne**, comme le champ à côté (Offset, Segments, Angle, Tolerance, Phase, Rings, Tolerance de Straighten). Le contrôle hors Maya vérifie aussi les curseurs.
+
+
+# Avant : v0.18.0
 
 Nouveau en v0.18 (retour de Romain du 5 déc 2026, 11 h 40 : « La creation de cercle et bezier ne semble pas inspiré du script que je t'avais joins », « bezier » lu comme Bevel) : **Circle, Arc et Bevel sur le scan reprennent les calculs de plasma_retopo 0.3** (`core/retopo_fit.py`, mêmes fonctions et mêmes valeurs par défaut que `geometry.py` / `core.py` du script) :
 - **Région par angle, comme le script.** Le clic fait pousser une région de faces depuis la face cliquée : par angle local + angle à la face cliquée (`grow_region`) pour un flanc rond, par angle + distance au plan de la face cliquée (`grow_planar_region`) pour un dessus plat ou un côté de Bevel. Les normales sont lissées avec les voisines (pas à travers une arête vive) : un scan bruité, dont les petites faces penchent dans tous les sens, garde une région continue.

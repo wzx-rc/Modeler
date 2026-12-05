@@ -479,6 +479,11 @@ class Lifter:
         self._cache.clear()
         self._drapes.clear()
 
+    def forget(self):
+        """Lifted points kept so far: dropped (the scan moved)."""
+        self._cache.clear()
+        self._drapes.clear()
+
     def set_offset(self, offset):
         self.offset = max(0.0, float(offset))
         self._cache.clear()

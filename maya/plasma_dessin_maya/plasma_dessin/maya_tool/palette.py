@@ -325,6 +325,14 @@ class ValueRow(QtWidgets.QWidget):
         spin.valueChanged.connect(self._from_spin)
         self.slider.valueChanged.connect(self._from_slider)
         self._from_spin(spin.value())
+        if spin.toolTip():
+            self.setToolTip(spin.toolTip())
+
+    def setToolTip(self, text):
+        """The row's tooltip goes on its label and its slider too."""
+        super().setToolTip(text)
+        self.label.setToolTip(text)
+        self.slider.setToolTip(text)
 
     def _from_spin(self, v):
         self.slider.blockSignals(True)

@@ -27,30 +27,58 @@ class MayaMeshSurface:
         path = sel.getDagPath(0)
         path.extendToShape()
         self.node = node
+        self._path = path
         self.fn = om.MFnMesh(path)
         self.accel = self.fn.autoUniformGridParams()
-        bb = cmds.exactWorldBoundingBox(node)
-        self.lo, self.hi = bb[:3], bb[3:]
-        size = max(self.hi[i] - self.lo[i] for i in range(3)) or 1e-3
-        self.margin = 0.01 * size + 1.0
         self.far = 1e7
-        self.size = size
         self._normals = {}   # face -> normale monde
+        self._m = None
+        self._sync()
 
     def exists(self):
         return cmds.objExists(self.node)
 
-    def _hit(self, origin, direction, max_param):
-        """(point touché, indice de la face) ou None."""
+    def _sync(self):
+        """World matrix and bounds of the scan, read again when its transform
+        moved. True when it moved since the last read."""
+        m = self._path.inclusiveMatrix()
+        if self._m is not None and m.isEquivalent(self._m, 1e-10):
+            return False
+        moved = self._m is not None
+        self._m, self._mi = m, self._path.inclusiveMatrixInverse()
+        bb = cmds.exactWorldBoundingBox(self.node)
+        self.lo, self.hi = bb[:3], bb[3:]
+        size = max(self.hi[i] - self.lo[i] for i in range(3)) or 1e-3
+        self.margin = 0.01 * size + 1.0
+        self.size = size
+        self._normals.clear()
+        return moved
+
+    def moved(self):
+        """Called once per redraw: the scan was moved, rotated or scaled."""
         try:
+            return self._sync()
+        except Exception:  # noqa: BLE001 - deleted: exists() says so
+            return False
+
+    def _hit(self, origin, direction, max_param):
+        """(point touché, indice de la face) ou None.
+
+        The ray is cast in the scan's object space (then the hit goes back to
+        world space): a scan whose transform is moved, turned or scaled without
+        freezing is hit where it is seen."""
+        try:
+            o = om.MPoint(*origin) * self._mi
+            d = om.MVector(*direction) * self._mi
             r = self.fn.closestIntersection(
-                om.MFloatPoint(*origin), om.MFloatVector(*direction), om.MSpace.kWorld,
+                om.MFloatPoint(o.x, o.y, o.z), om.MFloatVector(d.x, d.y, d.z), om.MSpace.kObject,
                 max_param, False, accelParams=self.accel)
         except RuntimeError:
             return None
         if not r or r[0] is None or (len(r) > 2 and r[2] is not None and r[2] < 0):
             return None
-        return r[0], (r[2] if len(r) > 2 else None)
+        p = r[0]
+        return om.MPoint(p.x, p.y, p.z) * self._m, (r[2] if len(r) > 2 else None)
 
     def _face_normal(self, face, point):
         """Normale de la face touchée. Lue une fois par face puis gardée : pas de
@@ -90,6 +118,7 @@ class MayaMeshSurface:
         return ((p.x, p.y, p.z), n)
 
     def ray(self, origin, direction):
+        self._sync()
         hit = self._hit(origin, direction, self.far)
         if hit is None:
             return None
@@ -114,6 +143,7 @@ class MayaMeshSurface:
     # ---- faces (one-click fits: Circle, Arc, Bevel on the scan). Read face by
     # face around the clicked one only: never a loop over the whole scan.
     def pick_face(self, origin, direction):
+        self._sync()
         hit = self._hit(origin, direction, self.far)
         if hit is None or hit[1] is None:
             return None

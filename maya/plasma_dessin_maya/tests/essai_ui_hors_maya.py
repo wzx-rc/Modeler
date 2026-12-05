@@ -425,10 +425,11 @@ pal.circle_center.click()
 assert s.settings.circle_from == "center"
 pal.tool_buttons["segment"].click()
 assert not pal.from_row.isVisibleTo(pal)
-# Tous les boutons, cases et champs de la palette ont une infobulle.
+# Tous les boutons, cases, champs et curseurs de la palette ont une infobulle.
 missing = [w.text() if hasattr(w, "text") else type(w).__name__
            for w in pal.findChildren(QtWidgets.QAbstractButton) + pal.findChildren(QtWidgets.QAbstractSpinBox)
            + pal.findChildren(QtWidgets.QComboBox)
+           + [x for x in pal.findChildren(QtWidgets.QAbstractSlider) if not isinstance(x, QtWidgets.QScrollBar)]
            if not w.toolTip() and w.objectName() not in ("qt_spinbox_lineedit",)
            and not isinstance(w.parent(), (QtWidgets.QAbstractSpinBox, QtWidgets.QScrollBar))]
 assert not missing, "sans infobulle : %s" % missing

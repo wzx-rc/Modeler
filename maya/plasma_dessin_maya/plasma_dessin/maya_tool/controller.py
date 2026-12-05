@@ -1070,6 +1070,12 @@ class Controller:
             self._last_plane = None
             self.scene.lifter.set_surface(None)
             self.session.message = "The source mesh was deleted: back to the ground Y = 0"
+            return
+        moved = getattr(surf, "moved", None)
+        if moved is not None and moved():
+            # The scan's transform moved: lines are lifted again where it is now.
+            self.scene.lifter.forget()
+            self.scene.invalidate()
 
     # ---------------------------------------------------------- palette
     # ---------------------------------------------------------- dessins : éditer, chemin, courbes
