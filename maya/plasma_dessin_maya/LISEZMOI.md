@@ -1,4 +1,11 @@
-# PLASMA · Force Lines (v0.19.1)
+# PLASMA · Force Lines (v0.19.2)
+
+Fait en v0.19.2 (Romain, 5 déc 2026 18 h 16 : « il faut pouvoir manipuler et déplacer une forme comme les cercles ») :
+- **Croix de déplacement** au centre de chaque forme en cours ou en édition (rectangle, main levée, polyligne fermée ou éditée, arc, bevel) : la glisser déplace toute la forme, avec ses poignées de tangente, ses coins arrondis et son bevel. Ses raccords à d'autres dessins sont lâchés. Le cercle garde son centre (qui le déplace déjà) ; le segment n'en a pas (saisir son milieu le courbe).
+- Sur un scan, la croix est posée comme les autres poignées (à plat sur le plan d'un cercle / rectangle).
+
+
+# Avant : v0.19.1
 
 Fait en v0.19.1 (Romain, 5 déc 2026 18 h 16 : « le cercle et le carré … doivent conserver leur forme primitive et juste s'aligner sur le scan en restant bien droit ») :
 - **Cercle et rectangle sur un scan** : ils ne suivent plus chaque bosse. Le plan moyen du scan autour de la forme est lu (redressé dans l'axe de projection sous 8°), la forme dessinée y est tournée autour de son centre (un cercle reste un vrai cercle, un rectangle garde ses angles droits et ses côtés), et le plan est posé là où le scan passe sous le contour (90 % du scan sous le contour reste dessous). Même chose dans l'aperçu pendant le dessin et pour les poignées.

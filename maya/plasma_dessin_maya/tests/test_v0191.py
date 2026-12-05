@@ -180,3 +180,65 @@ class FittedCircle(unittest.TestCase):
             # On the fit's plane, around its centre.
             self.assertLess(abs(sum(prim.n[i] * (q[i] - f["center"][i]) for i in range(3))), 1e-9)
             self.assertAlmostEqual(dist(q, f["center"]), data["radius"], places=9)
+
+
+class MoveHandle(unittest.TestCase):
+    """v0.19.2: every shape moves whole by a cross at its centre, like a circle."""
+
+    def setUp(self):
+        from plasma_dessin.core.session import Session, Settings
+        from tests.test_core import FakeScene
+        self.scene = FakeScene()
+        self.s = Session(self.scene, Settings(grid_snap=False, point_snap=False))
+
+    def test_rectangle_moves_whole(self):
+        from tests.test_core import click, drag
+        from plasma_dessin.core.session import RECT, VALIDATE
+        s = self.s
+        s.set_tool(RECT)
+        click(s, 20, 20)
+        click(s, 120, 80)
+        p = s.pending
+        from tests.test_core import SCALE
+        self.assertEqual(p.move_handle(), (70.0 / SCALE, 50.0 / SCALE))
+        bevel0 = p.bevel
+        drag(s, 70, 50, 170, 150)
+        self.assertEqual(p.points, [(120.0 / SCALE, 120.0 / SCALE), (220.0 / SCALE, 180.0 / SCALE)])
+        self.assertEqual(p.bevel, bevel0)
+        self.assertIn("move", s.hint())
+        s.on_key(VALIDATE)
+        self.assertEqual(self.scene.created[-1]["corners"][0], [120.0 / SCALE, 120.0 / SCALE])
+
+    def test_freehand_moves_with_its_controls(self):
+        from tests.test_core import drag
+        from plasma_dessin.core.session import FREEHAND
+        s = self.s
+        from tests.test_core import ev
+        s.set_tool(FREEHAND)
+        pts = [(110 + 90 * math.cos(math.pi * k / 30), 40 + 90 * math.sin(math.pi * k / 30)) for k in range(31)]
+        s.on_move(ev(*pts[0]))
+        s.on_press(ev(*pts[0]))
+        for q in pts[1:]:
+            s.on_move(ev(*q))
+        s.on_release(ev(*pts[-1]))
+        p = s.pending
+        self.assertIsNotNone(p.ctrl)
+        from tests.test_core import SCALE
+        before = list(p.ctrl)
+        c = p.move_handle()
+        drag(s, c[0] * SCALE, c[1] * SCALE, c[0] * SCALE + 10, c[1] * SCALE - 30)
+        for a, b in zip(before, p.ctrl):
+            self.assertAlmostEqual(b[0] - a[0], 10.0 / SCALE, places=9)
+            self.assertAlmostEqual(b[1] - a[1], -30.0 / SCALE, places=9)
+
+    def test_no_cross_on_circle_segment_or_open_polyline(self):
+        from tests.test_core import click
+        from plasma_dessin.core.session import CIRCLE, SEGMENT, TRACE, CANCEL
+        s = self.s
+        for tool, pts in ((CIRCLE, [(50, 50), (80, 50)]), (SEGMENT, [(10, 10), (90, 10)]),
+                          (TRACE, [(10, 10), (90, 10), (90, 60)])):
+            s.set_tool(tool)
+            for x, y in pts:
+                click(s, x, y)
+            self.assertIsNone(s.pending.move_handle(), tool)
+            s.on_key(CANCEL)

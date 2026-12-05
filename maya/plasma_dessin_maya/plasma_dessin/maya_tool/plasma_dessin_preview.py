@@ -380,6 +380,18 @@ class PreviewOverride(omr.MPxDrawOverride):
             elif role == "tangent":
                 dm.setColor(SAND)
                 dm.circle2d(s, 3.0, True)
+            elif role in ("move", "move_hot"):
+                # Centre handle that moves the whole shape: a cross with a ring.
+                big = role == "move_hot"
+                r, arm = (6.0, 13.0) if big else (4.5, 10.0)
+                dm.setColor(DARK)
+                dm.circle2d(s, r, True)
+                dm.setColor(SAND if big else accent)
+                dm.circle2d(s, r, False)
+                dm.line2d(om.MPoint(s.x - arm, s.y), om.MPoint(s.x - r, s.y))
+                dm.line2d(om.MPoint(s.x + r, s.y), om.MPoint(s.x + arm, s.y))
+                dm.line2d(om.MPoint(s.x, s.y - arm), om.MPoint(s.x, s.y - r))
+                dm.line2d(om.MPoint(s.x, s.y + r), om.MPoint(s.x, s.y + arm))
             elif role == "hot":
                 dm.setColor(SAND)
                 dm.circle2d(s, 8.0, False)
@@ -565,7 +577,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.19.1", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.19.2", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

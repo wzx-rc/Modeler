@@ -288,6 +288,43 @@ class Pending:
             return geo.fillet_polyline(self.points, self.fillets, self.fillet_segments, self.closed), self.closed
         return list(self.points), self.closed
 
+    # ------------------------------------------------------------ déplacement
+    def move_handle(self, editing=False):
+        """Centre of the shape, the handle that moves it whole (v0.19.2, Romain:
+        "pouvoir manipuler et déplacer une forme comme les cercles"), or None.
+
+        Not for a circle (its centre already moves it) nor a segment (grabbing
+        its middle bends it); a polyline only once closed, or when edited
+        (while it is being placed, a click near its middle adds a point)."""
+        if self.kind in (CIRCLE, SEGMENT):
+            return None
+        if self.kind == FREEHAND:
+            if self.ctrl is None:
+                return None
+        elif self.kind == RECT:
+            if len(self.points) != 2:
+                return None
+        elif self.kind in (ARC, BEVEL):
+            if len(self.points) != 3:
+                return None
+        elif self.kind == TRACE:
+            if len(self.points) < 2 or not (self.closed or editing):
+                return None
+        else:
+            return None
+        pts, _closed = self.polyline()
+        if not pts:
+            return None
+        lo = (min(q[0] for q in pts), min(q[1] for q in pts))
+        hi = (max(q[0] for q in pts), max(q[1] for q in pts))
+        return ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0)
+
+    def move_from(self, origin, ctrl, d):
+        """Shape moved by d from its points / control polygon at the start of the gesture."""
+        self.points = [(q[0] + d[0], q[1] + d[1]) for q in origin]
+        if ctrl is not None:
+            self.ctrl = [(q[0] + d[0], q[1] + d[1]) for q in ctrl]
+
     # ------------------------------------------------------------ poignées
     def controls_visible(self):
         return self.kind == FREEHAND or self.bent
@@ -320,6 +357,8 @@ class Pending:
         return best
 
     def ref_pos(self, ref):
+        if ref[0] == "move":
+            return self.move_handle()
         if ref[0] == "bevel":
             return self.bevel_grip()
         if ref[0] == "curve":
@@ -657,6 +696,9 @@ class Session:
             if include_pending and self.pending is not None:
                 for ref, p in self.pending.grab_points():
                     candidates.append(("pending", ref, p))
+                mh = self.pending.move_handle(self.editing is not None)
+                if mh is not None:
+                    candidates.append(("pending", ("move", 0), mh))
             if s.point_snap:
                 for snap in self._snaps():
                     candidates.append(("point", (snap.comp_id, snap.index), snap.pos))
@@ -974,7 +1016,7 @@ class Session:
             self.gesture = {"mode": "grab", "index": t.ref, "press": ev.screen,
                             "dragging": False, "origin": list(p.points),
                             "ctrl": _copy(p.ctrl), "bent": p.bent,
-                            "refs": dict(p.refs)}
+                            "refs": dict(p.refs), "anchor": t.pos}
             self._changed()
             return
         if p is None and self.tool == FREEHAND:
@@ -1109,7 +1151,13 @@ class Session:
                 self._edge_circle(p, t)
             elif g["mode"] == "grab":
                 ref = g["index"]
-                if isinstance(ref, tuple) and ref[0] == "bevel":
+                if ref == ("move", 0):
+                    # The centre handle moves the whole shape; its joins to other
+                    # drawings are let go (they stay where they are).
+                    a = g["anchor"]
+                    p.move_from(g["origin"], g["ctrl"], (t.pos[0] - a[0], t.pos[1] - a[1]))
+                    p.refs = {}
+                elif isinstance(ref, tuple) and ref[0] == "bevel":
                     p.set_bevel_from(ev.world)
                 elif isinstance(ref, tuple):
                     self._grab_curve(ref, t, ev, g)
@@ -1457,6 +1505,9 @@ class Session:
 
     def hint(self):
         text = self._hint()
+        p = self.pending
+        if p is not None and p.move_handle(self.editing is not None) is not None:
+            text += "  ·  drag the center cross to move it"
         if self.editing is not None:
             text = "Editing  ·  " + text
         return "Guide line  ·  " + text if self.guide else text
@@ -1558,7 +1609,7 @@ class Session:
                     ov.control_lines.append((p.ctrl[i], p.ctrl[i + 1]))
                 for i in range(1, len(p.ctrl) - 1):
                     ov.handles.append((p.ctrl[i], "tangent"))
-            if isinstance(hot, tuple):
+            if isinstance(hot, tuple) and hot[0] != "move":
                 hp = p.ref_pos(hot)
                 if hp is not None:
                     ov.handles.append((hp, "grip" if hot[0] == "curve" else "hot"))
@@ -1639,6 +1690,13 @@ class Session:
                                        else "radius " + self._fmt(p.radius()))
                 elif isinstance(i, int) and i > 0:
                     ov.cursor_label = self._fmt(geo.dist(p.points[i - 1], p.points[i]))
+        if p is not None and not (g is not None and g["mode"] == "stroke"):
+            mh = p.move_handle(self.editing is not None)
+            if mh is not None:
+                ov.handles.append((mh, "move_hot" if hot == ("move", 0) else "move"))
+                if g is not None and g["mode"] == "grab" and g["index"] == ("move", 0) and g["dragging"]:
+                    o = g["origin"][0]
+                    ov.cursor_label = "move " + self._fmt(geo.dist(o, p.points[0]))
         if self.fitter is not None:
             ov.fit_region = self.fit_region()
         if p is None and self.tool == FILLET and self.fillet_hover is not None:
