@@ -17,7 +17,8 @@ fn p2(v: Pos2) -> [f32; 2] {
 }
 
 /// Length of the gizmo's arrows (points).
-const ARROW: f32 = 78.0;
+const ARROW: f32 = crate::gizmo::ARROW;
+use crate::gizmo::{arrow, dist_seg, Part};
 
 pub fn show(ctx: &egui::Context, st: &mut AppState) {
     let screen = ctx.content_rect();
@@ -83,37 +84,6 @@ fn gizmo_points(st: &AppState) -> Option<(Pos2, [Option<Pos2>; 3])> {
     Some((c, tips))
 }
 
-/// The plane squares: between two arrows, near the pivot.
-fn plane_square(c: Pos2, ta: Pos2, tb: Pos2) -> [Pos2; 4] {
-    let (da, db) = ((ta - c) * 0.28, (tb - c) * 0.28);
-    let (ea, eb) = ((ta - c) * 0.46, (tb - c) * 0.46);
-    [c + da + db, c + ea + db, c + ea + eb, c + da + eb]
-}
-
-fn in_quad(p: Pos2, q: &[Pos2; 4]) -> bool {
-    let mut sign = 0.0f32;
-    for i in 0..4 {
-        let a = q[i];
-        let b = q[(i + 1) % 4];
-        let c = (b - a).x * (p - a).y - (b - a).y * (p - a).x;
-        if c.abs() < 1e-6 {
-            continue;
-        }
-        if sign == 0.0 {
-            sign = c.signum();
-        } else if c.signum() != sign {
-            return false;
-        }
-    }
-    true
-}
-
-fn dist_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
-    (a + ab * t - p).length()
-}
-
 /// The handle under the pointer: a size handle, an arrow, a plane square.
 pub fn handle_at(st: &AppState, p: Pos2) -> Option<Handle> {
     // the selected Shell's dot (or its line across the wall)
@@ -170,66 +140,50 @@ pub fn handle_at(st: &AppState, p: Pos2) -> Option<Handle> {
         let t = tips[1]?;
         return (dist_seg(p, c, t + (t - c).normalized() * 12.0) < 10.0).then_some(Handle::Axis(1));
     }
-    // the centre (Maya): a move on all three axes
-    if (p - c).length() < 9.0 {
-        return Some(Handle::Free);
-    }
-    let mut best: Option<(f32, Handle)> = None;
-    for (a, t) in tips.iter().enumerate() {
-        if let Some(t) = t {
-            let d = dist_seg(p, c + (*t - c) * 0.2, *t + (*t - c).normalized() * 10.0);
-            if d < 8.0 && best.map(|b| d < b.0).unwrap_or(true) {
-                best = Some((d, Handle::Axis(a)));
-            }
+    // the centre (Maya), an arrow, a plane square: the common manipulator
+    crate::gizmo::move_at(c, &tips, p).map(handle_of)
+}
+
+/// The common manipulator's part as this tab's handle, and back.
+fn handle_of(x: Part) -> Handle {
+    match x {
+        Part::Axis(a) => Handle::Axis(a),
+        Part::Plane(n) => Handle::Plane(n),
+        Part::Free => Handle::Free,
+        Part::Rot(a) => Handle::Rot(a),
+        Part::Side(a, pos) => {
+            let mut s = [0i8; 3];
+            s[a] = if pos { 1 } else { -1 };
+            Handle::Cage(s)
         }
+        Part::ScaleAll => Handle::ScaleAll,
     }
-    if let Some((_, h)) = best {
-        return Some(h);
-    }
-    for (n, (a, b)) in [(2usize, (0usize, 1usize)), (0, (1, 2)), (1, (0, 2))] {
-        if let (Some(ta), Some(tb)) = (tips[a], tips[b]) {
-            if in_quad(p, &plane_square(c, ta, tb)) {
-                return Some(Handle::Plane(n));
-            }
+}
+
+fn part_of(h: Handle) -> Option<Part> {
+    match h {
+        Handle::Axis(a) => Some(Part::Axis(a)),
+        Handle::Plane(n) => Some(Part::Plane(n)),
+        Handle::Free => Some(Part::Free),
+        Handle::Rot(a) => Some(Part::Rot(a)),
+        Handle::ScaleAll => Some(Part::ScaleAll),
+        Handle::Cage(s) if s.iter().filter(|v| **v != 0).count() == 1 => {
+            let a = s.iter().position(|v| *v != 0).unwrap_or(0);
+            Some(Part::Side(a, s[a] > 0))
         }
+        _ => None,
     }
-    None
 }
 
 /// The rotate gizmo's rings: per world axis, its points on screen and
 /// whether each faces the eye.
 fn rings(st: &AppState) -> Option<[Vec<(Pos2, bool)>; 3]> {
     let pivot = st.pivot()?;
-    let v = st.view();
-    let k = v.pixel_size_at((pivot.as_vec3() - v.eye).length()) as f64 * ARROW as f64 * 0.9;
-    let eye = v.eye.as_dvec3() - pivot;
-    Some([0usize, 1, 2].map(|a| {
-        let n = DVec3::AXES[a];
-        let (u, w) = (DVec3::AXES[(a + 1) % 3], DVec3::AXES[(a + 2) % 3]);
-        let _ = n;
-        (0..=72)
-            .filter_map(|i| {
-                let t = i as f64 / 72.0 * std::f64::consts::TAU;
-                let q = u * t.cos() + w * t.sin();
-                world(st, pivot + q * k).map(|s| (s, q.dot(eye) >= 0.0))
-            })
-            .collect()
-    }))
+    Some(crate::gizmo::rings(&st.view(), pivot, glam::DQuat::IDENTITY))
 }
 
 fn ring_at(st: &AppState, p: Pos2) -> Option<Handle> {
-    let rs = rings(st)?;
-    let mut best: Option<(f32, usize)> = None;
-    for (a, pts) in rs.iter().enumerate() {
-        for w in pts.windows(2) {
-            // the front half first (the back is dimmed)
-            let d = dist_seg(p, w[0].0, w[1].0) + if w[0].1 { 0.0 } else { 3.0 };
-            if d < 8.0 && best.map(|b| d < b.0).unwrap_or(true) {
-                best = Some((d, a));
-            }
-        }
-    }
-    best.map(|(_, a)| Handle::Rot(a))
+    crate::gizmo::ring_at(&rings(st)?, p).map(handle_of)
 }
 
 /// The scale gizmo (the classic one again: Romain 21 nov., 0 h 11, "oublie
@@ -255,25 +209,11 @@ fn side_grips(st: &AppState) -> Vec<([i8; 3], Pos2)> {
 }
 
 fn scale_at(st: &AppState, p: Pos2) -> Option<Handle> {
-    let mut side: Option<(f32, [i8; 3])> = None;
-    for (s, q) in side_grips(st) {
-        let d = (q - p).length();
-        if d < 9.0 && side.map_or(true, |b| d < b.0) {
-            side = Some((d, s));
-        }
-    }
-    if let Some((_, s)) = side {
-        return Some(Handle::Cage(s));
-    }
-    // the centre's white cube scales the same way in every direction; the
-    // axis cubes are gone (Romain 24 nov., 9 h 25: "enlève le gizmo
-    // classique au centre et laisse le cube blanc"): the side squares
-    // scale along one axis
-    if st.lone_vertex() {
-        return None;
-    }
-    let (c, _) = scale_points(st)?;
-    ((p - c).length() < 10.0).then_some(Handle::ScaleAll)
+    // the side squares scale along one axis, the centre's white cube the
+    // same way in every direction (none for a vertex alone)
+    let sides: Vec<(Part, Pos2)> = side_grips(st).into_iter().filter_map(|(s, q)| part_of(Handle::Cage(s)).map(|x| (x, q))).collect();
+    let c = if st.lone_vertex() { None } else { scale_points(st).map(|x| x.0) };
+    crate::gizmo::scale_at(&sides, c, p).map(handle_of)
 }
 
 /// The universal box (Y): its arrows (one out of each side: the side's
@@ -1328,14 +1268,6 @@ pub fn chip(p: &Painter, at: Pos2, anchor: Align2, text: &str, border: Color32, 
     rect
 }
 
-fn arrow(p: &Painter, a: Pos2, b: Pos2, color: Color32, width: f32) {
-    p.line_segment([a, b], Stroke::new(width, color));
-    let d = (b - a).normalized();
-    let n = vec2(-d.y, d.x);
-    let tip = b + d * 11.0;
-    p.add(Shape::convex_polygon(vec![tip, b + n * 5.5, b - n * 5.5], color, Stroke::NONE));
-}
-
 fn draw_gizmo(p: &Painter, st: &AppState) {
     // shapes selected (Object mode), or a component picked (Vertex, Edge,
     // Face modes): `pivot` says where, if anywhere. Not while a fillet is
@@ -1365,7 +1297,6 @@ fn draw_gizmo(p: &Painter, st: &AppState) {
         return;
     }
     let Some((c, tips)) = gizmo_points(st) else { return };
-    let colors = [AXIS_X, AXIS_Y, AXIS_Z];
     // T in a component mode (Maya's Mesh > Transform): one green arrow
     // along the normals, as the Extrude's
     if st.transform_on() {
@@ -1385,37 +1316,8 @@ fn draw_gizmo(p: &Painter, st: &AppState) {
         }
         return;
     }
-    // plane squares
-    for (n, (a, b)) in [(2usize, (0usize, 1usize)), (0, (1, 2)), (1, (0, 2))] {
-        if dragging.is_some() && dragging != Some(Handle::Plane(n)) {
-            continue;
-        }
-        if let (Some(ta), Some(tb)) = (tips[a], tips[b]) {
-            let q = plane_square(c, ta, tb);
-            let on = hot == Some(Handle::Plane(n));
-            let col = if on { HOT } else { colors[n] };
-            p.add(Shape::convex_polygon(q.to_vec(), tint(col, if on { 0.45 } else { 0.22 }), Stroke::new(1.0, tint(col, 0.8))));
-        }
-    }
-    for (a, t) in tips.iter().enumerate() {
-        if dragging.is_some() && dragging != Some(Handle::Axis(a)) && !matches!(dragging, Some(Handle::Plane(n)) if n != a) {
-            continue;
-        }
-        if let Some(t) = t {
-            let on = hot == Some(Handle::Axis(a));
-            arrow(p, c + (*t - c) * 0.18, *t, if on { HOT } else { colors[a] }, if on { 3.0 } else { 2.2 });
-        }
-    }
-    // the centre: a square (Maya's), a move on all three axes
-    {
-        let on = hot == Some(Handle::Free) || dragging == Some(Handle::Free);
-        let sq = Rect::from_center_size(c, vec2(12.0, 12.0));
-        if on {
-            p.rect_filled(sq, 1.5, tint(HOT, 0.35));
-        }
-        p.rect_stroke(sq, 1.5, Stroke::new(if on { 1.6 } else { 1.1 }, if on { HOT } else { Color32::from_gray(0xd8) }), egui::StrokeKind::Middle);
-    }
-    p.circle(c, 2.5, Color32::WHITE, Stroke::new(1.0, Color32::from_rgb(0x20, 0x22, 0x26)));
+    // the arrows, plane squares and centre: the common manipulator
+    crate::gizmo::draw_move(p, c, &tips, hot.and_then(part_of), dragging.and_then(part_of), None);
     // a pivot put by hand (D): ringed
     if st.custom_pivot_on() {
         p.circle_stroke(c, 10.5, Stroke::new(1.3, HOT));
@@ -1442,21 +1344,10 @@ fn draw_gizmo(p: &Painter, st: &AppState) {
 /// E: three rings round the world axes; R: three axes with cubes and a
 /// square in the middle (all at once). The value under way by the pivot.
 fn draw_rot_scale(p: &Painter, st: &AppState, hot: Option<Handle>, dragging: Option<Handle>) {
-    let colors = [AXIS_X, AXIS_Y, AXIS_Z];
     let Some(c) = st.pivot().and_then(|q| world(st, q)) else { return };
     if st.gizmo == GizmoMode::Rotate {
         let Some(rs) = rings(st) else { return };
-        for (a, pts) in rs.iter().enumerate() {
-            if dragging.is_some() && dragging != Some(Handle::Rot(a)) {
-                continue;
-            }
-            let on = hot == Some(Handle::Rot(a));
-            let col = if on { HOT } else { colors[a] };
-            for w in pts.windows(2) {
-                let front = w[0].1 && w[1].1;
-                p.line_segment([w[0].0, w[1].0], Stroke::new(if front { if on { 3.0 } else { 2.2 } } else { 1.2 }, if front { col } else { tint(col, 0.35) }));
-            }
-        }
+        crate::gizmo::draw_rings(p, &rs, hot.and_then(part_of), dragging.and_then(part_of), None);
     } else {
         // the side grips: squares like the move gizmo's planes; the box
         // they sit on shown while one is hovered or dragged
@@ -1470,24 +1361,18 @@ fn draw_rot_scale(p: &Painter, st: &AppState, hot: Option<Handle>, dragging: Opt
                 }
             }
         }
-        if dragging.is_none() || side_on {
-            for (sg, q) in side_grips(st) {
-                if dragging.is_some() && dragging != Some(Handle::Cage(sg)) {
-                    continue;
-                }
-                let a = sg.iter().position(|v| *v != 0).unwrap_or(0);
-                let on = hot == Some(Handle::Cage(sg)) || dragging == Some(Handle::Cage(sg));
-                let col = if on { HOT } else { colors[a] };
-                let r = Rect::from_center_size(q, vec2(11.0, 11.0));
-                p.rect(r, 1.5, tint(col, if on { 0.55 } else { 0.25 }), Stroke::new(1.4, col), egui::StrokeKind::Middle);
+        // the side squares and the centre cube: the common manipulator
+        let sides: Vec<(Part, Pos2)> = side_grips(st).into_iter().filter_map(|(sg, q)| part_of(Handle::Cage(sg)).map(|x| (x, q))).collect();
+        let lone = st.lone_vertex();
+        crate::gizmo::draw_scale(p, &sides, (!lone).then_some(c), hot.and_then(part_of), dragging.and_then(part_of), None);
+        if !lone {
+            if let Some(t) = &st.gizmo_readout {
+                chip(p, c + vec2(14.0, 14.0), Align2::LEFT_TOP, t, HOT, HOT);
             }
-        }
-        let on = hot == Some(Handle::ScaleAll);
-        if !st.lone_vertex() {
-            p.rect(Rect::from_center_size(c, vec2(14.0, 14.0)), 3.0, if on { tint(HOT, 0.5) } else { tint(Color32::WHITE, 0.25) }, Stroke::new(1.5, if on { HOT } else { Color32::WHITE }), egui::StrokeKind::Middle);
+            return;
         }
     }
-    p.circle(c, 2.25, Color32::WHITE, Stroke::new(1.0, Color32::from_rgb(0x20, 0x22, 0x26)));
+    crate::gizmo::centre_dot(p, c, 2.25);
     if let Some(t) = &st.gizmo_readout {
         chip(p, c + vec2(14.0, 14.0), Align2::LEFT_TOP, t, HOT, HOT);
     }

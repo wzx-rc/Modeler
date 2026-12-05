@@ -6,7 +6,7 @@ use forme_poly::bevel::BevelOptions;
 use forme_poly::mesh::{self, ekey, Mesh};
 use forme_poly::ops;
 use forme_poly::Op;
-use glam::{DVec3, Vec2, Vec3};
+use glam::{DMat3, DQuat, DVec3, Vec2, Vec3};
 use crate::camera::OrbitCamera;
 use crate::view::View;
 use std::collections::{HashMap, HashSet};
@@ -69,7 +69,72 @@ pub const H_PLANE: usize = 4;
 pub const H_ROT: usize = 10;
 pub const H_SCALE: usize = 20;
 pub const H_SCALE_ALL: usize = 23;
+/// R's side squares (the common manipulator's, Forme's): 30 + 2 a + (the
+/// + side), the side across staying.
+pub const H_SIDE: usize = 30;
 const AXES: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z];
+
+/// The manipulator's frame (Maya's Axis Orientation, W, E or R held with a
+/// left click): the world's, the object's own, or the picked components'
+/// (Y along their normal).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Orient {
+    World,
+    Object,
+    Component,
+}
+
+impl Orient {
+    pub fn name(self) -> &'static str {
+        match self {
+            Orient::World => "World",
+            Orient::Object => "Object",
+            Orient::Component => "Component",
+        }
+    }
+}
+
+/// A handle id as the common manipulator's part, and back.
+pub fn part_of(h: usize) -> Option<crate::gizmo::Part> {
+    use crate::gizmo::Part;
+    Some(match h {
+        0..=2 => Part::Axis(h),
+        H_FREE => Part::Free,
+        x if (H_PLANE..H_PLANE + 3).contains(&x) => Part::Plane(x - H_PLANE),
+        x if (H_ROT..H_ROT + 3).contains(&x) => Part::Rot(x - H_ROT),
+        H_SCALE_ALL => Part::ScaleAll,
+        x if (H_SIDE..H_SIDE + 6).contains(&x) => Part::Side((x - H_SIDE) / 2, (x - H_SIDE) % 2 == 1),
+        _ => return None,
+    })
+}
+
+pub fn handle_of(x: crate::gizmo::Part) -> usize {
+    use crate::gizmo::Part;
+    match x {
+        Part::Axis(a) => a,
+        Part::Free => H_FREE,
+        Part::Plane(n) => H_PLANE + n,
+        Part::Rot(a) => H_ROT + a,
+        Part::ScaleAll => H_SCALE_ALL,
+        Part::Side(a, pos) => H_SIDE + a * 2 + pos as usize,
+    }
+}
+
+/// A frame from its Y and a way for its X (made square to Y).
+fn frame_from(y: DVec3, x: DVec3) -> DQuat {
+    let y = y.normalize_or_zero();
+    if y.length() < 0.5 {
+        return DQuat::IDENTITY;
+    }
+    let mut x = x - y * x.dot(y);
+    if x.length() < 1e-6 {
+        let w = if y.x.abs() < 0.9 { DVec3::X } else { DVec3::Z };
+        x = w - y * w.dot(y);
+    }
+    let x = x.normalize();
+    let z = x.cross(y).normalize();
+    DQuat::from_mat3(&DMat3::from_cols(x, y, z)).normalize()
+}
 
 /// A primitive being placed: its object once it shows, the scene before.
 #[derive(Clone, Debug)]
@@ -117,9 +182,12 @@ pub enum Drag {
     /// from: after a modifier was baked for the edit, the picked points
     /// name the baked mesh's (moved on `before`, they read past it: a
     /// crash, 4 déc.).
-    Gizmo { axis: usize, start: Vec2, before: Scene, work: Scene, verts: Vec<(u32, Vec<u32>)>, objs: Vec<u32>, moved: DVec3, label: &'static str },
+    Gizmo { axis: usize, start: Vec2, before: Scene, work: Scene, verts: Vec<(u32, Vec<u32>)>, objs: Vec<u32>, moved: DVec3, label: &'static str, rot: DQuat },
     /// Shift + drag on faces: extruded along their normal.
     Extrude { obj: u32, before: Mesh, faces: Vec<u32>, start: Vec2, per_mm: Vec2, scene_before: Scene },
+    /// The extrusion's arrow (Forme's) dragged: its depth from `d0`, the
+    /// pointer's travel along the arrow on screen (`per_mm` points a mm).
+    Arrow { start: Vec2, d0: f64, per_mm: Vec2, scene_before: Scene },
     /// The middle button on the last operation.
     MidEdit { start: Vec2, width0: f64, seg0: usize, scene_before: Scene, shift: bool },
 }
@@ -127,6 +195,21 @@ pub enum Drag {
 pub struct Marking {
     pub at: Vec2,
     pub opened: f64,
+    /// Maya's three menus: the right button alone the components, with
+    /// Shift the tools, with Ctrl the conversions.
+    pub kind: MarkKind,
+    /// The object under the pointer when it opened (Maya: a component
+    /// mode chosen there is that object's).
+    pub over: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MarkKind {
+    Select,
+    Tools,
+    Convert,
+    /// W, E or R held with a left click: the manipulator's frame.
+    Orient,
 }
 
 /// A button held in the view: where and how it began, what it became.
@@ -153,6 +236,8 @@ pub enum Gesture {
     Marking,
     /// A primitive held on the faces until the button is let go.
     Place,
+    /// Target Weld: a point or an edge dragged onto another.
+    Weld,
     None,
 }
 
@@ -239,6 +324,20 @@ pub struct AppState {
     pub drag: Option<Drag>,
     pub marking: Option<Marking>,
     pub cut: Option<CutState>,
+    /// Target Weld (Maya's): on, a point (or an edge) dragged onto another
+    /// is welded there; `weld_from` the one being dragged.
+    pub weld: bool,
+    pub weld_from: Option<(u32, Hover)>,
+    /// The manipulator's frame (Maya's Axis Orientation).
+    pub orient: Orient,
+    /// The handle clicked last (Maya: drawn yellow, the middle button then
+    /// drags it from anywhere).
+    pub gizmo_pick: Option<usize>,
+    /// V held (Maya's point snap): a move lands on the point under the
+    /// pointer.
+    pub v_held: bool,
+    /// W, E or R held (Maya: a left click then opens the frame's menu).
+    pub wer_held: bool,
     pub now: f64,
     pub light: bool,
     pub readout: Option<String>,
@@ -309,6 +408,12 @@ impl AppState {
             drag: None,
             marking: None,
             cut: None,
+            weld: false,
+            weld_from: None,
+            orient: Orient::World,
+            gizmo_pick: None,
+            v_held: false,
+            wer_held: false,
             now: 0.0,
             light: false,
             readout: None,
@@ -1125,14 +1230,16 @@ impl AppState {
         };
         let Some(m0) = self.mesh_of(obj).cloned() else { return };
         let (faces, edges) = match self.mode {
-            Mode::Face if self.sel_faces.len() == 2 => (self.sel_faces.clone(), vec![]),
+            Mode::Face if self.sel_faces.len() >= 2 => (self.sel_faces.clone(), vec![]),
             Mode::Edge if !self.sel_edges.is_empty() => (vec![], self.sel_edges.clone()),
             _ => {
-                self.toast("Bridge: pick two faces (Face mode), or two runs of border edges (Edge mode)", true);
+                self.toast("Bridge: pick two faces or two groups of faces (Face mode), or two runs of border edges (Edge mode)", true);
                 return;
             }
         };
-        let last = Last::Bridge { obj, before: m0, faces, edges, div: 0 };
+        // faces looking at each other: straight; else rows to bend round
+        let div = if !faces.is_empty() && !forme_poly::maya::bridge_facing(&m0, &m0.faces_of(&faces)) { 6 } else { 0 };
+        let last = Last::Bridge { obj, before: m0, faces, edges, div };
         if let Err(e) = Self::bridge_made(&last) {
             self.toast(format!("Bridge: {e}"), true);
             return;
@@ -1144,18 +1251,18 @@ impl AppState {
             Last::Bridge { faces, edges, div, .. } => Last::Bridge { obj, before, faces, edges, div },
             x => x,
         });
-        self.redo_last(0.0, 0);
+        self.redo_last(div as f64, 0);
     }
 
     fn bridge_made(last: &Last) -> Result<(Mesh, Vec<u32>), String> {
         let Last::Bridge { before, faces, edges, div, .. } = last else { return Err("no bridge".into()) };
         let mut m = before.clone();
-        let ids = if faces.len() == 2 {
+        let ids = if !faces.is_empty() {
             let fs = m.faces_of(faces);
-            if fs.len() != 2 {
+            if fs.len() < 2 {
                 return Err("its faces are gone".into());
             }
-            forme_poly::maya::bridge_faces(&mut m, fs[0], fs[1], *div)?
+            forme_poly::maya::bridge_regions(&mut m, &fs, *div)?
         } else {
             forme_poly::maya::bridge_edges(&mut m, edges, *div)?
         };
@@ -1205,6 +1312,14 @@ impl AppState {
     /// is still what is picked.
     pub fn last_open(&self) -> bool {
         self.last.is_some() && self.last_picked.as_ref() == Some(&self.picked())
+    }
+
+    /// The readout shown by the pointer: while a gesture with a value
+    /// lasts, else while the last operation is still open (what is picked
+    /// is what it made; another tool used since closes it).
+    pub fn shown_readout(&self) -> Option<&str> {
+        let live = matches!(self.press.as_ref().map(|p| p.gesture), Some(Gesture::Mid | Gesture::Gizmo | Gesture::Extrude));
+        self.readout.as_deref().filter(|_| live || self.last_open())
     }
 
     fn redo_last_inner(&mut self, v: f64, seg: usize) {
@@ -1742,6 +1857,95 @@ impl AppState {
         self.cut = None;
     }
 
+    /// Target Weld (Maya's, also on the marking menu): a point dragged onto
+    /// another is welded there, the target staying where it is; in Edge
+    /// mode an edge onto another, each end to the nearer end.
+    pub fn start_weld(&mut self) {
+        if self.mode != Mode::Vertex && self.mode != Mode::Edge {
+            self.set_mode(Mode::Vertex);
+        }
+        self.end_cut();
+        if self.tool == Tool::Cut {
+            self.tool = Tool::Select;
+        }
+        self.weld = true;
+        self.weld_from = None;
+        self.toast("Target Weld: drag a point onto another (Esc ends)", false);
+    }
+
+    pub fn end_weld(&mut self) {
+        self.weld = false;
+        self.weld_from = None;
+    }
+
+    /// A press with Target Weld on: the point or edge under it is the one
+    /// to weld.
+    pub fn begin_weld(&mut self, p: Vec2) -> bool {
+        let h = self.pick(p);
+        match h {
+            Hover::Vertex(o, _) | Hover::Edge(o, ..) => {
+                self.weld_from = Some((o, h));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The button let go: welded onto what is under it.
+    pub fn finish_weld(&mut self, p: Vec2) {
+        let Some((obj, from)) = self.weld_from.take() else { return };
+        let to = self.pick(p);
+        let Some(m0) = self.mesh_of(obj).cloned() else { return };
+        let pairs: Vec<(u32, u32)> = match (from, to) {
+            (Hover::Vertex(_, a), Hover::Vertex(o, b)) if o == obj && a != b => vec![(a, b)],
+            (Hover::Edge(_, a, b, _), Hover::Edge(o, c, d, _)) if o == obj && ekey(a, b) != ekey(c, d) => {
+                let dist = |x: u32, y: u32| (m0.pos[x as usize] - m0.pos[y as usize]).length();
+                if dist(a, c) + dist(b, d) <= dist(a, d) + dist(b, c) {
+                    vec![(a, c), (b, d)]
+                } else {
+                    vec![(a, d), (b, c)]
+                }
+            }
+            _ => {
+                self.toast("Target Weld: let go on another point (or edge) of the same object", true);
+                return;
+            }
+        };
+        self.checkpoint("Target Weld");
+        self.bake_for_edit(obj);
+        let Some(mut m) = self.mesh_of(obj).cloned() else { return };
+        if m.pos.len() != m0.pos.len() {
+            return;
+        }
+        let kept = forme_poly::maya::target_weld(&mut m, &pairs);
+        let at: Vec<DVec3> = kept.iter().map(|&k| m.pos[k as usize]).collect();
+        m.compact();
+        let keep: Vec<u32> = at.iter().filter_map(|p| (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - *p).length().total_cmp(&(m.pos[b as usize] - *p).length()))).collect();
+        let open = !forme_poly::mesh::check(&m).closed() && forme_poly::mesh::check(&m0).closed();
+        self.set_base(obj, m);
+        self.active = Some(obj);
+        self.sel_edges.clear();
+        self.sel_verts = if self.mode == Mode::Vertex { keep } else { Vec::new() };
+        self.last = None;
+        self.toast(format!("Target Weld: {} point{} welded{}", pairs.len(), if pairs.len() == 1 { "" } else { "s" }, if open { " · the part is open there" } else { "" }), false);
+        self.refresh();
+    }
+
+    /// Ctrl + right button › To Edge Loop: the loop of each picked edge.
+    pub fn loops_of_picked(&mut self) {
+        let Some(obj) = self.active else { return };
+        let Some(m) = self.mesh_of(obj) else { return };
+        let mut es: Vec<(u32, u32)> = Vec::new();
+        for &e in &self.sel_edges {
+            for x in edge_loop(m, e) {
+                if !es.contains(&x) {
+                    es.push(x);
+                }
+            }
+        }
+        self.put_edges(es, "Edge loop", false);
+    }
+
     // ---- picking ----------------------------------------------------------
 
     fn screen_of(&self, p: DVec3) -> Option<Vec2> {
@@ -1830,6 +2034,27 @@ impl AppState {
         }
     }
 
+    /// The object whose result is under the pointer, whatever the mode.
+    pub fn object_under(&self, p: Vec2) -> Option<u32> {
+        let (o, d) = self.view().ray(p.x, p.y);
+        ray_hit(&self.picks, o, d).map(|(obj, ..)| obj)
+    }
+
+    /// A component mode chosen on an object (Maya's marking menu over a
+    /// mesh): that object is the one worked on.
+    pub fn mode_on(&mut self, m: Mode, over: Option<u32>) {
+        if let (Some(o), true) = (over, m != Mode::Object) {
+            if self.active != Some(o) {
+                self.active = Some(o);
+                self.sel_objs = vec![o];
+                self.sel_faces.clear();
+                self.sel_edges.clear();
+                self.sel_verts.clear();
+            }
+        }
+        self.set_mode(m);
+    }
+
     /// The object a face of `obj`'s result comes from: a cutter's when its
     /// boolean made it, else `obj`.
     pub fn owner_of_face(&self, obj: u32, f: usize) -> u32 {
@@ -1856,35 +2081,25 @@ impl AppState {
                 self.sel_objs.clear();
             }
         }
-        fn toggle<T: PartialEq + Copy>(v: &mut Vec<T>, x: T, shift: bool, ctrl: bool) {
-            let has = v.contains(&x);
-            if ctrl {
-                v.retain(|y| *y != x);
-            } else if shift && has {
-                v.retain(|y| *y != x);
-            } else if !has {
-                v.push(x);
-            }
-        }
         match h {
             Hover::Object(o) => {
-                toggle(&mut self.sel_objs, o, shift, ctrl);
+                combo(&mut self.sel_objs, o, shift, ctrl);
                 self.active = self.sel_objs.first().copied();
             }
             Hover::Face(o, f) => {
                 self.active = Some(o);
                 if let Some(id) = self.mesh_of(o).map(|m| m.faces[f].id) {
-                    toggle(&mut self.sel_faces, id, shift, ctrl);
+                    combo(&mut self.sel_faces, id, shift, ctrl);
                 }
             }
             Hover::Edge(o, a, b, _) => {
                 self.active = Some(o);
                 let k = ekey(a, b);
-                toggle(&mut self.sel_edges, k, shift, ctrl);
+                combo(&mut self.sel_edges, k, shift, ctrl);
             }
             Hover::Vertex(o, v) => {
                 self.active = Some(o);
-                toggle(&mut self.sel_verts, v, shift, ctrl);
+                combo(&mut self.sel_verts, v, shift, ctrl);
             }
             Hover::None => {}
         }
@@ -2009,11 +2224,7 @@ impl AppState {
                 for o in &self.scene.objects {
                     let Some(m) = self.mesh_of(o.id) else { continue };
                     if m.pos.iter().any(|p| self.screen_of(*p).map(inside).unwrap_or(false)) {
-                        if ctrl {
-                            self.sel_objs.retain(|x| *x != o.id);
-                        } else if !self.sel_objs.contains(&o.id) {
-                            self.sel_objs.push(o.id);
-                        }
+                        combo(&mut self.sel_objs, o.id, shift, ctrl);
                     }
                 }
             }
@@ -2025,11 +2236,7 @@ impl AppState {
                         for v in m.faces.iter().flat_map(|f| f.corners()).collect::<HashSet<u32>>() {
                             let p = m.pos[v as usize];
                             if self.screen_of(p).map(inside).unwrap_or(false) && visible(&self.picks, &view, p.as_vec3()) {
-                                if ctrl {
-                                    self.sel_verts.retain(|x| *x != v);
-                                } else if !self.sel_verts.contains(&v) {
-                                    self.sel_verts.push(v);
-                                }
+                                combo(&mut self.sel_verts, v, shift, ctrl);
                             }
                         }
                     }
@@ -2037,11 +2244,7 @@ impl AppState {
                         for (a, b) in m.edges() {
                             let mid = (m.pos[a as usize] + m.pos[b as usize]) * 0.5;
                             if self.screen_of(mid).map(inside).unwrap_or(false) && visible(&self.picks, &view, mid.as_vec3()) {
-                                if ctrl {
-                                    self.sel_edges.retain(|x| *x != (a, b));
-                                } else if !self.sel_edges.contains(&(a, b)) {
-                                    self.sel_edges.push((a, b));
-                                }
+                                combo(&mut self.sel_edges, (a, b), shift, ctrl);
                             }
                         }
                     }
@@ -2051,11 +2254,7 @@ impl AppState {
                             let n = m.face_normal(fi);
                             let toward = (view.eye.as_dvec3() - c).dot(n) > 0.0;
                             if toward && self.screen_of(c).map(inside).unwrap_or(false) {
-                                if ctrl {
-                                    self.sel_faces.retain(|x| *x != f.id);
-                                } else if !self.sel_faces.contains(&f.id) {
-                                    self.sel_faces.push(f.id);
-                                }
+                                combo(&mut self.sel_faces, f.id, shift, ctrl);
                             }
                         }
                     }
@@ -2115,95 +2314,253 @@ impl AppState {
         Some(vs.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / vs.len() as f64)
     }
 
-    /// The gizmo's place and its arrows' length in the world (80 points
-    /// on screen).
+    /// The manipulator's frame: frozen while a drag lasts, else by the
+    /// orientation chosen (W, E or R held with a left click).
+    pub fn gizmo_rot(&self) -> DQuat {
+        if let Some(Drag::Gizmo { rot, .. }) = &self.drag {
+            return *rot;
+        }
+        match self.orient {
+            Orient::World => DQuat::IDENTITY,
+            Orient::Component if self.mode != Mode::Object => self.component_frame().or_else(|| self.object_frame()).unwrap_or(DQuat::IDENTITY),
+            _ => self.object_frame().unwrap_or(DQuat::IDENTITY),
+        }
+    }
+
+    /// The object's own frame: its largest face's normal up, its longest
+    /// edge along X (an object's points are kept in the world: a box
+    /// turned keeps its sides' frame this way).
+    fn object_frame(&self) -> Option<DQuat> {
+        let obj = if self.mode == Mode::Object { self.sel_objs.first().copied() } else { self.active }?;
+        let m = self.mesh_of(obj)?;
+        let f = (0..m.faces.len()).max_by(|&a, &b| m.face_area(a).total_cmp(&m.face_area(b)))?;
+        let l = &m.faces[f].loops[0];
+        let x = (0..l.len()).map(|i| m.pos[l[(i + 1) % l.len()] as usize] - m.pos[l[i] as usize]).max_by(|a, b| a.length().total_cmp(&b.length()))?;
+        Some(frame_from(m.face_normal(f), x))
+    }
+
+    /// The picked components' frame (Maya's Component): Y along their
+    /// faces' mean normal (the faces picked, those on either side of the
+    /// edges, round the points), X along the first edge.
+    fn component_frame(&self) -> Option<DQuat> {
+        let obj = self.active?;
+        let m = self.mesh_of(obj)?;
+        let mut faces: Vec<usize> = Vec::new();
+        let mut x = DVec3::ZERO;
+        match self.mode {
+            Mode::Face => {
+                faces = m.faces_of(&self.sel_faces);
+                if let Some(&f) = faces.first() {
+                    let l = &m.faces[f].loops[0];
+                    x = m.pos[l[1] as usize] - m.pos[l[0] as usize];
+                }
+            }
+            Mode::Edge => {
+                for &(a, b) in &self.sel_edges {
+                    if x == DVec3::ZERO && (a as usize) < m.pos.len() && (b as usize) < m.pos.len() {
+                        x = m.pos[b as usize] - m.pos[a as usize];
+                    }
+                    for f in 0..m.faces.len() {
+                        let c: Vec<u32> = m.faces[f].corners().collect();
+                        if c.contains(&a) && c.contains(&b) && !faces.contains(&f) {
+                            faces.push(f);
+                        }
+                    }
+                }
+            }
+            Mode::Vertex => {
+                for f in 0..m.faces.len() {
+                    if m.faces[f].corners().any(|v| self.sel_verts.contains(&v)) {
+                        faces.push(f);
+                    }
+                }
+            }
+            Mode::Object => return None,
+        }
+        let n: DVec3 = faces.iter().map(|&f| m.face_normal(f) * m.face_area(f).max(1e-9)).sum();
+        if n.length() < 1e-9 {
+            return None;
+        }
+        if x == DVec3::ZERO {
+            if let Some(&f) = faces.first() {
+                let l = &m.faces[f].loops[0];
+                x = m.pos[l[1] as usize] - m.pos[l[0] as usize];
+            }
+        }
+        Some(frame_from(n, x))
+    }
+
+    /// The gizmo's place and its arrows' length in the world (the common
+    /// manipulator's, on screen).
     pub fn gizmo_frame(&self) -> Option<(DVec3, f64)> {
         let p = self.pivot()?;
-        let view = self.view();
-        let dist = (view.eye.as_dvec3() - p).length() as f32;
-        Some((p, (view.pixel_size_at(dist) * 80.0) as f64))
+        Some((p, crate::gizmo::length_at(&self.view(), p, crate::gizmo::ARROW)))
     }
 
     pub fn gizmo_axes(&self) -> Option<(Vec2, [Vec2; 3])> {
         let (p, len) = self.gizmo_frame()?;
         let c = self.screen_of(p)?;
+        let rot = self.gizmo_rot();
         let mut ends = [Vec2::ZERO; 3];
         for (k, ax) in AXES.iter().enumerate() {
-            ends[k] = self.screen_of(p + *ax * len)?;
+            ends[k] = self.screen_of(p + rot * *ax * len)?;
         }
         Some((c, ends))
     }
 
-    /// The move gizmo's three squares (Maya's plane handles): square k
-    /// lies in the plane square to axis k.
+    /// The common manipulator's arrows (the pivot, each tip).
+    pub fn gizmo_tips(&self) -> Option<(egui::Pos2, [Option<egui::Pos2>; 3])> {
+        crate::gizmo::tips(&self.view(), self.pivot()?, self.gizmo_rot())
+    }
+
+    pub fn gizmo_rings(&self) -> Option<[Vec<(egui::Pos2, bool)>; 3]> {
+        Some(crate::gizmo::rings(&self.view(), self.pivot()?, self.gizmo_rot()))
+    }
+
+    /// The move's plane squares on screen, by the axis each is square to
+    /// (the harnesses').
     pub fn gizmo_planes(&self) -> Option<[[Vec2; 4]; 3]> {
-        let (p, len) = self.gizmo_frame()?;
+        let (c, tips) = self.gizmo_tips()?;
         let mut out = [[Vec2::ZERO; 4]; 3];
-        for k in 0..3 {
-            let (a, b) = (AXES[(k + 1) % 3], AXES[(k + 2) % 3]);
-            for (c, (x, y)) in [(0.3, 0.3), (0.52, 0.3), (0.52, 0.52), (0.3, 0.52)].into_iter().enumerate() {
-                out[k][c] = self.screen_of(p + (a * x + b * y) * len)?;
-            }
+        for (n, (a, b)) in crate::gizmo::PLANES {
+            let (Some(ta), Some(tb)) = (tips[a], tips[b]) else { return None };
+            out[n] = crate::gizmo::plane_square(c, ta, tb).map(|p| Vec2::new(p.x, p.y));
         }
         Some(out)
     }
 
-    /// The rotate gizmo's ring round axis k, in the world.
-    fn ring_points(p: DVec3, len: f64, k: usize) -> Vec<DVec3> {
-        let (a, b) = (AXES[(k + 1) % 3], AXES[(k + 2) % 3]);
-        (0..=72).map(|i| i as f64 / 72.0 * std::f64::consts::TAU).map(|t| p + (a * t.cos() + b * t.sin()) * len).collect()
+    /// Ring `k` of the rotation on screen (the harnesses').
+    pub fn gizmo_ring(&self, k: usize) -> Vec<Vec2> {
+        self.gizmo_rings().map(|r| r[k].iter().map(|(p, _)| Vec2::new(p.x, p.y)).collect()).unwrap_or_default()
     }
 
-    pub fn gizmo_ring(&self, k: usize) -> Vec<Vec2> {
-        let Some((p, len)) = self.gizmo_frame() else { return vec![] };
-        Self::ring_points(p, len, k).into_iter().filter_map(|q| self.screen_of(q)).collect()
+    /// The points a drag would move (the picked points, or the picked
+    /// objects' every point).
+    fn moved_points(&self) -> Vec<DVec3> {
+        if self.mode == Mode::Object {
+            return self.sel_objs.iter().filter_map(|id| self.mesh_of(*id)).flat_map(|m| m.pos.iter().copied()).collect();
+        }
+        let Some(m) = self.active.and_then(|a| self.mesh_of(a)) else { return vec![] };
+        self.picked_verts().iter().filter_map(|&v| m.pos.get(v as usize).copied()).collect()
+    }
+
+    /// R's side squares (Forme's): the middle of each side of the box round
+    /// what is picked, in the manipulator's frame.
+    pub fn gizmo_sides(&self) -> Vec<(crate::gizmo::Part, egui::Pos2)> {
+        let rot = self.gizmo_rot();
+        let Some((lo, hi)) = crate::gizmo::box_of(&self.moved_points(), rot) else { return vec![] };
+        let view = self.view();
+        crate::gizmo::side_points(lo, hi, rot).into_iter().filter_map(|(x, q)| crate::gizmo::world(&view, q).map(|s| (x, s))).collect()
+    }
+
+    /// The last extrusion's arrow (Forme NURBS's, while its card shows):
+    /// from the middle of its faces along their mean normal; its base and
+    /// tip in the world.
+    pub fn extrude_arrow(&self) -> Option<(DVec3, DVec3)> {
+        if !self.last_open() {
+            return None;
+        }
+        let Some(Last::Extrude { obj, faces, .. }) = &self.last else { return None };
+        let m = self.mesh_of(*obj)?;
+        let fs = m.faces_of(faces);
+        let area: f64 = fs.iter().map(|&f| m.face_area(f)).sum();
+        if fs.is_empty() || area < 1e-12 {
+            return None;
+        }
+        let base = fs.iter().map(|&f| m.face_centre(f) * m.face_area(f)).sum::<DVec3>() / area;
+        let n = fs.iter().map(|&f| m.face_normal(f) * m.face_area(f)).sum::<DVec3>().normalize_or_zero();
+        if n.length() < 0.5 {
+            return None;
+        }
+        Some((base, crate::gizmo::push_tip(&self.view(), base, n)))
+    }
+
+    /// The arrow under the pointer.
+    pub fn extrude_arrow_at(&self, p: Vec2) -> bool {
+        let Some((a, b)) = self.extrude_arrow() else { return false };
+        match (self.screen_of(a), self.screen_of(b)) {
+            (Some(sa), Some(sb)) => crate::gizmo::push_at(egui::pos2(sa.x, sa.y), egui::pos2(sb.x, sb.y), egui::pos2(p.x, p.y)),
+            _ => false,
+        }
+    }
+
+    pub fn begin_arrow(&mut self, start: Vec2) -> bool {
+        let Some((a, b)) = self.extrude_arrow() else { return false };
+        let Some(Last::Extrude { d, .. }) = &self.last else { return false };
+        let n = (b - a).normalize_or_zero();
+        let (Some(sa), Some(sb)) = (self.screen_of(a), self.screen_of(a + n)) else { return false };
+        self.drag = Some(Drag::Arrow { start, d0: *d, per_mm: sb - sa, scene_before: self.scene.clone() });
+        true
+    }
+
+    /// The arrow dragged: the depth along it (Ctrl or the Snap setting:
+    /// half millimetres), out adds, in cuts.
+    pub fn update_arrow(&mut self, p: Vec2, snap: bool) {
+        let Some(Drag::Arrow { start, d0, per_mm, .. }) = self.drag.clone() else { return };
+        let mut d = d0 + ((p - start).dot(per_mm) / per_mm.length_squared().max(1e-9)) as f64;
+        if snap {
+            d = (d * 2.0).round() / 2.0;
+        } else {
+            d = (d * 100.0).round() / 100.0;
+        }
+        if d.abs() < 1e-6 {
+            d = if d0 >= 0.0 { 0.01 } else { -0.01 };
+        }
+        self.redo_last(d, 0);
+    }
+
+    pub fn drag_is_arrow(&self) -> bool {
+        matches!(self.drag, Some(Drag::Arrow { .. }))
+    }
+
+    /// The handle a drag holds.
+    pub fn drag_handle(&self) -> Option<usize> {
+        match &self.drag {
+            Some(Drag::Gizmo { axis, .. }) => Some(*axis),
+            _ => None,
+        }
     }
 
     pub fn gizmo_handle_at(&self, p: Vec2) -> Option<usize> {
-        let (c, ends) = self.gizmo_axes()?;
-        let on_axis = |from: f32| {
-            let mut best: Option<(f32, usize)> = None;
-            for (k, e) in ends.iter().enumerate() {
-                let (d, t) = seg_dist(p, c, *e + (*e - c).normalize_or_zero() * 12.0);
-                if d < 8.0 && t > from && best.map(|(bd, _)| d < bd).unwrap_or(true) {
-                    best = Some((d, k));
-                }
-            }
-            best.map(|b| b.1)
-        };
-        match self.tool {
+        let q = egui::pos2(p.x, p.y);
+        let part = match self.tool {
             Tool::Move => {
-                if (p - c).length() < 9.0 {
-                    return Some(H_FREE);
-                }
-                if let Some(a) = on_axis(0.15) {
-                    // an arrow wins over a square it crosses on screen
-                    return Some(a);
-                }
-                let planes = self.gizmo_planes()?;
-                (0..3).find(|&k| in_quad(p, &planes[k])).map(|k| H_PLANE + k)
+                let (c, tips) = self.gizmo_tips()?;
+                crate::gizmo::move_at(c, &tips, q)
             }
-            Tool::Rotate => {
-                let mut best: Option<(f32, usize)> = None;
-                for k in 0..3 {
-                    let ring = self.gizmo_ring(k);
-                    for w in ring.windows(2) {
-                        let (d, _) = seg_dist(p, w[0], w[1]);
-                        if d < 8.0 && best.map(|(bd, _)| d < bd).unwrap_or(true) {
-                            best = Some((d, k));
-                        }
-                    }
-                }
-                best.map(|b| H_ROT + b.1)
-            }
+            Tool::Rotate => crate::gizmo::ring_at(&self.gizmo_rings()?, q),
             Tool::Scale => {
-                if (p - c).length() < 10.0 {
-                    return Some(H_SCALE_ALL);
-                }
-                on_axis(0.15).map(|k| H_SCALE + k)
+                let c = self.pivot().and_then(|x| crate::gizmo::world(&self.view(), x));
+                crate::gizmo::scale_at(&self.gizmo_sides(), c, q)
             }
             _ => None,
+        }?;
+        Some(handle_of(part))
+    }
+
+    /// The point under the pointer a V snap lands on: the nearest point
+    /// seen within 40 points of it, of any object, those being moved
+    /// aside.
+    fn snap_point(&self, p: Vec2, verts: &[(u32, Vec<u32>)], objs: &[u32]) -> Option<DVec3> {
+        let view = self.view();
+        let mut best: Option<(f32, DVec3)> = None;
+        for o in self.scene.objects.iter().filter(|o| self.shown(o) && o.tool_of.is_none() && !objs.contains(&o.id)) {
+            let Some(m) = self.mesh_of(o.id) else { continue };
+            let skip: HashSet<u32> = verts.iter().filter(|(id, _)| *id == o.id).flat_map(|(_, vs)| vs.iter().copied()).collect();
+            let used: HashSet<u32> = m.faces.iter().flat_map(|f| f.corners()).collect();
+            for v in used {
+                if skip.contains(&v) {
+                    continue;
+                }
+                let q = m.pos[v as usize];
+                let Some(sp) = self.screen_of(q) else { continue };
+                let d = (sp - p).length();
+                if d < 40.0 && best.map(|b| d < b.0).unwrap_or(true) && visible(&self.picks, &view, q.as_vec3()) {
+                    best = Some((d, q));
+                }
+            }
         }
+        best.map(|b| b.1)
     }
 
     pub fn begin_gizmo(&mut self, axis: usize, start: Vec2) {
@@ -2217,7 +2574,8 @@ impl AppState {
             (vec![(obj, self.picked_verts())], vec![])
         };
         let work = self.scene.clone();
-        self.drag = Some(Drag::Gizmo { axis, start, before, work, verts, objs, moved: DVec3::ZERO, label: "Move" });
+        let rot = self.gizmo_rot();
+        self.drag = Some(Drag::Gizmo { axis, start, before, work, verts, objs, moved: DVec3::ZERO, label: "Move", rot });
     }
 
     /// The drag goes on, free (Romain, 4 déc.: in half millimetres it went
@@ -2225,7 +2583,7 @@ impl AppState {
     /// square moves by half millimetres, a ring turns by 15°, a cube scales
     /// by 0.01.
     pub fn update_gizmo(&mut self, p: Vec2, snap: bool) {
-        let Some(Drag::Gizmo { axis, start, mut work, verts, objs, .. }) = self.drag.clone() else { return };
+        let Some(Drag::Gizmo { axis, start, mut work, verts, objs, rot, .. }) = self.drag.clone() else { return };
         if let Some(&(obj, _)) = verts.first() {
             let live = self.scene.get(obj).map(|o| !o.bools.is_empty() || !o.bevels.is_empty()).unwrap_or(false);
             if live {
@@ -2242,18 +2600,26 @@ impl AppState {
         let Some(pv) = self.pivot_of(&work, &verts, &objs) else { return };
         let view = self.view();
         let dist = (view.eye.as_dvec3() - pv).length() as f32;
-        let len = (view.pixel_size_at(dist) * 80.0) as f64;
+        let len = crate::gizmo::length_at(&view, pv, crate::gizmo::ARROW);
+        let _ = dist;
+        // V held (Maya's point snap): the move lands on the point under the
+        // pointer, along the arrow or in the square's plane
+        let vsnap = if self.v_held && (axis <= H_FREE || (H_PLANE..H_PLANE + 3).contains(&axis)) { self.snap_point(p, &verts, &objs) } else { None };
+        let tag = if vsnap.is_some() { " · on the point (V)" } else { "" };
         // what the drag does to a point, and how much it is (for undo)
         let (xf, amount): (Box<dyn Fn(DVec3) -> DVec3>, f64) = if axis < 3 {
-            let ax = AXES[axis];
+            let ax = rot * AXES[axis];
             let (Some(a), Some(b)) = (self.screen_of(pv), self.screen_of(pv + ax)) else { return };
             let s = b - a;
             let mut t = ((p - start).dot(s) / s.length_squared().max(1e-9)) as f64;
             if snap {
                 t = (t * 2.0).round() / 2.0;
             }
+            if let Some(q) = vsnap {
+                t = (q - pv).dot(ax);
+            }
             let delta = ax * t;
-            self.readout = Some(format!("Move {} {} {}", fmt(delta.x), fmt(delta.y), fmt(delta.z)));
+            self.readout = Some(format!("Move {} {} {}{tag}", fmt(delta.x), fmt(delta.y), fmt(delta.z)));
             (Box::new(move |q| q + delta), t.abs())
         } else if axis == H_FREE {
             let (_, right, up) = view.basis();
@@ -2262,11 +2628,14 @@ impl AppState {
             if snap {
                 d = (d * 2.0).round() / 2.0;
             }
-            self.readout = Some(format!("Move {} {} {}", fmt(d.x), fmt(d.y), fmt(d.z)));
+            if let Some(q) = vsnap {
+                d = q - pv;
+            }
+            self.readout = Some(format!("Move {} {} {}{tag}", fmt(d.x), fmt(d.y), fmt(d.z)));
             (Box::new(move |q| q + d), d.length())
         } else if (H_PLANE..H_PLANE + 3).contains(&axis) {
             // the pointer's ray on the plane through the pivot
-            let n = AXES[axis - H_PLANE];
+            let n = rot * AXES[axis - H_PLANE];
             let on = |q: Vec2| -> Option<DVec3> {
                 let (o, d) = view.ray(q.x, q.y);
                 let (o, d) = (o.as_dvec3(), d.as_dvec3());
@@ -2280,16 +2649,22 @@ impl AppState {
             if snap {
                 d = (d * 2.0).round() / 2.0;
             }
-            self.readout = Some(format!("Move {} {} {}", fmt(d.x), fmt(d.y), fmt(d.z)));
+            if let Some(q) = vsnap {
+                d = q - pv;
+                d -= n * d.dot(n);
+            }
+            self.readout = Some(format!("Move {} {} {}{tag}", fmt(d.x), fmt(d.y), fmt(d.z)));
             (Box::new(move |q| q + d), d.length())
         } else if (H_ROT..H_ROT + 3).contains(&axis) {
             // the ring's point grabbed (the nearest on screen, on the side
             // facing the eye) and the way it runs there: the pointer's
             // travel along it is the arc turned
-            let ax = AXES[axis - H_ROT];
+            let ax = rot * AXES[axis - H_ROT];
             let eye = view.eye.as_dvec3();
             let mut best: Option<(f32, DVec3)> = None;
-            for g in Self::ring_points(pv, len, axis - H_ROT) {
+            let (ru, rw) = (rot * AXES[(axis - H_ROT + 1) % 3], rot * AXES[(axis - H_ROT + 2) % 3]);
+            let ring = (0..=72).map(|i| i as f64 / 72.0 * std::f64::consts::TAU).map(|t| pv + (ru * t.cos() + rw * t.sin()) * len * 0.9);
+            for g in ring {
                 let Some(s) = self.screen_of(g) else { continue };
                 let back = if (g - pv).dot(eye - pv) < 0.0 { 6.0 } else { 0.0 };
                 let dd = (s - start).length() + back;
@@ -2302,7 +2677,7 @@ impl AppState {
             let (Some(a), Some(b)) = (self.screen_of(g), self.screen_of(g + tan * len * 0.05)) else { return };
             let per_mm = (b - a) / (len * 0.05) as f32;
             let arc = ((p - start).dot(per_mm) / per_mm.length_squared().max(1e-9)) as f64;
-            let mut deg = (arc / len).to_degrees();
+            let mut deg = (arc / (len * 0.9)).to_degrees();
             deg = if snap { (deg / 15.0).round() * 15.0 } else { deg.round() };
             let q = glam::DQuat::from_axis_angle(ax, deg.to_radians());
             self.readout = Some(format!("Rotate {}° round {}", fmt(deg), ["X", "Y", "Z"][axis - H_ROT]));
@@ -2315,8 +2690,29 @@ impl AppState {
             let f = f.clamp(0.02, 100.0);
             self.readout = Some(format!("Scale {}", fmt(f)));
             (Box::new(move |x| pv + (x - pv) * f), (f - 1.0).abs())
+        } else if (H_SIDE..H_SIDE + 6).contains(&axis) {
+            // a side square (Forme's): that side along its axis, the side
+            // across staying
+            let (a, pos) = ((axis - H_SIDE) / 2, (axis - H_SIDE) % 2 == 1);
+            let pts: Vec<DVec3> = objs.iter().filter_map(|id| work.get(*id)).flat_map(|o| o.base.pos.iter().copied()).chain(verts.iter().flat_map(|(id, vs)| work.get(*id).map(|o| vs.iter().filter_map(|&v| o.base.pos.get(v as usize).copied()).collect::<Vec<_>>()).unwrap_or_default())).collect();
+            let Some((lo, hi)) = crate::gizmo::box_of(&pts, rot) else { return };
+            let ax = rot * AXES[a];
+            let mid = (lo + hi) * 0.5;
+            let (mut grip, mut stay) = (mid, mid);
+            grip[a] = if pos { hi[a] } else { lo[a] };
+            stay[a] = if pos { lo[a] } else { hi[a] };
+            let (grip, stay) = (rot * grip, rot * stay);
+            let (Some(sa), Some(sb)) = (self.screen_of(stay), self.screen_of(grip)) else { return };
+            let sv = sb - sa;
+            let mut f = 1.0 + ((p - start).dot(sv) / sv.length_squared().max(1e-9)) as f64;
+            if snap {
+                f = (f * 100.0).round() / 100.0;
+            }
+            let f = f.clamp(0.02, 100.0);
+            self.readout = Some(format!("Scale {} along {}", fmt(f), ["X", "Y", "Z"][a]));
+            (Box::new(move |x| x + ax * ((f - 1.0) * (x - stay).dot(ax))), (f - 1.0).abs())
         } else {
-            let ax = AXES[(axis - H_SCALE).min(2)];
+            let ax = rot * AXES[(axis - H_SCALE).min(2)];
             let (Some(a), Some(b)) = (self.screen_of(pv), self.screen_of(pv + ax * len)) else { return };
             let s = b - a;
             let mut f = 1.0 + ((p - start).dot(s) / s.length_squared().max(1e-9)) as f64;
@@ -2399,6 +2795,10 @@ impl AppState {
                     let label = if matches!(self.last, Some(Last::EdgeExtrude { .. })) { "Extrude edges" } else { "Extrude" };
                     self.push_undo(label, scene_before);
                 }
+            }
+            Some(Drag::Arrow { scene_before, .. }) => {
+                // the extrusion's own step holds its depth
+                let _ = scene_before;
             }
             Some(Drag::MidEdit { scene_before, .. }) => {
                 if scene_before != self.scene {
@@ -2489,7 +2889,8 @@ impl AppState {
         self.last = None;
         let work = self.scene.clone();
         let label = if faces { "Extrude" } else { "Extrude edges" };
-        self.drag = Some(Drag::Gizmo { axis, start, before, work, verts: vec![(obj, verts)], objs: vec![], moved: DVec3::ZERO, label });
+        let rot = self.gizmo_rot();
+        self.drag = Some(Drag::Gizmo { axis, start, before, work, verts: vec![(obj, verts)], objs: vec![], moved: DVec3::ZERO, label, rot });
         true
     }
 
@@ -2684,4 +3085,19 @@ pub fn in_quad(p: Vec2, q: &[Vec2; 4]) -> bool {
         }
     }
     true
+}
+
+/// Maya's selection keys (Romain 5 Dec., 18 h 37: "Reprend les code de
+/// Combo selection de Maya"): a plain click or rectangle replaces what is
+/// picked (cleared before), Shift toggles, Ctrl takes away, Ctrl + Shift
+/// adds.
+pub fn combo<T: PartialEq + Copy>(v: &mut Vec<T>, x: T, shift: bool, ctrl: bool) {
+    let has = v.contains(&x);
+    if ctrl && !shift {
+        v.retain(|y| *y != x);
+    } else if shift && !ctrl && has {
+        v.retain(|y| *y != x);
+    } else if !has {
+        v.push(x);
+    }
 }

@@ -52,6 +52,7 @@ pub mod tab_anim;
 pub mod sdf;
 pub mod common;
 pub mod scope;
+pub mod gizmo;
 
 pub use state::AppState;
 

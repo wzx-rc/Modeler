@@ -891,16 +891,17 @@ fn mode_pill(ui: &mut Ui, st: &mut AppState) {
         let icon = [Icon::ModeVertex, Icon::ModeEdge, Icon::ModeFace, Icon::ModeObject][i];
         icons::paint(p, Rect::from_center_size(r.center(), vec2(17.0, 17.0)), icon, if on { on_accent() } else if lit { accent() } else { TEXT_ICON() });
         let tip = match m {
-            SelMode::Vertex => "Vertex (2 or F9): pick the part's corners · drag a rectangle to pick several",
-            SelMode::Edge => "Edge (3 or F10): pick edges to fillet or chamfer · drag a rectangle to pick several",
-            SelMode::Face => "Face (4 or F11): pick faces to inset (I) or extrude (Ctrl + E) · drag a rectangle to pick several",
-            SelMode::Object => "Object (1, Q or F8): pick and move whole shapes",
+            SelMode::Vertex => "Vertex (1 or F9): pick the part's corners · drag a rectangle to pick several",
+            SelMode::Edge => "Edge (2 or F10): pick edges to fillet or chamfer · drag a rectangle to pick several",
+            SelMode::Face => "Face (3 or F11): pick faces to inset (I) or extrude (Ctrl + E) · drag a rectangle to pick several",
+            SelMode::Object => "Object (4, ² or F8): pick and move whole shapes",
         };
-        let tip = format!("{tip}\nCtrl + click: convert what is picked to it");
+        let tip = format!("{tip}\nCtrl or Shift + click: convert what is picked to it");
         if resp.on_hover_text(tip).clicked() {
-            // Ctrl + click (Maya's Convert Selection): what is picked
-            // becomes this mode's components (faces → their edges…)
-            let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            // Ctrl or Shift + click (Maya's Convert Selection; Shift:
+            // Romain 5 Dec., 18 h 37): what is picked becomes this mode's
+            // components (faces → their edges…)
+            let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
             if let Some(p) = poly_ed(st) {
                 // the Poly tab: the editor's modes
                 let pm = crate::fpoly::host::mode_of(m);
@@ -1108,11 +1109,14 @@ fn fpoly_rail(ui: &mut Ui, st: &mut AppState) {
     if card(ui, Some(Icon::EdgePoint), "CONNECT", "SHIFT+C", matches!(p.last, Some(Last::Connect { .. })), EDGE_SEL, "Connect (Shift + C): the picked edges' middles joined across their faces (an edge ring: a loop); faces: a cross in each; two points of a face: an edge; middle drag: slide, Shift + middle drag: segments").clicked() {
         p.connect();
     }
-    if card(ui, Some(Icon::EdgeLoop), "BRIDGE", "SHIFT+B", matches!(p.last, Some(Last::Bridge { .. })), FACE_SEL, "Bridge (Shift + B): two picked faces, or two runs of border edges, joined by quads; middle drag: divisions").clicked() {
+    if card(ui, Some(Icon::EdgeLoop), "BRIDGE", "SHIFT+B", matches!(p.last, Some(Last::Bridge { .. })), FACE_SEL, "Bridge (Shift + B): two faces or two groups of faces (any counts; facing the same way it arches), or two runs of border edges, joined by quads; middle drag: divisions").clicked() {
         p.bridge();
     }
     if card(ui, Some(Icon::ModeVertex), "MERGE", "SHIFT+M", matches!(p.last, Some(Last::Merge { .. })), TEXT2(), "Merge (Shift + M): the picked points made one at their middle (middle drag: the threshold, only those that close); picked edges or faces: each connected piece made one point").clicked() {
         p.merge();
+    }
+    if card(ui, Some(Icon::ModeVertex), "TARGET WELD", "DRAG ONTO", p.weld, TEXT2(), "Target Weld (Maya's): a point dragged onto another is welded there, the target staying; in Edge mode an edge onto another; Esc ends it").clicked() {
+        if p.weld { p.end_weld() } else { p.start_weld() }
     }
     if card(ui, Some(Icon::ModeFace), "FILL HOLE", "SHIFT+A", false, FACE_SEL, "Fill Hole (Shift + A): the open border by the picked edges (else every one) closed by one face").clicked() {
         p.fill_hole();
@@ -1425,7 +1429,7 @@ fn rail(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             };
             let sub = format!("{} · {}", m.label().to_uppercase(), m.key());
             let select = st.fpoly_editor().map(|p| !matches!(p.tool, crate::fpoly::state::Tool::Cut | crate::fpoly::state::Tool::Create(_))).unwrap_or(select);
-            if card(ui, Some(icon), "SELECTION", &sub, select, color, "Select (Esc): what a click picks is set by the modes at the top (1 or F8 object, 2 or F9 vertex, 3 or F10 edge, 4 or F11 face)").clicked() {
+            if card(ui, Some(icon), "SELECTION", &sub, select, color, "Select (Esc): what a click picks is set by the modes at the top (1 or F9 vertex, 2 or F10 edge, 3 or F11 face, 4 or F8 object)").clicked() {
                 match poly_ed(st) {
                     Some(p) => {
                         p.place_cancel();
@@ -1872,7 +1876,10 @@ fn look_slots(ui: &mut Ui, st: &mut AppState, mi: u32, w: f32) {
         let down = resp.is_pointer_button_down_on() || resp.dragged();
         held |= down;
         let mut nv = None;
-        if down {
+        // a drag only: a click no longer sets it (a click by chance on the
+        // Transparency slot made the default material see-through, Romain
+        // 5 Dec., 18 h 37: "Les Default Materials et sans transparence")
+        if resp.dragged() {
             if let Some(q) = resp.interact_pointer_pos() {
                 nv = Some((((q.x - r.min.x - 2.0) / (r.width() - 4.0)).clamp(0.0, 1.0) * 100.0).round() / 100.0);
             }
@@ -6715,7 +6722,8 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
     if ctrl {
         // Ctrl + F8 to F11 (or 2 to 4): what is picked converted to that
         // mode's components (Maya's Convert Selection)
-        for (k, m) in [(Key::F8, SelMode::Object), (Key::F9, SelMode::Vertex), (Key::F10, SelMode::Edge), (Key::F11, SelMode::Face), (Key::Num2, SelMode::Vertex), (Key::Num3, SelMode::Edge), (Key::Num4, SelMode::Face), (Key::Backtick, SelMode::Object)] {
+        // (Ctrl + 1 is Isolate, Maya's: Vertex by Ctrl + F9 or the icon)
+        for (k, m) in [(Key::F8, SelMode::Object), (Key::F9, SelMode::Vertex), (Key::F10, SelMode::Edge), (Key::F11, SelMode::Face), (Key::Num2, SelMode::Edge), (Key::Num3, SelMode::Face), (Key::Num4, SelMode::Object), (Key::Backtick, SelMode::Object)] {
             if if matches!(k, Key::Num2 | Key::Num3 | Key::Num4 | Key::Backtick) { digit(k) } else { pressed(k) } {
                 st.convert_selection(m);
                 return;
@@ -6838,12 +6846,15 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
     // (AZERTY's ², above Tab: Romain 25 nov., 6 h 17, "la touche petit 2
     // au dessus de TAB et à gauche de 1 : faut bien object mode") Object
     // too, and Maya's F8 to F11
+    // Since 5 Dec. (Romain, 18 h 37: "Décale de -1 les hotkey de selection
+    // component : 1 vertex, 2 edge etc..."): 1 Vertex, 2 Edge, 3 Face,
+    // 4 Object, ² Object too
     for k in [Key::Backtick, Key::Num1, Key::Num2, Key::Num3, Key::Num4] {
         if !ctrl && digit(k) {
             st.set_sel_mode(match k {
-                Key::Num2 => SelMode::Vertex,
-                Key::Num3 => SelMode::Edge,
-                Key::Num4 => SelMode::Face,
+                Key::Num1 => SelMode::Vertex,
+                Key::Num2 => SelMode::Edge,
+                Key::Num3 => SelMode::Face,
                 _ => SelMode::Object,
             });
         }

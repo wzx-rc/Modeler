@@ -98,3 +98,51 @@ fn multicut_and_loops() {
     let rep = check(&m);
     assert!(rep.open == 0 && rep.bad == 0, "{rep}");
 }
+
+/// The edge loop (Ctrl + click of the Multi-Cut) goes on through
+/// triangles and n-gons (Romain, 5 Dec.: "ne s'arrête pas à un Ngon ou
+/// triangle").
+#[test]
+fn loops_through_triangles_and_ngons() {
+    use forme_poly::ops::{loop_path, split_edge};
+    let corner = |m: &Mesh, x: f64, y: f64, z: f64| (0..m.pos.len() as u32).find(|&v| (m.pos[v as usize] - DVec3::new(x, y, z)).length() < 1e-6).unwrap();
+    // the top split by a diagonal: a loop up the front, across both
+    // triangles straight, down the back, back along the bottom
+    let mut m = cube(20.0, 20.0, 20.0);
+    let t = top_face(&m);
+    let l = m.faces[t].loops[0].clone();
+    assert!(connect(&mut m, t, l[0], l[2]).is_some());
+    let (a, b) = (corner(&m, -10.0, 0.0, 10.0), corner(&m, 10.0, 0.0, 10.0));
+    let (path, closed) = loop_path(&m, (a, b), 0.3);
+    assert!(closed, "{path:?}");
+    let made = loop_cut(&mut m, (a, b), 0.3);
+    let rep = check(&m);
+    assert!(rep.closed() && rep.bad == 0 && rep.degenerate == 0, "{rep}");
+    assert_eq!(made.len(), 5, "{made:?}");
+    // the line straight across the top: x stays at -4 (0.3 of the way)
+    for &(p, q) in &made {
+        for v in [p, q] {
+            assert!((m.pos[v as usize].x + 4.0).abs() < 1e-6, "{:?}", m.pos[v as usize]);
+        }
+    }
+    // a top edge split: the front and the top are pentagons; the loop
+    // round the sides goes through the front one
+    let mut m = cube(20.0, 20.0, 20.0);
+    let (p, q) = (corner(&m, -10.0, 20.0, 10.0), corner(&m, 10.0, 20.0, 10.0));
+    split_edge(&mut m, p, q, 0.5);
+    let (a, b) = (corner(&m, -10.0, 0.0, 10.0), corner(&m, -10.0, 20.0, 10.0));
+    let made = loop_cut(&mut m, (a, b), 0.5);
+    let rep = check(&m);
+    assert!(rep.closed() && rep.bad == 0, "{rep}");
+    assert_eq!(made.len(), 4, "{made:?}");
+    // a triangle whose far corner the line meets: the loop ends there
+    let mut m = cube(20.0, 20.0, 20.0);
+    let t = top_face(&m);
+    let l = m.faces[t].loops[0].clone();
+    assert!(connect(&mut m, t, l[0], l[2]).is_some());
+    let (a, b) = (corner(&m, -10.0, 20.0, 10.0), corner(&m, 10.0, 20.0, 10.0));
+    let made = loop_cut(&mut m, (a, b), 0.0001);
+    let rep = check(&m);
+    assert!(rep.closed() && rep.bad == 0, "{rep}");
+    eprintln!("ends on a corner: {} edges", made.len());
+}

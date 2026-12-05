@@ -212,7 +212,36 @@ impl Harness {
         self.step();
     }
 
+    /// The scenarios were written with the number row of before 5 Dec.
+    /// (1 Object, 2 Vertex, 3 Edge, 4 Face; Ctrl + 2 to 4 convert): their
+    /// keys are sent as the row is now (1 Vertex, 2 Edge, 3 Face, 4 Object),
+    /// so each does what it did. `key_now` sends a key as it is.
+    fn old_row(&self, k: egui::Key) -> egui::Key {
+        use egui::Key::*;
+        if self.mods.ctrl || self.mods.command {
+            match k {
+                Num2 => F9,
+                Num3 => Num2,
+                Num4 => Num3,
+                o => o,
+            }
+        } else {
+            match k {
+                Num1 => Num4,
+                Num2 => Num1,
+                Num3 => Num2,
+                Num4 => Num3,
+                o => o,
+            }
+        }
+    }
+
     fn key(&mut self, k: egui::Key) {
+        let k = self.old_row(k);
+        self.key_now(k);
+    }
+
+    fn key_now(&mut self, k: egui::Key) {
         for pressed in [true, false] {
             self.pending.push(Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: self.mods });
             self.step();
@@ -223,6 +252,12 @@ impl Harness {
     /// place (`phys`), the logical key egui made of it (the physical one
     /// when the character has no egui key: AZERTY's & é "), the text typed.
     fn key_phys(&mut self, key: egui::Key, phys: egui::Key, text: &str) {
+        let (key, phys) = if matches!(phys, egui::Key::Num1 | egui::Key::Num2 | egui::Key::Num3 | egui::Key::Num4) {
+            let p = self.old_row(phys);
+            (if key == phys { p } else { key }, p)
+        } else {
+            (key, phys)
+        };
         self.pending.push(Event::Key { key, physical_key: Some(phys), pressed: true, repeat: false, modifiers: self.mods });
         self.pending.push(Event::Text(text.to_string()));
         self.step();
@@ -1992,6 +2027,9 @@ fn main() {
     }
     if want("ptools") {
         poly_tools(&mut h);
+    }
+    if want("pmaya") {
+        poly_maya(&mut h);
     }
     if want("pbevel") {
         poly_bevel(&mut h);
@@ -13295,6 +13333,8 @@ fn fpoly_tab(h: &mut Harness) {
 struct PtLog {
     lines: Vec<String>,
     bad: usize,
+    /// The shots' folder ("ptools", "pmaya").
+    dir: &'static str,
 }
 
 fn pt_obj(h: &Harness, obj: u32) -> forme_poly::Mesh {
@@ -13316,7 +13356,7 @@ impl PtLog {
         let p = h.st.fpoly.as_ref().unwrap();
         let undo = h.st.undo_labels().last().cloned().unwrap_or_default();
         let toast = h.st.toast.as_ref().map(|t| format!("{}{}", if t.warn { "WARN " } else { "" }, t.text)).unwrap_or_default();
-        let readout = p.readout.clone().unwrap_or_default();
+        let readout = p.shown_readout().unwrap_or_default().to_string();
         let mut flags = Vec::new();
         if c.bad > 0 {
             flags.push(format!("{} bad edges", c.bad));
@@ -13340,9 +13380,9 @@ impl PtLog {
             self.bad += 1;
         }
         let line = format!("{mark} {what}: {c}; mode {:?}, picked {}f {}e {}v; undo «{undo}»; readout «{readout}»; toast «{toast}»{}", p.mode, p.sel_faces.len(), p.sel_edges.len(), p.sel_verts.len(), if flags.is_empty() { String::new() } else { format!(" · {}", flags.join(", ")) });
-        eprintln!("ptools: {line}");
+        eprintln!("{}: {line}", self.dir);
         self.lines.push(line);
-        h.shot(&format!("ptools/{shot}"));
+        h.shot(&format!("{}/{shot}", self.dir));
         h.st.toast = None;
     }
 }
@@ -13471,12 +13511,348 @@ fn pt_gizmo_shift(h: &mut Harness, axis: usize, px: f32) {
     h.steps(1);
 }
 
+/// A marking menu: the right button held at `at` (with `m`), the menu
+/// shown, then let go towards slot `k` (N, NE, E… clockwise).
+fn pm_mark(h: &mut Harness, at: Pos2, m: Modifiers, k: usize, shot: Option<&str>) {
+    h.hold(m);
+    h.rpress(at, true);
+    h.steps(18);
+    let a = k as f32 * std::f32::consts::FRAC_PI_4;
+    let to = at + egui::vec2(a.sin(), -a.cos()) * 80.0;
+    for i in 1..=6 {
+        h.move_to(at + (to - at) * (i as f32 / 6.0));
+    }
+    if let Some(s) = shot {
+        h.steps(2);
+        h.shot(s);
+    }
+    h.rpress(to, false);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+}
+
+/// Romain's list of 5 Dec., 18 h 37, in the Poly tab by keys and pointer:
+/// the bevel of his img2, Knife loops through pentagons and triangles
+/// (img1), the marking menus, the manipulator (an axis picked then the
+/// middle button, W held for its orientation), V snap, the extrusion's
+/// arrow, Bridge of faces and groups, Target Weld. Each gesture logged
+/// with the mesh's check in `pmaya.txt`, shots `pmaya/NN-…`.
+fn poly_maya(h: &mut Harness) {
+    use egui::Key;
+    h.reset(Doc::default(), "Poly Maya");
+    h.key(Key::F3);
+    h.steps(3);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "pmaya" };
+    let y = DVec3::Y;
+
+    // 1. img2: a post on a cube (its top inset and pulled up), two of the
+    // post's edges meeting at its corner bevelled
+    let o = pt_cube(h, 0.0);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    h.key(Key::I);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 60.0, false);
+    h.key(Key::Enter);
+    log.note(h, "the top inset and pulled up (I, Ctrl + E, middle drag)", o, Some(true), "01-post");
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let tops: Vec<u32> = (0..m.pos.len() as u32).filter(|&v| (m.pos[v as usize].y - hi.y).abs() < 1e-6).collect();
+    let px = tops.iter().map(|&v| m.pos[v as usize].x).fold(f64::MIN, f64::max);
+    let pz = tops.iter().map(|&v| m.pos[v as usize].z).fold(f64::MIN, f64::max);
+    let nx = tops.iter().map(|&v| m.pos[v as usize].x).fold(f64::MAX, f64::min);
+    let top_front = pt_edge(&m, DVec3::new((px + nx) * 0.5, hi.y, pz));
+    let upright = pt_edge(&m, DVec3::new(nx, (hi.y + lo.y + 20.0) * 0.5, pz));
+    pt_click_edge(h, o, top_front, false);
+    pt_click_edge(h, o, upright, true);
+    pt_keys(h, Modifiers::CTRL, Key::B);
+    pt_mid(h, 50.0, false);
+    log.note(h, "Ctrl + B on the post's top front edge and its front left upright (img2), middle drag", o, Some(true), "02-bevel-corner");
+    h.key(Key::Enter);
+
+    // 2. img1: a block chamfered along its right top edge, a Knife loop
+    // from the top's front edge (round through the pentagons)
+    let o = pt_cube(h, 60.0);
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    pt_click_edge(h, o, pt_edge(&m, DVec3::new(hi.x, hi.y, c.z)), false);
+    pt_keys(h, Modifiers::CTRL, Key::B);
+    pt_mid(h, 40.0, false);
+    h.key(Key::Enter);
+    log.note(h, "the right top edge chamfered (Ctrl + B)", o, Some(true), "03-chamfer");
+    let n0 = pt_obj(h, o).faces.len();
+    h.key(Key::S);
+    h.steps(1);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let at = pt_screen(h, DVec3::new(lo.x + (hi.x - lo.x) * 0.3, hi.y, hi.z - 1.0));
+    h.hold(Modifiers::CTRL);
+    h.move_to(at);
+    h.steps(2);
+    h.shot("pmaya/04a-loop-shown");
+    h.click(at);
+    h.hold(Modifiers::NONE);
+    h.key(Key::Enter);
+    log.note(h, &format!("S, Ctrl + click on the top's front edge: a loop round the chamfered block (faces {n0} → {})", pt_obj(h, o).faces.len()), o, Some(true), "04-loop-pentagons");
+
+    // 3. the top cut by a diagonal (two triangles), the loop across it
+    let o = pt_cube(h, 120.0);
+    h.key_now(Key::Num1);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let corner = |x: f64, z: f64| (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - DVec3::new(x, hi.y, z)).length().total_cmp(&(m.pos[b as usize] - DVec3::new(x, hi.y, z)).length())).unwrap();
+    pt_click_vert(h, o, corner(lo.x, lo.z), false);
+    pt_click_vert(h, o, corner(hi.x, hi.z), true);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    log.note(h, "Shift + C on two opposite top corners: the top in two triangles", o, Some(true), "05-diagonal");
+    let n0 = pt_obj(h, o).faces.len();
+    h.key(Key::S);
+    h.steps(1);
+    let at = pt_screen(h, DVec3::new(lo.x + (hi.x - lo.x) * 0.3, hi.y - 1.0, hi.z));
+    h.hold(Modifiers::CTRL);
+    h.move_to(at);
+    h.click(at);
+    h.hold(Modifiers::NONE);
+    h.key(Key::Enter);
+    log.note(h, &format!("S, Ctrl + click on the front face by its top edge: the loop crosses the triangles (faces {n0} → {})", pt_obj(h, o).faces.len()), o, Some(true), "06-loop-triangles");
+
+    // 4. the marking menus: the right button (components), Shift (tools),
+    // Ctrl (conversions); Face picked from the menu
+    let o = pt_cube(h, 180.0);
+    h.key_now(Key::Num4);
+    let m = pt_obj(h, o);
+    let top = pt_face(&m, y);
+    let at = pt_screen(h, m.face_centre(top));
+    pm_mark(h, at, Modifiers::NONE, 4, Some("pmaya/07-menu-select"));
+    log.note(h, "the right button held on the cube, let go down (Face)", o, Some(true), "08-menu-face");
+    pt_click_face(h, o, top, false);
+    pm_mark(h, at, Modifiers::SHIFT, 5, Some("pmaya/09-menu-tools"));
+    pm_mark(h, at, Modifiers::CTRL, 0, Some("pmaya/10-menu-convert"));
+    log.note(h, "Ctrl + right button, let go up (To Edges)", o, Some(true), "11-menu-to-edges");
+
+    // 5. the manipulator: an arrow clicked stays picked (yellow), then the
+    // middle button anywhere moves along it (Maya)
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let top = pt_face(&m, y);
+    pt_click_face(h, o, top, false);
+    h.key(Key::W);
+    h.steps(2);
+    if let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let a = c + (ends[1] - c) * 0.75;
+        h.click(pos2(a.x, a.y));
+        h.steps(2);
+        h.shot("pmaya/12-axis-picked");
+        let y0 = pt_obj(h, o).bounds().unwrap().1.y;
+        let p = pos2(560.0, 520.0);
+        h.mpress(p, true);
+        for i in 1..=10 {
+            h.move_to(p + egui::vec2(0.0, -6.0 * i as f32));
+        }
+        h.mpress(p + egui::vec2(0.0, -60.0), false);
+        let y1 = pt_obj(h, o).bounds().unwrap().1.y;
+        log.note(h, &format!("the Y arrow clicked, then the middle button dragged up off the gizmo: the top {:+.2} mm", y1 - y0), o, Some(true), "13-axis-mmb");
+    }
+    // W held and a click: the orientation's menu, let go right (Object)
+    if let Some((c, _)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let at = pos2(c.x + 160.0, c.y + 40.0);
+        h.key_hold(Key::W, true);
+        h.steps(2);
+        h.press(at, true);
+        h.steps(18);
+        let to = at + egui::vec2(80.0, 0.0);
+        for i in 1..=6 {
+            h.move_to(at + (to - at) * (i as f32 / 6.0));
+        }
+        h.steps(2);
+        h.shot("pmaya/14-orient-menu");
+        h.press(to, false);
+        h.key_hold(Key::W, false);
+        h.steps(2);
+        let o2 = h.st.fpoly.as_ref().unwrap().orient;
+        eprintln!("pmaya: orientation now {}", o2.name());
+    }
+    // R: the scale's side squares and centre cube; E: the rings
+    h.key(Key::R);
+    h.steps(2);
+    h.shot("pmaya/15-scale");
+    h.key(Key::E);
+    h.steps(2);
+    h.shot("pmaya/16-rotate");
+    h.key(Key::W);
+
+    // 6. V: a point dragged by its free handle snaps onto another point
+    let o = pt_cube(h, 240.0);
+    // set 4 mm beside the cube before (whose top went up 5.5 mm)
+    let prev = h.st.fpoly.as_ref().unwrap().scene.objects.iter().rev().nth(1).map(|ob| ob.id).unwrap();
+    let pm = pt_obj(h, prev);
+    let (_, phi) = pm.bounds().unwrap();
+    {
+        let (lo, _) = pt_obj(h, o).bounds().unwrap();
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.checkpoint("Move");
+        p.scene.get_mut(o).unwrap().base.translate(DVec3::new(phi.x + 4.0 - lo.x, 0.0, 0.0));
+        p.changed();
+        p.refresh();
+    }
+    h.key_now(Key::Num1);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let corner = |x: f64, y: f64, z: f64| (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - DVec3::new(x, y, z)).length().total_cmp(&(m.pos[b as usize] - DVec3::new(x, y, z)).length())).unwrap();
+    let v = corner(lo.x, hi.y, hi.z);
+    // the target: the cube before's front right top corner, 4 mm off
+    let tp = (0..pm.pos.len()).map(|i| pm.pos[i]).min_by(|a, b| (*a - phi).length().total_cmp(&(*b - phi).length())).unwrap();
+    pt_look(h, ((tp + m.pos[v as usize]) * 0.5).as_vec3(), 110.0, 0.6, 0.5);
+    pt_click_vert(h, o, v, false);
+    h.key(Key::W);
+    h.steps(2);
+    if let Some((c, _)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let target = pt_screen(h, tp);
+        h.key_hold(Key::V, true);
+        h.steps(1);
+        h.press(pos2(c.x, c.y), true);
+        for i in 1..=12 {
+            let q = pos2(c.x, c.y) + (target + egui::vec2(6.0, -5.0) - pos2(c.x, c.y)) * (i as f32 / 12.0);
+            h.move_to(q);
+        }
+        h.steps(2);
+        h.shot("pmaya/17-snap-v");
+        h.press(target + egui::vec2(6.0, -5.0), false);
+        h.key_hold(Key::V, false);
+        let m2 = pt_obj(h, o);
+        let gap = (m2.pos[v as usize] - tp).length();
+        log.note(h, &format!("V held, the front left top corner dragged by the gizmo's centre near the cube before's front right top corner: {:.3} mm from it", gap), o, Some(true), "18-snap-v-done");
+    }
+    pt_keys(h, Modifiers::CTRL, Key::Z);
+
+    // 7. Extrude: its arrow along the normal, dragged
+    let o = pt_cube(h, 300.0);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let f = pt_face(&m, DVec3::X);
+    pt_click_face(h, o, f, false);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    log.note(h, "Ctrl + E on the +X face: its arrow", o, Some(true), "19-extrude-arrow");
+    if let Some((a, b)) = h.st.fpoly.as_ref().unwrap().extrude_arrow() {
+        let (sa, sb) = (pt_screen(h, a), pt_screen(h, b));
+        let g = sa + (sb - sa) * 0.8;
+        let d = (sb - sa).normalized();
+        h.drag(g, g + d * 70.0, 12, true);
+        log.note(h, "its arrow dragged out 70 points", o, Some(true), "20-extrude-dragged");
+    }
+
+    // 8. Bridge: two faces looking up make a handle (6 rows by default),
+    // then a group of two faces with another
+    let o = pt_cube(h, 360.0);
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    pt_click_edge(h, o, pt_edge(&m, DVec3::new(c.x, hi.y, hi.z)), false);
+    pt_click_edge(h, o, pt_edge(&m, DVec3::new(c.x, hi.y, lo.z)), true);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    pt_mid(h, 24.0, true);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let ups: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.9).collect();
+    let left = ups.iter().copied().min_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+    let right = ups.iter().copied().max_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+    pt_click_face(h, o, left, false);
+    pt_click_face(h, o, right, true);
+    pt_keys(h, Modifiers::SHIFT, Key::B);
+    log.note(h, "Shift + B on the top's two outer strips (both look up): a handle", o, Some(true), "21-bridge-handle");
+    pt_mid(h, -72.0, false);
+    log.note(h, "middle drag left (fewer divisions)", o, Some(true), "22-bridge-fewer");
+    pt_keys(h, Modifiers::CTRL, Key::Z);
+    // two posts three storeys high (the outer strips pulled up three
+    // times); on each, its inner walls of the top two storeys: two groups
+    // of two faces looking at each other, bridged straight
+    let o = pt_cube(h, 420.0);
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    pt_click_edge(h, o, pt_edge(&m, DVec3::new(c.x, hi.y, hi.z)), false);
+    pt_click_edge(h, o, pt_edge(&m, DVec3::new(c.x, hi.y, lo.z)), true);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    pt_mid(h, 24.0, true);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let ups: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.9).collect();
+    let left = ups.iter().copied().min_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+    let right = ups.iter().copied().max_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+    pt_click_face(h, o, left, false);
+    pt_click_face(h, o, right, true);
+    for _ in 0..3 {
+        pt_keys(h, Modifiers::CTRL, Key::E);
+        pt_mid(h, 60.0, false);
+    }
+    {
+        let m = pt_obj(h, o);
+        let (lo, hi) = m.bounds().unwrap();
+        pt_look(h, ((lo + hi) * 0.5).as_vec3(), 190.0, 0.45, 0.3);
+    }
+    log.note(h, "the two outer strips pulled up three times (Ctrl + E, middle drag)", o, Some(true), "23a-posts");
+    let m = pt_obj(h, o);
+    let walls: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).x.abs() > 0.9 && m.face_centre(f).y > hi.y + 0.1 && (m.face_centre(f).x - c.x).abs() < (hi.x - lo.x) * 0.3).collect();
+    let mut ys: Vec<f64> = walls.iter().map(|&f| m.face_centre(f).y).collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() < 0.1);
+    let upper: Vec<usize> = walls.into_iter().filter(|&f| ys.len() >= 2 && m.face_centre(f).y > ys[ys.len() - 2] - 0.1).collect();
+    eprintln!("pmaya: {} upper inner walls", upper.len());
+    let mut all = true;
+    for (i, &f) in upper.iter().enumerate() {
+        all &= pt_click_face(h, o, f, i > 0);
+    }
+    if !all {
+        let ids: Vec<u32> = upper.iter().map(|&f| m.faces[f].id).collect();
+        h.st.fpoly.as_mut().unwrap().sel_faces = ids;
+        eprintln!("pmaya: the far walls picked by code (the near post hides them)");
+    }
+    pt_keys(h, Modifiers::SHIFT, Key::B);
+    log.note(h, &format!("Shift + B on two groups (each post's top two inner walls, {} faces picked)", upper.len()), o, Some(true), "23-bridge-groups");
+
+    // 9. Target Weld (Shift + right button, let go down): a corner dragged
+    // onto its neighbour
+    let o = pt_cube(h, 480.0);
+    h.key_now(Key::Num1);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let corner = |x: f64, y: f64, z: f64| (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - DVec3::new(x, y, z)).length().total_cmp(&(m.pos[b as usize] - DVec3::new(x, y, z)).length())).unwrap();
+    let a = corner(hi.x, hi.y, hi.z);
+    let b = corner(lo.x, hi.y, hi.z);
+    let at = pt_screen(h, (lo + hi) * 0.5);
+    pm_mark(h, at, Modifiers::SHIFT, 4, Some("pmaya/24-menu-weld"));
+    let (sa, sb) = (pt_screen(h, m.pos[a as usize]), pt_screen(h, m.pos[b as usize]));
+    h.press(sa, true);
+    for i in 1..=10 {
+        h.move_to(sa + (sb - sa) * (i as f32 / 10.0));
+    }
+    h.steps(2);
+    h.shot("pmaya/25-weld-drag");
+    h.press(sb, false);
+    log.note(h, "Target Weld: the front right top corner dragged onto the front left one", o, Some(true), "26-weld");
+    h.key(Key::Q);
+
+    pt_look(h, Vec3::new(240.0, 15.0, 0.0), 600.0, 0.35, 0.45);
+    h.key_now(Key::Num4);
+    h.steps(3);
+    h.shot("pmaya/27-all");
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/pmaya.txt", h.out), text);
+    eprintln!("pmaya: {} problem line(s)", log.bad);
+}
+
 fn poly_tools(h: &mut Harness) {
     use egui::Key;
     h.reset(Doc::default(), "Poly tools");
     h.key(Key::F3);
     h.steps(3);
-    let mut log = PtLog { lines: Vec::new(), bad: 0 };
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "ptools" };
     let (x, y, z) = (DVec3::X, DVec3::Y, DVec3::Z);
 
     // 1. Extrude (Ctrl + E) on the top face, then the middle button

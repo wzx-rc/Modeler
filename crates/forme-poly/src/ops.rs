@@ -416,14 +416,137 @@ pub fn edge_ring(m: &Mesh, start: (u32, u32)) -> Vec<(u32, u32)> {
     ring
 }
 
-/// Maya's Insert Edge Loop: every edge of the ring cut at t (along the
-/// start edge's way), the points joined across each quad.
+/// One crossing of an edge loop: a point at fraction t along the edge
+/// a → b, or a point already there (where the loop ends on a corner).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cross {
+    Edge(u32, u32, f64),
+    Vert(u32),
+}
+
+/// The way an edge loop goes from `start` (a point at t along it), both
+/// ways, in order, and whether it comes back to its first edge. Across a
+/// quad: to the opposite edge at the same fraction (Maya's Insert Edge
+/// Loop). Across a triangle or an n-gon it does not stop (3ds Max's Swift
+/// Loop): straight on the way it came (square to the edge it came in by
+/// when that way does not go into the face), to the first border it meets
+/// inside the face; one within 2 % of a corner ends the loop on that
+/// corner. It stops at an open border, a face with holes or a face it has
+/// crossed already.
+pub fn loop_path(m: &Mesh, start: (u32, u32), t: f64) -> (Vec<Cross>, bool) {
+    let topo = m.topo();
+    let start_key = crate::mesh::ekey(start.0, start.1);
+    let mut seen: HashSet<usize> = HashSet::default();
+    let walk = |e: (u32, u32), s: f64, seen: &mut HashSet<usize>| -> (Vec<Cross>, bool) {
+        let mut out = Vec::new();
+        let (mut e, mut s) = (e, s);
+        // the way the last face was crossed
+        let mut dir: Option<DVec3> = None;
+        for _ in 0..100_000 {
+            let Some(c) = topo.half.get(&e) else { break };
+            let f = c.face as usize;
+            if !seen.insert(f) {
+                break;
+            }
+            let face = &m.faces[f];
+            if face.loops.len() != 1 {
+                break;
+            }
+            let l = &face.loops[0];
+            let k = l.len();
+            let i = c.i as usize;
+            let (x, y, u) = if k == 4 {
+                (l[(i + 2) % 4], l[(i + 3) % 4], 1.0 - s)
+            } else {
+                match across(m, f, l, i, s, dir) {
+                    Some(h) => h,
+                    None => break,
+                }
+            };
+            let from = m.pos[l[i] as usize].lerp(m.pos[l[(i + 1) % k] as usize], s);
+            let to = m.pos[x as usize].lerp(m.pos[y as usize], u);
+            dir = Some(to - from).filter(|d| d.length() > 1e-12);
+            if crate::mesh::ekey(x, y) == start_key {
+                return (out, true);
+            }
+            if k != 4 && (u < 0.02 || u > 0.98) {
+                out.push(Cross::Vert(if u < 0.5 { x } else { y }));
+                return (out, false);
+            }
+            out.push(Cross::Edge(x, y, u));
+            e = (y, x);
+            s = 1.0 - u;
+        }
+        (out, false)
+    };
+    let (ahead, closed) = walk(start, t, &mut seen);
+    let mut path: Vec<Cross> = Vec::new();
+    if !closed {
+        let (back, _) = walk((start.1, start.0), 1.0 - t, &mut seen);
+        path.extend(back.into_iter().rev());
+    }
+    path.push(Cross::Edge(start.0, start.1, t));
+    path.extend(ahead);
+    (path, closed)
+}
+
+/// Across face `f` (its outline `l`) from the point at s along its edge i
+/// (l[i] → l[i + 1]): the line on along `dir` (else square to that edge),
+/// in the face, to the first other edge it meets: that edge's ends and the
+/// fraction along it.
+fn across(m: &Mesh, f: usize, l: &[u32], i: usize, s: f64, dir: Option<DVec3>) -> Option<(u32, u32, f64)> {
+    let k = l.len();
+    let n = m.face_normal(f);
+    let (a, b) = (m.pos[l[i] as usize], m.pos[l[(i + 1) % k] as usize]);
+    let e = b - a;
+    if e.length() < 1e-12 || n.length() < 0.5 {
+        return None;
+    }
+    let u = e.normalize();
+    let w = n.cross(u).normalize();
+    let to2 = |p: DVec3| glam::DVec2::new(p.dot(u), p.dot(w));
+    let p = to2(a.lerp(b, s));
+    let d = dir
+        .map(|v| glam::DVec2::new(v.dot(u), v.dot(w)))
+        .filter(|v| v.length() > 1e-12 && v.y > 0.25 * v.length())
+        .map(|v| v.normalize())
+        .unwrap_or(glam::DVec2::new(0.0, 1.0));
+    let mut best: Option<(f64, usize, f64)> = None;
+    for j in 0..k {
+        if j == i {
+            continue;
+        }
+        let (q0, q1) = (to2(m.pos[l[j] as usize]), to2(m.pos[l[(j + 1) % k] as usize]));
+        let r = q1 - q0;
+        let den = d.perp_dot(r);
+        if den.abs() < 1e-12 {
+            continue;
+        }
+        let qp = q0 - p;
+        let lam = qp.perp_dot(r) / den;
+        let mu = qp.perp_dot(d) / den;
+        if lam > 1e-9 && (-1e-9..=1.0 + 1e-9).contains(&mu) && best.map(|x| lam < x.0).unwrap_or(true) {
+            best = Some((lam, j, mu.clamp(0.0, 1.0)));
+        }
+    }
+    best.map(|(_, j, mu)| (l[j], l[(j + 1) % k], mu))
+}
+
+/// Maya's Insert Edge Loop: every edge of the loop's way cut (`loop_path`:
+/// through quads at t along the start edge's way, and on through
+/// triangles and n-gons), the points joined across each face.
 pub fn loop_cut(m: &mut Mesh, start: (u32, u32), t: f64) -> Vec<(u32, u32)> {
-    let ring = edge_ring(m, start);
-    let pts: Vec<u32> = ring.iter().map(|&(a, b)| split_edge(m, a, b, t)).collect();
+    let (path, closed) = loop_path(m, start, t);
+    let pts: Vec<u32> = path
+        .iter()
+        .map(|c| match *c {
+            Cross::Edge(a, b, u) => split_edge(m, a, b, u),
+            Cross::Vert(v) => v,
+        })
+        .collect();
     let mut out = Vec::new();
     let mut pairs: Vec<(u32, u32)> = pts.windows(2).map(|w| (w[0], w[1])).collect();
-    if pts.len() > 2 {
+    if closed && pts.len() > 2 {
         pairs.push((pts[pts.len() - 1], pts[0]));
     }
     for (a, b) in pairs {

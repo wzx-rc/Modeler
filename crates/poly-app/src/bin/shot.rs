@@ -816,16 +816,15 @@ fn scenario_basics(h: &mut H) {
     h.drag(PointerButton::Primary, g, g + egui::vec2(60.0, 10.0), 8, false);
     h.shot("rotate-drag", "the Y ring dragged: the cube turns by 15° steps");
     h.button(g + egui::vec2(60.0, 10.0), PointerButton::Primary, false);
-    // R: the cubes; the Y one dragged up
+    // R: the side squares (Forme NURBS's); the top one dragged up
     h.key(Key::R);
     assert_eq!(h.st.tool, Tool::Scale);
     h.steps(2);
-    let (c, ends) = h.st.gizmo_axes().expect("gizmo");
-    let e = pos2(ends[1].x, ends[1].y);
+    let top = h.st.gizmo_sides().into_iter().find(|(p, _)| *p == nurbs_app::gizmo::Part::Side(1, true)).expect("the top side's square");
+    let e = top.1;
     h.drag(PointerButton::Primary, e, e + egui::vec2(0.0, -40.0), 8, false);
-    h.shot("scale-drag", "R: the Y cube dragged up, the cube grows along Y only");
+    h.shot("scale-drag", "R: the top side's square dragged up, the cube grows along Y only");
     h.button(e + egui::vec2(0.0, -40.0), PointerButton::Primary, false);
-    let _ = c;
     let (lo, hi) = h.mesh(cube).bounds().unwrap();
     h.say(format!("after rotate and scale: the cube is {:.1} × {:.1} × {:.1}", hi.x - lo.x, hi.y - lo.y, hi.z - lo.z));
     // undo both, Q

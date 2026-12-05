@@ -311,28 +311,201 @@ fn ring_quads(m: &mut Mesh, a: &[u32], b: &[u32], closed: bool, div: usize, mat:
     ids
 }
 
-/// Maya's Bridge between two faces (one outline each, as many corners):
-/// both taken away, their outlines joined by quads, `div` rows between.
+/// Maya's Bridge between two faces: see `bridge_regions`.
 pub fn bridge_faces(m: &mut Mesh, f1: usize, f2: usize, div: usize) -> Result<Vec<u32>, String> {
     if f1 == f2 {
         return Err("pick two faces".into());
     }
-    let (a, b) = (m.faces[f1].clone(), m.faces[f2].clone());
-    if a.loops.len() != 1 || b.loops.len() != 1 {
-        return Err("faces with holes cannot be bridged yet".into());
+    bridge_regions(m, &[f1, f2], div)
+}
+
+/// The picked faces by connected region (faces sharing an edge are one),
+/// each with its border loops run as its faces run (outline first).
+fn face_regions(m: &Mesh, faces: &[usize]) -> Result<Vec<(Vec<usize>, Vec<Vec<u32>>)>, String> {
+    let mut fs: Vec<usize> = faces.iter().copied().filter(|&f| f < m.faces.len()).collect();
+    fs.sort_unstable();
+    fs.dedup();
+    // the picked faces using each edge
+    let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
+    for &f in &fs {
+        for l in &m.faces[f].loops {
+            for i in 0..l.len() {
+                by_edge.entry(ekey(l[i], l[(i + 1) % l.len()])).or_default().push(f);
+            }
+        }
     }
-    let (la, lb) = (&a.loops[0], &b.loops[0]);
-    let n = la.len();
-    if lb.len() != n {
-        return Err(format!("the two faces need as many corners ({} and {})", n, lb.len()));
+    let mut parent: HashMap<usize, usize> = fs.iter().map(|&f| (f, f)).collect();
+    fn root(p: &mut HashMap<usize, usize>, i: usize) -> usize {
+        let mut r = i;
+        while p[&r] != r {
+            r = p[&r];
+        }
+        p.insert(i, r);
+        r
     }
-    if la.iter().any(|v| lb.contains(v)) {
-        return Err("the two faces touch: nothing to bridge".into());
+    for list in by_edge.values() {
+        for w in list.windows(2) {
+            let (a, b) = (root(&mut parent, w[0]), root(&mut parent, w[1]));
+            if a != b {
+                parent.insert(b, a);
+            }
+        }
     }
-    let pb = paired(m, la, lb, true);
+    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    for &f in &fs {
+        let r = root(&mut parent, f);
+        match groups.iter_mut().find(|g| g.0 == r) {
+            Some(g) => g.1.push(f),
+            None => groups.push((r, vec![f])),
+        }
+    }
+    let mut out = Vec::new();
+    for (_, region) in groups {
+        // the border: each edge of the region used by one of its faces
+        let mut next: HashMap<u32, u32> = HashMap::default();
+        for &f in &region {
+            for l in &m.faces[f].loops {
+                for i in 0..l.len() {
+                    let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                    if by_edge[&ekey(a, b)].len() == 1 && next.insert(a, b).is_some() {
+                        return Err("a group of faces pinches at a point: pick faces whose border goes round once".into());
+                    }
+                }
+            }
+        }
+        let mut loops: Vec<Vec<u32>> = Vec::new();
+        let mut starts: Vec<u32> = next.keys().copied().collect();
+        starts.sort_unstable();
+        let mut used: HashSet<u32> = HashSet::default();
+        for s in starts {
+            if used.contains(&s) {
+                continue;
+            }
+            let mut lp = vec![s];
+            used.insert(s);
+            let mut v = next[&s];
+            while v != s {
+                if !used.insert(v) || lp.len() > next.len() {
+                    return Err("a group of faces has a border that does not close".into());
+                }
+                lp.push(v);
+                let Some(&w) = next.get(&v) else { return Err("a group of faces has a border that does not close".into()) };
+                v = w;
+            }
+            loops.push(lp);
+        }
+        // the outline first, then the holes, longest first
+        let len = |l: &Vec<u32>| (0..l.len()).map(|i| (m.pos[l[i] as usize] - m.pos[l[(i + 1) % l.len()] as usize]).length()).sum::<f64>();
+        loops.sort_by(|a, b| len(b).total_cmp(&len(a)));
+        out.push((region, loops));
+    }
+    Ok(out)
+}
+
+/// Points put in a loop's longest edges (one each, in their middle, in
+/// every face along it) until it has `n` points.
+fn grow_loop(m: &mut Mesh, lp: &mut Vec<u32>, n: usize) {
+    while lp.len() < n {
+        let k = lp.len();
+        let i = (0..k).max_by(|&i, &j| {
+            let li = (m.pos[lp[i] as usize] - m.pos[lp[(i + 1) % k] as usize]).length();
+            let lj = (m.pos[lp[j] as usize] - m.pos[lp[(j + 1) % k] as usize]).length();
+            li.total_cmp(&lj)
+        }).unwrap();
+        let v = split_edge_at(m, lp[i], lp[(i + 1) % k], &[0.5])[0];
+        lp.insert(i + 1, v);
+    }
+}
+
+/// The region's normal (its faces' normals by area) and middle.
+fn region_frame(m: &Mesh, region: &[usize], outline: &[u32]) -> (DVec3, DVec3) {
+    let n: DVec3 = region.iter().map(|&f| m.face_normal(f) * m.face_area(f).abs().max(1e-9)).sum();
+    let c = outline.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / outline.len().max(1) as f64;
+    (n.try_normalize().unwrap_or(DVec3::Y), c)
+}
+
+/// Whether two picked faces (or groups) look at each other: a straight
+/// bridge; else it needs rows to bend round (Maya's smooth path).
+pub fn bridge_facing(m: &Mesh, faces: &[usize]) -> bool {
+    let Ok(regions) = face_regions(m, faces) else { return true };
+    if regions.len() != 2 || regions[0].1.is_empty() || regions[1].1.is_empty() {
+        return true;
+    }
+    let (na, ca) = region_frame(m, &regions[0].0, &regions[0].1[0]);
+    let (nb, cb) = region_frame(m, &regions[1].0, &regions[1].1[0]);
+    let d = (cb - ca).try_normalize().unwrap_or(na);
+    na.dot(d) > 0.8 && nb.dot(-d) > 0.8
+}
+
+/// Maya's Bridge in Face mode: two faces, or two groups of faces (each a
+/// connected region), taken away and their borders joined by quads. The
+/// rows follow Maya's smooth path: leaving each group along its normal,
+/// the section turned with the path (two faces looking the same way make
+/// an arch, a handle); facing each other it is straight. Borders of
+/// different counts get points in the shorter one's longest edges; a group
+/// with holes bridges each hole to the other group's (as many holes).
+pub fn bridge_regions(m: &mut Mesh, faces: &[usize], div: usize) -> Result<Vec<u32>, String> {
+    let regions = face_regions(m, faces)?;
+    if regions.len() != 2 {
+        return Err(if regions.len() < 2 {
+            "pick two faces, or two groups of faces apart from each other (these touch along an edge)".into()
+        } else {
+            format!("pick two faces or two groups of faces ({} groups picked)", regions.len())
+        });
+    }
+    let (ra, rb) = (&regions[0], &regions[1]);
+    if ra.1.len() != rb.1.len() {
+        return Err(format!("the two groups need as many holes ({} and {})", ra.1.len() - 1, rb.1.len() - 1));
+    }
+    let va: HashSet<u32> = ra.1.iter().flatten().copied().collect();
+    if rb.1.iter().flatten().any(|v| va.contains(v)) {
+        return Err("the two faces touch at a point: nothing to bridge".into());
+    }
+    let (na, ca) = region_frame(m, &ra.0, &ra.1[0]);
+    let (nb, cb) = region_frame(m, &rb.0, &rb.1[0]);
+    let mat = m.faces[ra.0[0]].mat;
+    let ids_a: HashSet<u32> = ra.0.iter().chain(rb.0.iter()).map(|&f| m.faces[f].id).collect();
     let mut out = m.clone();
-    out.faces.retain(|f| f.id != a.id && f.id != b.id);
-    let ids = ring_quads(&mut out, la, &pb, true, div, a.mat);
+    // each hole with the other group's nearest one
+    let mut pairs: Vec<(Vec<u32>, Vec<u32>)> = vec![(ra.1[0].clone(), rb.1[0].clone())];
+    let mut left: Vec<Vec<u32>> = rb.1[1..].to_vec();
+    let mid = |l: &[u32]| l.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / l.len() as f64;
+    for h in &ra.1[1..] {
+        let shift = cb - ca;
+        let k = (0..left.len()).min_by(|&i, &j| (mid(h) + shift - mid(&left[i])).length().total_cmp(&(mid(h) + shift - mid(&left[j])).length())).unwrap();
+        pairs.push((h.clone(), left.remove(k)));
+    }
+    let d = (cb - ca).length().max(1e-9);
+    // the path's pull at each end: the gap, more when the group looks away
+    // from the other, by its reach (a handle clears what lies between)
+    let dir = (cb - ca) / d;
+    let reach = |l: &[u32], c: DVec3| l.iter().map(|&v| (m.pos[v as usize] - c).length()).fold(0.0, f64::max);
+    let ta = na * (d + (1.0 - na.dot(dir)) * reach(&ra.1[0], ca));
+    let tb = nb * (d + (1.0 + nb.dot(dir)) * reach(&rb.1[0], cb));
+    let mut ids = Vec::new();
+    for (mut la, mut lb) in pairs {
+        let n = la.len().max(lb.len());
+        grow_loop(&mut out, &mut la, n);
+        grow_loop(&mut out, &mut lb, n);
+        out.faces.retain(|f| !ids_a.contains(&f.id));
+        let pb = paired_along(&out, &la, &lb, ca, cb, transport(na, nb, cb - ca));
+        // the rows between: on the path from one middle to the other
+        let rows: Vec<Vec<DVec3>> = (1..=div).map(|j| {
+            let t = j as f64 / (div + 1) as f64;
+            let (h00, h10, h01, h11) = (2.0 * t * t * t - 3.0 * t * t + 1.0, t * t * t - 2.0 * t * t + t, -2.0 * t * t * t + 3.0 * t * t, t * t * t - t * t);
+            let c = ca * h00 + ta * h10 + cb * h01 - tb * h11;
+            let (d00, d10, d01, d11) = (6.0 * t * t - 6.0 * t, 3.0 * t * t - 4.0 * t + 1.0, -6.0 * t * t + 6.0 * t, 3.0 * t * t - 2.0 * t);
+            let tan = (ca * d00 + ta * d10 + cb * d01 - tb * d11).try_normalize().unwrap_or(na);
+            let qa = glam::DQuat::from_rotation_arc(na, tan);
+            let qb = glam::DQuat::from_rotation_arc(-nb, tan);
+            (0..n).map(|i| {
+                let oa = qa * (out.pos[la[i] as usize] - ca);
+                let ob = qb * (out.pos[pb[i] as usize] - cb);
+                c + oa * (1.0 - t) + ob * t
+            }).collect()
+        }).collect();
+        ids.extend(rows_quads(&mut out, &la, &pb, &rows, mat));
+    }
     let before = crate::mesh::check(m).closed();
     let after = crate::mesh::check(&out);
     if before && !after.closed() {
@@ -343,10 +516,55 @@ pub fn bridge_faces(m: &mut Mesh, f1: usize, f2: usize, div: usize) -> Result<Ve
         });
     }
     if out.volume() < 0.0 && m.volume() > 0.0 {
-        return Err("the two faces look the same way: a bridge would turn the part inside out".into());
+        return Err("the bridge would turn the part inside out (add divisions so it can bend round)".into());
     }
     *m = out;
     Ok(ids)
+}
+
+/// The turn the path from one group to the other gives a section: from
+/// leaving the second (against its normal) to leaving the first; two
+/// groups looking the same way turn half round across the path.
+fn transport(na: DVec3, nb: DVec3, gap: DVec3) -> glam::DQuat {
+    let (from, to) = (-nb, na);
+    if from.dot(to) < -0.999 {
+        let axis = gap.cross(na).try_normalize().unwrap_or_else(|| na.any_orthonormal_vector());
+        glam::DQuat::from_axis_angle(axis, std::f64::consts::PI)
+    } else {
+        glam::DQuat::from_rotation_arc(from, to)
+    }
+}
+
+/// `b`'s points facing `a`'s (run the other way round), `b`'s section
+/// turned by `q` onto `a`'s before the nearest pairing is looked for.
+fn paired_along(m: &Mesh, a: &[u32], b: &[u32], ca: DVec3, cb: DVec3, q: glam::DQuat) -> Vec<u32> {
+    let n = a.len();
+    let mut best = (f64::MAX, 0usize);
+    for k in 0..n {
+        let s: f64 = (0..n).map(|i| ((m.pos[a[i] as usize] - ca) - q * (m.pos[b[(k + n - i) % n] as usize] - cb)).length()).sum();
+        if s < best.0 {
+            best = (s, k);
+        }
+    }
+    (0..n).map(|i| b[(best.1 + n * 2 - i) % n]).collect()
+}
+
+/// The quads between two closed rows of points through the rows given.
+fn rows_quads(m: &mut Mesh, a: &[u32], b: &[u32], mid: &[Vec<DVec3>], mat: u16) -> Vec<u32> {
+    let n = a.len();
+    let mut rows = vec![a.to_vec()];
+    for r in mid {
+        rows.push(r.iter().map(|&p| m.add_vert(p)).collect());
+    }
+    rows.push(b.to_vec());
+    let mut ids = Vec::new();
+    for r in 0..rows.len() - 1 {
+        for i in 0..n {
+            let i1 = (i + 1) % n;
+            ids.push(m.add_face(vec![vec![rows[r][i], rows[r][i1], rows[r + 1][i1], rows[r + 1][i]]], mat));
+        }
+    }
+    ids
 }
 
 /// `b`'s points facing `a`'s, `b` run the other way round (the quads
@@ -425,16 +643,27 @@ pub fn bridge_edges(m: &mut Mesh, edges: &[(u32, u32)], div: usize) -> Result<Ve
     if ca != cb {
         return Err("a whole hole's rim bridges to another whole rim only".into());
     }
-    if a.len() != b.len() {
-        return Err(format!("the two runs need as many edges ({} and {})", a.len() - usize::from(!ca), b.len() - usize::from(!cb)));
-    }
     if a.iter().any(|v| b.contains(v)) {
         return Err("the two runs touch: nothing to bridge".into());
     }
-    let pb = paired(m, a, b, *ca);
     let mat = m.faces.first().map(|f| f.mat).unwrap_or(0);
     let mut out = m.clone();
-    let ids = ring_quads(&mut out, a, &pb, *ca, div, mat);
+    // as many points on both: the shorter one's longest edges cut
+    let (mut a, mut b) = (a.clone(), b.clone());
+    let n = a.len().max(b.len());
+    for run in [&mut a, &mut b] {
+        if *ca {
+            grow_loop(&mut out, run, n);
+        } else {
+            while run.len() < n {
+                let i = (0..run.len() - 1).max_by(|&i, &j| (out.pos[run[i] as usize] - out.pos[run[i + 1] as usize]).length().total_cmp(&(out.pos[run[j] as usize] - out.pos[run[j + 1] as usize]).length())).unwrap();
+                let v = split_edge_at(&mut out, run[i], run[i + 1], &[0.5])[0];
+                run.insert(i + 1, v);
+            }
+        }
+    }
+    let pb = paired(&out, &a, &b, *ca);
+    let ids = ring_quads(&mut out, &a, &pb, *ca, div, mat);
     if crate::mesh::check(&out).bad > crate::mesh::check(m).bad {
         return Err(format!("the bridge would turn faces against each other ({})", crate::mesh::check(&out)));
     }
@@ -572,6 +801,21 @@ pub fn merge_groups(m: &mut Mesh, groups: &[Vec<u32>]) -> Vec<u32> {
         });
     }
     kept
+}
+
+/// Maya's Target Weld: each point `from` put on its target and made one
+/// with it (the target does not move). Returns the points kept.
+pub fn target_weld(m: &mut Mesh, pairs: &[(u32, u32)]) -> Vec<u32> {
+    let n = m.pos.len() as u32;
+    let mut groups: Vec<Vec<u32>> = Vec::new();
+    for &(from, to) in pairs {
+        if from == to || from >= n || to >= n {
+            continue;
+        }
+        m.pos[from as usize] = m.pos[to as usize];
+        groups.push(vec![to, from]);
+    }
+    merge_groups(m, &groups)
 }
 
 /// An outline that runs through a point twice (two corners of a face
@@ -770,6 +1014,75 @@ mod tests {
         let c = check(&m);
         assert!(c.closed() && c.bad == 0, "{c}");
         assert!((m.volume() - (v0 + 10.0 * 10.0 * 10.0)).abs() < 1e-6, "{}", m.volume() - v0);
+    }
+
+    #[test]
+    fn faces_bridged_as_maya_does() {
+        let two = || {
+            let mut t = cube(10.0, 10.0, 10.0);
+            let mut b = cube(10.0, 10.0, 10.0);
+            b.translate(DVec3::new(30.0, 0.0, 0.0));
+            t.append(&b);
+            t
+        };
+        let find = |m: &Mesh, n: DVec3, x: f64| (0..m.faces.len()).find(|&f| m.face_normal(f).dot(n) > 0.9 && (m.face_centre(f).x - x).abs() < 5.01).unwrap();
+        // two groups (a side and the top of each block): one bridge
+        let mut m = two();
+        let fs = vec![find(&m, DVec3::X, 0.0), find(&m, DVec3::Y, 0.0), find(&m, -DVec3::X, 30.0), find(&m, DVec3::Y, 30.0)];
+        assert!(!bridge_facing(&m, &fs));
+        let ids = bridge_regions(&mut m, &fs, 4).unwrap();
+        assert_eq!(ids.len(), 6 * 5);
+        let c = check(&m);
+        assert!(c.closed() && c.bad == 0, "{c}");
+        assert!(m.volume() > 2000.0, "{}", m.volume());
+        // a face of 4 corners and one of 5: the shorter one gets a point
+        let mut m = two();
+        let fb = find(&m, -DVec3::X, 30.0);
+        let l = m.faces[fb].loops[0].clone();
+        split_edge_at(&mut m, l[0], l[1], &[0.5]);
+        let fs = vec![find(&m, DVec3::X, 0.0), find(&m, -DVec3::X, 30.0)];
+        assert!(bridge_facing(&m, &fs));
+        let ids = bridge_regions(&mut m, &fs, 0).unwrap();
+        assert_eq!(ids.len(), 5);
+        let c = check(&m);
+        assert!(c.closed() && c.bad == 0, "{c}");
+        assert!((m.volume() - 4000.0).abs() < 1e-6, "{}", m.volume());
+        // two tops: a handle arching over the gap
+        let mut m = two();
+        let fs = vec![find(&m, DVec3::Y, 0.0), find(&m, DVec3::Y, 30.0)];
+        assert!(!bridge_facing(&m, &fs));
+        bridge_regions(&mut m, &fs, 6).unwrap();
+        let c = check(&m);
+        assert!(c.closed() && c.bad == 0, "{c}");
+        let (_, hi) = m.bounds().unwrap();
+        assert!(hi.y > 10.0, "{}", hi.y);
+        assert!(m.volume() > 2000.0);
+        // one block's top cut in three strips: the outer two make a handle
+        // over the middle one, its rows turned along the path
+        let mut m = cube(30.0, 10.0, 10.0);
+        let (_, hi) = m.bounds().unwrap();
+        let top_x: Vec<(u32, u32)> = ring_of(&m, 0).into_iter().filter(|&(a, _)| m.pos[a as usize].y > hi.y - 1e-9).collect();
+        connect_edges(&mut m, &top_x, 2, 0.5, None).unwrap();
+        let up: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.9).collect();
+        let l = *up.iter().min_by(|&&a, &&b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+        let r = *up.iter().max_by(|&&a, &&b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+        let v0 = m.volume();
+        let ids = bridge_regions(&mut m, &[l, r], 6).unwrap();
+        let c = check(&m);
+        assert!(c.closed() && c.bad == 0, "{c}");
+        assert!(m.volume() > v0, "{} {}", m.volume(), v0);
+        // no quad of the handle twisted: each is flat-ish and faces out
+        for &id in &ids {
+            let f = m.faces.iter().position(|f| f.id == id).unwrap();
+            let lp = &m.faces[f].loops[0];
+            let d1 = (m.pos[lp[2] as usize] - m.pos[lp[0] as usize]).length();
+            let d2 = (m.pos[lp[3] as usize] - m.pos[lp[1] as usize]).length();
+            assert!(d1 / d2 < 3.0 && d2 / d1 < 3.0, "a twisted quad: diagonals {d1} {d2}");
+        }
+        // one group only, or three: refused, said
+        let mut m = two();
+        let fs = vec![find(&m, DVec3::X, 0.0), find(&m, DVec3::Y, 0.0)];
+        assert!(bridge_regions(&mut m, &fs, 0).is_err());
     }
 
     #[test]

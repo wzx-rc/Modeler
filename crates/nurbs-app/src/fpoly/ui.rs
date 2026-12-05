@@ -2,7 +2,7 @@
 //! outliner with each object's live modifiers, the marking menu, the help
 //! box. The islands are Forme's (`crate::widgets`).
 
-use crate::fpoly::state::{fmt, AppState, Gesture, Hover, Last, Marking, Mode, Press, Prim, Tool, H_FREE, H_PLANE};
+use crate::fpoly::state::{fmt, AppState, Gesture, Hover, Last, MarkKind, Marking, Mode, Orient, Press, Prim, Tool, H_FREE};
 use egui::{pos2, vec2, Align2, Color32, Event, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind};
 use forme_poly::Op;
 use glam::Vec2;
@@ -113,6 +113,8 @@ fn viewport(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
     if resp.hovered() && scroll.y.abs() > 0.0 {
         st.camera.zoom((scroll.y * 0.0022).exp());
     }
+    st.v_held = ctx.input(|i| i.key_down(Key::V));
+    st.wer_held = ctx_keys_held(ctx);
     for e in events {
         if let Event::PointerButton { pos, button, pressed, modifiers } = e {
             let Some(b) = button_index(button) else { continue };
@@ -141,9 +143,23 @@ fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
                 gesture = Gesture::Place;
             }
             1 if matches!(st.tool, Tool::Create(_)) => st.place_cancel(),
+            // Maya: W, E or R held and a left click, the manipulator's frame
+            0 if st.wer_held => {
+                st.marking = Some(Marking { at: p, opened: st.now, kind: MarkKind::Orient, over: None });
+                gesture = Gesture::Marking;
+            }
+            0 if st.weld => {
+                gesture = if st.begin_weld(p) { Gesture::Weld } else { Gesture::Pending };
+            }
             0 => {
                 if st.tool != Tool::Cut {
-                    if let Some(ax) = st.gizmo_handle_at(p) {
+                    if st.extrude_arrow_at(p) && st.begin_arrow(p) {
+                        // the extrusion's arrow (Forme NURBS's): its depth
+                        gesture = Gesture::Gizmo;
+                    } else if let Some(ax) = st.gizmo_handle_at(p) {
+                        // Maya: the handle pressed stays picked (the middle
+                        // button then drags it from anywhere)
+                        st.gizmo_pick = Some(ax);
                         // Maya: Shift + drag on the move gizmo extrudes what
                         // is picked (faces, border edges) and moves the copy
                         if m.shift && st.tool == Tool::Move && matches!(st.mode, Mode::Face | Mode::Edge) && st.begin_gizmo_extrude(ax, p) {
@@ -162,12 +178,20 @@ fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
                 }
             }
             1 => {
-                st.marking = Some(Marking { at: p, opened: st.now });
+                // Maya: the right button alone the components (on the
+                // object under it), Shift the tools, Ctrl the conversions
+                let kind = if m.shift { MarkKind::Tools } else if m.ctrl || m.command { MarkKind::Convert } else { MarkKind::Select };
+                st.marking = Some(Marking { at: p, opened: st.now, kind, over: st.object_under(p) });
                 gesture = Gesture::Marking;
             }
             2 => {
                 if st.begin_mid_edit(p, m.shift) {
                     gesture = Gesture::Mid;
+                } else if let Some(ax) = st.gizmo_pick.filter(|&a| st.pivot().is_some() && handle_fits(st.tool, a)) {
+                    // Maya: the middle button drags the handle picked last,
+                    // from anywhere in the view
+                    st.begin_gizmo(ax, p);
+                    gesture = Gesture::Gizmo;
                 } else if st.tool == Tool::Move && st.pivot().is_some() {
                     // Maya: the middle button drags the gizmo's free move
                     st.begin_gizmo(H_FREE, p);
@@ -181,6 +205,22 @@ fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
         }
     }
     st.press = Some(Press { button: b, at: p, shift: m.shift, ctrl: m.ctrl || m.command, alt: m.alt, moved: false, gesture });
+}
+
+/// W, E or R held down (Maya: with a left click, the frame's menu).
+fn ctx_keys_held(ctx: &egui::Context) -> bool {
+    ctx.input(|i| (i.key_down(Key::W) || i.key_down(Key::E) || i.key_down(Key::R)) && !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.alt)
+}
+
+/// A handle that belongs to this tool's manipulator.
+fn handle_fits(tool: Tool, h: usize) -> bool {
+    use crate::gizmo::Part;
+    match (tool, crate::fpoly::state::part_of(h)) {
+        (Tool::Move, Some(Part::Axis(_) | Part::Plane(_) | Part::Free)) => true,
+        (Tool::Rotate, Some(Part::Rot(_))) => true,
+        (Tool::Scale, Some(Part::Side(..) | Part::ScaleAll)) => true,
+        _ => false,
+    }
 }
 
 fn picked_face_under(st: &AppState, p: Vec2) -> bool {
@@ -223,11 +263,16 @@ fn moved(st: &mut AppState, pr: Press, delta: Vec2, mods: egui::Modifiers) {
         Gesture::Gizmo => {
             // embedded: the app's Snap on snaps without Ctrl, Ctrl frees it
             let snap = if st.embedded { st.snap_default != pr.ctrl } else { pr.ctrl };
-            st.update_gizmo(p, snap)
+            if st.drag_is_arrow() {
+                st.update_arrow(p, snap)
+            } else {
+                st.update_gizmo(p, snap)
+            }
         }
         Gesture::Extrude => st.update_shift_extrude(p, pr.ctrl),
         Gesture::Mid => st.update_mid_edit(p, mods.shift),
         Gesture::Place => st.place_move(p, mods.ctrl || mods.command),
+        Gesture::Weld => st.hover_at(p),
         _ => {}
     }
 }
@@ -247,10 +292,11 @@ fn released(st: &mut AppState, p: Vec2, m: egui::Modifiers) {
         Gesture::Marquee => st.marquee(pr.at, p, shift, ctrl),
         Gesture::Gizmo | Gesture::Extrude | Gesture::Mid => st.end_drag(),
         Gesture::Place => st.place_commit(),
+        Gesture::Weld => st.finish_weld(p),
         Gesture::Marking => {
             if let Some(mk) = st.marking.take() {
-                if let Some(item) = marking_item(st.mode, mk.at, p) {
-                    run_item(st, item);
+                if let Some(item) = marking_item(mk.kind, st.mode, mk.at, p) {
+                    run_item(st, item, mk.over);
                 }
             }
         }
@@ -276,19 +322,18 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
             _ => key,
         };
         let ctrl = m.ctrl || m.command;
-        // embedded: the app's number row (1 Object, 2 Vertex, 3 Edge,
-        // 4 Face, ² Object; Ctrl + 1 Isolate, Ctrl + 2 to 4 convert), as in
-        // every tab; the Function keys are the same in both
-        let k = if st.embedded {
-            if ctrl && k == Key::Num1 {
+        // embedded: the app's number row, the same as here since 5 Dec.
+        // (1 Vertex, 2 Edge, 3 Face, 4 or ² Object); Ctrl + 1 Isolate,
+        // Ctrl + 2 to 4 convert, as in every tab
+        let k = if st.embedded && ctrl {
+            if k == Key::Num1 {
                 st.toggle_isolate();
                 continue;
             }
             match k {
-                Key::Num1 | Key::Backtick => Key::F8,
-                Key::Num2 => Key::F9,
-                Key::Num3 => Key::F10,
-                Key::Num4 => Key::F11,
+                Key::Num2 => Key::F10,
+                Key::Num3 => Key::F11,
+                Key::Num4 | Key::Backtick => Key::F8,
                 o => o,
             }
         } else {
@@ -346,6 +391,8 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
                 } else if st.tool == Tool::Cut {
                     st.end_cut();
                     st.tool = Tool::Select;
+                } else if st.weld {
+                    st.end_weld();
                 } else if k == Key::Escape {
                     st.marking = None;
                 }
@@ -362,6 +409,7 @@ pub fn set_tool(st: &mut AppState, t: Tool) {
     st.commit();
     st.place_cancel();
     st.end_cut();
+    st.end_weld();
     st.tool = t;
 }
 
@@ -373,6 +421,13 @@ enum Item {
     Edge,
     Face,
     Object,
+    ToVertex,
+    ToEdge,
+    ToFace,
+    ToObject,
+    EdgeLoop,
+    Grow,
+    Shrink,
     Cut,
     Bevel,
     Union,
@@ -383,27 +438,47 @@ enum Item {
     Connect,
     FillHole,
     Merge,
+    TargetWeld,
+    OrientWorld,
+    OrientObject,
+    OrientComponent,
 }
 
-/// N, NE, E, SE, S, SW, W, NW: the modes where Maya and the NURBS tab put
-/// them (Edge up, Face down, Vertex left, Object up right), the rest by
-/// what is worked on.
-fn items(mode: Mode) -> [(Item, &'static str); 8] {
-    let (e, se, sw, nw) = match mode {
-        Mode::Object => ((Item::Cut, "Multi-Cut"), (Item::Bevel, "Bevel"), (Item::Sub, "Boolean Sub"), (Item::Union, "Boolean Union")),
-        Mode::Edge => ((Item::Connect, "Connect"), (Item::Bevel, "Bevel"), (Item::Bridge, "Bridge"), (Item::Extrude, "Extrude")),
-        Mode::Face => ((Item::Extrude, "Extrude"), (Item::Inset, "Inset"), (Item::Bridge, "Bridge"), (Item::Connect, "Connect")),
-        Mode::Vertex => ((Item::Connect, "Connect"), (Item::Merge, "Merge"), (Item::Cut, "Multi-Cut"), (Item::FillHole, "Fill Hole")),
-    };
-    [(Item::Edge, "Edge"), (Item::Object, "Object Mode"), e, se, (Item::Face, "Face"), sw, (Item::Vertex, "Vertex"), nw]
+type Slot = Option<(Item, &'static str)>;
+
+/// N, NE, E, SE, S, SW, W, NW, as Maya's three marking menus. The right
+/// button alone: the components (Edge up, Face down, Vertex left, Object
+/// Mode up right). Shift: the tools of the mode. Ctrl: the conversions.
+fn items(kind: MarkKind, mode: Mode) -> [Slot; 8] {
+    use Item::*;
+    match kind {
+        MarkKind::Select => [Some((Edge, "Edge")), Some((Object, "Object Mode")), None, None, Some((Face, "Face")), None, Some((Vertex, "Vertex")), None],
+        MarkKind::Orient => [Some((OrientWorld, "World")), None, Some((OrientObject, "Object")), None, Some((OrientComponent, "Component")), None, None, None],
+        MarkKind::Convert => [
+            Some((ToEdge, "To Edges")),
+            Some((ToObject, "To Object")),
+            if mode == Mode::Edge { Some((EdgeLoop, "To Edge Loop")) } else { None },
+            if mode == Mode::Edge { Some((Grow, "Grow")) } else { None },
+            Some((ToFace, "To Faces")),
+            if mode == Mode::Edge { Some((Shrink, "Shrink")) } else { None },
+            Some((ToVertex, "To Vertices")),
+            None,
+        ],
+        MarkKind::Tools => match mode {
+            Mode::Object => [Some((Cut, "Multi-Cut")), None, Some((Bevel, "Bevel")), None, Some((Sub, "Boolean Sub")), None, Some((Union, "Boolean Union")), None],
+            Mode::Edge => [Some((Connect, "Connect")), Some((Cut, "Multi-Cut")), Some((Bevel, "Bevel")), Some((FillHole, "Fill Hole")), Some((Bridge, "Bridge")), Some((Merge, "Merge")), Some((Extrude, "Extrude")), Some((TargetWeld, "Target Weld"))],
+            Mode::Face => [Some((Extrude, "Extrude")), Some((Cut, "Multi-Cut")), Some((Inset, "Inset")), Some((Bevel, "Bevel")), Some((Bridge, "Bridge")), None, Some((Connect, "Connect")), None],
+            Mode::Vertex => [Some((Connect, "Connect")), Some((Cut, "Multi-Cut")), Some((Merge, "Merge")), None, Some((TargetWeld, "Target Weld")), None, Some((FillHole, "Fill Hole")), None],
+        },
+    }
 }
 
-fn marking_item(mode: Mode, at: Vec2, p: Vec2) -> Option<Item> {
+fn marking_item(kind: MarkKind, mode: Mode, at: Vec2, p: Vec2) -> Option<Item> {
     let d = p - at;
     if d.length() < 22.0 {
         return None;
     }
-    Some(items(mode)[octant(d)].0)
+    items(kind, mode)[octant(d)].map(|x| x.0)
 }
 
 fn octant(d: Vec2) -> usize {
@@ -412,16 +487,26 @@ fn octant(d: Vec2) -> usize {
     (((a / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8)) as usize
 }
 
-fn run_item(st: &mut AppState, item: Item) {
+fn run_item(st: &mut AppState, item: Item, over: Option<u32>) {
     match item {
-        Item::Vertex => st.set_mode(Mode::Vertex),
-        Item::Edge => st.set_mode(Mode::Edge),
-        Item::Face => st.set_mode(Mode::Face),
+        Item::Vertex => st.mode_on(Mode::Vertex, over),
+        Item::Edge => st.mode_on(Mode::Edge, over),
+        Item::Face => st.mode_on(Mode::Face, over),
         Item::Object => {
             st.set_mode(Mode::Object);
             st.end_cut();
             st.tool = Tool::Select;
         }
+        Item::ToVertex => st.convert_to(Mode::Vertex),
+        Item::ToEdge => st.convert_to(Mode::Edge),
+        Item::ToFace => st.convert_to(Mode::Face),
+        Item::ToObject => {
+            st.convert_to(Mode::Object);
+            st.end_cut();
+        }
+        Item::EdgeLoop => st.loops_of_picked(),
+        Item::Grow => st.grow_edges(true),
+        Item::Shrink => st.grow_edges(false),
         Item::Cut => st.start_cut(),
         Item::Bevel => st.bevel(),
         Item::Union => st.boolean(Op::Union),
@@ -432,24 +517,47 @@ fn run_item(st: &mut AppState, item: Item) {
         Item::Connect => st.connect(),
         Item::FillHole => st.fill_hole(),
         Item::Merge => st.merge(),
+        Item::TargetWeld => st.start_weld(),
+        Item::OrientWorld => set_orient(st, Orient::World),
+        Item::OrientObject => set_orient(st, Orient::Object),
+        Item::OrientComponent => set_orient(st, Orient::Component),
     }
+}
+
+fn orient_item(o: Orient) -> Item {
+    match o {
+        Orient::World => Item::OrientWorld,
+        Orient::Object => Item::OrientObject,
+        Orient::Component => Item::OrientComponent,
+    }
+}
+
+fn set_orient(st: &mut AppState, o: Orient) {
+    st.orient = o;
+    st.toast(format!("Axis orientation: {}", o.name()), false);
 }
 
 fn marking_menu(ui: &egui::Painter, st: &AppState) {
     let Some(mk) = &st.marking else { return };
     let c = p2(mk.at);
-    let sel = marking_item(st.mode, mk.at, st.pointer);
+    let sel = marking_item(mk.kind, st.mode, mk.at, st.pointer);
     ui.circle_filled(c, 5.0, PANEL());
     ui.circle_stroke(c, 5.0, Stroke::new(1.0, PANEL_BORDER()));
     ui.line_segment([c, p2(st.pointer)], Stroke::new(1.5, theme::tint(theme::accent(), 0.7)));
-    for (k, (item, label)) in items(st.mode).iter().enumerate() {
+    for (k, slot) in items(mk.kind, st.mode).iter().enumerate() {
+        let Some((item, label)) = slot else { continue };
         let a = k as f32 * std::f32::consts::FRAC_PI_4;
         let dir = vec2(a.sin(), -a.cos());
-        let r = if k % 2 == 0 { 78.0 } else { 98.0 };
+        // as Maya's: each label leans away from the centre from its
+        // point (right of it on the right side, above it at the top…),
+        // so a corner's label never runs into its neighbours'
+        let r = if k % 2 == 0 { 64.0 } else { 74.0 };
         let at = c + dir * r;
-        let on = sel == Some(*item);
+        let on = sel == Some(*item) || (mk.kind == MarkKind::Orient && sel.is_none() && orient_item(st.orient) == *item);
         let g = ui.layout_no_wrap(label.to_string(), medium(13.0), if on { theme::accent_text() } else { TEXT_STRONG() });
-        let rect = Rect::from_center_size(at, g.size() + vec2(22.0, 12.0));
+        let size = g.size() + vec2(22.0, 12.0);
+        let lean = vec2(if dir.x > 0.3 { 0.5 } else if dir.x < -0.3 { -0.5 } else { 0.0 }, if dir.y < -0.9 { -0.5 } else if dir.y > 0.9 { 0.5 } else { 0.0 });
+        let rect = Rect::from_center_size(at + lean * size, size);
         ui.rect(rect, 8.0, if on { theme::accent_bg() } else { PANEL() }, Stroke::new(1.0, if on { theme::accent_border() } else { PANEL_BORDER() }), StrokeKind::Inside);
         ui.galley(rect.center() - g.size() / 2.0, g, TEXT_STRONG());
     }
@@ -513,7 +621,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 if widgets::icon_btn(ui, Icon::EdgePoint, matches!(st.last, Some(Last::Connect { .. })), "Connect (Shift + C): an edge ring's middles joined, a face's edges crossed, two points of a face joined · middle drag: slide · Shift + middle drag: segments", 28.0).clicked() {
                     st.connect();
                 }
-                if widgets::icon_btn(ui, Icon::EdgeLoop, matches!(st.last, Some(Last::Bridge { .. })), "Bridge (Shift + B): two faces, or two runs of border edges · middle drag: divisions", 28.0).clicked() {
+                if widgets::icon_btn(ui, Icon::EdgeLoop, matches!(st.last, Some(Last::Bridge { .. })), "Bridge (Shift + B): two faces or two groups of faces, or two runs of border edges · middle drag: divisions", 28.0).clicked() {
                     st.bridge();
                 }
                 if widgets::icon_btn(ui, Icon::ModeVertex, matches!(st.last, Some(Last::Merge { .. })), "Merge (Shift + M): the picked points made one; edges, faces: each piece · middle drag: the threshold", 28.0).clicked() {
@@ -1179,8 +1287,7 @@ fn width_scale(st: &AppState, obj: u32, w: f64) -> Scale {
 }
 
 /// The help's title and lines (key, what it does) for the tool and mode.
-/// Embedded, the mode keys are the app's (1 Object, 2 Vertex, 3 Edge,
-/// 4 Face).
+/// The mode keys are the app's (1 Vertex, 2 Edge, 3 Face, 4 Object).
 pub fn help_lines(st: &AppState) -> (&'static str, Vec<(&'static str, &'static str)>) {
     let lines: &[(&str, &str)] = match (st.tool, st.mode) {
         (Tool::Create(_), _) => &[("Move", "it follows the pointer: on a face (its middle catches), else the ground"), ("Click", "put there"), ("Ctrl", "no catch"), ("Esc / right click", "cancel")],
@@ -1198,14 +1305,7 @@ pub fn help_lines(st: &AppState) -> (&'static str, Vec<(&'static str, &'static s
         (_, Mode::Edge) => "Edge",
         (_, Mode::Face) => "Face",
     };
-    let lines = lines
-        .iter()
-        .map(|&(k, w)| match (st.embedded, k) {
-            (true, "1 2 3") => ("2 3 4", w),
-            (true, "4") => ("1", w),
-            _ => (k, w),
-        })
-        .collect();
+    let lines = lines.to_vec();
     (title, lines)
 }
 
@@ -1253,11 +1353,32 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 if !seen && !picked {
                     continue;
                 }
-                let c = if picked { theme::EDGE_SEL } else if hov { theme::HOT } else { Color32::from_rgb(0x9A, 0xC8, 0xFF) };
+                let c = if picked { crate::fpoly::draw::XSI_SEL } else if hov { crate::fpoly::draw::XSI_HOT } else { Color32::from_rgb(0x9A, 0xC8, 0xFF) };
                 painter.circle_filled(s, if hov { 5.0 } else if picked { 4.0 } else { 2.6 }, c);
                 if hov {
                     // the one a click would take (Maya's pre-selection)
-                    painter.circle_stroke(s, 8.5, Stroke::new(1.4, theme::HOT));
+                    painter.circle_stroke(s, 8.5, Stroke::new(1.4, crate::fpoly::draw::XSI_HOT));
+                }
+            }
+        }
+    }
+    // Target Weld: a line from what is dragged to the pointer, the
+    // target ringed
+    if let Some((obj, from)) = st.weld_from {
+        if let Some(m) = st.mesh_of(obj) {
+            let at = |v: u32| m.pos.get(v as usize).copied().and_then(|q| proj(q));
+            let src = match from {
+                Hover::Vertex(_, v) => at(v),
+                Hover::Edge(_, a, b, _) => m.pos.get(a as usize).zip(m.pos.get(b as usize)).and_then(|(x, y)| proj((*x + *y) * 0.5)),
+                _ => None,
+            };
+            if let Some(s) = src {
+                painter.line_segment([s, p2(st.pointer)], Stroke::new(1.8, theme::HOT));
+                painter.circle_filled(s, 4.0, theme::HOT);
+            }
+            if let Hover::Vertex(o, v) = st.hover {
+                if let (true, Some(t)) = (o == obj, at(v)) {
+                    painter.circle_stroke(t, 8.0, Stroke::new(1.6, theme::HOT));
                 }
             }
         }
@@ -1308,49 +1429,50 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
     }
     // the gizmo: Move's arrows, plane squares and centre; Rotate's rings;
     // Scale's cubes
-    let cols = [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z];
-    let over = if st.press.is_none() { st.gizmo_handle_at(st.pointer) } else { None };
-    let lit = |c: Color32, on: bool| if on { Color32::from_rgb(0xFF, 0xE0, 0x70) } else { c };
+    // (the common manipulator: Forme's arrows, squares, rings, side
+    // squares; the handle clicked last drawn yellow, Maya's)
+    let over = if st.press.is_none() { st.gizmo_handle_at(st.pointer).and_then(crate::fpoly::state::part_of) } else { None };
+    let held = st.drag_handle().and_then(crate::fpoly::state::part_of);
+    let picked = st.gizmo_pick.and_then(crate::fpoly::state::part_of);
+    // the last extrusion's arrow (Forme NURBS's), in place of the
+    // manipulator while its card shows
+    let arrow = st.extrude_arrow();
+    if let Some((a, b)) = arrow {
+        if let (Some(sa), Some(sb)) = (proj(a), proj(b)) {
+            let on = st.drag_is_arrow() || (st.press.is_none() && st.extrude_arrow_at(st.pointer));
+            crate::gizmo::draw_push(&painter, sa, sb, theme::accent(), PANEL(), on);
+            if on {
+                if let Some(Last::Extrude { d, .. }) = &st.last {
+                    painter.text(sb + vec2(14.0, -6.0), Align2::LEFT_BOTTOM, format!("Extrude {}{} mm", if *d > 0.0 { "+" } else { "−" }, fmt(d.abs())), medium(12.0), theme::HOT);
+                }
+            }
+        }
+    }
     match st.tool {
+        _ if arrow.is_some() => {}
         Tool::Move => {
-            if let (Some((c, ends)), Some(planes)) = (st.gizmo_axes(), st.gizmo_planes()) {
-                for k in 0..3 {
-                    let on = over == Some(H_PLANE + k);
-                    let col = lit(cols[k], on);
-                    let pts: Vec<Pos2> = planes[k].iter().map(|q| p2(*q)).collect();
-                    painter.add(egui::Shape::convex_polygon(pts, theme::tint(col, if on { 0.55 } else { 0.28 }), Stroke::new(1.4, col)));
-                }
-                for k in 0..3 {
-                    let col = lit(cols[k], over == Some(k));
-                    let (a, b) = (p2(c), p2(ends[k]));
-                    painter.line_segment([a, b], Stroke::new(2.6, col));
-                    let dir = (b - a).normalized();
-                    let side = vec2(-dir.y, dir.x);
-                    painter.add(egui::Shape::convex_polygon(vec![b + dir * 12.0, b + side * 5.0, b - side * 5.0], col, Stroke::NONE));
-                }
-                painter.rect_stroke(Rect::from_center_size(p2(c), vec2(12.0, 12.0)), 2.0, Stroke::new(1.6, lit(Color32::from_gray(230), over == Some(H_FREE))), StrokeKind::Middle);
+            if let Some((c, tips)) = st.gizmo_tips() {
+                crate::gizmo::draw_move(&painter, c, &tips, over, held, picked);
             }
         }
         Tool::Rotate => {
-            for k in 0..3 {
-                let ring: Vec<Pos2> = st.gizmo_ring(k).into_iter().map(p2).collect();
-                if ring.len() > 2 {
-                    let on = over == Some(crate::fpoly::state::H_ROT + k);
-                    painter.add(egui::Shape::line(ring, Stroke::new(if on { 3.0 } else { 2.0 }, lit(cols[k], on))));
-                }
+            if let (Some(rs), Some(c)) = (st.gizmo_rings(), st.gizmo_tips().map(|t| t.0)) {
+                crate::gizmo::draw_rings(&painter, &rs, over, held, picked);
+                crate::gizmo::centre_dot(&painter, c, 2.25);
             }
         }
         Tool::Scale => {
-            if let Some((c, ends)) = st.gizmo_axes() {
-                for k in 0..3 {
-                    let col = lit(cols[k], over == Some(crate::fpoly::state::H_SCALE + k));
-                    painter.line_segment([p2(c), p2(ends[k])], Stroke::new(2.6, col));
-                    painter.rect_filled(Rect::from_center_size(p2(ends[k]), vec2(10.0, 10.0)), 1.5, col);
-                }
-                painter.rect_filled(Rect::from_center_size(p2(c), vec2(12.0, 12.0)), 2.0, lit(Color32::from_gray(230), over == Some(crate::fpoly::state::H_SCALE_ALL)));
+            if let Some((c, _)) = st.gizmo_tips() {
+                crate::gizmo::draw_scale(&painter, &st.gizmo_sides(), Some(c), over, held, picked);
             }
         }
         _ => {}
+    }
+    // the frame other than the world's: named by the pivot
+    if matches!(st.tool, Tool::Move | Tool::Rotate | Tool::Scale) && st.orient != crate::fpoly::state::Orient::World && st.press.is_none() {
+        if let Some((c, _)) = st.gizmo_tips() {
+            painter.text(c + vec2(12.0, -12.0), Align2::LEFT_BOTTOM, st.orient.name(), regular(11.0), LABEL());
+        }
     }
     // the rectangle
     if let Some(pr) = &st.press {
@@ -1360,8 +1482,8 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
         }
     }
     // the readout by the pointer
-    if let Some(t) = &st.readout {
-        if matches!(st.press.as_ref().map(|p| p.gesture), Some(Gesture::Mid | Gesture::Gizmo | Gesture::Extrude)) || st.last.is_some() {
+    if let Some(t) = st.shown_readout().map(str::to_string) {
+        {
             let bottom = st.view_rect.map(|v| pos2((v[0] + v[2]) * 0.5, v[3] - 60.0)).unwrap_or(pos2(screen.center().x, screen.max.y - 74.0));
             let at = if st.press.is_some() { p2(st.pointer) + vec2(18.0, 18.0) } else { bottom };
             let g = painter.layout_no_wrap(t.clone(), medium(13.0), TEXT_STRONG());

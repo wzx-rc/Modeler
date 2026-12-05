@@ -210,6 +210,42 @@ fn profile_points(l: DVec3, r: DVec3, mid: DVec3, seg: usize, chamfer: bool) -> 
 /// stage takes two of its edges at least. `FORME_BEVEL_NO_STAGES=1`: all
 /// at once, as before.
 pub fn bevel(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelOut, String> {
+    // edges between two faces of one plane (an inset's diagonals picked
+    // with a rectangle, Romain 5 Dec.) have nothing to round: left out,
+    // so they do not hold back the edges round them
+    let topo = m.topo();
+    let flat = |&(a, b): &(u32, u32)| match (topo.half.get(&(a, b)), topo.half.get(&(b, a))) {
+        (Some(c), Some(d)) => m.face_normal(c.face as usize).dot(m.face_normal(d.face as usize)) > (0.5f64).to_radians().cos(),
+        _ => false,
+    };
+    let kept: Vec<(u32, u32)> = edges.iter().copied().filter(|e| !flat(e)).collect();
+    if kept.is_empty() && !edges.is_empty() {
+        return Err("those edges lie between faces of one plane: nothing to round".into());
+    }
+    // an open part (a face deleted, a plane): its holes are closed for
+    // the bevel by one face each, taken away after, so an edge ending on
+    // the border slides along it as it would along any edge (Maya's and
+    // Blender's do); an edge on the border itself stays as it is
+    let holes = crate::edit::borders(m, None);
+    if !holes.is_empty() && !kept.is_empty() {
+        let mut mc = m.clone();
+        let fill: HashSet<u32> = crate::edit::fill_holes(&mut mc, None).into_iter().collect();
+        let on_border: HashSet<(u32, u32)> = holes.iter().flat_map(|l| (0..l.len()).map(move |i| ekey(l[i], l[(i + 1) % l.len()]))).collect();
+        let inner: Vec<(u32, u32)> = kept.iter().copied().filter(|&(a, b)| !on_border.contains(&ekey(a, b))).collect();
+        if inner.is_empty() {
+            return Err("those edges are on the open border: nothing to round".into());
+        }
+        let mut o = bevel_any(&mc, &inner, opt)?;
+        o.mesh.faces.retain(|f| !fill.contains(&f.id));
+        o.mesh.compact();
+        o.new_faces.retain(|id| !fill.contains(id));
+        o.left_sharp += kept.len() - inner.len();
+        return Ok(o);
+    }
+    bevel_any(m, &kept, opt)
+}
+
+fn bevel_any(m: &Mesh, edges: &[(u32, u32)], opt: BevelOptions) -> Result<BevelOut, String> {
     if opt.support {
         return bevel_supported(m, edges, opt);
     }
@@ -2044,7 +2080,11 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
                     // kept as their middle line
                     ids.push(v);
                 } else {
-                    let pts = end_profile(pv, p.dirs[i], pl, prr, seg, opt.chamfer, mitre || endcap);
+                    // one bevelled edge ending among several others (a
+                    // boss's foot where its upright edge and an inset's
+                    // diagonal meet): its end lies against the faces
+                    // round v, through v, as an end cap's does
+                    let pts = end_profile(pv, p.dirs[i], pl, prr, seg, opt.chamfer, mitre || endcap || nb == 1);
                     for &pt in &pts[1..pts.len() - 1] {
                         ids.push(out.add_vert(pt));
                     }
@@ -2230,6 +2270,18 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
         ids.dedup();
         ids
     };
+    // the corner faces are turned the way the faces round them go (their
+    // own normal against the fan's says nothing at a concave end: a boss's
+    // foot bevelled where its upright edge and an inset's diagonal meet,
+    // Romain 5 Dec.); the normal only when the edges do not tell
+    let mut dirs_out: HashSet<(u32, u32)> = HashSet::default();
+    for f in &out.faces {
+        for l in &f.loops {
+            for i in 0..l.len() {
+                dirs_out.insert((l[i], l[(i + 1) % l.len()]));
+            }
+        }
+    }
     for (mut lp, around, mat, v, sides, fnrm) in patches {
         if at_v != u32::MAX {
             let ids = round_ids(at_v);
@@ -2248,9 +2300,14 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
             continue;
         }
         let n = out.loop_normal(&lp);
-        if n.dot(around) < 0.0 {
+        let (same, other) = (0..lp.len()).fold((0, 0), |(a, b), i| {
+            let e = (lp[i], lp[(i + 1) % lp.len()]);
+            (a + dirs_out.contains(&e) as usize, b + dirs_out.contains(&(e.1, e.0)) as usize)
+        });
+        if same > other || (same == other && n.dot(around) < 0.0) {
             lp.reverse();
         }
+        let n = out.loop_normal(&lp);
         // flat already (a rentrant round ending on two faces of one plane:
         // the end of its fill lies in it): one face, whatever its outline
         let flat = {
