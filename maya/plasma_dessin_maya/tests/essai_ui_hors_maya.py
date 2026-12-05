@@ -347,6 +347,8 @@ assert len(conts) == 1 and conts[0].endswith("|plasma_container_01"), conts
 assert src["container"] == NODES[conts[0]]["uuid"], src
 assert all(NODES[NODES[n]["parent"]]["parent"] == conts[0] for n in ls(type="plasmaDessin")), NODES
 assert "plasma_container_01 made with 2 drawings" in s.message, s.message
+# v0.20.2: the container's fill is named after it (Outliner).
+assert fill["name"] == "plasma_container_01_mesh", fill["name"]
 # Fill again with the container selected: same mesh, rebuilt (updated), 8 -> rings 2.
 select([conts[0]])
 pal.refresh_selection()

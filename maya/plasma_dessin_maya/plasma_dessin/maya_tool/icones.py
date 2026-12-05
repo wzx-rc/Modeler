@@ -14,7 +14,7 @@ def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
     Le tracé est fait sur une grille 30 x 22, mise à l'échelle.
     weight: stroke multiplier (small palette icons use a thicker stroke so it
     stays about 1.4 px once scaled down). minimal: no point dots (small icons)."""
-    if kind in ("logo", "group"):
+    if kind in ("logo", "group", "container"):
         _paint_brand(g, kind, w, h)
         return
     g.save()
@@ -161,8 +161,21 @@ def _paint_brand(g, kind, w, h):
         g.setBrush(QtGui.QColor(GREEN))
         g.drawRoundedRect(QtCore.QRectF(1.5 * k, 1.5 * k, 21 * k, 21 * k), 5 * k, 5 * k)
         _force_lines(g, 0, 0, size, DARK, max(1.0, 2.2 * k))
+    elif kind == "container":
+        # Path Container (v0.20.2): a sand box holding two drawings (a
+        # rectangle and a circle), unlike the green folder of PLASMA_lines.
+        pen = QtGui.QPen(QtGui.QColor(SAND), max(1.0, 1.5 * k))
+        pen.setJoinStyle(QtCore.Qt.RoundJoin)
+        g.setPen(pen)
+        g.setBrush(QtGui.QColor("#3a3020"))
+        g.drawRoundedRect(QtCore.QRectF(2.5 * k, 2.5 * k, 19 * k, 19 * k), 4 * k, 4 * k)
+        thin = QtGui.QPen(QtGui.QColor(GREEN), max(1.0, 1.6 * k))
+        g.setPen(thin)
+        g.setBrush(QtCore.Qt.NoBrush)
+        g.drawRoundedRect(QtCore.QRectF(5.5 * k, 6.5 * k, 8.5 * k, 7 * k), 1.8 * k, 1.8 * k)
+        g.drawEllipse(QtCore.QPointF(15 * k, 14.5 * k), 4 * k, 4 * k)
     else:
-        # Folder (container) filled dark green, green outline, the mark inside.
+        # Folder (storage group) filled dark green, green outline, the mark inside.
         path = QtGui.QPainterPath(QtCore.QPointF(2 * k, 6 * k))
         path.lineTo(2 * k, 4.5 * k)
         path.quadTo(2 * k, 3 * k, 3.5 * k, 3 * k)

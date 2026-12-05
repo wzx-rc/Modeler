@@ -565,7 +565,8 @@ def run(out_dir=None, scan=None, quit_after=True, only=None):
         show(ids(), True)
         nodes = [comp["name"] for comp in c.scene.components()]
         conts = [n for n in (cmds.ls("plasma_container_*", type="transform", long=True) or [])]
-        meshes = cmds.ls("plasma_quads_*", type="transform", long=True) or []
+        meshes = sorted(set(cmds.ls("plasma_quads_*", type="transform", long=True) or [])
+                        | set(cmds.ls("*.plasmaSource", objectsOnly=True, recursive=True, long=True) or []))
         picked = [n for n in nodes if n.split("|")[-1].startswith("plasma_classic")] + conts
         outliner_shot("08_outliner", picked, {
             "dessins": [n.split("|")[-1] for n in nodes],

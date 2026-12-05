@@ -19,6 +19,7 @@ OLD_GROUPS = ("PLASMA_lignes",)   # name used before v0.16: still found and used
 DATA_ATTR = "plasmaData"
 SOURCE_ATTR = "plasmaSource"   # sur un remplissage : ses dessins et ses réglages
 CONTAINER_ATTR = "plasmaContainer"   # Path Container: the drawings a fill takes (v0.19.3)
+CONTAINER_ICON = "plasma_container.png"   # sand box, unlike the PLASMA_lines folder (v0.20.2)
 NODE_TYPE = "plasmaDessin"
 NODES_PLUGIN = "plasma_dessin_noeuds"
 NODES_PLUGIN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), NODES_PLUGIN + ".py")
@@ -252,6 +253,9 @@ class MayaScene:
             group = group_name()
             if cmds.objExists(group):
                 count += bool(set_icon(group, "plasma_groupe.png"))
+                for node in cmds.listRelatives(group, children=True, type="transform", fullPath=True) or []:
+                    if self.is_container(node):
+                        count += bool(set_icon(node, CONTAINER_ICON))
             for node, holder in self._items():
                 if holder == node:
                     continue   # ancienne courbe Maya : son icône de courbe reste
@@ -301,7 +305,9 @@ class MayaScene:
                 # Remplissage / assemblage PLASMA, ou un autre maillage (un scan à prendre comme support).
                 ours = node.split("|")[-1].startswith(("plasma_quads", "plasma_assemblage"))
                 try:
-                    ours = ours or bool(cmds.attributeQuery("plasmaPlanes", node=node, exists=True))
+                    # plasmaSource: a container's fill is named after it (v0.20.2).
+                    ours = ours or any(cmds.attributeQuery(a, node=node, exists=True)
+                                       for a in ("plasmaPlanes", SOURCE_ATTR))
                 except Exception:  # noqa: BLE001
                     pass
                 info["meshes" if ours else "scans"].append(node)
@@ -407,7 +413,7 @@ class MayaScene:
         xform = cmds.createNode("transform", name=name, parent=group, skipSelect=True)
         cmds.addAttr(xform, longName=CONTAINER_ATTR, dataType="string")
         cmds.setAttr("%s.%s" % (xform, CONTAINER_ATTR), json.dumps({"version": 1}), type="string")
-        set_icon(xform, "plasma_groupe.png")
+        set_icon(xform, CONTAINER_ICON)
         for attr in ("translate", "rotate", "scale", "shear"):
             try:
                 cmds.setAttr("%s.%s" % (xform, attr), lock=True)
@@ -460,6 +466,19 @@ class MayaScene:
     def container_name(self, cont_uuid):
         node = self._node_of(cont_uuid)
         return node.split("|")[-1] if node else "?"
+
+    def container_mesh_name(self, cont_uuid):
+        """Name of a container's first fill (v0.20.2, Outliner): the container's
+        name + "_mesh", so the mesh says where it comes from (plasma_container_01_mesh).
+        A rebuild keeps the mesh's current name."""
+        base = self.container_name(cont_uuid)
+        if base == "?":
+            return None
+        name, count = base + "_mesh", 2
+        while cmds.objExists(name):
+            name = "%s_mesh%d" % (base, count)
+            count += 1
+        return name
 
     def container_meshes(self, cont_uuid):
         """[(mesh, source)] of the fills made from the Path Container."""

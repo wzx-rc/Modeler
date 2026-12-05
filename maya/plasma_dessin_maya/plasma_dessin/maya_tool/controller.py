@@ -1163,7 +1163,8 @@ class Controller:
                 return None
             linked = self.scene.container_meshes(cont)
             if not linked:
-                made = self.fill_quads(rings, respect_segments, only=ids, container=cont)
+                made = self.fill_quads(rings, respect_segments, only=ids, container=cont,
+                                       name=self.scene.container_mesh_name(cont))
                 if made and note:
                     self.session._warn(note + self.session.message)
                 return made

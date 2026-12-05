@@ -1,4 +1,11 @@
-# PLASMA · Force Lines (v0.20.1)
+# PLASMA · Force Lines (v0.20.2)
+
+Fait en v0.20.2 (Romain, 5 déc 2026 20 h 21 : « Et comment c'est dans l'Outliner ») :
+- **Path Container** : icône à lui dans l'Outliner (boîte sable avec un rectangle et un cercle), distincte du dossier vert de PLASMA_lines. Les containers déjà en scène la prennent à l'ouverture de la palette.
+- **Maillage du Fill d'un container** : nommé d'après lui (`plasma_container_01_mesh`), toujours à la racine (masquer les lignes ne le masque pas). Une mise à jour garde le nom actuel du maillage ; les maillages déjà faits ne sont pas renommés.
+
+
+# Avant : v0.20.1
 
 Corrigé en v0.20.1 (essai de la 0.20.0 dans le Maya de test, 5 déc 2026 20 h) :
 - Outil Classic : poignées plus grosses (disque 7 px sur liseré 9 px, 9 / 11 px au survol, anneau du 1er point plus large) ; en 4K elles étaient à peine plus larges que le trait. Prise d'un point à 14 px (12 avant).
