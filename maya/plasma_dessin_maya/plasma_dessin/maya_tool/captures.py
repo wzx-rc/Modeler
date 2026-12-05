@@ -28,6 +28,25 @@ from . import bench
 REPORT = {"captures": {}, "erreurs": {}}
 
 
+def _window_widget(name):
+    """The Qt widget of a cmds.window. MQtUtil only exists in the old API
+    (maya.OpenMayaUI), not in maya.api: try it, then look the window up by
+    its object name among the top-level widgets."""
+    from .qt import QtWidgets, wrapInstance
+    try:
+        import maya.OpenMayaUI as omui1
+        ptr = omui1.MQtUtil.findWindow(name)
+        if ptr:
+            return wrapInstance(int(ptr), QtWidgets.QWidget)
+    except Exception:  # noqa: BLE001
+        pass
+    short = name.split("|")[-1]
+    for w in QtWidgets.QApplication.topLevelWidgets():
+        if w.objectName() == short:
+            return w
+    raise RuntimeError("window not found: %s" % name)
+
+
 def _save(out_dir):
     try:
         with open(os.path.join(out_dir, "captures.json"), "w", encoding="utf-8") as f:
@@ -44,7 +63,7 @@ def _unit(v):
 def run(out_dir=None, scan=None, quit_after=True):
     import plasma_dessin
     from . import controller as ctl
-    from .qt import QtWidgets, wrapInstance
+    from .qt import QtWidgets
     from ..core import surface as S
     from ..core.session import (CANCEL, CIRCLE, FREEHAND, RECT, SEGMENT, VALIDATE, Pointer)
 
@@ -350,8 +369,7 @@ def run(out_dir=None, scan=None, quit_after=True):
         cmds.refresh(force=True)
         QtWidgets.QApplication.processEvents()
         try:
-            ptr = omui.MQtUtil.findWindow(win)
-            widget = wrapInstance(int(ptr), QtWidgets.QWidget)
+            widget = _window_widget(win)
             bench._grab(widget, "06b_outliner_container")
             REPORT["captures"]["06b_outliner_container"] = {"fichier": "06b_outliner_container.png"}
         finally:
