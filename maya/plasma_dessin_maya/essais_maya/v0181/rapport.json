@@ -1,0 +1,58 @@
+{
+ "etapes": {
+  "scan": {
+   "scan": "|HEAD_GPT_Origin",
+   "faces": 4763002,
+   "triangles": 4763002,
+   "boite": [
+    -27.074,
+    60.298,
+    -36.886,
+    27.074,
+    134.111,
+    36.886
+   ]
+  },
+  "image_vue_scan_seul": {
+   "n": 10,
+   "moyenne_ms": 4.43,
+   "mediane_ms": 2.375,
+   "p95_ms": 6.524,
+   "max_ms": 17.728
+  },
+  "support": {
+   "axe": "-X",
+   "prise_s": 0.004,
+   "premier_rayon_s": 0.389
+  },
+  "rayons": {
+   "touches": 1500,
+   "v015_rayon": {
+    "n": 1500,
+    "moyenne_ms": 0.068,
+    "mediane_ms": 0.059,
+    "p95_ms": 0.134,
+    "max_ms": 0.362
+   },
+   "v014_rayon_et_normale": {
+    "n": 60,
+    "moyenne_ms": 146.336,
+    "mediane_ms": 143.326,
+    "p95_ms": 165.53,
+    "max_ms": 182.844
+   }
+  }
+ },
+ "erreurs": {},
+ "version": "0.18.1",
+ "maya": "2027",
+ "scene": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/scene/HEAD_BOSS_copie_essai.mb",
+ "date": "2026-12-05 12:29:10",
+ "vue": "3237x1764",
+ "durees_s": {
+  "scan": 1.219,
+  "image_vue_scan_seul": 0.081,
+  "support": 0.394,
+  "rayons": 8.883
+ }
+}

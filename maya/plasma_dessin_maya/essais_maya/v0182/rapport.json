@@ -1,0 +1,598 @@
+{
+ "etapes": {
+  "scan": {
+   "scan": "|HEAD_GPT_Origin",
+   "faces": 4763002,
+   "triangles": 4763002,
+   "boite": [
+    -27.074,
+    60.298,
+    -36.886,
+    27.074,
+    134.111,
+    36.886
+   ]
+  },
+  "image_vue_scan_seul": {
+   "n": 10,
+   "moyenne_ms": 4.164,
+   "mediane_ms": 2.764,
+   "p95_ms": 5.235,
+   "max_ms": 14.392
+  },
+  "support": {
+   "axe": "-X",
+   "prise_s": 0.003,
+   "premier_rayon_s": 0.341
+  },
+  "rayons": {
+   "touches": 1500,
+   "v015_rayon": {
+    "n": 1500,
+    "moyenne_ms": 0.053,
+    "mediane_ms": 0.045,
+    "p95_ms": 0.112,
+    "max_ms": 0.278
+   },
+   "v014_rayon_et_normale": {
+    "n": 60,
+    "moyenne_ms": 137.54,
+    "mediane_ms": 135.066,
+    "p95_ms": 151.938,
+    "max_ms": 188.044
+   }
+  },
+  "main_levee_libre": {
+   "points_du_trait": 0,
+   "souris_par_mouvement": {
+    "n": 239,
+    "moyenne_ms": 1.978,
+    "mediane_ms": 1.804,
+    "p95_ms": 2.287,
+    "max_ms": 31.981
+   },
+   "image_par_mouvement": {
+    "n": 239,
+    "moyenne_ms": 2.164,
+    "mediane_ms": 1.783,
+    "p95_ms": 2.316,
+    "max_ms": 48.146
+   },
+   "v014_relief_refait_par_image": {
+    "n": 5,
+    "moyenne_ms": 0.002,
+    "mediane_ms": 0.001,
+    "p95_ms": 0.002,
+    "max_ms": 0.005
+   },
+   "vectorisation_s": 0.0,
+   "validation_s": 0.0,
+   "valide": false,
+   "message": "The cursor is not over the drawing surface",
+   "detail": {
+    "apercu.dessiner": {
+     "n": 483,
+     "moyenne_ms": 0.19338095414126388,
+     "max_ms": 27.049100026488304,
+     "total_ms": 93.40300085023046
+    },
+    "apercu.preparer": {
+     "n": 483,
+     "moyenne_ms": 0.0457813675027518,
+     "max_ms": 0.9503000183030963,
+     "total_ms": 22.11240050382912
+    },
+    "palette.rafraichir": {
+     "n": 15,
+     "moyenne_ms": 0.1677133336973687,
+     "max_ms": 0.24179997853934765,
+     "total_ms": 2.5157000054605305
+    },
+    "souris.survol": {
+     "n": 1,
+     "moyenne_ms": 2.8719999827444553,
+     "max_ms": 2.8719999827444553,
+     "total_ms": 2.8719999827444553
+    }
+   }
+  },
+  "survol": {
+   "points_d_accroche": 0,
+   "survol_et_image": {
+    "n": 120,
+    "moyenne_ms": 2.277,
+    "mediane_ms": 2.216,
+    "p95_ms": 2.759,
+    "max_ms": 4.999
+   }
+  },
+  "outils_a_la_main": {
+   "segment": {
+    "valide": false,
+    "message": "Place the end of the segment",
+    "geste": {
+     "n": 2,
+     "moyenne_ms": 1.004,
+     "mediane_ms": 1.173,
+     "p95_ms": 0.836,
+     "max_ms": 1.173
+    },
+    "validation_ms": 0.8,
+    "total_s": 0.037
+   },
+   "polyligne": {
+    "valide": true,
+    "message": "Polyline validated",
+    "geste": {
+     "n": 5,
+     "moyenne_ms": 0.807,
+     "mediane_ms": 0.851,
+     "p95_ms": 1.08,
+     "max_ms": 1.27
+    },
+    "validation_ms": 6.2,
+    "total_s": 0.019
+   },
+   "rectangle": {
+    "valide": true,
+    "message": "Rectangle validated",
+    "geste": {
+     "n": 1,
+     "moyenne_ms": 77.424,
+     "mediane_ms": 77.424,
+     "p95_ms": 77.424,
+     "max_ms": 77.424
+    },
+    "validation_ms": 9.6,
+    "total_s": 0.099
+   },
+   "cercle_centre": {
+    "valide": false,
+    "message": "The cursor is not over the drawing surface",
+    "geste": {
+     "n": 1,
+     "moyenne_ms": 28.879,
+     "mediane_ms": 28.879,
+     "p95_ms": 28.879,
+     "max_ms": 28.879
+    },
+    "validation_ms": 0.0,
+    "total_s": 0.036
+   },
+   "cercle_bord": {
+    "valide": false,
+    "message": "The cursor is not over the drawing surface",
+    "geste": {
+     "n": 2,
+     "moyenne_ms": 0.744,
+     "mediane_ms": 1.205,
+     "p95_ms": 0.283,
+     "max_ms": 1.205
+    },
+    "validation_ms": 0.0,
+    "total_s": 0.008
+   },
+   "arc_main": {
+    "valide": false,
+    "message": "Place the end of the arc",
+    "geste": {
+     "n": 3,
+     "moyenne_ms": 0.857,
+     "mediane_ms": 0.728,
+     "p95_ms": 0.728,
+     "max_ms": 1.172
+    },
+    "validation_ms": 0.2,
+    "total_s": 0.009
+   },
+   "bevel_main": {
+    "valide": true,
+    "message": "Bevel validated",
+    "geste": {
+     "n": 3,
+     "moyenne_ms": 0.722,
+     "mediane_ms": 0.659,
+     "p95_ms": 0.659,
+     "max_ms": 0.912
+    },
+    "validation_ms": 5.6,
+    "total_s": 0.018
+   },
+   "dessins_ajoutes": 3
+  },
+  "fits_scan": {
+   "essais": [
+    {
+     "outil": "circle",
+     "px": [
+      0.35,
+      0.35
+     ],
+     "ms": 1052,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Circle fit: the border of this flat face is not round"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.5,
+      0.35
+     ],
+     "ms": 345,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Circle fit: the border of this flat face is not round"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.65,
+      0.35
+     ],
+     "ms": 479,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Circle fit: this surface is not round (seen from this axis)"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.35,
+      0.5
+     ],
+     "ms": 1,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "The cursor is not over the drawing surface"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.5,
+      0.5
+     ],
+     "ms": 275,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Circle fit: the border of this flat face is not round"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.65,
+      0.5
+     ],
+     "ms": 20,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Circle fit: the border of this flat face is not round"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.35,
+      0.65
+     ],
+     "ms": 1,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "The cursor is not over the drawing surface"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.5,
+      0.65
+     ],
+     "ms": 32,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Circle fit: the border of this flat face is not round"
+    },
+    {
+     "outil": "circle",
+     "px": [
+      0.65,
+      0.65
+     ],
+     "ms": 0,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "The cursor is not over the drawing surface"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.35,
+      0.35
+     ],
+     "ms": 176,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Arc fit: the border of this flat face is not round"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.5,
+      0.35
+     ],
+     "ms": 256,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Arc fit: the border of this flat face is not round"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.65,
+      0.35
+     ],
+     "ms": 368,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Arc fit: this surface is not round (seen from this axis)"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.35,
+      0.5
+     ],
+     "ms": 0,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "The cursor is not over the drawing surface"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.5,
+      0.5
+     ],
+     "ms": 258,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Arc fit: the border of this flat face is not round"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.65,
+      0.5
+     ],
+     "ms": 19,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Arc fit: the border of this flat face is not round"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.35,
+      0.65
+     ],
+     "ms": 0,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "The cursor is not over the drawing surface"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.5,
+      0.65
+     ],
+     "ms": 30,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "Arc fit: the border of this flat face is not round"
+    },
+    {
+     "outil": "arc",
+     "px": [
+      0.65,
+      0.65
+     ],
+     "ms": 0,
+     "ok": false,
+     "faces": null,
+     "calcul_ms": null,
+     "message": "The cursor is not over the drawing surface"
+    },
+    {
+     "outil": "bevel",
+     "px": [
+      [
+       0.45,
+       0.5
+      ],
+      [
+       0.55,
+       0.5
+      ]
+     ],
+     "ms": 125,
+     "ok": false,
+     "cote_a": "Bevel: side A captured (4246 faces, RMS 0.02 cm, 104 ms). Click the second flat side",
+     "message": "Bevel fit: the edge between the two sides is tilted 85 deg from the Left (-X) view: set Projection to Front (+Z). Click side A again"
+    },
+    {
+     "outil": "bevel",
+     "px": [
+      [
+       0.5,
+       0.42
+      ],
+      [
+       0.5,
+       0.58
+      ]
+     ],
+     "ms": 530,
+     "ok": false,
+     "cote_a": "Bevel: side A captured (15000 faces, RMS 0.04 cm, 423 ms). Click the second flat side",
+     "message": "Bevel fit: the edge between the two sides is tilted 79 deg from the Left (-X) view: set Projection to Front (+Z). Click side A again"
+    },
+    {
+     "outil": "bevel",
+     "px": [
+      [
+       0.4,
+       0.4
+      ],
+      [
+       0.6,
+       0.6
+      ]
+     ],
+     "ms": 30,
+     "ok": false,
+     "cote_a": "Bevel: side A captured (175 faces, RMS 0.00 cm, 14 ms). Click the second flat side",
+     "message": "Bevel fit: the edge between the two sides is tilted 89 deg from the Left (-X) view: set Projection to Bottom (-Y). Click side A again"
+    }
+   ],
+   "reussis": "0 / 21"
+  },
+  "plan_net": {
+   "message": "Flat plane placed (68 scan points, gap 0.0375, tilted 12.0 deg from the axis): drawings now lie on this flat plane",
+   "mode": "FLAT PLANE: ON",
+   "coins": 4,
+   "remplissage": null,
+   "remplissage_s": 0.002,
+   "message_remplissage": "No closed loop lies fully inside the outer outline",
+   "mode_off": "FREE DRAW (follows the scan)",
+   "plan_remis": true
+  },
+  "bevel_point": {
+   "points_avant": 4,
+   "points_apres": 10,
+   "message": "Corner rounded, radius 2.96 cm (Ctrl+Z to undo)",
+   "maillages": []
+  },
+  "arc_bevel": {
+   "arc": false,
+   "bevel": false,
+   "message": "Nothing to validate: draw a shape first",
+   "types": [
+    "bevel",
+    "rect",
+    "rect",
+    "trace"
+   ]
+  },
+  "scan_deplace": {
+   "avant": [
+    -23.772220611572266,
+    97.20466613769531,
+    0.0002765656099654734
+   ],
+   "deplace_de_5_en_x": [
+    -18.772220611572266,
+    97.20466613769531,
+    0.0002765656099654734
+   ],
+   "ecart": [
+    5.0,
+    0.0,
+    0.0
+   ],
+   "revenu": [
+    -23.772220611572266,
+    97.20466613769531,
+    0.0002765656099654734
+   ],
+   "ok": true
+  },
+  "annuler_refaire": {
+   "avant": 4,
+   "apres_W": 5,
+   "apres_ctrl_z": 4,
+   "apres_refaire": 5,
+   "ok": true
+  },
+  "icones": {
+   "PLASMA_lines": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_groupe.png",
+   "plasma_trace_01": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_n_trace.png",
+   "plasma_rect_02": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_n_rect.png",
+   "plasma_bevel_03": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_n_bevel.png",
+   "plasma_rect_04": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts/plasma_dessin/icons/plasma_n_rect.png",
+   "XBMLANGPATH_contient_icons": true
+  },
+  "fin": {
+   "boutons_sans_infobulle": [],
+   "journal": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/plasma_dessin_journal.txt",
+   "fluidite": {
+    "apercu.dessiner": {
+     "n": 668,
+     "moyenne_ms": 0.2762423664426241,
+     "max_ms": 27.049100026488304,
+     "total_ms": 184.52990078367293
+    },
+    "apercu.preparer": {
+     "n": 672,
+     "moyenne_ms": 0.07386041813463505,
+     "max_ms": 6.047300004865974,
+     "total_ms": 49.63420098647475
+    },
+    "palette.rafraichir": {
+     "n": 216,
+     "moyenne_ms": 0.2897203685952937,
+     "max_ms": 1.9715000526048243,
+     "total_ms": 62.57959961658344
+    },
+    "souris.survol": {
+     "n": 1,
+     "moyenne_ms": 2.8719999827444553,
+     "max_ms": 2.8719999827444553,
+     "total_ms": 2.8719999827444553
+    }
+   }
+  }
+ },
+ "erreurs": {
+  "redresser": "Traceback (most recent call last):\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts\\plasma_dessin\\maya_tool\\bench.py\", line 40, in _step\n    REPORT[\"etapes\"][name] = fn()\n                             ~~^^\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts\\plasma_dessin\\maya_tool\\bench.py\", line 523, in straighten\n    raise RuntimeError(\"pas de remplissage à redresser\")\nRuntimeError: pas de remplissage à redresser\n"
+ },
+ "version": "0.18.2",
+ "maya": "2027",
+ "scene": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/scene/HEAD_BOSS_copie_essai.mb",
+ "date": "2026-12-05 13:41:38",
+ "vue": "3237x1764",
+ "durees_s": {
+  "scan": 1.187,
+  "image_vue_scan_seul": 0.078,
+  "support": 0.344,
+  "rayons": 8.333,
+  "main_levee_libre": 1681.049,
+  "survol": 0.274,
+  "outils_a_la_main": 0.518,
+  "fits_scan": 4.0,
+  "plan_net": 1.207,
+  "bevel_point": 0.661,
+  "arc_bevel": 1.082,
+  "scan_deplace": 0.008,
+  "redresser": 0.002,
+  "annuler_refaire": 0.013,
+  "icones": 0.015,
+  "fin": 0.015
+ },
+ "termine": true
+}
