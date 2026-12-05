@@ -11,7 +11,7 @@ pub mod journal;
 pub mod obj;
 pub mod pick;
 pub mod samples;
-pub mod scene;
+pub use forme_poly::scene;
 pub mod select;
 pub mod state;
 pub mod ui;

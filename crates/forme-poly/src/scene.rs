@@ -7,9 +7,9 @@
 //! Maya's and Max's cores lose (Romain, 3 Dec.: "il est incapable d'avoir
 //! des modifieurs ou de maintenir l'historique des ID").
 
-use forme_poly::bevel::{bevel, BevelOptions};
-use forme_poly::mesh::{ekey, Mesh};
-use forme_poly::{boolean, Op};
+use crate::bevel::{bevel, BevelOptions};
+use crate::mesh::{ekey, Mesh};
+use crate::{boolean, Op};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -20,7 +20,7 @@ pub struct BoolMod {
     pub on: bool,
     /// Snap close points (Romain, 4 Dec.): the part's points nearer than
     /// this fraction of the tool's spacing are snapped onto the tool's
-    /// (`forme_poly::boolean::snap_to_tool`); 0 = off (files of before).
+    /// (`crate::boolean::snap_to_tool`); 0 = off (files of before).
     #[serde(default)]
     pub snap: f64,
 }
@@ -272,7 +272,7 @@ impl Scene {
                     let mut run = run_on(&m, &edges);
                     // the boolean's snap is kept only when the bevel after it
                     // does no worse than on the boolean as it came
-                    let worse = |r: &Result<forme_poly::bevel::BevelOut, String>| r.as_ref().map(|r| r.left_sharp).unwrap_or(usize::MAX);
+                    let worse = |r: &Result<crate::bevel::BevelOut, String>| r.as_ref().map(|r| r.left_sharp).unwrap_or(usize::MAX);
                     if worse(&run) > 0 {
                         if let Some(raw) = unsnapped.take() {
                             let (e2, u2) = edges_on(&raw);
@@ -327,7 +327,7 @@ impl Scene {
                     unsnapped = None;
                     if b.snap > 0.0 {
                         let raw = r.mesh.clone();
-                        if forme_poly::boolean::snap_to_tool(&mut r.mesh, &t.mesh, b.snap) > 0 {
+                        if crate::boolean::snap_to_tool(&mut r.mesh, &t.mesh, b.snap) > 0 {
                             unsnapped = Some(raw);
                         }
                     }
