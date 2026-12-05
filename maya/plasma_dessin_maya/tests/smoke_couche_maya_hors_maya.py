@@ -91,9 +91,11 @@ mouse(child, M, 348, 300, btn=MB, mods=SH); mouse(child, R, 348, 300, btn=MB, mo
 assert s.pending.segments == 20, s.pending.segments
 assert not c.middle_down and not c.left_down
 assert pal.segments.value() == 20
-# switching tools while drawing refused
+# v0.19: another tool validates the drawing in progress (as W)
+n_before = len(c.scene.created) if hasattr(c.scene, "created") else None
 pal.tool_buttons["segment"].click()
-assert s.tool == "circle" and "Esc" in pal.message.text(), pal.message.text()
+assert s.tool == "segment" and s.pending is None and "Circle validated" in pal.message.text(), pal.message.text()
+pal.tool_buttons["circle"].click()
 key(QtCore.Qt.Key_Escape)
 assert s.pending is None
 # freehand: pencil stroke -> vectorized -> edit -> W

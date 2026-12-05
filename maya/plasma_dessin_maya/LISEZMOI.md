@@ -1,4 +1,17 @@
-# PLASMA · Force Lines (v0.18.6)
+# PLASMA · Force Lines (v0.19.0)
+
+Fait en v0.19.0 (retours de Romain, 5 déc 2026 18 h 16) :
+- **Segment courbé** : dès qu'on le courbe, il prend la valeur de « Segments » et le tracé suit la courbe (il restait à 1 segment, donc droit). Retour arrière : de nouveau droit, 1 segment.
+- **Main levée** : le nombre de segments est la valeur de « Segments » (avant : selon la longueur du trait, 2 pour un trait court).
+- **Poignées de tangente sur un scan** : un point de contrôle hors du scan prend la profondeur de son voisin, il ne tombe plus au sol.
+- **Segments enchaînés** : un clic plus loin valide le segment et le suivant part de son bout (raccordé) ; W termine, Échap n'abandonne que le dernier.
+- **Changer d'outil** valide le dessin en cours comme W ; un dessin inachevé (un seul point) est abandonné.
+- **Remplissage d'un rectangle à un coin arrondi autour d'un cercle** : refusé (« 1 flipped quads ») dans 48 cas sur 108 essayés ; maintenant les points serrés du coin arrondi sont raccordés au cercle par des transitions 3 vers 1, et la meilleure version est gardée : 0 refus sur 108. La courbe fine du contour tient aussi compte des rayons de Bevel point.
+- **Tracés plus visibles** : vert un peu plus foncé, traits deux fois plus épais (le trait à main levée en cours est vert, plus blanc).
+- **Plan net** gris foncé et plus transparent, grille et bord gris.
+
+
+# Avant : v0.18.6
 
 Corrigé en v0.18.6 (banc v0.18.5 sur HEAD_BOSS, 5 déc 2026 vers 15 h 45) :
 - **Main levée dessinée de trois quarts plus rapide au relâché** : quand la tolérance n'est jamais atteinte (trait replié vu de l'axe), 40 courbes sont essayées ; cela prenait 0,94 s dans Maya. Les échantillons de la courbe, les moindres carrés et la recherche du point le plus proche passent par numpy (recherche par fenêtres de 65 échantillons, qui s'arrête exactement au même point que l'ancienne). Même courbe (écart 1e-13). Hors Maya, pire cas : 1,19 s → 0,29 s.

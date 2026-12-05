@@ -165,13 +165,24 @@ class SegmentTests(unittest.TestCase):
         self.assertIsNone(s.pending)
         self.assertIn("surface", s.message)
 
-    def test_tool_switch_blocked_while_drawing(self):
-        s, _ = new_session()
+    def test_tool_switch_validates_or_drops(self):
+        # v0.19: another tool validates the drawing in progress (as W), an
+        # unfinished one is dropped (before: the switch was refused).
+        s, scene = new_session()
         click(s, 20, 20)
-        self.assertFalse(s.set_tool(CIRCLE))
-        self.assertEqual(s.tool, SEGMENT)
-        s.on_key(CANCEL)
         self.assertTrue(s.set_tool(CIRCLE))
+        self.assertEqual(s.tool, CIRCLE)
+        self.assertIsNone(s.pending)
+        self.assertEqual(scene.created, [])
+        self.assertIn("dropped", s.message)
+        s.set_tool(SEGMENT)
+        click(s, 20, 20)
+        click(s, 80, 20)
+        self.assertTrue(s.set_tool(RECT))
+        self.assertEqual(len(scene.created), 1)
+        self.assertEqual(scene.created[0]["type"], "segment")
+        self.assertIsNone(s.pending)
+        self.assertIn("validated", s.message)
 
 
 class SnapTests(unittest.TestCase):

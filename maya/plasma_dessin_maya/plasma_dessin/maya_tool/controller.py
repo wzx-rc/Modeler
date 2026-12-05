@@ -171,6 +171,10 @@ def current_overlay():
     ov.mode = ""
     if lifter.active:
         ov.lift = lifter.to3d
+        # Several points lifted together: one off the scan (a curve's control
+        # point beside a rounded edge) takes the depth of its neighbour in the
+        # list, not the ground's (v0.18.6 drew it far below the scan).
+        ov.lift_many = lambda pts: lifter.lift_all(pts, near=False)
         # Pendant un geste, la ligne change à chaque image : version légère.
         moving = c.left_down or c.middle_down or c.session.gesture is not None
         ov.drape = lambda pts, closed, _m=moving: lifter.drape_preview(pts, closed, moving=_m)

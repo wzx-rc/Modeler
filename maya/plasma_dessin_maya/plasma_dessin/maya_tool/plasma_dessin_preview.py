@@ -22,8 +22,9 @@ NODE_ID = om.MTypeId(0x0007F3A1)  # plage réservée aux plug-ins locaux
 DB_CLASS = "drawdb/geometry/plasmaDessinPreview"
 REGISTRANT = "plasmaDessinPreviewOverride"
 
-ACCENT = om.MColor((0.39, 0.89, 0.69, 1.0))
-ACCENT_DIM = om.MColor((0.39, 0.89, 0.69, 0.45))
+# v0.19: the edge-line green a little darker, lines twice as thick.
+ACCENT = om.MColor((0.27, 0.77, 0.55, 1.0))
+ACCENT_DIM = om.MColor((0.27, 0.77, 0.55, 0.55))
 SAND = om.MColor((0.95, 0.75, 0.45, 1.0))
 WHITE = om.MColor((0.95, 0.96, 0.97, 1.0))
 GREY = om.MColor((0.62, 0.66, 0.70, 0.9))
@@ -31,14 +32,15 @@ DARK = om.MColor((0.08, 0.10, 0.12, 1.0))
 WARN = om.MColor((1.0, 0.62, 0.35, 1.0))
 GUIDE = om.MColor((0.67, 0.55, 1.0, 1.0))      # lignes guides internes
 GUIDE_DIM = om.MColor((0.67, 0.55, 1.0, 0.45))
-# Flat plane: light blue, translucent, a fine grid and a glowing cyan border.
-PLANE_FILL = om.MColor((0.22, 0.58, 1.0, 0.22))
-PLANE_CELL = om.MColor((0.50, 0.84, 1.0, 0.42))
-PLANE_GLOW = om.MColor((0.30, 0.78, 1.0, 0.18))   # wide halo under the border
-PLANE_HALO = om.MColor((0.45, 0.86, 1.0, 0.40))
-PLANE_EDGE = om.MColor((0.62, 0.93, 1.0, 1.0))
-MODE_PLANE = om.MColor((0.55, 0.88, 1.0, 0.92))   # "FLAT PLANE" banner, same blue as the plane
-MODE_FREE = om.MColor((0.39, 0.89, 0.69, 1.0))
+# Flat plane (v0.19, Romain: "gris foncé et plus transparent"): dark grey,
+# very translucent, a fine grey grid and a light grey border.
+PLANE_FILL = om.MColor((0.13, 0.14, 0.15, 0.13))
+PLANE_CELL = om.MColor((0.50, 0.52, 0.55, 0.28))
+PLANE_GLOW = om.MColor((0.30, 0.32, 0.35, 0.12))   # wide soft band under the border
+PLANE_HALO = om.MColor((0.45, 0.47, 0.50, 0.30))
+PLANE_EDGE = om.MColor((0.72, 0.74, 0.77, 0.95))
+MODE_PLANE = om.MColor((0.66, 0.68, 0.71, 0.92))   # "FLAT PLANE" banner, grey like the plane
+MODE_FREE = om.MColor((0.27, 0.77, 0.55, 1.0))
 MODE_FREE_BACK = om.MColor((0.08, 0.10, 0.12, 0.85))
 FIT_REGION = om.MColor((0.95, 0.75, 0.45, 0.8))   # scan region a fit captured (sand)
 UP = om.MVector(0.0, 1.0, 0.0)
@@ -271,31 +273,58 @@ class PreviewOverride(omr.MPxDrawOverride):
                     strip([(c[0] + r * math.cos(2 * math.pi * k / 64), c[1] + r * math.sin(2 * math.pi * k / 64))
                            for k in range(64)], True)
         dm.setColor(accent)
-        dm.setLineWidth(1.5)
+        dm.setLineWidth(3.0)
         for a, b in ov.ghost_lines:
             strip([a, b], False)
         for pts in getattr(ov, "ghost_strips", ()):
             if len(pts) >= 2:
                 strip(pts, False)
+        # Control polygon and handles lifted together (lift_many): a control
+        # point off the scan takes its neighbour's depth instead of the ground's.
+        lift_many = getattr(ov, "lift_many", None)
+        lifted = {}
+        if lift_many is not None:
+            seq = []
+            for a, b in ov.control_lines:
+                seq += [a, b]
+            seq += [p for p, _role in ov.handles]
+            if seq:
+                try:
+                    for p, q in zip(seq, lift_many(seq)):
+                        lifted.setdefault((p[0], p[1]), q)
+                except Exception:
+                    lifted = {}
+
+        def w3c(p):
+            q = lifted.get((p[0], p[1]))
+            return om.MPoint(*q) if q is not None else w3(p)
+
+        def pxc(p):
+            q = w3c(p) * vpm
+            if q.w <= 1e-9:
+                return None
+            return om.MPoint(vx + (q.x / q.w + 1.0) * 0.5 * vw,
+                             vy + (q.y / q.w + 1.0) * 0.5 * vh)
+
         # Poignées de tangente des courbes, en pointillés sable.
         dm.setColor(SAND)
         dm.setLineWidth(1.0)
         for a, b in ov.control_lines:
-            dm.line(w3(a), w3(b))
+            dm.line(w3c(a), w3c(b))
 
         # Composant en cours.
         dm.setLineStyle(omr.MUIDrawManager.kSolid)
         if len(ov.raw_stroke) >= 2:  # crayon : le trait brut suit la main
-            dm.setColor(WHITE)
-            dm.setLineWidth(1.5)
+            dm.setColor(accent)
+            dm.setLineWidth(4.0)
             # Chaque point du trait est relevé une fois puis gardé : pas de
             # redécoupe ni de lissage à chaque image pendant que la main dessine.
             dm.lineStrip(om.MPointArray([w3(p) for p in ov.raw_stroke]), False)
         if len(ov.smooth_curve) >= 2:  # courbe idéale fine sous la ligne segmentée
             dm.setColor(accent_dim)
-            dm.setLineWidth(1.0)
+            dm.setLineWidth(2.0)
             strip(ov.smooth_curve, False)
-        dm.setLineWidth(2.5)
+        dm.setLineWidth(5.0)
         dm.setColor(accent)
         if len(ov.pending_line) >= 2:
             if guide:  # ligne guide : violette et en tirets, pour ne pas la confondre avec un bord
@@ -315,7 +344,7 @@ class PreviewOverride(omr.MPxDrawOverride):
         # Poignées : mobiles en anneau vert, fixes en sable plein, saisie en grand.
         dm.setLineWidth(1.5)
         for p, role in ov.handles:
-            s = px(p)
+            s = pxc(p)
             if s is None:
                 continue
             if role == "fixed":
@@ -520,7 +549,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.18.6", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.19.0", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

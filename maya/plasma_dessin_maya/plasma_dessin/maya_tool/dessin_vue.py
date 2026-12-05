@@ -7,7 +7,7 @@ dessins sans décharger le plug-in. `prepare` et `bounds` sont du Python pur
 """
 import json
 
-BORD = (0.39, 0.89, 0.69)     # vert : lignes de bord
+BORD = (0.27, 0.77, 0.55)     # vert (v0.19 : un peu plus foncé) : lignes de bord
 GUIDE = (0.67, 0.55, 1.0)     # violet : lignes guides internes
 LEAD = (0.97, 0.98, 1.0)      # sélection principale
 ACTIVE = (0.80, 1.0, 0.92)    # sélection
@@ -81,8 +81,9 @@ def style(prepared, status):
     base = GUIDE if guide else BORD
     color = {"lead": LEAD, "active": ACTIVE, "template": TEMPLATE}.get(status, base)
     selected = status in ("lead", "active")
-    width = (3.0 if selected else 1.5 if guide else 2.0)
-    dot = 6.0 if selected else 4.0
+    # v0.19: lines twice as thick (Romain: "traits x2 plus gros").
+    width = (6.0 if selected else 3.0 if guide else 4.0)
+    dot = 7.0 if selected else 5.0
     return {"color": color, "width": width, "dashed": guide, "dot": dot, "dot_color": base if selected else color}
 
 

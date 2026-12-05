@@ -855,13 +855,20 @@ class Session:
     def set_tool(self, kind):
         if kind not in LABELS or kind == PATH:
             raise ValueError(kind)
+        note = ""
         if self.pending is not None and self.pending.kind != kind:
-            self._warn("%s in progress: W to validate or Esc to cancel before switching"
-                       % LABELS[self.pending.kind])
-            return False
+            # v0.19 (Romain): another tool validates the drawing in progress, as W
+            # would; an unfinished one (a single point...) is dropped.
+            p = self.pending
+            ok, _reason = p.check(self.settings.min_length)
+            if ok and self.on_key(VALIDATE):
+                note = "%s validated. " % LABELS[p.kind]
+            else:
+                self.on_key(CANCEL)
+                note = "Unfinished %s dropped. " % LABELS[p.kind].lower()
         self.tool = kind
         self.fit_a = None
-        self.message = ""
+        self.message = note.strip()
         self._changed()
         return True
 
@@ -875,6 +882,13 @@ class Session:
     def label(self, kind=None):
         text = LABELS[kind or self.tool]
         return text + " guide" if self.guide else text
+
+    def curve_segments(self):
+        """Segments of a bent segment or a freehand stroke: the Segments value
+        (v0.19; before, 1 for a bent segment, drawn straight, and 2 or so for a
+        short freehand stroke)."""
+        s = self.settings
+        return geo.clamp(int(s.circle_segments), max(2, s.curve_min), s.curve_max)
 
     def current_segments(self):
         p = self.pending
@@ -989,10 +1003,39 @@ class Session:
             self._edge_circle(p, t)
             self.gesture = {"mode": "place", "index": len(p.points) - 1, "first": False,
                             "press": ev.screen, "dragging": False}
+        elif p.kind == SEGMENT and self.editing is None:
+            if not self._chain_segment(t, ev):
+                return
         else:
             self._warn("%s ready: W to validate, Esc to cancel" % LABELS[p.kind])
             return
         self._changed()
+
+    def _chain_segment(self, t, ev):
+        """Segment placed and a click elsewhere (v0.19, Romain: segments chain):
+        it is validated and the next one starts at its end, joined to it, and
+        ends at the click. W ends the chain, Esc drops only the last one."""
+        p = self.pending
+        ok, reason = p.check(self.settings.min_length)
+        if not ok:
+            self._warn(reason)
+            return False
+        if geo.dist(p.points[1], t.pos) < self.settings.min_length:
+            self._warn("Point on top of the end of the segment")
+            return False
+        data = self.export(p)
+        comp_id = self.scene.create(data)
+        nxt = self.pending = Pending(SEGMENT, [p.points[1]], segments=self.settings.curve_min)
+        if comp_id is not None:
+            nxt.refs[0] = (comp_id, len(data["points"]) - 1)
+        nxt.points.append(t.pos)
+        if t.kind == "point":
+            nxt.refs[1] = t.ref
+        nxt.sync()
+        self.gesture = {"mode": "place", "index": 1, "first": False,
+                        "press": ev.screen, "dragging": False}
+        self.message = "%s validated, the next one goes on from its end (W ends, Esc drops it)" % self.label(SEGMENT)
+        return True
 
     def on_move(self, ev):
         s = self.settings
@@ -1209,6 +1252,9 @@ class Session:
         pos = t.pos if ref[0] == "a" else ev.world
         p.bent = g["bent"]
         p.move_curve(ref, pos, g["ctrl"])
+        if p.kind == SEGMENT and p.bent and p.segments < 2:
+            # Bent: the drawn line follows the curve (1 segment stayed straight).
+            p.segments = self.curve_segments()
         if ref[0] != "e":
             return
         if p.kind == SEGMENT:
@@ -1241,8 +1287,7 @@ class Session:
             return
         p.ctrl = ctrl
         p._points_from_ctrl()
-        p.segments = geo.clamp(int(round(screen_len / s.freehand_px_per_segment)),
-                               max(2, s.curve_min), s.curve_max)
+        p.segments = self.curve_segments()
         n = len(ctrl) - 2
         self.message = "Stroke vectorized: %d control point%s" % (n, "s" if n > 1 else "")
 
@@ -1339,6 +1384,7 @@ class Session:
                 self.pending = None  # on redessine le trait
             elif p.kind == SEGMENT and p.bent:
                 p.straighten()
+                p.segments = self.settings.curve_min
             elif p.closed:
                 p.closed = False
             else:
@@ -1434,6 +1480,9 @@ class Session:
                          "Circle: click for the center (or click-drag)"),
                 RECT: "Rectangle: click for a corner (or click-drag)",
             }[self.tool]
+        if p.kind == SEGMENT and p.editable_curve() and self.editing is None:
+            return ("Segment, %d segments: grab the curve to bend it, click further on to "
+                    "chain the next one, W to finish" % p.segments)
         if p.editable_curve():
             return ("%s, %d segments: grab the curve to bend it, Shift + middle drag "
                     "for the segments, W to validate" % (LABELS[p.kind], p.segments))

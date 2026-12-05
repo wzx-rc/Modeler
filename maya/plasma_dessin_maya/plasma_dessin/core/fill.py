@@ -441,6 +441,28 @@ def bridge(outer, inner, rings=0, respect_inner=True, respect_outer=False,
             if best is None or score < best[0]:
                 res.info.update(q)
                 best = (score, res)
+    if respect_inner and not respect_outer and len(oc) > 4 and len(oc) > len(ic):
+        # The outline's kept points crowd one place (a rounded corner: 7 points
+        # on a short arc) and, one for one, they pull a large part of the circle
+        # toward it: quads flip. More points on the outline, spread by length,
+        # and 3-to-1 transitions where it is dense bring the count back to the
+        # circle's (v0.18.6 refused a rectangle with one rounded corner around a
+        # 12-sided circle).
+        # Two counts: the fewest points possible, and as many as the outline's
+        # length asks for at the circle's spacing.
+        n_min = max(n + 2, len(oc) + (len(oc) - n) % 2)
+        n_len = int(round(n * _arc_positions(outer_src)[-1] / max(_arc_positions(inner)[-1], 1e-12)))
+        n_len = min(max(n_len + (n_len - n) % 2, n_min), 4 * n + (3 * n) % 2)
+        for n_out in sorted({n_min, n_len}):
+            try:
+                res = bridge_transition(resample_loop(outer_src, n_out, oc), inner, rings)
+            except FillError:
+                continue
+            q = quality(res, outer_src, inner_src)
+            score = (q["flipped"] + q["outside"], -(q["min_angle"] - 0.5 * q["mean_dev"]))
+            if score < best[0]:
+                res.info.update(q)
+                best = (score, res)
     return best[1]
 
 
@@ -661,6 +683,14 @@ def _curve_of(comp, samples=256):
     if bevel and data.get("corners"):
         fine = 1 if bevel["segments"] <= 1 else 32  # un chanfrein reste droit
         poly = [tuple(c) for c in data["corners"]]
+        if bevel.get("corners"):
+            # Bevel point: each corner its own radius, the others the rectangle's
+            # bevel (v0.18.6 used the rectangle's radius, 0 here, for every
+            # corner: the fine curve kept a sharp corner where the outline is
+            # round, and the fill flipped quads there).
+            radii = {i: float(bevel["corners"].get(str(i), bevel["radius"]) or 0.0)
+                     for i in range(len(poly))}
+            return geo.fillet_polyline(poly, radii, fine, closed=True)
         return geo.fillet_polygon(poly, bevel["radius"], fine, corners=find_corners(poly))
     if comp.get("type") == "circle" and "center" in data and "radius" in data:
         c, r, ph = data["center"], data["radius"], data.get("phase", 0.0)
