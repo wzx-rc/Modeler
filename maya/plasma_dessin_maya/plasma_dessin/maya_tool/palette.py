@@ -1,13 +1,15 @@
-"""Palette ancrable PLASMA · Lignes de force (PySide6).
+"""Palette ancrable PLASMA · Force Lines (PySide6), compacte, façon Maya.
 
-Organisée comme le workflow, de haut en bas :
-  1 Support    : où le dessin se pose (sol, scan, plan net)
-  2 Dessiner   : outils, bord / guide, segments, accroche, éditer un dessin
-  3 Construire : chemin, remplissage en quads, raccord d'épaisseur
-  4 Finir      : redressement hard surface
-En haut, la carte « à faire » dit toujours la prochaine action, puis le gros
-interrupteur Dessin libre / Plan net. Chaque bouton a une infobulle, et ceux
-qui attendent une sélection disent laquelle.
+De haut en bas :
+  barre de titre : logo, version, On / Off, menu (raccourcis, diagnostic)
+  bande « à faire » : la prochaine action, et le dernier résultat en orange
+  Support   : Ground / Scan / Flat plane, côté, décalage, plan
+  Draw      : les 8 outils sur une rangée, puis les options de l'outil choisi
+  Selection : Path, Fill, Thickness, Straighten, et les réglages de l'action possible
+  barre du bas : Cancel / Apply pendant un dessin, Edit quand un dessin est sélectionné
+
+Chaque contrôle est dessiné ici (case 12 px, curseur fin, champ sombre, liste à
+chevron, boutons segmentés) : la palette ne dépend pas du thème de Maya.
 """
 from maya import cmds
 from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
@@ -21,54 +23,113 @@ from . import icones
 from .qt import QtCore, QtGui, QtWidgets
 
 STEPS = (0.5, 1.0, 2.0, 5.0)
-GREEN = "#63e2b0"
 _SEL_JOB = [None]   # scriptJob « sélection changée » de la palette ouverte
 _PALETTE = [None]
 
+# Colours (mockup v2): Maya greys, one accent per kind of line.
+PANEL, STRIP, CTRL, FIELD = "#2b2b2b", "#232323", "#3a3a3a", "#1f1f1f"
+LINE, LINE_SOFT, TEXT, LABEL, MUTED, DIM = "#555555", "#3d3d3d", "#e4e4e4", "#b4b4b4", "#a8a8a8", "#7a7a7a"
+GREEN, VIOLET, SAND, ORANGE, DARK = "#63e2b0", "#b79cff", "#e2c078", "#ffb27a", "#10241d"
+LABEL_W = 58        # label column, right aligned
+ROW_H = 20
+
 STYLE = """
-QWidget#plasmaRoot { background: #1b2027; color: #e6e9ec; }
-QLabel { color: #e6e9ec; }
-QLabel[role="title"] { font-size: 17px; font-weight: 700; letter-spacing: 3px; }
-QLabel[role="subtitle"] { color: #8b96a3; font-size: 10px; }
-QLabel[role="muted"] { color: #8b96a3; font-size: 10px; }
-QLabel[role="summary"] { color: #8b96a3; font-size: 10px; }
-QLabel[role="todo"] { font-weight: 600; font-size: 12px; }
-QLabel[role="step"] { color: #10241d; background: #63e2b0; border-radius: 9px; font-weight: 700;
-                      min-width: 18px; max-width: 18px; min-height: 18px; max-height: 18px; }
-QLabel[role="message"] { color: #ffa060; }
-QFrame#todoCard { background: #222a33; border: 1px solid #63e2b0; border-radius: 7px; }
-QFrame[role="section"] { background: #20262e; border: 1px solid #2c343e; border-radius: 7px; }
-QFrame[role="section"][current="true"] { border-color: #63e2b0; }
-QToolButton[role="header"] { background: transparent; border: none; color: #e6e9ec;
-                             font-weight: 700; font-size: 11px; letter-spacing: 1px; padding: 2px 0; }
-QToolButton[role="tool"] {
-    background: #222831; border: 1px solid #333c47; border-radius: 6px;
-    padding: 6px 2px; font-size: 11px; color: #e6e9ec; min-width: 62px;
-}
-QToolButton[role="tool"]:hover { border-color: #4b5a68; }
-QToolButton[role="tool"]:checked { background: #1f3a33; border-color: #63e2b0; color: #63e2b0; }
-QPushButton { background: #2a313b; border: 1px solid #39434f; border-radius: 5px; padding: 5px 10px; }
-QPushButton:hover { border-color: #5b6b7a; }
-QPushButton:disabled { color: #5b6672; background: #232930; border-color: #2c343e; }
-QPushButton[role="primary"] { background: #63e2b0; color: #10241d; border: none; font-weight: 700; }
-QPushButton[role="primary"]:disabled { background: #2c3a36; color: #5b6672; }
-QPushButton[role="action"] { padding: 6px 12px; font-weight: 600; }
-QPushButton[next="true"] { background: #63e2b0; color: #10241d; border: none; font-weight: 700; }
-QPushButton[role="big"] { background: #63e2b0; color: #10241d; border: none; border-radius: 7px;
-                          font-weight: 800; font-size: 14px; letter-spacing: 2px; }
-QPushButton[role="big"]:hover { background: #7df0c2; }
-QPushButton[role="big"]:disabled { background: #2c3a36; color: #5b6672; }
-QPushButton[role="seg"] { border-radius: 0; padding: 4px 10px; }
-QPushButton[role="seg"][side="left"] { border-top-left-radius: 5px; border-bottom-left-radius: 5px; }
-QPushButton[role="seg"][side="right"] { border-top-right-radius: 5px; border-bottom-right-radius: 5px; }
-QPushButton[role="seg"]:checked { background: #1f3a33; border-color: #63e2b0; color: #63e2b0; }
-QPushButton[role="seg"][kind="guide"]:checked { background: #2a2440; border-color: #ab8cff; color: #ab8cff; }
-QPushButton[role="pill"] { border-radius: 10px; padding: 2px 10px; font-size: 10px; color: #8b96a3; }
-QPushButton[role="pill"]:checked { background: #1f3a33; border-color: #63e2b0; color: #63e2b0; }
-QSpinBox, QDoubleSpinBox, QComboBox { background: #222831; border: 1px solid #333c47; border-radius: 4px;
-                                      padding: 2px 6px; }
-QCheckBox { color: #c9d0d6; }
-"""
+QWidget#plasmaRoot, QWidget#plasmaBody { background: %(PANEL)s; }
+QWidget { font-size: 11px; }
+QLabel, QCheckBox, QToolButton, QPushButton, QAbstractSpinBox, QComboBox { color: %(TEXT)s; }
+QScrollArea { background: %(PANEL)s; border: none; }
+QFrame#titleBar { background: %(PANEL)s; border-bottom: 1px solid %(LINE_SOFT)s; }
+QFrame#hintStrip { background: %(STRIP)s; border-bottom: 1px solid %(LINE_SOFT)s; }
+QFrame#bottomBar { background: %(STRIP)s; border-top: 1px solid %(LINE_SOFT)s; }
+QLabel[role="brand"] { font-weight: 700; letter-spacing: 1.5px; }
+QLabel[role="muted"] { color: %(MUTED)s; }
+QLabel[role="label"] { color: %(LABEL)s; }
+QLabel[role="label"]:disabled { color: %(DIM)s; }
+QLabel[role="todo"] { font-weight: 600; }
+QLabel[role="message"] { color: %(ORANGE)s; }
+QLabel[role="summary"] { color: %(MUTED)s; }
+QToolButton[role="header"] { background: transparent; border: none; font-weight: 600; padding: 0; }
+QToolButton[role="header"][current="true"] { color: %(GREEN)s; }
+
+QToolButton[role="tool"] { background: #333333; border: 1px solid #4a4a4a; border-radius: 2px;
+                           min-height: 24px; max-height: 24px; padding: 0; }
+QToolButton[role="tool"]:hover { background: #3d3d3d; border-color: #7a7a7a; }
+QToolButton[role="tool"]:checked { background: #2f3a36; border-color: %(GREEN)s; }
+QToolButton[role="tool"][kind="fillet"]:checked { border-color: %(SAND)s; }
+QToolButton[role="menu"] { background: %(CTRL)s; border: 1px solid %(LINE)s; border-radius: 2px;
+                           min-width: 18px; max-width: 18px; min-height: 16px; max-height: 16px; padding: 0; }
+QToolButton[role="menu"]::menu-indicator { image: none; width: 0; }
+QToolButton[role="menu"]:hover { border-color: #7a7a7a; }
+
+QPushButton { background: %(CTRL)s; border: 1px solid %(LINE)s; border-radius: 2px;
+              min-height: 20px; max-height: 20px; padding: 0 8px; }
+QPushButton:hover { border-color: #7a7a7a; }
+QPushButton:disabled { background: #2f2f2f; border-color: %(LINE_SOFT)s; color: #8c8c8c; }
+QPushButton[next="true"], QPushButton[role="primary"] { background: %(GREEN)s; border: 1px solid %(GREEN)s;
+                                                        color: %(DARK)s; font-weight: 700; }
+QPushButton[next="true"]:hover, QPushButton[role="primary"]:hover { background: #7df0c2; }
+QPushButton[role="primary"]:disabled { background: #2c3a36; border-color: #2c3a36; color: #6b7a74; }
+QPushButton[role="pill"] { min-height: 16px; max-height: 16px; padding: 0 7px; border-radius: 9px;
+                           color: #c8c8c8; }
+QPushButton[role="pill"]:checked { background: #2f3a36; border-color: %(GREEN)s; color: %(GREEN)s; }
+
+QPushButton[role="seg"] { min-height: 18px; max-height: 18px; padding: 0 4px; border-radius: 0; }
+QPushButton[role="seg"][side="left"] { border-top-left-radius: 2px; border-bottom-left-radius: 2px; }
+QPushButton[role="seg"][side="right"] { border-top-right-radius: 2px; border-bottom-right-radius: 2px; }
+QPushButton[role="seg"][side="mid"], QPushButton[role="seg"][side="right"] { border-left: none; }
+QPushButton[role="seg"]:checked { background: #2f3a36; border: 1px solid %(GREEN)s; color: %(GREEN)s;
+                                  font-weight: 700; }
+QPushButton[role="seg"][tone="violet"]:checked { background: #2f2a3a; border-color: %(VIOLET)s;
+                                                 color: %(VIOLET)s; }
+QPushButton[role="seg"][tone="white"]:checked { background: #f0f2f4; border-color: #ffffff; color: #1b1f24; }
+QPushButton[role="seg"][next="true"] { background: %(CTRL)s; border: 1px solid %(GREEN)s; color: %(GREEN)s;
+                                       font-weight: 700; }
+QPushButton[role="seg"]:disabled { background: #2f2f2f; border-color: %(LINE_SOFT)s; color: #6e6e6e; }
+
+QAbstractSpinBox { background: %(FIELD)s; border: 1px solid #4d4d4d; border-radius: 2px; padding: 0 3px;
+                   min-height: 16px; max-height: 16px; selection-background-color: #2f3a36;
+                   selection-color: %(GREEN)s; }
+QAbstractSpinBox:focus { border-color: %(GREEN)s; }
+QAbstractSpinBox:disabled { color: %(DIM)s; border-color: %(LINE_SOFT)s; }
+QComboBox { background: %(CTRL)s; border: 1px solid %(LINE)s; border-radius: 2px; padding: 0 14px 0 4px;
+            min-height: 16px; max-height: 16px; }
+QComboBox:hover { border-color: #7a7a7a; }
+QComboBox:disabled { color: %(DIM)s; background: #2f2f2f; border-color: %(LINE_SOFT)s; }
+QComboBox::drop-down { border: none; width: 14px; }
+QComboBox::down-arrow { image: none; width: 0; height: 0; }
+QComboBox QAbstractItemView { background: %(PANEL)s; border: 1px solid %(LINE)s; outline: 0;
+                              selection-background-color: #2f3a36; selection-color: %(GREEN)s; }
+QSlider { min-height: 14px; max-height: 14px; background: transparent; }
+QSlider::groove:horizontal { height: 3px; background: %(FIELD)s; border-radius: 1px; }
+QSlider::sub-page:horizontal { background: %(GREEN)s; border-radius: 1px; }
+QSlider::add-page:horizontal { background: %(FIELD)s; border-radius: 1px; }
+QSlider::handle:horizontal { background: %(TEXT)s; width: 10px; height: 10px; margin: -4px 0;
+                             border-radius: 5px; }
+QSlider::handle:horizontal:hover { background: #ffffff; }
+QSlider::sub-page:horizontal:disabled { background: #4a4a4a; }
+QSlider::handle:horizontal:disabled { background: #5a5a5a; }
+QScrollBar:vertical { background: %(PANEL)s; width: 8px; margin: 0; }
+QScrollBar::handle:vertical { background: #4a4a4a; border-radius: 3px; min-height: 24px; margin: 1px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QMenu { background: %(PANEL)s; border: 1px solid %(LINE)s; padding: 3px 0; font-size: 11px; }
+QMenu::item { padding: 3px 16px; color: %(TEXT)s; }
+QMenu::item:disabled { color: %(LABEL)s; }
+QMenu::item:selected { background: #2f3a36; color: %(GREEN)s; }
+QMenu::separator { height: 1px; background: %(LINE_SOFT)s; margin: 3px 6px; }
+""" % dict(PANEL=PANEL, STRIP=STRIP, CTRL=CTRL, FIELD=FIELD, LINE=LINE, LINE_SOFT=LINE_SOFT, TEXT=TEXT,
+           LABEL=LABEL, MUTED=MUTED, DIM=DIM, GREEN=GREEN, VIOLET=VIOLET, SAND=SAND, ORANGE=ORANGE, DARK=DARK)
+
+SHORTCUTS = (
+    ("W  /  Enter", "apply (the tool stays on)"),
+    ("Esc", "cancel"),
+    ("Backspace", "previous step"),
+    ("G", "guide line / border line"),
+    ("Shift + middle drag", "segments"),
+    ("Drag a point, a handle, the line", "edit"),
+    ("Bevel point", "press a corner, drag"),
+    ("Hold Ctrl", "no snapping"),
+    ("Alt + mouse", "Maya camera"),
+)
 
 
 def _label(text, role):
@@ -82,123 +143,235 @@ def _restyle(w):
     w.style().polish(w)
 
 
-def _tool_icon(kind, color=GREEN):
-    """Petite icône dessinée : ce que fait l'outil, en un coup d'œil."""
-    return icones.icon(kind, color)
+def _set_prop(w, name, value):
+    if w.property(name) != value:
+        w.setProperty(name, value)
+        _restyle(w)
 
 
-class ModeSwitch(QtWidgets.QAbstractButton):
-    """Gros interrupteur ON / OFF : dessin libre (suit le scan) ou plan net.
+class _NoWheelUnlessFocused:
+    """The palette scrolls with the wheel: a field, a list or a slider only
+    takes the wheel once clicked (focused), never while the mouse passes over."""
 
-    OFF : carte sombre, texte vert, comme les lignes posées sur le scan.
-    ON  : carte blanche, comme le plan blanc affiché dans la vue."""
+    def wheelEvent(self, event):  # noqa: N802 - Qt
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
+class Slider(_NoWheelUnlessFocused, QtWidgets.QSlider):
+    def __init__(self):
+        super().__init__(QtCore.Qt.Horizontal)
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+
+
+class Spin(_NoWheelUnlessFocused, QtWidgets.QSpinBox):
+    def __init__(self):
+        super().__init__()
+        self.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
+        self.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)
+
+
+class DoubleSpin(_NoWheelUnlessFocused, QtWidgets.QDoubleSpinBox):
+    def __init__(self):
+        super().__init__()
+        self.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
+        self.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)
+
+
+class Combo(_NoWheelUnlessFocused, QtWidgets.QComboBox):
+    """Dropdown 18 px high, with its own small chevron."""
 
     def __init__(self):
         super().__init__()
-        self.setCheckable(True)
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)
         self.setCursor(QtCore.Qt.PointingHandCursor)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-        self.subtitle = ""
-        self.waiting = False
 
-    def sizeHint(self):
-        return QtCore.QSize(260, 58)
-
-    def minimumSizeHint(self):
-        return QtCore.QSize(200, 58)
-
-    def set_state(self, on, waiting, subtitle):
-        changed = (self.isChecked() != on) or (self.waiting != waiting) or (self.subtitle != subtitle)
-        if self.isChecked() != on:
-            self.blockSignals(True)
-            self.setChecked(on)
-            self.blockSignals(False)
-        self.waiting, self.subtitle = waiting, subtitle
-        if changed:
-            self.update()
-
-    def title(self):
-        return "FLAT PLANE" if self.isChecked() else "FREE DRAW"
-
-    def paintEvent(self, _event):
+    def paintEvent(self, event):  # noqa: N802 - Qt
+        super().paintEvent(event)
         g = QtGui.QPainter(self)
         g.setRenderHint(QtGui.QPainter.Antialiasing)
-        on, enabled = self.isChecked(), self.isEnabled()
-        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        if not enabled:
-            bg, border, fg, sub = "#20262e", "#2c343e", "#5b6672", "#5b6672"
-        elif on:
-            bg, border, fg, sub = "#f4f6f8", "#ffffff", "#10161c", "#44505c"
-        else:
-            bg, border, fg, sub = "#1f2a2a", GREEN, GREEN, "#8b96a3"
-        g.setPen(QtGui.QPen(QtGui.QColor(border), 1.6))
-        g.setBrush(QtGui.QColor(bg))
-        g.drawRoundedRect(r, 9, 9)
-        # Interrupteur à droite : piste + bouton rond + ON / OFF.
-        tw, th = 64.0, 28.0
-        track = QtCore.QRectF(r.right() - tw - 12, r.center().y() - th / 2, tw, th)
-        g.setPen(QtCore.Qt.NoPen)
-        g.setBrush(QtGui.QColor("#10161c" if on and enabled else "#39434f"))
-        g.drawRoundedRect(track, th / 2, th / 2)
-        knob_x = track.right() - th / 2 if on else track.left() + th / 2
-        g.setBrush(QtGui.QColor("#ffffff" if on and enabled else "#8b96a3" if enabled else "#4a5560"))
-        g.drawEllipse(QtCore.QPointF(knob_x, track.center().y()), th / 2 - 3, th / 2 - 3)
-        f = self.font()
-        f.setBold(True)
-        f.setPixelSize(10)
-        g.setFont(f)
-        g.setPen(QtGui.QColor("#ffffff" if on and enabled else "#c9d0d6" if enabled else "#5b6672"))
-        label = QtCore.QRectF(track.left() + (6 if on else th - 2), track.top(), tw - th - 4, th)
-        g.drawText(label, QtCore.Qt.AlignCenter, "ON" if on else "OFF")
-        # Titre et sous-titre à gauche.
-        text = QtCore.QRectF(r.left() + 14, r.top() + 8, track.left() - r.left() - 22, r.height() - 16)
-        f.setPixelSize(15)
-        f.setLetterSpacing(QtGui.QFont.AbsoluteSpacing, 1.5)
-        g.setFont(f)
-        g.setPen(QtGui.QColor(fg))
-        g.drawText(text, QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop, self.title())
-        f.setBold(False)
-        f.setPixelSize(10)
-        f.setLetterSpacing(QtGui.QFont.AbsoluteSpacing, 0.0)
-        g.setFont(f)
-        g.setPen(QtGui.QColor(sub))
-        fm = QtGui.QFontMetrics(f)
-        g.drawText(text, QtCore.Qt.AlignLeft | QtCore.Qt.AlignBottom,
-                   fm.elidedText(self.subtitle, QtCore.Qt.ElideRight, int(text.width())))
+        pen = QtGui.QPen(QtGui.QColor(LABEL if self.isEnabled() else DIM), 1.3)
+        pen.setCapStyle(QtCore.Qt.RoundCap)
+        g.setPen(pen)
+        cx, cy = self.width() - 8.0, self.height() / 2.0
+        g.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(cx - 3, cy - 1.5), QtCore.QPointF(cx, cy + 1.5),
+                                        QtCore.QPointF(cx + 3, cy - 1.5)]))
         g.end()
 
 
-class Section(QtWidgets.QFrame):
-    """Étape du workflow : en-tête cliquable (numéro, titre, résumé), contenu repliable."""
+class Check(QtWidgets.QCheckBox):
+    """12 px box, green with a dark tick when checked; the whole label clicks."""
+    BOX = 12
 
-    def __init__(self, number, title, open_=True):
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setAttribute(QtCore.Qt.WA_Hover, True)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+
+    def sizeHint(self):  # noqa: N802 - Qt
+        fm = self.fontMetrics()
+        return QtCore.QSize(self.BOX + 6 + fm.horizontalAdvance(self.text()), max(self.BOX + 2, fm.height()))
+
+    def minimumSizeHint(self):  # noqa: N802 - Qt
+        return self.sizeHint()
+
+    def hitButton(self, pos):  # noqa: N802 - Qt
+        return self.rect().contains(pos)
+
+    def paintEvent(self, _event):  # noqa: N802 - Qt
+        g = QtGui.QPainter(self)
+        g.setRenderHint(QtGui.QPainter.Antialiasing)
+        on, en = self.isChecked(), self.isEnabled()
+        hover = en and self.underMouse()
+        b = float(self.BOX)
+        box = QtCore.QRectF(0.5, (self.height() - b) / 2.0 + 0.5, b - 1, b - 1)
+        if on:
+            fill = border = GREEN if en else "#4a5a54"
+        else:
+            fill, border = FIELD, ("#7a7a7a" if hover else (LINE if en else LINE_SOFT))
+        g.setPen(QtGui.QPen(QtGui.QColor(border), 1))
+        g.setBrush(QtGui.QColor(fill))
+        g.drawRoundedRect(box, 2, 2)
+        if on:
+            tick = QtGui.QPen(QtGui.QColor(DARK if en else "#2b2b2b"), 1.6)
+            tick.setCapStyle(QtCore.Qt.RoundCap)
+            tick.setJoinStyle(QtCore.Qt.RoundJoin)
+            g.setPen(tick)
+            x, y = box.left(), box.top()
+            g.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x + 2.6, y + 5.8), QtCore.QPointF(x + 4.8, y + 8.0),
+                                            QtCore.QPointF(x + 8.6, y + 3.4)]))
+        g.setPen(QtGui.QColor((("#ffffff" if hover else TEXT) if en else DIM)))
+        g.drawText(QtCore.QRectF(b + 5, 0, self.width() - b - 5, self.height()),
+                   QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, self.text())
+        g.end()
+
+
+def _segmented(items, group_parent):
+    """Either/or buttons side by side, 20 px high. items: (text, tone, tooltip).
+    Returns (widget, [buttons]); the buttons are exclusive."""
+    w = QtWidgets.QWidget()
+    lay = QtWidgets.QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(0)
+    group = QtWidgets.QButtonGroup(group_parent)
+    group.setExclusive(True)
+    buttons = []
+    for i, (text, tone, tip) in enumerate(items):
+        b = QtWidgets.QPushButton(text)
+        b.setProperty("role", "seg")
+        b.setProperty("side", "left" if i == 0 else "right" if i == len(items) - 1 else "mid")
+        b.setProperty("tone", tone)
+        b.setCheckable(True)
+        b.setCursor(QtCore.Qt.PointingHandCursor)
+        b.setToolTip(tip)
+        b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        group.addButton(b)
+        lay.addWidget(b, 1)
+        buttons.append(b)
+    w._group = group   # kept alive with the widget
+    return w, buttons
+
+
+def _row(label, *items, stretch=False):
+    """One 20 px row: grey label (58 px, right aligned), then the controls."""
+    w = QtWidgets.QWidget()
+    w.setFixedHeight(ROW_H)
+    lay = QtWidgets.QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(6)
+    lab = _label(label, "label")
+    lab.setFixedWidth(LABEL_W)
+    lab.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+    lay.addWidget(lab)
+    for item in items:
+        if isinstance(item, tuple):          # (widget, stretch factor)
+            lay.addWidget(item[0], item[1])
+        elif isinstance(item, int):
+            lay.addSpacing(item)
+        else:
+            lay.addWidget(item)
+    if stretch:
+        lay.addStretch(1)
+    w.label = lab
+    return w
+
+
+class ValueRow(QtWidgets.QWidget):
+    """Label, typed field and slider for one value. The field takes any value in
+    its range; the slider covers the usual range (slider_max) and follows the field."""
+
+    def __init__(self, label, spin, slider_max, field_w=40, scale=1.0, slider_min=None):
         super().__init__()
-        self.setProperty("role", "section")
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(10, 6, 10, 8)
+        self.spin, self.scale = spin, float(scale)
+        self.slider = Slider()
+        lo = spin.minimum() if slider_min is None else slider_min
+        self.slider.setRange(int(round(lo * self.scale)), int(round(slider_max * self.scale)))
+        spin.setFixedWidth(field_w)
+        self.setFixedHeight(ROW_H)
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
+        self.label = _label(label, "label")
+        self.label.setFixedWidth(LABEL_W)
+        self.label.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        lay.addWidget(self.label)
+        lay.addWidget(spin)
+        lay.addWidget(self.slider, 1)
+        spin.valueChanged.connect(self._from_spin)
+        self.slider.valueChanged.connect(self._from_slider)
+        self._from_spin(spin.value())
+
+    def _from_spin(self, v):
+        self.slider.blockSignals(True)
+        self.slider.setValue(int(round(float(v) * self.scale)))
+        self.slider.blockSignals(False)
+
+    def _from_slider(self, v):
+        value = v / self.scale
+        if isinstance(self.spin, QtWidgets.QSpinBox):
+            value = int(round(value))
+        if self.spin.value() != value:
+            self.spin.setValue(value)
+
+
+class Section(QtWidgets.QWidget):
+    """A block of the palette: title (click: fold / unfold) and a grey summary
+    on the same line, then its rows."""
+
+    def __init__(self, title, open_=True):
+        super().__init__()
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(3)
         head = QtWidgets.QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(6)
         self.header = QtWidgets.QToolButton()
         self.header.setProperty("role", "header")
-        self.header.setText("%s   %s" % (number, title))
+        self.header.setText(title)
         self.header.setCheckable(True)
         self.header.setChecked(open_)
+        self.header.setCursor(QtCore.Qt.PointingHandCursor)
         self.header.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+        self.header.setIconSize(QtCore.QSize(7, 7))
         self.header.setArrowType(QtCore.Qt.DownArrow if open_ else QtCore.Qt.RightArrow)
         self.header.toggled.connect(self._toggle)
-        self.header.setToolTip("Click: fold or unfold this step")
+        self.header.setToolTip("Click: fold or unfold")
         head.addWidget(self.header)
         self.summary = _label("", "summary")
-        self.summary.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-        # Le résumé ne doit jamais élargir la palette : coupé s'il manque de place.
+        # Never widens the palette: cut when space runs out.
         self.summary.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         head.addWidget(self.summary, 1)
         lay.addLayout(head)
         self.body = QtWidgets.QWidget()
         self.content = QtWidgets.QVBoxLayout(self.body)
         self.content.setContentsMargins(0, 0, 0, 0)
-        self.content.setSpacing(6)
+        self.content.setSpacing(3)
         lay.addWidget(self.body)
         self.body.setVisible(open_)
 
@@ -211,26 +384,11 @@ class Section(QtWidgets.QFrame):
             self.header.setChecked(on)
 
     def set_current(self, on):
-        value = "true" if on else "false"
-        if self.property("current") != value:
-            self.setProperty("current", value)
-            _restyle(self)
+        _set_prop(self.header, "current", "true" if on else "false")
 
     def set_summary(self, text):
         if self.summary.text() != text:
             self.summary.setText(text)
-
-
-def _row(*widgets, stretch=True):
-    row = QtWidgets.QHBoxLayout()
-    row.setSpacing(6)
-    for w in widgets:
-        if isinstance(w, str):
-            w = QtWidgets.QLabel(w)
-        row.addWidget(w)
-    if stretch:
-        row.addStretch(1)
-    return row
 
 
 class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
@@ -245,138 +403,151 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.session = self.ctrl.session
         self._sel = self.ctrl.selection_info()
         self._last_step = None
+        unit = cmds.currentUnit(q=True, linear=True)
 
         root = QtWidgets.QWidget()
         root.setObjectName("plasmaRoot")
         root.setStyleSheet(STYLE)
         outer = QtWidgets.QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(root)
+        frame = QtWidgets.QVBoxLayout(root)
+        frame.setContentsMargins(0, 0, 0, 0)
+        frame.setSpacing(0)
+
+        # ---------------------------------------------------------- barre de titre
+        bar = QtWidgets.QFrame()
+        bar.setObjectName("titleBar")
+        bar.setFixedHeight(26)
+        bl = QtWidgets.QHBoxLayout(bar)
+        bl.setContentsMargins(8, 0, 6, 0)
+        bl.setSpacing(6)
+        logo = QtWidgets.QLabel()
+        logo.setPixmap(icones.app_icon().pixmap(14, 14))
+        bl.addWidget(logo)
+        bl.addWidget(_label("PLASMA", "brand"))
+        self.version = _label("v%s" % VERSION, "muted")
+        bl.addWidget(self.version)
+        bl.addStretch(1)
+        self.power = QtWidgets.QPushButton("Off")
+        self.power.setProperty("role", "pill")
+        self.power.setCheckable(True)
+        self.power.setCursor(QtCore.Qt.PointingHandCursor)
+        self.power.setToolTip("Turns the tool on or off in the 3D views.\n"
+                              "Picking a drawing tool turns it on; another Maya tool (Q, E, R...) turns it off.")
+        self.power.clicked.connect(self._toggle_power)
+        bl.addWidget(self.power)
+        self.menu_btn = QtWidgets.QToolButton()
+        self.menu_btn.setProperty("role", "menu")
+        self.menu_btn.setText("...")
+        self.menu_btn.setToolTip("Shortcuts, diagnostic")
+        self.menu_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        menu = QtWidgets.QMenu(self.menu_btn)
+        menu.setStyleSheet(STYLE)
+        menu.addSection("Shortcuts")
+        for keys, what in SHORTCUTS:
+            a = menu.addAction("%s     %s" % (keys, what))
+            a.setEnabled(False)
+        menu.addSeparator()
+        self.diag_action = menu.addAction("Diagnostic (report copied to the clipboard)")
+        self.diag_action.triggered.connect(self._diagnostic)
+        self.menu_btn.setMenu(menu)
+        bl.addWidget(self.menu_btn)
+        frame.addWidget(bar)
+
+        # ---------------------------------------------------------- bande « à faire »
+        strip = QtWidgets.QFrame()
+        strip.setObjectName("hintStrip")
+        sl = QtWidgets.QVBoxLayout(strip)
+        sl.setContentsMargins(8, 4, 8, 4)
+        sl.setSpacing(1)
+        self.hint = _label("", "todo")
+        self.hint.setWordWrap(True)
+        sl.addWidget(self.hint)
+        self.message = _label("", "message")
+        self.message.setWordWrap(True)
+        sl.addWidget(self.message)
+        strip.setToolTip("The next possible action, from the tool and the selection.\n"
+                         "In orange: the last result, or why an action was refused.")
+        frame.addWidget(strip)
+
+        # ---------------------------------------------------------- corps (défile)
+        body = QtWidgets.QWidget()
+        body.setObjectName("plasmaBody")
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
-        scroll.setWidget(root)
-        outer.addWidget(scroll)
-        lay = QtWidgets.QVBoxLayout(root)
-        lay.setContentsMargins(12, 10, 12, 10)
+        scroll.setWidget(body)
+        frame.addWidget(scroll, 1)
+        lay = QtWidgets.QVBoxLayout(body)
+        lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(8)
 
-        # ---------------------------------------------------------- en-tête
-        head = QtWidgets.QHBoxLayout()
-        titles = QtWidgets.QVBoxLayout()
-        titles.setSpacing(0)
-        titles.addWidget(_label("PLASMA", "title"))
-        titles.addWidget(_label("Retopo with force lines", "subtitle"))
-        head.addLayout(titles)
-        head.addStretch(1)
-        self.power = QtWidgets.QPushButton("Tool off")
-        self.power.setProperty("role", "pill")
-        self.power.setCheckable(True)
-        self.power.setToolTip("Turns the tool on or off in the 3D views.\n"
-                              "Picking a drawing tool turns it on; another Maya tool (Q, E, R...) turns it off.")
-        self.power.clicked.connect(self._toggle_power)
-        head.addWidget(self.power, 0, QtCore.Qt.AlignTop)
-        lay.addLayout(head)
-
-        # ---------------------------------------------------------- à faire
-        card = QtWidgets.QFrame()
-        card.setObjectName("todoCard")
-        cl = QtWidgets.QHBoxLayout(card)
-        cl.setContentsMargins(10, 8, 10, 8)
-        cl.setSpacing(8)
-        self.step_badge = _label("2", "step")
-        self.step_badge.setAlignment(QtCore.Qt.AlignCenter)
-        cl.addWidget(self.step_badge, 0, QtCore.Qt.AlignTop)
-        texts = QtWidgets.QVBoxLayout()
-        texts.setSpacing(3)
-        self.hint = _label("", "todo")
-        self.hint.setWordWrap(True)
-        texts.addWidget(self.hint)
-        self.message = _label("", "message")
-        self.message.setWordWrap(True)
-        texts.addWidget(self.message)
-        cl.addLayout(texts, 1)
-        card.setToolTip("The next possible action, from the tool and the selection.\n"
-                        "In orange: the last result, or why an action was refused.")
-        lay.addWidget(card)
-
-        # ---------------------------------------------------------- libre / plan net
-        self.mode = ModeSwitch()
-        self.mode.clicked.connect(self._toggle_plane)
-        self.replane = QtWidgets.QPushButton("Re-pick")
-        self.replane.setToolTip("Pick another flat plane: the next click on a flat face of the scan\n"
-                                "fits a new plane there (bumps and noise ignored). Esc cancels.")
-        self.replane.clicked.connect(self.ctrl.start_plane_pick)
-        self.replane.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Expanding)
-        mrow = QtWidgets.QHBoxLayout()
-        mrow.setSpacing(6)
-        mrow.addWidget(self.mode, 1)
-        mrow.addWidget(self.replane)
-        lay.addLayout(mrow)
-
-        # ---------------------------------------------------------- 1 support
-        self.sec_support = Section("1", "SUPPORT", open_=False)
+        # ---------------------------------------------------------- Support
+        self.sec_support = Section("Support")
         c = self.sec_support.content
-        intro = _label("Where drawings lie: the ground Y = 0, a scan, or a flat plane fitted on the scan.",
-                       "muted")
-        intro.setWordWrap(True)
-        c.addWidget(intro)
-        self.source_btn = QtWidgets.QPushButton("Scan: use the selection")
-        self.source_btn.setToolTip("Select the scan mesh in the scene, then click.\n"
-                                   "Drawings lie on it, offset along its normal.\n"
-                                   "The scan is never modified.")
-        self.source_btn.clicked.connect(lambda: self.ctrl.set_source())
-        self.source_clear = QtWidgets.QPushButton("Ground")
-        self.source_clear.setToolTip("Drops the scan: back to the ground Y = 0")
-        self.source_clear.clicked.connect(self.ctrl.clear_source)
-        c.addLayout(_row(self.source_btn, self.source_clear, stretch=False))
+        sup, (self.sup_ground, self.sup_scan, self.sup_plane) = _segmented((
+            ("Ground", "green", "Draw on the ground plane Y = 0 (drops the scan)"),
+            ("Scan", "green", "Lines follow the relief of the scan.\n"
+                              "Select the scan mesh first: it is never modified.\n"
+                              "With another mesh selected: it becomes the scan."),
+            ("Flat plane", "white", "Lines lie on a flat plane fitted on a flat face of the scan\n"
+                                    "(white rectangle in the view). The first time: click a flat face.\n"
+                                    "The plane is kept: Scan then Flat plane brings it back."),
+        ), self)
+        self.sup_ground.clicked.connect(self._support_ground)
+        self.sup_scan.clicked.connect(self._support_scan)
+        self.sup_plane.clicked.connect(self._support_plane)
+        # Names kept from earlier versions (tests, scripts).
+        self.source_clear, self.source_btn, self.plane_btn = self.sup_ground, self.sup_scan, self.sup_plane
+        c.addWidget(sup)
         self.source = _label("", "muted")
         self.source.setWordWrap(True)
+        self.plane_label = self.source
         c.addWidget(self.source)
-        self.projection = QtWidgets.QComboBox()
+        self.projection = Combo()
         for key in ("+Y", "+Z", "-Z", "+X", "-X", "-Y"):
             self.projection.addItem(AXES[key][2], key)
         self.projection.setToolTip("Side of the scan you draw on. Draw in the Maya view that looks\n"
                                    "along this axis (top view for Top, front view for Front...).")
         self.projection.currentIndexChanged.connect(self._projection_changed)
-        self.offset = QtWidgets.QDoubleSpinBox()
+        self.side_row = _row("Side", (self.projection, 1))
+        c.addWidget(self.side_row)
+        self.offset = DoubleSpin()
         self.offset.setRange(0.0, 100.0)
         self.offset.setDecimals(3)
         self.offset.setSingleStep(0.05)
         self.offset.setValue(self.ctrl.scene.lifter.offset)
-        self.offset.setSuffix(" " + cmds.currentUnit(q=True, linear=True))
-        self.offset.setToolTip("Distance between the scan and the lines / quads, along its normal.\n"
-                               "Applies to the next validations and the next fill.")
+        self.offset.setToolTip("Distance between the scan and the lines / quads, along its normal (%s).\n"
+                               "Applies to the next validations and the next fill." % unit)
         self.offset.valueChanged.connect(self.ctrl.set_offset)
-        c.addLayout(_row("Side", self.projection))
-        c.addLayout(_row("Offset", self.offset))
-        self.plane_btn = QtWidgets.QPushButton("Flat plane: place with a click")
-        self.plane_btn.setToolTip("Then click a flat face of the scan: a flat plane is fitted there\n"
-                                  "(bumps and noise ignored), a white rectangle shows it in the view, and\n"
-                                  "drawings lie on this plane instead of following the scan (hard-surface retopo).\n"
-                                  "Same as the FLAT PLANE switch at the top.")
-        self.plane_btn.clicked.connect(self.ctrl.start_plane_pick)
-        c.addWidget(self.plane_btn)
-        self.plane_zone = QtWidgets.QDoubleSpinBox()
+        self.offset_row = ValueRow("Offset", self.offset, slider_max=1.0, field_w=46, scale=100)
+        self.offset_row.setToolTip(self.offset.toolTip())
+        c.addWidget(self.offset_row)
+        self.plane_zone = DoubleSpin()
         self.plane_zone.setRange(0.0, 1000.0)
         self.plane_zone.setDecimals(2)
         self.plane_zone.setSingleStep(0.1)
         self.plane_zone.setSpecialValueText("Auto")
-        self.plane_zone.setSuffix(" " + cmds.currentUnit(q=True, linear=True))
-        self.plane_zone.setToolTip("Radius measured around the click to fit the plane.\n"
-                                   "Auto: 4 % of the scan size. Stay on the flat face.")
+        self.plane_zone.setToolTip("Radius measured around the click to fit the plane (%s).\n"
+                                   "Auto: 4 %% of the scan size. Stay on the flat face." % unit)
         self.plane_zone.valueChanged.connect(lambda v: setattr(self.ctrl, "plane_zone", float(v)))
-        c.addLayout(_row("Click area", self.plane_zone))
-        self.plane_label = _label("", "muted")
-        self.plane_label.setWordWrap(True)
-        c.addWidget(self.plane_label)
+        self.plane_zone.setFixedWidth(46)
+        self.replane = QtWidgets.QPushButton("Re-pick")
+        self.replane.setToolTip("Pick another flat plane: the next click on a flat face of the scan\n"
+                                "fits a new plane there (bumps and noise ignored). Esc cancels.")
+        self.replane.clicked.connect(self.ctrl.start_plane_pick)
+        self.plane_row = _row("Pick radius", self.plane_zone, stretch=True)
+        self.plane_row.layout().addWidget(self.replane)
+        c.addWidget(self.plane_row)
         lay.addWidget(self.sec_support)
 
-        # ---------------------------------------------------------- 2 dessiner
-        self.sec_draw = Section("2", "DRAW")
+        # ---------------------------------------------------------- Draw
+        self.sec_draw = Section("Draw")
         c = self.sec_draw.content
-        grid = QtWidgets.QGridLayout()
-        grid.setSpacing(5)
+        tools = QtWidgets.QHBoxLayout()
+        tools.setSpacing(2)
         self.tool_group = QtWidgets.QButtonGroup(self)
         self.tool_buttons = {}
         tips = {
@@ -384,12 +555,13 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             FREEHAND: "Freehand: draw like a pencil, the stroke becomes a clean, editable curve",
             TRACE: "Polyline: one click per point. Click the first point to close",
             RECT: "Rectangle: two opposite corners. Sand handle of the corner: rounding (bevel)",
-            CIRCLE: "Circle: with a scan, one click on a round shape fits it (Fit to scan).\n"
-                    "By hand: center then radius. Shift + middle drag: segments",
-            ARC: "Arc: with a scan, one click on a curved side fits it (Fit to scan).\n"
+            CIRCLE: "Circle: from its center (center, then radius) or from its edge\n"
+                    "(a point of the edge, then the opposite one). With a scan and Fit on:\n"
+                    "one click on a round shape. Shift + middle drag: segments",
+            ARC: "Arc: with a scan, one click on a curved side fits it (Fit on).\n"
                  "By hand: start, end, then a point it goes through.\n"
                  "The three points stay movable. Shift + middle drag: segments",
-            BEVEL: "Bevel: a rounded corner. With a scan, click its two flat sides (Fit to scan).\n"
+            BEVEL: "Bevel: a rounded corner. With a scan, click its two flat sides (Fit on).\n"
                    "By hand: start, corner, end; the sand handle sets the radius.\n"
                    "Shift + middle drag: segments (1 = chamfer)",
             FILLET: "Bevel point (vertex fillet, like in 3ds Max): press on a corner of a polyline,\n"
@@ -397,68 +569,43 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                     "Each corner gets its own radius. Releasing saves; the linked mesh is rebuilt.\n"
                     "Dragging the same corner again changes its radius (back onto the corner: sharp).",
         }
-        for n, kind in enumerate((SEGMENT, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL, FILLET)):
+        for kind in (SEGMENT, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL, FILLET):
             b = QtWidgets.QToolButton()
-            b.setText(LABELS[kind])
-            b.setIcon(_tool_icon(kind, icones.SAND if kind == FILLET else GREEN))
-            b.setIconSize(QtCore.QSize(30, 22))
-            b.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon)
             b.setProperty("role", "tool")
+            b.setProperty("kind", kind)
+            b.setIcon(icones.tool_icon(kind, on=SAND if kind == FILLET else GREEN))
+            b.setIconSize(QtCore.QSize(20, 15))
+            b.setToolButtonStyle(QtCore.Qt.ToolButtonIconOnly)
+            b.setAccessibleName(LABELS[kind])
             b.setCheckable(True)
+            b.setCursor(QtCore.Qt.PointingHandCursor)
             b.setToolTip(tips[kind])
             b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-            b.setMinimumHeight(52)      # never squashed when a long message grows above
+            b.setMinimumWidth(24)
             b.clicked.connect(lambda _=False, k=kind: self._pick(k))
             self.tool_group.addButton(b)
             self.tool_buttons[kind] = b
-            grid.addWidget(b, n // 3, n % 3)
-        c.addLayout(grid)
-        # Type de ligne : bord ou guide (bouton segmenté).
-        self.border = QtWidgets.QPushButton("Edge")
-        self.border.setProperty("role", "seg")
-        self.border.setProperty("side", "left")
-        self.border.setCheckable(True)
-        self.border.setToolTip("Edge line (green): outline of an area to fill")
-        self.guide = QtWidgets.QPushButton("Guide   G")
-        self.guide.setProperty("role", "seg")
-        self.guide.setProperty("side", "right")
-        self.guide.setProperty("kind", "guide")
-        self.guide.setCheckable(True)
-        self.guide.setToolTip("Guide line (purple): not an edge, it steers the fill.\n"
-                              "Closed around the inner shape: an edge loop.\n"
-                              "Open, from the outline to the inner shape: a row of edges.")
+            tools.addWidget(b, 1)
+        c.addLayout(tools)
+        line, (self.border, self.guide) = _segmented((
+            ("Border", "green", "Border line (green): outline of an area to fill"),
+            ("Guide  G", "violet", "Guide line (purple): not an edge, it steers the fill.\n"
+                                   "Closed around the inner shape: an edge loop.\n"
+                                   "Open, from the outline to the inner shape: a row of edges."),
+        ), self)
         self.guide.toggled.connect(self.session.set_guide)
         self.border.clicked.connect(lambda: self.session.set_guide(False))
-        seg = QtWidgets.QHBoxLayout()
-        seg.setSpacing(0)
-        seg.addWidget(self.border)
-        seg.addWidget(self.guide)
-        self.segments = QtWidgets.QSpinBox()
-        self.segments.setRange(1, self.session.settings.circle_max)
-        self.segments.setToolTip("Segments of the current drawing (curve, circle, bevel), else of the next circle.\n"
-                                 "In the view: Shift + drag with the middle button.")
-        self.segments.valueChanged.connect(self.session.set_segments)
-        row = QtWidgets.QHBoxLayout()
-        row.addWidget(QtWidgets.QLabel("Line"))
-        row.addLayout(seg)
-        row.addStretch(1)
-        row.addWidget(QtWidgets.QLabel("Segments"))
-        row.addWidget(self.segments)
-        c.addLayout(row)
-        self.grid = QtWidgets.QCheckBox("Grid")
-        self.grid.setToolTip("Snaps points to the grid (hold Ctrl: no snapping)")
-        self.grid.toggled.connect(self._grid_changed)
-        self.step = QtWidgets.QComboBox()
-        self.step.setToolTip("Snapping grid step, in scene units")
-        unit = cmds.currentUnit(q=True, linear=True)
-        for v in STEPS:
-            self.step.addItem(("%g %s" % (v, unit)).replace(".", ","), v)
-        self.step.currentIndexChanged.connect(self._grid_changed)
-        self.points = QtWidgets.QCheckBox("Points")
-        self.points.setToolTip("Snaps to the points of validated drawings (hold Ctrl: no snapping)")
-        self.points.toggled.connect(self._points_changed)
-        c.addLayout(_row("Snap", self.grid, self.step, self.points))
-        self.fit = QtWidgets.QCheckBox("Fit to scan  (Circle, Arc, Bevel)")
+        c.addWidget(_row("Line", (line, 1)))
+        frm, (self.circle_center, self.circle_edge) = _segmented((
+            ("Center", "green", "Circle from its center: click the center, then the radius (or click-drag)"),
+            ("Edge", "green", "Circle from its edge: click a point of the edge, then the opposite one\n"
+                              "(the diameter), or click-drag across"),
+        ), self)
+        self.circle_center.clicked.connect(lambda: self.session.set_circle_from("center"))
+        self.circle_edge.clicked.connect(lambda: self.session.set_circle_from("edge"))
+        self.from_row = _row("From", (frm, 1))
+        c.addWidget(self.from_row)
+        self.fit = Check("Fit Circle, Arc, Bevel on the scan")
         self.fit.setToolTip("On, with a scan: one click takes the shape from the scan, like plasma_retopo.\n"
                             "Circle: click the flat top or the side of a round shape (boss, hole).\n"
                             "Arc: click a curved side (rounded corner, partial cylinder).\n"
@@ -466,111 +613,105 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                             "The result stays editable (handles, Shift + middle drag) until W.\n"
                             "Off, or without a scan: these shapes are drawn by hand.")
         self.fit.toggled.connect(self._fit_changed)
-        c.addWidget(self.fit)
-        self.edit_btn = QtWidgets.QPushButton("Edit the selected drawing")
-        self.edit_btn.clicked.connect(self._edit)
-        c.addWidget(self.edit_btn)
-        self.cancel = QtWidgets.QPushButton("Cancel   Esc")
-        self.cancel.setToolTip("Drops the current drawing (or the edit: the drawing stays as it was)")
-        self.cancel.clicked.connect(lambda: self.session.on_key(CANCEL))
-        self.validate = QtWidgets.QPushButton("Validate   W")
-        self.validate.setToolTip("Creates the current drawing in the scene (Ctrl+Z undoes). The tool stays on.\n"
-                                 "While editing: saves on the same node and rebuilds the linked mesh.")
-        self.validate.setProperty("role", "primary")
-        self.validate.clicked.connect(lambda: self.session.on_key(VALIDATE))
-        row = QtWidgets.QHBoxLayout()
-        row.addWidget(self.cancel)
-        row.addWidget(self.validate)
-        c.addLayout(row)
+        self.fit_row = _row("Scan", self.fit, stretch=True)
+        c.addWidget(self.fit_row)
+        self.segments = Spin()
+        self.segments.setRange(1, self.session.settings.circle_max)
+        self.segments.valueChanged.connect(self.session.set_segments)
+        self.seg_row = ValueRow("Segments", self.segments, slider_max=self.session.settings.circle_max,
+                                field_w=34)
+        c.addWidget(self.seg_row)
+        self.grid = Check("Grid")
+        self.grid.setToolTip("Snaps points to the grid (hold Ctrl: no snapping)")
+        self.grid.toggled.connect(self._grid_changed)
+        self.step = Combo()
+        self.step.setToolTip("Snapping grid step, in scene units")
+        for v in STEPS:
+            self.step.addItem("%g %s" % (v, unit), v)
+        self.step.currentIndexChanged.connect(self._grid_changed)
+        self.points = Check("Points")
+        self.points.setToolTip("Snaps to the points of validated drawings (hold Ctrl: no snapping)")
+        self.points.toggled.connect(self._points_changed)
+        c.addWidget(_row("Snap", self.grid, self.step, 4, self.points, stretch=True))
         lay.addWidget(self.sec_draw)
 
-        # ---------------------------------------------------------- 3 construire
-        self.sec_build = Section("3", "BUILD")
+        # ---------------------------------------------------------- Selection
+        self.sec_build = Section("Selection")
         c = self.sec_build.content
-        self.path_btn = QtWidgets.QPushButton("Make path")
-        self.path_btn.setProperty("role", "action")
+        acts = QtWidgets.QHBoxLayout()
+        acts.setSpacing(2)
+        self.path_btn = QtWidgets.QPushButton("Path")
         self.path_btn.clicked.connect(lambda: self._act(self.ctrl.make_path_selected, self.close_path.isChecked()))
-        self.close_path = QtWidgets.QCheckBox("Close")
-        self.close_path.setToolTip("Closes the path with a straight segment if its two ends do not touch")
-        c.addLayout(_row(self.path_btn, self.close_path, stretch=False))
-        self.fill_btn = QtWidgets.QPushButton("Fill with quads")
-        self.fill_btn.setProperty("role", "action")
-        self.fill_btn.setToolTip("Between a closed outline and a closed shape inside it (e.g. rectangle + circle).\n"
-                                 "Selected drawings: only them. Otherwise: all those of the current side.\n"
-                                 "Nested shapes: several welded parts. Guides steer the edges.\n"
-                                 "The mesh stays linked to its drawings: when you change one (Edit, Bevel point),\n"
-                                 "it is rebuilt by itself.")
+        self.fill_btn = QtWidgets.QPushButton("Fill")
         self.fill_btn.clicked.connect(
             lambda: self._act(self.ctrl.fill_quads, self.rings.value(), self.respect.isChecked()))
-        self.rings = QtWidgets.QSpinBox()
+        self.connect_btn = QtWidgets.QPushButton("Thickness")
+        self.connect_btn.clicked.connect(lambda: self._act(self.ctrl.connect_selected, self.rings.value()))
+        self.straighten_btn = QtWidgets.QPushButton("Straighten")
+        self.straighten_btn.clicked.connect(
+            lambda: self._act(self.ctrl.straighten_selected, self.tolerance.value()))
+        for b in (self.path_btn, self.fill_btn, self.connect_btn, self.straighten_btn):
+            b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            b.setMinimumWidth(10)
+            b.setStyleSheet("padding: 0 2px;")
+            acts.addWidget(b, 1)
+        c.addLayout(acts)
+        self.close_path = Check("Close with a straight segment")
+        self.close_path.setToolTip("Closes the path with a straight segment if its two ends do not touch")
+        self.close_row = _row("Path", self.close_path, stretch=True)
+        c.addWidget(self.close_row)
+        self.rings = Spin()
         self.rings.setRange(0, 64)
         self.rings.setSpecialValueText("Auto")
         self.rings.setToolTip("Rings of quads between the two shapes (and quads across the thickness).\n"
                               "Auto: the squarest quads.")
-        c.addWidget(self.fill_btn)
-        c.addLayout(_row("Rings", self.rings))
-        self.respect = QtWidgets.QCheckBox("Keep segments of circles and curves")
+        self.rings_row = ValueRow("Rings", self.rings, slider_max=16, field_w=40)
+        self.rings_row.setToolTip(self.rings.toolTip())
+        c.addWidget(self.rings_row)
+        self.respect = Check("Keep curve segments")
         self.respect.setChecked(True)
         self.respect.setToolTip("On: circles and curves keep exactly their points.\n"
                                 "Off: the algorithm moves them for better matches.\n"
                                 "Corners and points of polylines and paths are always kept.")
-        c.addWidget(self.respect)
-        self.connect_btn = QtWidgets.QPushButton("Thickness")
-        self.connect_btn.setProperty("role", "action")
-        self.connect_btn.clicked.connect(lambda: self._act(self.ctrl.connect_selected, self.rings.value()))
-        c.addWidget(self.connect_btn)
-        lay.addWidget(self.sec_build)
-
-        # ---------------------------------------------------------- 4 finir
-        self.sec_finish = Section("4", "FINISH")
-        c = self.sec_finish.content
-        self.straighten_btn = QtWidgets.QPushButton("  STRAIGHTEN")
-        self.straighten_btn.setProperty("role", "big")
-        self.straighten_btn.setIcon(_tool_icon("straighten", "#10241d"))
-        self.straighten_btn.setIconSize(QtCore.QSize(36, 26))
-        self.straighten_btn.setMinimumHeight(44)
-        self.straighten_btn.clicked.connect(
-            lambda: self._act(self.ctrl.straighten_selected, self.tolerance.value()))
-        c.addWidget(self.straighten_btn)
-        self.tolerance = QtWidgets.QDoubleSpinBox()
+        self.respect_row = _row("", self.respect, stretch=True)
+        c.addWidget(self.respect_row)
+        self.tolerance = DoubleSpin()
         self.tolerance.setRange(0.5, 30.0)
         self.tolerance.setDecimals(1)
         self.tolerance.setSingleStep(0.5)
         self.tolerance.setValue(5.0)
         self.tolerance.setSuffix(" %")
-        self.tolerance.setToolTip("Almost flat faces (within the tolerance): flattened on their mean plane.\n"
-                                  "Almost aligned edges: straightened. Two planes: sharp edge; three: corner.\n"
-                                  "Higher: more faces join the same plane.")
-        c.addLayout(_row("Tolerance", self.tolerance))
-        note = _label("Almost flat faces: flattened. Almost straight edges: straightened. "
-                      "Sharp edges stay sharp.", "muted")
-        note.setWordWrap(True)
-        c.addWidget(note)
-        lay.addWidget(self.sec_finish)
-
-        # ---------------------------------------------------------- raccourcis
-        self.sec_keys = Section("?", "SHORTCUTS", open_=False)
-        self.sec_keys.content.addWidget(_label(
-            "W or Enter: validate (the tool stays on)     Esc: cancel\n"
-            "Backspace: previous step\n"
-            "Drag a point, a handle or the line: edit\n"
-            "Shift + middle drag: segments\n"
-            "G: guide line / edge line\n"
-            "Bevel point: press a corner and drag\n"
-            "Hold Ctrl: no snapping\n"
-            "Alt + mouse: Maya camera", "muted"))
-        lay.addWidget(self.sec_keys)
-
+        self.tolerance.setToolTip("Straighten: almost flat faces (within the tolerance) are flattened on their\n"
+                                  "mean plane, almost aligned edges straightened. Two planes: sharp edge;\n"
+                                  "three: corner. Higher: more faces join the same plane.")
+        self.tol_row = ValueRow("Tolerance", self.tolerance, slider_max=30.0, field_w=46, scale=2)
+        self.tol_row.setToolTip(self.tolerance.toolTip())
+        c.addWidget(self.tol_row)
+        lay.addWidget(self.sec_build)
         lay.addStretch(1)
-        row = QtWidgets.QHBoxLayout()
-        self.version = _label("v%s" % VERSION, "muted")
-        row.addWidget(self.version)
-        row.addStretch(1)
-        self.diag = QtWidgets.QPushButton("Diagnostic")
-        self.diag.setToolTip("Checks plug-ins, tool and 3D views, and copies the report to the clipboard")
-        self.diag.clicked.connect(self._diagnostic)
-        row.addWidget(self.diag)
-        lay.addLayout(row)
+
+        # ---------------------------------------------------------- barre du bas
+        bottom = QtWidgets.QFrame()
+        bottom.setObjectName("bottomBar")
+        bottom.setFixedHeight(34)
+        bb = QtWidgets.QHBoxLayout(bottom)
+        bb.setContentsMargins(8, 6, 8, 6)
+        bb.setSpacing(4)
+        self.cancel = QtWidgets.QPushButton("Cancel (Esc)")
+        self.cancel.setToolTip("Drops the current drawing (or the edit: the drawing stays as it was)")
+        self.cancel.clicked.connect(lambda: self.session.on_key(CANCEL))
+        self.validate = QtWidgets.QPushButton("Apply (W)")
+        self.validate.setToolTip("Creates the current drawing in the scene (Ctrl+Z undoes). The tool stays on.\n"
+                                 "While editing: saves on the same node and rebuilds the linked mesh.")
+        self.validate.setProperty("role", "primary")
+        self.validate.clicked.connect(lambda: self.session.on_key(VALIDATE))
+        self.edit_btn = QtWidgets.QPushButton("Edit selected drawing")
+        self.edit_btn.setProperty("role", "primary")
+        self.edit_btn.clicked.connect(self._edit)
+        for b in (self.cancel, self.validate, self.edit_btn):
+            b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            bb.addWidget(b, 1)
+        frame.addWidget(bottom)
 
         self._sync_settings()
         self.ctrl.add_listener(self.refresh)
@@ -578,8 +719,24 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.refresh()
 
     # ------------------------------------------------------------ actions
-    def _toggle_plane(self, checked):
-        self.ctrl.set_plane_mode(checked)
+    def _support_ground(self):
+        if self.ctrl.scene.lifter.active:
+            self.ctrl.clear_source()
+        self.refresh()
+
+    def _support_scan(self):
+        lifter = self.ctrl.scene.lifter
+        scans = self._sel.get("scans") or []
+        current = (lifter.name or "").split("|")[-1] if lifter.scan is not None else None
+        fresh = [n for n in scans if n.split("|")[-1] != current]
+        if fresh or lifter.scan is None:
+            self.ctrl.set_source()
+        else:
+            self.ctrl.set_plane_mode(False)
+        self.refresh_selection()
+
+    def _support_plane(self):
+        self.ctrl.set_plane_mode(True)
         self.refresh()
 
     def _toggle_power(self, checked):
@@ -627,17 +784,15 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     def _sync_settings(self):
         s = self.session.settings
-        self.fit.blockSignals(True)
-        self.fit.setChecked(s.scan_fit)
-        self.fit.blockSignals(False)
-        for w in (self.grid, self.step, self.points):
+        for w in (self.fit, self.grid, self.step, self.points):
             w.blockSignals(True)
+        self.fit.setChecked(s.scan_fit)
         self.grid.setChecked(s.grid_snap)
         idx = self.step.findData(s.grid_step)
         self.step.setCurrentIndex(idx if idx >= 0 else 1)
         self.step.setEnabled(s.grid_snap)
         self.points.setChecked(s.point_snap)
-        for w in (self.grid, self.step, self.points):
+        for w in (self.fit, self.grid, self.step, self.points):
             w.blockSignals(False)
 
     # ------------------------------------------------------------ sélection Maya
@@ -654,7 +809,8 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     # ------------------------------------------------------------ état
     def next_step(self):
-        """(numéro d'étape, phrase, bouton conseillé) : ce que l'artiste peut faire maintenant."""
+        """(étape, phrase, bouton conseillé) : ce que l'artiste peut faire maintenant.
+        Étapes : 1 support, 2 dessin, 3 sélection (construire), 4 sélection (finir)."""
         s, c, sel = self.session, self.ctrl, self._sel
         lifter = c.scene.lifter
         if c.picking_plane:
@@ -663,7 +819,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             return "2", s.hint(), None
         meshes, drawings = len(sel["meshes"]), len(sel["drawings"])
         if sel.get("scans") and not meshes and not drawings and not lifter.active:
-            return "1", "Use the selected mesh as the scan (Support), then draw on it", "source"
+            return "1", "Use the selected mesh as the scan (Support: Scan), then draw on it", "source"
         loose = sel["open"] + len(sel["curves"])
         if meshes >= 2:
             return ("3", "Thickness between the %d selected meshes, or straighten them" % meshes,
@@ -678,7 +834,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         if drawings == 1:
             return "2", "Edit the selected drawing, or pick a tool to draw", "edit"
         if not lifter.active:
-            return "2", "Pick a tool to draw on the ground (or Support: use a scan)", None
+            return "2", "Pick a tool to draw on the ground (or Support: Scan)", None
         return "2", "Pick a tool to draw on the scan", None
 
     def refresh(self):
@@ -688,118 +844,128 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         active = self.ctrl.active
         self.power.blockSignals(True)
         self.power.setChecked(active)
-        self.power.setText("● Tool on" if active else "Tool off")
+        self.power.setText("● On" if active else "Off")
         self.power.blockSignals(False)
-        # Groupe exclusif : sans ceci, Qt refuse de décocher le dernier bouton et un
-        # outil semble choisi alors que l'activation a échoué.
+        # Exclusive group off while setting: otherwise Qt refuses to uncheck the last
+        # button, and a tool looks picked although the activation failed.
         self.tool_group.setExclusive(False)
-        # Pendant un geste de Bevel point, le dessin est en édition : l'outil reste Bevel point.
+        # During a Bevel point gesture the drawing is being edited: the tool stays Bevel point.
         shown = FILLET if (s.editing is not None and s._before_edit and s._before_edit[0] == FILLET) else s.tool
         for kind, b in self.tool_buttons.items():
             b.setChecked(kind == shown and active)
         self.tool_group.setExclusive(True)
-        has_scan = s.fitter is not None and s.fitter.available()
-        self.fit.setEnabled(has_scan)
-        self.fit.blockSignals(True)
-        self.fit.setChecked(s.settings.scan_fit)
-        self.fit.blockSignals(False)
-        self.fit.setText("Fit to scan  (Circle, Arc, Bevel)" if has_scan
-                         else "Fit to scan  (needs a scan)")
 
         step, todo, advised = self.next_step()
-        if self.step_badge.text() != step:
-            self.step_badge.setText(step)
         if self.hint.text() != todo:
             self.hint.setText(todo)
         if self.message.text() != s.message:
             self.message.setText(s.message)
-        for sec, n in ((self.sec_support, "1"), (self.sec_draw, "2"), (self.sec_build, "3"),
-                       (self.sec_finish, "4")):
-            sec.set_current(n == step)
+        self.message.setVisible(bool(s.message))
+        current = {"1": self.sec_support, "2": self.sec_draw, "3": self.sec_build, "4": self.sec_build}[step]
+        for sec in (self.sec_support, self.sec_draw, self.sec_build):
+            sec.set_current(sec is current)
         if step == "1" and self._last_step != "1":
             self.sec_support.set_open(True)
         self._last_step = step
 
-        # 1 support
+        # Support
         lifter = self.ctrl.scene.lifter
-        if lifter.active:
-            src = "Scan \"%s\", side %s, offset %g" % (lifter.name.split("|")[-1], lifter.frame.label,
-                                                         lifter.offset)
-            summary = "Flat plane" if lifter.plane is not None else "Scan · %s" % lifter.frame.label
+        plane_on = self.ctrl.plane_mode
+        scan_name = lifter.name.split("|")[-1] if lifter.active else ""
+        if not lifter.active:
+            src, summary = "Ground Y = 0 (no scan)", "Ground Y = 0"
+        elif lifter.plane is not None:
+            src = "Flat plane on \"%s\", side %s: drawings lie on it, exactly flat" % (scan_name, lifter.frame.label)
+            summary = "Flat plane · %s" % lifter.frame.label
+        elif self.ctrl.picking_plane:
+            src = "Flat plane: click a flat face of the scan..."
+            summary = "Flat plane · waiting"
         else:
-            src = "Ground Y = 0 (no scan)"
-            summary = "Ground Y = 0"
+            src = "Scan \"%s\", side %s, offset %g: drawings follow it" % (scan_name, lifter.frame.label,
+                                                                           lifter.offset)
+            summary = "Scan · %s" % lifter.frame.label
         if self.source.text() != src:
             self.source.setText(src)
         self.sec_support.set_summary(summary)
-        self.source_clear.setEnabled(lifter.active)
-        if lifter.plane is not None:
-            plane_txt = "Flat plane placed: drawings lie on it, exactly flat"
-        elif self.ctrl.picking_plane:
-            plane_txt = "Click a flat face of the scan..."
-        else:
-            plane_txt = "No flat plane: drawings follow the scan" if lifter.scan is not None else \
-                "Flat plane: pick a scan first"
-        if self.plane_label.text() != plane_txt:
-            self.plane_label.setText(plane_txt)
-        self.plane_btn.setEnabled(lifter.scan is not None)
-        # Gros interrupteur : libre (suit le scan) ou plan net.
-        plane_on = self.ctrl.plane_mode
-        if self.ctrl.picking_plane:
-            sub = "waiting: click a flat face of the scan"
-        elif lifter.plane is not None:
-            sub = "drawings lie on the white plane, exactly flat"
-        elif lifter.scan is not None:
-            sub = "drawings follow the relief of the scan"
-        else:
-            sub = "on the ground Y = 0 (use a scan for the flat plane)"
-        self.mode.setEnabled(lifter.scan is not None)
-        self.mode.set_state(plane_on, self.ctrl.picking_plane, sub)
-        tip = ("ON: drawings lie on a flat plane fitted on the scan (white rectangle in the view).\n"
-               "OFF: free draw, lines follow the relief of the scan.\n"
-               "The first switch to ON waits for a click on a flat face; then the plane is kept:\n"
-               "OFF then ON brings it back. \"Re-pick\" chooses another one.")
-        if lifter.scan is None:
-            tip += "\n\nPick a scan first (Support). On the ground Y = 0, drawings are already flat."
-        if self.mode.toolTip() != tip:
-            self.mode.setToolTip(tip)
-        self.replane.setEnabled(lifter.scan is not None)
+        which = self.sup_plane if plane_on else (self.sup_scan if lifter.active else self.sup_ground)
+        if not which.isChecked():
+            which.setChecked(True)
+        self.sup_plane.setEnabled(lifter.scan is not None)
+        self.sup_plane.setToolTip(
+            "Lines lie on a flat plane fitted on a flat face of the scan\n"
+            "(white rectangle in the view). The first time: click a flat face.\n"
+            "The plane is kept: Scan then Flat plane brings it back."
+            + ("" if lifter.scan is not None else
+               "\n\nPick a scan first. On the ground Y = 0, drawings are already flat."))
+        self.side_row.setVisible(lifter.active)
+        self.offset_row.setVisible(lifter.active)
+        self.plane_row.setVisible(lifter.scan is not None and plane_on)
         self.projection.setEnabled(lifter.active)
         self.offset.setEnabled(lifter.active)
+        self.offset_row.setEnabled(lifter.active)
         self.plane_zone.setEnabled(lifter.scan is not None)
+        self.replane.setEnabled(lifter.scan is not None)
         idx = self.projection.findData(lifter.frame.name)
         if idx >= 0 and idx != self.projection.currentIndex():
             self.projection.blockSignals(True)
             self.projection.setCurrentIndex(idx)
             self.projection.blockSignals(False)
 
-        # 2 dessiner
+        # Draw
         if self.guide.isChecked() != s.guide:
             self.guide.blockSignals(True)
             self.guide.setChecked(s.guide)
             self.guide.blockSignals(False)
-        self.border.setChecked(not s.guide)
+        if self.border.isChecked() == s.guide:
+            self.border.setChecked(not s.guide)
+        has_scan = s.fitter is not None and s.fitter.available()
+        tool = shown if active else s.tool
+        fit_on = has_scan and s.settings.scan_fit
+        self.fit.setEnabled(has_scan)
+        if self.fit.isChecked() != s.settings.scan_fit:
+            self.fit.blockSignals(True)
+            self.fit.setChecked(s.settings.scan_fit)
+            self.fit.blockSignals(False)
+        fit_text = "Fit Circle, Arc, Bevel on the scan" if has_scan else "Fit on the scan (needs a scan)"
+        if self.fit.text() != fit_text:
+            self.fit.setText(fit_text)
+            self.fit.updateGeometry()
+        self.fit_row.setVisible(tool in (CIRCLE, ARC, BEVEL))
+        self.from_row.setVisible(tool == CIRCLE)
+        self.from_row.setEnabled(not fit_on and not (p is not None and p.kind == CIRCLE and len(p.points) == 2))
+        edge = s.settings.circle_from == "edge"
+        (self.circle_edge if edge else self.circle_center).setChecked(True)
         n = s.current_segments()
         seg_tip = ("Segments of the bevel made by the Bevel point tool (1 = chamfer)." if s.tool == FILLET else
                    "Segments of the current drawing (curve, circle, arc, bevel), else of the next circle or arc.\n"
                    "In the view: Shift + drag with the middle button.")
         if self.segments.toolTip() != seg_tip:
             self.segments.setToolTip(seg_tip)
+            self.seg_row.setToolTip(seg_tip)
         if self.segments.value() != n:
             self.segments.blockSignals(True)
             self.segments.setValue(n)
             self.segments.blockSignals(False)
-        what = ("Editing · " if s.editing is not None else "") + LABELS.get(s.tool, "")
+            self.seg_row._from_spin(n)
+        what = ("Editing · " if s.editing is not None else "") + LABELS.get(shown, "")
+        if shown == CIRCLE and not fit_on and s.editing is None:
+            what += " · from its edge" if edge else " · from its center"
         self.sec_draw.set_summary((what + (" · guide" if s.guide else "")) if active else "")
+
+        # Bottom bar: Cancel / Apply while drawing, Edit when one drawing is selected.
+        one = len(sel["drawings"]) == 1 and p is None
+        self.edit_btn.setVisible(one)
+        self.cancel.setVisible(not one)
+        self.validate.setVisible(not one)
         self.cancel.setEnabled(p is not None)
         self.validate.setEnabled(p is not None and p.check(s.settings.min_length)[0])
-        self.validate.setText("Save   W" if s.editing is not None else "Validate   W")
-        self._enable(self.edit_btn, len(sel["drawings"]) == 1 and p is None,
+        self.validate.setText("Save (W)" if s.editing is not None else "Apply (W)")
+        self._enable(self.edit_btn, one,
                      "Its points, curve and segments become editable again.\n"
                      "W saves, Esc leaves it as it was.",
                      "Select a single PLASMA drawing (green or purple) in the view or the Outliner.")
 
-        # 3 construire
+        # Selection
         loose = sel["open"] + len(sel["curves"])
         parts = []
         if sel["drawings"]:
@@ -810,31 +976,38 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             parts.append("%d mesh%s" % (len(sel["meshes"]), "es" * (len(sel["meshes"]) > 1)))
         self.sec_build.set_summary(", ".join(parts) if parts else "nothing selected")
         self._enable(self.path_btn, loose >= 1 and p is None,
-                     "Joins the selected curves end to end (drawings or Maya curves).\n"
+                     "Path: joins the selected curves end to end (drawings or Maya curves).\n"
                      "Closed, the path becomes an outline to fill. Ctrl+Z undoes.",
                      "Select one or more open curves (PLASMA drawings or Maya curves).")
         self.fill_btn.setEnabled(p is None)
-        self.fill_btn.setText("Fill the selection with quads" if sel["drawings"] else "Fill with quads (all)")
+        fill_what = "Fill the selection with quads" if sel["drawings"] else "Fill with quads (all drawings)"
+        self.fill_btn.setToolTip(
+            fill_what + ": between a closed outline and a closed shape inside it (e.g. rectangle + circle).\n"
+            "Selected drawings: only them. Otherwise: all those of the current side.\n"
+            "Nested shapes: several welded parts. Guides steer the edges.\n"
+            "The mesh stays linked to its drawings: when you change one (Edit, Bevel point),\n"
+            "it is rebuilt by itself.")
         self._enable(self.connect_btn, len(sel["meshes"]) >= 2,
-                     "Gives the part its thickness: links two fills facing each other\n"
-                     "(e.g. top and bottom) with bands of quads on the sides and in the holes.\n"
+                     "Thickness: links two fills facing each other (e.g. top and bottom)\n"
+                     "with bands of quads on the sides and in the holes.\n"
                      "One closed mesh comes out. \"Rings\": number of quads across the height.\n"
                      "Ctrl+Z undoes.",
                      "Select at least two fills facing each other (e.g. top and bottom).")
-
-        # 4 finir
         self._enable(self.straighten_btn, len(sel["meshes"]) >= 1,
-                     "Flattens the almost flat faces and straightens the almost straight edges\n"
-                     "of the selected mesh. Ctrl+Z undoes.",
+                     "Straighten: flattens the almost flat faces and straightens the almost straight\n"
+                     "edges of the selected mesh. Sharp edges stay sharp. Ctrl+Z undoes.",
                      "Select a PLASMA fill or assembly.")
+        # Only the settings of what can be done now.
+        can_fill = self.fill_btn.isEnabled()
+        self.close_row.setVisible(self.path_btn.isEnabled())
+        self.rings_row.setVisible(can_fill or self.connect_btn.isEnabled())
+        self.respect_row.setVisible(can_fill)
+        self.tol_row.setVisible(self.straighten_btn.isEnabled())
 
-        # Le bouton conseillé par la carte « à faire » est mis en avant.
+        # The button advised by the strip at the top stands out (one at a time).
         for key, b in (("path", self.path_btn), ("fill", self.fill_btn), ("connect", self.connect_btn),
-                       ("edit", self.edit_btn), ("source", self.source_btn)):
-            value = "true" if key == advised and b.isEnabled() else "false"
-            if b.property("next") != value:
-                b.setProperty("next", value)
-                _restyle(b)
+                       ("straighten", self.straighten_btn), ("source", self.sup_scan)):
+            _set_prop(b, "next", "true" if key == advised and b.isEnabled() else "false")
 
     @staticmethod
     def _enable(button, on, what, need):
@@ -891,7 +1064,7 @@ def show():
         pass
     pal = Palette()
     _PALETTE[0] = pal
-    pal.show(dockable=True, floating=True, width=340, height=860)
+    pal.show(dockable=True, floating=True, width=270, height=640)
     _brand_window(pal, control)
     return pal
 

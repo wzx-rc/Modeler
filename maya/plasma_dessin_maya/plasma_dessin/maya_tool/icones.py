@@ -9,9 +9,11 @@ SAND = "#f2bf73"
 KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "fillet")
 
 
-def paint(g, kind, w, h, color=GREEN):
+def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
     """Dessine l'icône `kind` dans le rectangle (0, 0, w, h) du QPainter g.
-    Le tracé est fait sur une grille 30 x 22, mise à l'échelle."""
+    Le tracé est fait sur une grille 30 x 22, mise à l'échelle.
+    weight: stroke multiplier (small palette icons use a thicker stroke so it
+    stays about 1.4 px once scaled down). minimal: no point dots (small icons)."""
     if kind in ("logo", "group"):
         _paint_brand(g, kind, w, h)
         return
@@ -20,7 +22,7 @@ def paint(g, kind, w, h, color=GREEN):
     s = min(w / 30.0, h / 22.0)
     g.translate((w - 30.0 * s) / 2.0, (h - 22.0 * s) / 2.0)
     g.scale(s, s)
-    pen = QtGui.QPen(QtGui.QColor(color), 1.8)
+    pen = QtGui.QPen(QtGui.QColor(color), 1.8 * weight)
     pen.setCapStyle(QtCore.Qt.RoundCap)
     pen.setJoinStyle(QtCore.Qt.RoundJoin)
     g.setPen(pen)
@@ -101,11 +103,13 @@ def paint(g, kind, w, h, color=GREEN):
         dots = [(4, 16), (15, 16), (26, 16)]
     g.setPen(QtCore.Qt.NoPen)
     g.setBrush(QtGui.QColor(color))
+    if minimal:
+        dots = []
     for x, y in dots:
-        g.drawEllipse(QtCore.QPointF(x, y), 1.8, 1.8)
+        g.drawEllipse(QtCore.QPointF(x, y), 1.8 * weight, 1.8 * weight)
     g.setBrush(QtGui.QColor(SAND))
     for x, y in sand:
-        g.drawEllipse(QtCore.QPointF(x, y), 2.2, 2.2)
+        g.drawEllipse(QtCore.QPointF(x, y), 2.2 * weight, 2.2 * weight)
     g.restore()
 
 
@@ -176,6 +180,31 @@ def pixmap(kind, w=30, h=22, color=GREEN):
 
 def icon(kind, color=GREEN):
     return QtGui.QIcon(pixmap(kind, 30, 22, color))
+
+
+def _sharp(kind, w, h, color, weight, ratio=2):
+    """Pixmap drawn at `ratio` times the size: stays crisp on a 4K screen."""
+    pm = QtGui.QPixmap(w * ratio, h * ratio)
+    pm.fill(QtCore.Qt.transparent)
+    g = QtGui.QPainter(pm)
+    paint(g, kind, w * ratio, h * ratio, color, weight, minimal=True)
+    g.end()
+    pm.setDevicePixelRatio(ratio)
+    return pm
+
+
+def tool_icon(kind, w=20, h=15, idle="#d0d0d0", on=GREEN, hover="#ffffff", off="#6a6a6a"):
+    """Small palette tool icon, one colour per state: idle grey, white under
+    the mouse, the colour of what the tool makes once picked, dim when disabled."""
+    weight = 1.45
+    ic = QtGui.QIcon()
+    ic.addPixmap(_sharp(kind, w, h, idle, weight), QtGui.QIcon.Normal, QtGui.QIcon.Off)
+    ic.addPixmap(_sharp(kind, w, h, on, weight), QtGui.QIcon.Normal, QtGui.QIcon.On)
+    ic.addPixmap(_sharp(kind, w, h, hover, weight), QtGui.QIcon.Active, QtGui.QIcon.Off)
+    ic.addPixmap(_sharp(kind, w, h, on, weight), QtGui.QIcon.Active, QtGui.QIcon.On)
+    ic.addPixmap(_sharp(kind, w, h, off, weight), QtGui.QIcon.Disabled, QtGui.QIcon.Off)
+    ic.addPixmap(_sharp(kind, w, h, off, weight), QtGui.QIcon.Disabled, QtGui.QIcon.On)
+    return ic
 
 
 def app_icon():

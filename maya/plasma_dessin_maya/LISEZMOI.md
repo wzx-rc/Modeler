@@ -1,4 +1,17 @@
-# PLASMA · Force Lines (v0.16)
+# PLASMA · Force Lines (v0.17)
+
+Nouveau en v0.17 (demande de Romain du 5 déc 2026, 10 h 16 : « un design plus en profondeur, les sliders, checkbox etc... et plus compact, les icônes sont trop gros encore ; pour le cercle possibilité de créer via le côté ou le centre ») :
+- **Palette refaite d'après la maquette v2**, compacte et dans les gris de Maya : 270 px de large au lieu de 340, texte 11 px, lignes de 20 px, libellés à droite sur 58 px.
+- **Chaque contrôle est dessiné par la palette** (il ne dépend plus du thème de Maya) : case de 12 px verte avec coche sombre (tout le libellé est cliquable), champ sombre sans flèches, curseur fin vert à côté du champ (Segments, Offset, Rings, Tolerance), liste à petit chevron, boutons segmentés pour les choix « l'un ou l'autre ». La molette fait défiler la palette : un champ, une liste ou un curseur ne la prend qu'une fois cliqué.
+- **Les 8 outils sur une seule rangée**, boutons de 28 × 26 avec icône de 16 px sans texte (nom dans l'infobulle et à côté du titre « Draw »). Gris au repos, blancs au survol, verts une fois choisis, Bevel point en sable.
+- **Support** : Ground / Scan / Flat plane (blanc quand il est choisi, comme le plan dans la vue) remplace le gros interrupteur. Side, Offset, Pick radius et Re-pick n'apparaissent que quand ils servent.
+- **Selection** : Path, Fill, Thickness, Straighten sur une rangée ; dessous, seulement les réglages de ce qui est possible (Close, Rings, Keep curve segments, Tolerance). Le bouton conseillé est vert plein.
+- **Barre du bas** fixe : Cancel (Esc) / Apply (W) pendant un dessin, Edit selected drawing quand un dessin est sélectionné. Raccourcis et Diagnostic dans le menu « ... » de la barre de titre.
+- **Cercle par le centre ou par le bord** (ligne *From*, avec l'outil Circle) : *Center* = centre puis rayon, comme avant ; *Edge* = un point du bord puis le point opposé (le diamètre), en deux clics ou en cliquer-glisser. Les deux points cliqués sont sur le cercle. Ensuite c'est un cercle ordinaire (poignées, segments).
+
+Pas encore vérifié dans Maya : rendu hors Maya seulement (Qt hors écran), 168 tests + 3 bancs.
+
+# Avant : v0.16
 
 Nouveau en v0.16 (demandes de Romain du 5 déc 2026, 9 h 48) :
 - **Toute l'interface en anglais** (palette, messages, textes de la vue, Attribute Editor, diagnostic, installateur). Le groupe de rangement s'appelle `PLASMA_lines` ; un ancien `PLASMA_lignes` est toujours retrouvé et utilisé.

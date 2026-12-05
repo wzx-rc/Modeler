@@ -142,8 +142,8 @@ mouse(child, P, 300, 160); mouse(child, R, 300, 160)
 mouse(child, M, 250, 160, QtCore.Qt.NoButton); mouse(child, P, 250, 160); mouse(child, R, 250, 160)
 key(QtCore.Qt.Key_W)
 assert recorded[-1].get("role") == "guide" and created[-1].startswith("plasma_guide_segment"), created
-pal.guide.click()
-assert not s.guide
+pal.border.click()                 # either/or: Border takes the line back
+assert not s.guide and not pal.guide.isChecked()
 pal.respect.setChecked(True); pal.fill_btn.click()
 assert "1 guide line" in pal.message.text(), pal.message.text()
 # Mesh source (scan): select, offset, draw on it, fill lifted above it
@@ -215,7 +215,7 @@ cmds.setToolTo.side_effect = lambda *a: None
 cmds.currentCtx.return_value = "selectSuperContext"
 pal.tool_buttons["rect"].click()
 assert not c.active and "Cannot activate" in pal.message.text(), pal.message.text()
-assert not pal.tool_buttons["rect"].isChecked() and pal.power.text() == "Tool off" and not pal.power.isChecked()
+assert not pal.tool_buttons["rect"].isChecked() and pal.power.text() == "Off" and not pal.power.isChecked()
 assert "selectSuperContext" in c.last_error, c.last_error
 cmds.currentCtx.return_value = "plasmaDessinCtx"
 # plug-in d'une ancienne installation : déchargé puis rechargé depuis la bonne copie
@@ -275,7 +275,8 @@ assert not c.picking_plane and c.scene.lifter.plane is not None, pal.message.tex
 assert "Flat plane placed" in pal.message.text() and "Flat plane" in pal.plane_label.text()
 ov = ctl.current_overlay()
 assert len(ov.plane_grid) == 4 and len(ov.plane_quad) == 4 and "flat plane" in ov.tool_label
-assert ov.mode.startswith("FLAT PLANE") and pal.mode.isChecked() and pal.mode.title() == "FLAT PLANE"
+assert ov.mode.startswith("FLAT PLANE") and pal.sup_plane.isChecked() and not pal.sup_scan.isChecked()
+assert pal.sec_support.summary.text().startswith("Flat plane") and pal.plane_row.isVisibleTo(pal)
 # le rectangle du plan net est bien dans le plan (décalé du décalage), côtés égaux
 _n, _pl = c.scene.lifter.plane.n, c.scene.lifter.plane
 _d = [sum(a * b for a, b in zip(q, _n)) - _pl.d for q in ov.plane_quad]
@@ -292,18 +293,19 @@ assert max(ds) - min(ds) < 1e-9, (min(ds), max(ds))  # tous exactement sur le pl
 # Échap annule une pose de plan en cours
 c.start_plane_pick(); key(QtCore.Qt.Key_Escape)
 assert not c.picking_plane and "cancelled" in pal.message.text()
-# Gros interrupteur : OFF = dessin libre (le plan est gardé), ON = le même plan revient
+# Support Scan / Flat plane: Scan = free draw (the plane is kept), Flat plane = the same plane is back
 kept = c.scene.lifter.plane
-pal.mode.click()
-assert c.scene.lifter.plane is None and not ctl.current_overlay().plane_grid and not pal.mode.isChecked()
-assert ctl.current_overlay().mode.startswith("FREE DRAW") and pal.mode.title() == "FREE DRAW"
-pal.mode.click()
-assert c.scene.lifter.plane is kept and pal.mode.isChecked() and len(ctl.current_overlay().plane_quad) == 4
+pal.sup_scan.click()
+assert c.scene.lifter.plane is None and not ctl.current_overlay().plane_grid and not pal.sup_plane.isChecked()
+assert ctl.current_overlay().mode.startswith("FREE DRAW") and pal.sup_scan.isChecked()
+assert not pal.plane_row.isVisibleTo(pal)
+pal.sup_plane.click()
+assert c.scene.lifter.plane is kept and pal.sup_plane.isChecked() and len(ctl.current_overlay().plane_quad) == 4
 pal.replane.click()
 assert c.picking_plane and ctl.current_overlay().mode.startswith("FLAT PLANE: click")
 key(QtCore.Qt.Key_Escape)
 assert not c.picking_plane and c.scene.lifter.plane is kept
-pal.mode.click()
+pal.sup_scan.click()
 assert c.scene.lifter.plane is None and not ctl.current_overlay().plane_grid
 # Redresser la sélection : un remplissage bruité devient plat
 import random

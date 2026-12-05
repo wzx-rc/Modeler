@@ -4,7 +4,7 @@ Utilisation dans Maya :
     import plasma_dessin
     plasma_dessin.show()
 """
-__version__ = "0.16.0"
+__version__ = "0.17.0"
 
 
 def show():

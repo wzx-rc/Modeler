@@ -230,10 +230,11 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else None
 shots = {}
 
 
-def shot(pal, key):
+def shot(pal, key, size=(270, 640)):
     QtWidgets.QApplication.processEvents()
-    pal.resize(340, 860)
-    QtWidgets.QApplication.processEvents()
+    pal.resize(*size)
+    for _ in range(3):     # rows shown / hidden: let every layout settle, as Maya's event loop does
+        QtWidgets.QApplication.processEvents()
     shots[key] = pal.grab()
 
 
@@ -247,7 +248,7 @@ if old_path and os.path.exists(old_path):
     old_pal = old.Palette()
     old_pal.resize(340, 860)
     old_pal.show()
-    shot(old_pal, "avant")
+    shot(old_pal, "avant", (340, 860))
     old_pal.close()
     c0 = ctl.get()
     c0.listeners = [f for f in c0.listeners if getattr(f, "__self__", None) is not old_pal]
@@ -319,7 +320,7 @@ c.deactivate()
 select([NODES[n]["parent"] for n in ls(type="plasmaDessin")])
 pal.refresh_selection()
 assert pal.next_step()[0] == "3" and "2 selected closed shapes" in pal.next_step()[1], pal.next_step()
-assert pal.fill_btn.text() == "Fill the selection with quads"
+assert pal.fill_btn.toolTip().startswith("Fill the selection with quads")
 pal.fill_btn.click()
 fill = json.loads(cmds.plasmaQuadFill.call_args[0][0])
 assert all(len(f) == 4 for f in fill["faces"]) and len(fill["faces"]) >= 8, s.message
@@ -411,7 +412,19 @@ assert "Open" in s.message and "Close" in s.message, s.message
 
 # 6. « Convertir en courbes Maya » n'existe plus (v0.15) ; Redresser est le gros bouton de l'étape 4.
 assert not hasattr(pal, "bake_btn") and not hasattr(c, "bake_selected")
-assert pal.straighten_btn.minimumHeight() >= 44 and "STRAIGHTEN" in pal.straighten_btn.text()
+assert pal.straighten_btn.text() == "Straighten"
+# v0.17 compact: the 8 tools on one row, 26 px high, icon only (name in the tooltip).
+_ys = {b.geometry().y() for b in pal.tool_buttons.values()}
+assert len(_ys) == 1 and all(b.height() <= 26 and not b.text() for b in pal.tool_buttons.values()), _ys
+# Circle: From Center / Edge only with the Circle tool.
+pal.tool_buttons["circle"].click()
+assert pal.from_row.isVisibleTo(pal)
+pal.circle_edge.click()
+assert s.settings.circle_from == "edge" and "edge" in pal.sec_draw.summary.text()
+pal.circle_center.click()
+assert s.settings.circle_from == "center"
+pal.tool_buttons["segment"].click()
+assert not pal.from_row.isVisibleTo(pal)
 # Tous les boutons, cases et champs de la palette ont une infobulle.
 missing = [w.text() if hasattr(w, "text") else type(w).__name__
            for w in pal.findChildren(QtWidgets.QAbstractButton) + pal.findChildren(QtWidgets.QAbstractSpinBox)
@@ -433,6 +446,22 @@ assert s.pending is not None and s.pending.kind == "segment"
 s.on_key("validate")
 assert len(ls(type="plasmaDessin")) == 4, (ls(type="plasmaDessin"), s.message, [n for n in NODES if "ancien" in n])
 assert not [n for n in NODES if "ancien" in n and NODES[n]["type"] == "nurbsCurve"]
+# 8. v0.17: on a scan, flat plane, Circle from its edge (Support rows, white Flat plane, From row).
+from plasma_dessin.core.surface import fit_plane, heightfield   # noqa: E402
+_scan = heightfield(lambda x, z: 1.0 + 0.05 * x, 0, 30, 0, 20, 30, 20)
+c.scene.lifter.set_surface(_scan, "|HEAD_BOSS_scan")
+_plane, _info = fit_plane(_scan, c.scene.lifter.frame, (10.0, 10.0), 2.0)
+c.scene.lifter.set_plane(_plane)
+s.set_scan_fit(False)
+pal.tool_buttons["circle"].click()
+pal.circle_edge.click()
+select([])
+pal.sec_support.set_open(True)      # folded earlier in this test
+pal.refresh_selection()
+assert pal.sup_plane.isChecked() and pal.side_row.isVisibleTo(pal) and pal.offset_row.isVisibleTo(pal), (pal.sup_plane.isChecked(), pal.side_row.isVisibleTo(pal), pal.offset_row.isVisibleTo(pal), c.scene.lifter.active, c.plane_mode, _info)
+assert pal.plane_row.isVisibleTo(pal) and pal.from_row.isVisibleTo(pal) and pal.from_row.isEnabled()
+assert pal.fit_row.isVisibleTo(pal) and pal.fit.isEnabled() and not pal.fit.isChecked()   # Fit off: by hand
+shot(pal, "scan")
 c.deactivate()
 
 print("ESSAI UI OK : nœuds, chemin, remplissage lié, édition, Bevel point, Arc, Bevel, infobulles, ancienne courbe")
@@ -440,13 +469,16 @@ print("ESSAI UI OK : nœuds, chemin, remplissage lié, édition, Bevel point, Ar
 # ------------------------------------------------------------------ planche (rendu hors Maya)
 if OUT:
     os.makedirs(OUT, exist_ok=True)
-    keys = [k for k in ("avant", "repos", "selection", "edition", "bevel") if k in shots]
+    keys = [k for k in ("avant", "repos", "selection", "edition", "bevel", "scan") if k in shots]
     vtag = "v" + pal.windowTitle().rsplit("v", 1)[-1].strip()
-    titles = {"avant": "Avant (v0.14)", "repos": vtag + " : au repos",
+    titles = {"avant": "Avant (v0.16)", "repos": vtag + " : au repos",
               "selection": vtag + " : 4 courbes sélectionnées", "edition": vtag + " : édition d'un cercle",
-              "bevel": vtag + " : Bevel point en cours"}
-    w, h = 340, 860
-    W, H = 20 + len(keys) * (w + 20), h + 112
+              "bevel": vtag + " : Bevel point en cours",
+              "scan": vtag + " : plan net, cercle par le bord"}
+    widths = [shots[k].width() / max(shots[k].devicePixelRatio(), 1.0) for k in keys]
+    heights = [shots[k].height() / max(shots[k].devicePixelRatio(), 1.0) for k in keys]
+    W = int(20 + sum(w + 24 for w in widths))
+    H = int(max(heights) + 112)
     img = QtGui.QImage(W, H, QtGui.QImage.Format_ARGB32)
     img.fill(QtGui.QColor(14, 17, 21))
     g = QtGui.QPainter(img)
@@ -455,19 +487,20 @@ if OUT:
     f.setPointSize(13)
     g.setFont(f)
     g.setPen(QtGui.QColor(235, 235, 235))
-    g.drawText(20, 30, "Palette PLASMA %s · RENDU HORS MAYA (Qt hors écran, faux Maya)" % vtag)
+    g.drawText(20, 30, "Palette PLASMA %s · taille réelle · RENDU HORS MAYA (Qt hors écran, faux Maya)" % vtag)
     f.setPointSize(10)
     g.setFont(f)
-    for i, k in enumerate(keys):
-        x = 20 + i * (w + 20)
+    x = 20
+    for k, w in zip(keys, widths):
         g.setPen(QtGui.QColor(160, 170, 180))
-        g.drawText(x, 62, titles[k])
+        g.drawText(int(x), 62, titles[k])
         # Window title bar, as Maya shows it (the version is in the title).
-        g.fillRect(x, 72, w, 22, QtGui.QColor(43, 47, 54))
-        g.drawPixmap(x + 5, 75, pal.windowIcon().pixmap(16, 16))
+        g.fillRect(int(x), 72, int(w), 22, QtGui.QColor(43, 47, 54))
+        g.drawPixmap(int(x) + 5, 75, pal.windowIcon().pixmap(16, 16))
         g.setPen(QtGui.QColor(220, 225, 230))
-        g.drawText(x + 27, 88, pal.windowTitle())
-        g.drawPixmap(x, 94, shots[k].scaled(w, h, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
+        g.drawText(int(x) + 27, 88, pal.windowTitle() if k != "avant" else "PLASMA · Force Lines   v0.16.0")
+        g.drawPixmap(int(x), 94, shots[k])
+        x += w + 24
     g.end()
     path = os.path.join(OUT, "30-palette-%s.png" % vtag.replace(".", ""))
     img.save(path)

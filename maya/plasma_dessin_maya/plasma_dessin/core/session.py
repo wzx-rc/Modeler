@@ -80,6 +80,7 @@ class Settings:
     arc_segments: int = 8
     fillet_segments: int = 6               # outil Bevel point
     scan_fit: bool = True                  # Circle / Arc / Bevel: one click fits the scan
+    circle_from: str = "center"            # Circle by hand: "center" (center, radius) or "edge" (across)
     min_length: float = 1e-4
 
 
@@ -131,6 +132,8 @@ class Pending:
     bevel: float = 0.0             # rectangle, bevel : rayon du bevel des coins (0 = coins vifs)
     fillets: dict = field(default_factory=dict)  # tracé : indice du coin -> rayon (Bevel point)
     fillet_segments: int = 6
+    edge: Optional[Vec2] = None    # circle drawn across (from its edge): the first point, while placing
+    edge_ref: object = None        # snap of that first point (it ends on the rim, index 1)
 
     # ------------------------------------------------------------ état
     def needs_more(self):
@@ -545,6 +548,11 @@ class Session:
 
     def _set_point(self, index, target):
         p = self.pending
+        if p.kind == CIRCLE and p.edge is not None and index == 0 and len(p.points) == 1:
+            # Circle across, first point moved before the second one: it is still the edge.
+            p.points[0] = p.edge = target.pos
+            p.edge_ref = target.ref if target.kind == "point" else None
+            return
         p.points[index] = target.pos
         if target.kind == "point":
             p.refs[index] = target.ref
@@ -667,6 +675,27 @@ class Session:
         self.message = ("Fit to scan: Circle, Arc and Bevel take their shape from the scan in one click"
                         if on else "Fit to scan off: Circle, Arc and Bevel are drawn by hand")
         self._changed()
+
+    def set_circle_from(self, mode):
+        """Circle by hand: from its center (center, then radius) or from its edge
+        (a point of the edge, then the opposite one: the diameter)."""
+        mode = "edge" if mode == "edge" else "center"
+        self.settings.circle_from = mode
+        self.message = ("Circle from the edge: click a point of the edge, then the opposite one"
+                        if mode == "edge" else "Circle from the center: click the center, then the radius")
+        self._changed()
+
+    def _edge_circle(self, p, target):
+        """Circle drawn across: the point just placed is the opposite side of the
+        first one. The circle becomes center (middle) + rim (the first point)."""
+        if p.kind != CIRCLE or p.edge is None or len(p.points) != 2:
+            return
+        a, b = p.edge, target.pos
+        p.points = [((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5), a]
+        p.refs.pop(0, None)
+        p.refs.pop(1, None)
+        if p.edge_ref is not None:
+            p.refs[1] = p.edge_ref
 
     def _press_fit(self, ev):
         s = self.settings
@@ -845,7 +874,10 @@ class Session:
             p = self.pending = Pending(self.tool, [t.pos], segments=(
                 s.circle_segments if self.tool == CIRCLE else 4 if self.tool in (RECT, BEVEL)
                 else s.arc_segments if self.tool == ARC else s.curve_min))
-            if t.kind == "point":
+            if self.tool == CIRCLE and s.circle_from == "edge":
+                p.edge = t.pos
+                p.edge_ref = t.ref if t.kind == "point" else None
+            elif t.kind == "point":
                 p.refs[0] = t.ref
             self.gesture = {"mode": "place", "index": 0, "first": True,
                             "press": ev.screen, "dragging": False}
@@ -854,6 +886,7 @@ class Session:
             if t.kind == "point":
                 p.refs[len(p.points) - 1] = t.ref
             p.sync()
+            self._edge_circle(p, t)
             self.gesture = {"mode": "place", "index": len(p.points) - 1, "first": False,
                             "press": ev.screen, "dragging": False}
         else:
@@ -930,6 +963,7 @@ class Session:
             if g["mode"] == "place" and not g["first"]:
                 self._set_point(g["index"], t)
                 p.sync()
+                self._edge_circle(p, t)
             elif g["mode"] == "grab":
                 ref = g["index"]
                 if isinstance(ref, tuple) and ref[0] == "bevel":
@@ -1146,6 +1180,8 @@ class Session:
                 p.sync()
                 self._warn("Point on top of the previous one")
                 return
+            if p.kind == CIRCLE and len(p.points) == 2:
+                p.edge, p.edge_ref = None, None   # from now on: center + rim, like any circle
             p.default_bevel()
         self._changed()
 
@@ -1293,7 +1329,9 @@ class Session:
                 SEGMENT: "Segment: click for the start (or click-drag)",
                 FREEHAND: "Freehand: press and draw like a pencil",
                 TRACE: "Polyline: click for the first point",
-                CIRCLE: "Circle: click for the center (or click-drag)",
+                CIRCLE: ("Circle: click a point of its edge (or click-drag across)"
+                         if self.settings.circle_from == "edge" else
+                         "Circle: click for the center (or click-drag)"),
                 RECT: "Rectangle: click for a corner (or click-drag)",
             }[self.tool]
         if p.editable_curve():
@@ -1310,7 +1348,8 @@ class Session:
             return "Rectangle ready: pull the sand handle of the corner to round it (bevel), W to validate"
         if p.kind == CIRCLE:
             if len(p.points) < 2:
-                return "Circle: click for the radius"
+                return ("Circle: click the opposite side of the edge" if p.edge is not None
+                        else "Circle: click for the radius")
             return "Circle %d segments: Shift + middle drag to adjust, W to validate" % p.segments
         if p.kind == ARC:
             if len(p.points) < 2:
@@ -1394,7 +1433,7 @@ class Session:
                     ov.handles = [(pt, "mobile") for pt in line
                                   if all(geo.dist(pt, q) > 1e-9 for q in p.points)]
                 ov.handles += [(pt, "hot" if i == hot else "point") for i, pt in enumerate(p.points)]
-                if p.kind == CIRCLE:
+                if p.kind == CIRCLE and p.edge is None:
                     ov.center = p.points[0]
                 if p.kind == ARC and len(p.points) == 3:
                     ov.badges.append((line[len(line) // 2], str(p.segments)))
@@ -1418,6 +1457,11 @@ class Session:
                     ov.ghost_lines = [(c[k], c[(k + 1) % 4]) for k in range(4)]
                     ov.cursor_label = "%s x %s" % (self._fmt(abs(ghost_target[0] - last[0])),
                                                    self._fmt(abs(ghost_target[1] - last[1])))
+                elif p.kind == CIRCLE and p.edge is not None:
+                    a = p.edge
+                    mid = ((a[0] + ghost_target[0]) * 0.5, (a[1] + ghost_target[1]) * 0.5)
+                    ov.ghost_circle = (mid, geo.dist(a, ghost_target) * 0.5)
+                    ov.cursor_label = "diameter " + self._fmt(geo.dist(a, ghost_target))
                 elif p.kind == CIRCLE:
                     ov.ghost_circle = (p.points[0], geo.dist(p.points[0], ghost_target))
                     ov.cursor_label = "radius " + self._fmt(geo.dist(last, ghost_target))
@@ -1432,7 +1476,8 @@ class Session:
             elif g is not None and g["mode"] in ("place", "grab") and g["dragging"] and len(p.points) >= 2:
                 i = g["index"]
                 if p.kind == CIRCLE:
-                    ov.cursor_label = "radius " + self._fmt(p.radius())
+                    ov.cursor_label = (("diameter " + self._fmt(2 * p.radius())) if p.edge is not None
+                                       else "radius " + self._fmt(p.radius()))
                 elif isinstance(i, int) and i > 0:
                     ov.cursor_label = self._fmt(geo.dist(p.points[i - 1], p.points[i]))
         if p is None and self.fit_a is not None and self.fit_a[1] is not None:
