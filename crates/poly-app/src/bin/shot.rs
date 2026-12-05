@@ -919,6 +919,31 @@ fn scenario_doc(h: &mut H) {
             h.st.active = h.st.scene.objects.first().map(|o| o.id);
             h.steps(2);
             h.shot("doc-wire", "the same with its edges");
+            // FORME_POPUP=1: a face of a bevel picked (Face mode), then a
+            // boolean's tool picked (Object mode): the pop-up of each
+            if std::env::var("FORME_POPUP").is_ok() {
+                let base = h.st.scene.objects.iter().find(|o| !o.bevels.is_empty()).map(|o| o.id);
+                if let Some(base) = base {
+                    h.st.refresh();
+                    let face = h.st.evals.get(&base).and_then(|e| e.bevel_of.iter().map(|(f, k)| (*k, *f)).max()).map(|(_, f)| f);
+                    h.st.active = Some(base);
+                    h.st.sel_objs = vec![base];
+                    h.st.mode = Mode::Face;
+                    h.st.sel_faces = face.into_iter().collect();
+                    h.steps(2);
+                    h.say(format!("bevel face picked: {:?}", face));
+                    h.shot("doc-popup-bevel", "a face of the bevel picked: its controls in the pop-up");
+                    let tool = h.st.scene.objects.iter().find(|o| o.tool_of == Some(base)).map(|o| o.id);
+                    if let Some(tool) = tool {
+                        h.st.mode = Mode::Object;
+                        h.st.sel_faces.clear();
+                        h.st.sel_objs = vec![tool];
+                        h.st.active = Some(tool);
+                        h.steps(2);
+                        h.shot("doc-popup-bool", "the boolean's tool picked: the boolean and the bevels on its seam");
+                    }
+                }
+            }
             // FORME_BEVEL = a width: every hard edge bevelled (B in Object
             // mode), stopped at its limit, then each point on its own
             if let Some(w) = std::env::var("FORME_BEVEL").ok().and_then(|v| v.parse::<f64>().ok()) {

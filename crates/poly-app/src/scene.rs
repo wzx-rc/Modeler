@@ -142,6 +142,11 @@ pub struct Eval {
     pub origin: HashMap<u32, u32>,
     /// Each bevel taking a seam: the seam edges it bevelled (segments).
     pub seam_used: HashMap<usize, Vec<[[f64; 3]; 2]>>,
+    /// Each face a bevel made (by its id): that bevel's place in the
+    /// object's list (the faces still there in the result only).
+    pub bevel_of: HashMap<u32, usize>,
+    /// Each bevel's width made (clamped), by its place in the list.
+    pub made_at: HashMap<usize, (f64, bool)>,
     pub ms: f64,
 }
 
@@ -210,6 +215,8 @@ impl Scene {
         let mut bevel_made = None;
         let mut left_sharp = 0;
         let mut seam_used = HashMap::new();
+        let mut bevel_of: HashMap<u32, usize> = HashMap::new();
+        let mut made_at: HashMap<usize, (f64, bool)> = HashMap::new();
         // the last boolean's result before its snap
         let mut unsnapped: Option<Mesh> = None;
         // the bevels in the history's order among the booleans
@@ -278,7 +285,11 @@ impl Scene {
                     }
                     match run {
                         Ok(r) => {
+                            for id in &r.new_faces {
+                                bevel_of.insert(*id, k);
+                            }
                             bevel_made = Some((r.width, r.clamped));
+                            made_at.insert(k, (r.width, r.clamped));
                             left_sharp += r.left_sharp;
                             m = r.mesh;
                         }
@@ -319,7 +330,9 @@ impl Scene {
             }
         }
         let origin: HashMap<u32, u32> = m.faces.iter().map(|f| (f.id, tool_faces.get(&f.id).copied().unwrap_or(o.id))).collect();
-        Eval { mesh: m, error, bevel_made, left_sharp, origin, seam_used, ms: t0.elapsed().as_secs_f64() * 1000.0 }
+        let ids: HashSet<u32> = m.faces.iter().map(|f| f.id).collect();
+        bevel_of.retain(|id, _| ids.contains(id));
+        Eval { mesh: m, error, bevel_made, left_sharp, origin, seam_used, bevel_of, made_at, ms: t0.elapsed().as_secs_f64() * 1000.0 }
     }
 
     /// The object's evaluated mesh made its base: modifiers applied, its

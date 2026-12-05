@@ -837,9 +837,15 @@ impl AppState {
     /// own edges). Its edges on one boolean's seam name that boolean; they
     /// leave its edge list, the rule covers them.
     pub fn set_seam_mode(&mut self, obj: u32, mode: crate::scene::SeamMode) {
+        let Some(k) = self.scene.get(obj).and_then(|o| o.bevels.len().checked_sub(1)) else { return };
+        self.set_seam_mode_at(obj, k, mode);
+    }
+
+    /// The same for the object's bevel at place k.
+    pub fn set_seam_mode_at(&mut self, obj: u32, k: usize, mode: crate::scene::SeamMode) {
         use crate::scene::SeamMode;
         let Some(o) = self.scene.get(obj) else { return };
-        let Some(b) = o.bevel() else { return };
+        let Some(b) = o.bevels.get(k) else { return };
         if b.mode == mode {
             return;
         }
@@ -866,7 +872,7 @@ impl AppState {
             tool = Some(t);
         }
         self.checkpoint("Bevel seam");
-        if let Some(b) = self.scene.get_mut(obj).and_then(|o| o.bevel_mut()) {
+        if let Some(b) = self.scene.get_mut(obj).and_then(|o| o.bevels.get_mut(k)) {
             b.mode = mode;
             b.seam = tool;
             b.edges = edges;
@@ -874,14 +880,20 @@ impl AppState {
         }
         self.changed();
         self.commit_seams();
-        self.report_bevel(obj);
+        self.report_bevel_at(obj, k);
     }
 
     fn report_bevel(&mut self, obj: u32) {
+        if let Some(k) = self.scene.get(obj).and_then(|o| o.bevels.len().checked_sub(1)) {
+            self.report_bevel_at(obj, k);
+        }
+    }
+
+    fn report_bevel_at(&mut self, obj: u32, k: usize) {
         let e = self.evals.get(&obj);
         let err = e.and_then(|e| e.error.clone());
-        let made = e.and_then(|e| e.bevel_made);
-        let opt = self.scene.get(obj).and_then(|o| o.bevel()).map(|b| b.opt);
+        let made = e.and_then(|e| e.made_at.get(&k).copied());
+        let opt = self.scene.get(obj).and_then(|o| o.bevels.get(k)).map(|b| b.opt);
         if let Some(err) = err {
             self.toast(err, true);
         } else if let (Some((w, clamped)), Some(o)) = (made, opt) {
@@ -902,8 +914,15 @@ impl AppState {
     }
 
     pub fn set_bevel(&mut self, obj: u32, width: f64, segs: usize, chamfer: bool) {
+        let Some(k) = self.scene.get(obj).and_then(|o| o.bevels.len().checked_sub(1)) else { return };
+        self.set_bevel_at(obj, k, width, segs, chamfer);
+    }
+
+    /// The object's bevel at place k set (its window, or the pop-up of a
+    /// face it made).
+    pub fn set_bevel_at(&mut self, obj: u32, k: usize, width: f64, segs: usize, chamfer: bool) {
         if let Some(o) = self.scene.get_mut(obj) {
-            if let Some(b) = o.bevel_mut() {
+            if let Some(b) = o.bevels.get_mut(k) {
                 b.opt = BevelOptions { width: width.max(0.01), segments: segs.clamp(1, 32), chamfer, stop: b.opt.stop, support: b.opt.support };
             }
         }
@@ -911,16 +930,16 @@ impl AppState {
         self.refresh();
         // stopped at its limit: the width kept is the one made (the same
         // everywhere), so the window and the next drag start from it
-        let made = self.evals.get(&obj).and_then(|e| e.bevel_made);
+        let made = self.evals.get(&obj).and_then(|e| e.made_at.get(&k).copied());
         if let (Some((w, true)), Some(o)) = (made, self.scene.get_mut(obj)) {
-            if let Some(b) = o.bevel_mut().filter(|b| b.opt.stop && w > 0.0) {
+            if let Some(b) = o.bevels.get_mut(k).filter(|b| b.opt.stop && w > 0.0) {
                 b.opt.width = w;
                 self.stopped = true;
             }
         } else {
             self.stopped = false;
         }
-        self.report_bevel(obj);
+        self.report_bevel_at(obj, k);
     }
 
     /// I: the picked faces inset (each on its own), open to the middle button.

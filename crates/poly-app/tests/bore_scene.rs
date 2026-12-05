@@ -483,3 +483,38 @@ fn notch_floor_mitred() {
     assert_eq!(e.bevel_made.map(|w| w.1), Some(false), "clamped");
     assert!(worst > 45.0, "a sliver at the corner ({worst:.1}°)");
 }
+
+/// Romain, 5 déc. 6 h: a face of a bevel picked shows that bevel's
+/// controls; a boolean's tool picked shows that boolean and the bevels on
+/// its seam; a bevel taken away no longer shows.
+#[test]
+fn popup_finds_the_bevel_and_the_boolean() {
+    use poly_app::state::{AppState, Mode};
+    let sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore3-4dec.fpoly")).unwrap()).unwrap();
+    let mut st = AppState::new(sc);
+    st.refresh();
+    let e = st.evals.get(&9).unwrap();
+    for k in 0..3 {
+        let f = e.bevel_of.iter().find(|(_, &b)| b == k).map(|(f, _)| *f);
+        let Some(f) = f else { continue };
+        st.active = Some(9);
+        st.mode = Mode::Face;
+        st.sel_faces = vec![f];
+        let (obj, b, ks) = poly_app::ui::popup_subject(&st).expect("a bevel face gives its bevel");
+        assert_eq!((obj, b, ks), (9, None, vec![k]));
+    }
+    st.mode = Mode::Object;
+    st.sel_faces.clear();
+    st.sel_objs = vec![12];
+    let (obj, b, _) = poly_app::ui::popup_subject(&st).expect("a tool gives its boolean");
+    assert_eq!((obj, b), (9, Some(1)));
+    // the last bevel taken away: its faces no longer name it
+    st.scene.get_mut(9).unwrap().bevels.pop();
+    st.changed();
+    st.refresh();
+    st.mode = Mode::Face;
+    st.active = Some(9);
+    st.sel_faces = st.evals[&9].bevel_of.keys().copied().collect();
+    let (_, _, ks) = poly_app::ui::popup_subject(&st).unwrap();
+    assert!(ks.iter().all(|&k| k < 2));
+}

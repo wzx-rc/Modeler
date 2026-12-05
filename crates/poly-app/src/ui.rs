@@ -23,6 +23,7 @@ pub fn run(ctx: &egui::Context, st: &mut AppState) {
     top_bar(ctx, st, screen);
     left_panel(ctx, st);
     help_box(ctx, st, screen);
+    modifier_popup(ctx, st);
     overlay(ctx, st, screen);
     st.refresh();
     if st.toast.as_ref().map(|t| st.now > t.until).unwrap_or(false) {
@@ -621,54 +622,8 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
     }
     ui.add_space(6.0);
     widgets::section(ui, &format!("{} · modifiers", o.name));
-    for (k, b) in o.bools.iter().enumerate() {
-        let tname = st.scene.get(b.tool).map(|t| t.name.clone()).unwrap_or("?".into());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            if widgets::seg_button(ui, if b.on { "On" } else { "Off" }, b.on, 34.0).clicked() {
-                st.checkpoint("Boolean on / off");
-                if let Some(x) = st.scene.get_mut(obj) {
-                    x.bools[k].on = !x.bools[k].on;
-                }
-                st.changed();
-            }
-            for (op, l) in [(Op::Union, "Union"), (Op::Sub, "Sub"), (Op::Intersect, "Inter")] {
-                if widgets::seg_button(ui, l, b.op == op, 46.0).clicked() && b.op != op {
-                    st.checkpoint("Boolean");
-                    if let Some(x) = st.scene.get_mut(obj) {
-                        x.bools[k].op = op;
-                    }
-                    st.changed();
-                }
-            }
-            ui.label(egui::RichText::new(tname).font(regular(12.0)).color(TEXT2()));
-            if ui.small_button("edges").on_hover_text("Pick this tool's seams (Shift adds)").clicked() {
-                let add = ui.input(|i| i.modifiers.shift);
-                st.select_seams(Some(b.tool), add);
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            let on = b.snap > 0.0;
-            let r = widgets::seg_button(ui, "Snap close points", on, 130.0).on_hover_text("The tool's points win: the part's points too close to them (thin slivers where the part's lines meet the tool's rim) are snapped onto them");
-            if r.clicked() {
-                st.checkpoint("Boolean snap");
-                if let Some(x) = st.scene.get_mut(obj) {
-                    x.bools[k].snap = if on { 0.0 } else { crate::scene::SNAP };
-                }
-                st.changed();
-            }
-        });
-        if b.snap > 0.0 {
-            let mut f = (b.snap * 100.0) as f32;
-            let (c, _) = widgets::slider_row(ui, "Snap", &mut f, 1.0..=50.0, 1.0, "%");
-            if c {
-                if let Some(x) = st.scene.get_mut(obj) {
-                    x.bools[k].snap = f as f64 / 100.0;
-                }
-                st.changed();
-            }
-        }
+    for k in 0..o.bools.len() {
+        bool_controls(ui, st, obj, k, true);
     }
     // the bevels before the last one: a line each, × takes one away
     let nb = o.bevels.len();
@@ -676,80 +631,13 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(format!("Bevel {} · {} edges · {} mm · {}", k + 1, bv.edges.len(), fmt(bv.opt.width), bv.opt.segments)).font(regular(12.0)).color(TEXT2()));
             if ui.small_button("×").clicked() {
-                st.checkpoint("Remove bevel");
-                if let Some(x) = st.scene.get_mut(obj) {
-                    x.bevels.remove(k);
-                }
-                st.changed();
+                remove_bevel(st, obj, k);
             }
         });
     }
-    if let Some(bv) = o.bevel() {
+    if nb > 0 {
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let n = if nb > 1 { format!("Bevel {nb}") } else { "Bevel".to_string() };
-            ui.label(egui::RichText::new(format!("{n} · {} edges", bv.edges.len())).font(medium(12.5)).color(TEXT()));
-            if ui.small_button("×").clicked() {
-                st.checkpoint("Remove bevel");
-                if let Some(x) = st.scene.get_mut(obj) {
-                    x.bevels.pop();
-                }
-                st.changed();
-            }
-        });
-        let mut w = bv.opt.width as f32;
-        let mut s = bv.opt.segments as f32;
-        let (cw, _) = widgets::slider_row(ui, "Width", &mut w, 0.01..=20.0, 0.05, "mm");
-        let (cs, _) = widgets::slider_row(ui, "Segments", &mut s, 1.0..=12.0, 1.0, "");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            use crate::scene::SeamMode;
-            for (mode, l, tip) in [
-                (SeamMode::Edges, "Edges", "Its own edges, named by their faces: a boolean moved away from them loses them"),
-                (SeamMode::Follow, "Follow seam", "The whole seam of its boolean, read again at every change: moved, scaled, anywhere, the seam stays bevelled"),
-                (SeamMode::Local, "Near seam", "The seam's edges near where they were when you last let go: a small move or scale keeps the bevel, sent far the hole is cut sharp"),
-            ] {
-                if widgets::seg_button(ui, l, bv.mode == mode, 72.0).on_hover_text(tip).clicked() {
-                    st.set_seam_mode(obj, mode);
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            let r = widgets::seg_button(ui, "Stop at limit", bv.opt.stop, 110.0).on_hover_text("Maya's Offset as Fraction: the width stops, the same everywhere, before a point runs out of room. Off: each point narrows on its own (a fan where edges are short)");
-            if r.clicked() {
-                st.checkpoint("Bevel stop");
-                if let Some(b) = st.scene.get_mut(obj).and_then(|x| x.bevel_mut()) {
-                    b.opt.stop = !b.opt.stop;
-                }
-                st.set_bevel(obj, bv.opt.width, bv.opt.segments, bv.opt.chamfer);
-            }
-            let r = widgets::seg_button(ui, "Support loops", bv.opt.support, 110.0).on_hover_text("Your old ShapeShifter script: a flat strip of twice the width laid on each side of the edges first (holding loops), then the bevel made inside it. Where the strips would leave it worse off, the plain bevel");
-            if r.clicked() {
-                st.checkpoint("Bevel support loops");
-                if let Some(b) = st.scene.get_mut(obj).and_then(|x| x.bevel_mut()) {
-                    b.opt.support = !b.opt.support;
-                }
-                st.set_bevel(obj, bv.opt.width, bv.opt.segments, bv.opt.chamfer);
-            }
-        });
-        ui.horizontal(|ui| {
-            if widgets::seg_button(ui, "Round", !bv.opt.chamfer, 70.0).clicked() && bv.opt.chamfer {
-                st.set_bevel(obj, bv.opt.width, bv.opt.segments, false);
-            }
-            if widgets::seg_button(ui, "Chamfer", bv.opt.chamfer, 70.0).clicked() && !bv.opt.chamfer {
-                st.set_bevel(obj, bv.opt.width, bv.opt.segments, true);
-            }
-        });
-        if cw || cs {
-            st.set_bevel(obj, w as f64, s.round().max(1.0) as usize, bv.opt.chamfer);
-        }
-        if let Some((made, clamped)) = st.evals.get(&obj).and_then(|e| e.bevel_made) {
-            if clamped && bv.opt.stop {
-                ui.label(egui::RichText::new(format!("Stopped at {} mm: wider would break", fmt(made))).font(regular(12.0)).color(theme::HOT));
-            } else if clamped {
-                ui.label(egui::RichText::new(format!("Held back to {} mm where edges are short", fmt(made))).font(regular(12.0)).color(theme::HOT));
-            }
-        }
+        bevel_controls(ui, st, obj, nb - 1);
     }
     if let Some(e) = st.evals.get(&obj) {
         let line = match &e.error {
@@ -762,6 +650,202 @@ fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
     if widgets::secondary_btn(ui, "Apply (bake into the mesh)", LEFT_W).clicked() {
         st.apply(obj);
     }
+}
+
+fn remove_bevel(st: &mut AppState, obj: u32, k: usize) {
+    st.checkpoint("Remove bevel");
+    if let Some(x) = st.scene.get_mut(obj) {
+        if k < x.bevels.len() {
+            x.bevels.remove(k);
+        }
+    }
+    st.changed();
+}
+
+/// Boolean k of `obj`: on / off, the operation, its tool's name (`name`),
+/// its seams, Snap close points.
+fn bool_controls(ui: &mut egui::Ui, st: &mut AppState, obj: u32, k: usize, name: bool) {
+    let Some(b) = st.scene.get(obj).and_then(|o| o.bools.get(k)).cloned() else { return };
+    let tname = st.scene.get(b.tool).map(|t| t.name.clone()).unwrap_or("?".into());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        if widgets::seg_button(ui, if b.on { "On" } else { "Off" }, b.on, 34.0).clicked() {
+            st.checkpoint("Boolean on / off");
+            if let Some(x) = st.scene.get_mut(obj) {
+                x.bools[k].on = !x.bools[k].on;
+            }
+            st.changed();
+        }
+        for (op, l) in [(Op::Union, "Union"), (Op::Sub, "Sub"), (Op::Intersect, "Inter")] {
+            if widgets::seg_button(ui, l, b.op == op, 46.0).clicked() && b.op != op {
+                st.checkpoint("Boolean");
+                if let Some(x) = st.scene.get_mut(obj) {
+                    x.bools[k].op = op;
+                }
+                st.changed();
+            }
+        }
+        if name {
+            ui.label(egui::RichText::new(tname).font(regular(12.0)).color(TEXT2()));
+        }
+        if ui.small_button("edges").on_hover_text("Pick this tool's seams (Shift adds)").clicked() {
+            let add = ui.input(|i| i.modifiers.shift);
+            st.select_seams(Some(b.tool), add);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let on = b.snap > 0.0;
+        let r = widgets::seg_button(ui, "Snap close points", on, 130.0).on_hover_text("The tool's points win: the part's points too close to them (thin slivers where the part's lines meet the tool's rim) are snapped onto them");
+        if r.clicked() {
+            st.checkpoint("Boolean snap");
+            if let Some(x) = st.scene.get_mut(obj) {
+                x.bools[k].snap = if on { 0.0 } else { crate::scene::SNAP };
+            }
+            st.changed();
+        }
+    });
+    if b.snap > 0.0 {
+        let mut f = (b.snap * 100.0) as f32;
+        let (c, started) = widgets::slider_row(ui, "Snap", &mut f, 1.0..=50.0, 1.0, "%");
+        if started {
+            st.checkpoint("Boolean snap");
+        }
+        if c {
+            if let Some(x) = st.scene.get_mut(obj) {
+                x.bools[k].snap = f as f64 / 100.0;
+            }
+            st.changed();
+        }
+    }
+}
+
+/// Bevel k of `obj`: its title and ×, Width, Segments, how it takes its
+/// edges, Stop at limit, Support loops, Round / Chamfer, where it stopped.
+fn bevel_controls(ui: &mut egui::Ui, st: &mut AppState, obj: u32, k: usize) {
+    let Some((bv, nb)) = st.scene.get(obj).and_then(|o| o.bevels.get(k).cloned().map(|b| (b, o.bevels.len()))) else { return };
+    ui.horizontal(|ui| {
+        let n = if nb > 1 { format!("Bevel {}", k + 1) } else { "Bevel".to_string() };
+        ui.label(egui::RichText::new(format!("{n} · {} edges", bv.edges.len())).font(medium(12.5)).color(TEXT()));
+        if ui.small_button("×").on_hover_text("Remove this bevel").clicked() {
+            remove_bevel(st, obj, k);
+        }
+    });
+    let mut w = bv.opt.width as f32;
+    let mut s = bv.opt.segments as f32;
+    let (cw, gw) = widgets::slider_row(ui, "Width", &mut w, 0.01..=20.0, 0.05, "mm");
+    let (cs, gs) = widgets::slider_row(ui, "Segments", &mut s, 1.0..=12.0, 1.0, "");
+    if gw || gs {
+        st.checkpoint("Bevel");
+    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        use crate::scene::SeamMode;
+        for (mode, l, tip) in [
+            (SeamMode::Edges, "Edges", "Its own edges, named by their faces: a boolean moved away from them loses them"),
+            (SeamMode::Follow, "Follow seam", "The whole seam of its boolean, read again at every change: moved, scaled, anywhere, the seam stays bevelled"),
+            (SeamMode::Local, "Near seam", "The seam's edges near where they were when you last let go: a small move or scale keeps the bevel, sent far the hole is cut sharp"),
+        ] {
+            if widgets::seg_button(ui, l, bv.mode == mode, 72.0).on_hover_text(tip).clicked() {
+                st.set_seam_mode_at(obj, k, mode);
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        let r = widgets::seg_button(ui, "Stop at limit", bv.opt.stop, 110.0).on_hover_text("Maya's Offset as Fraction: the width stops, the same everywhere, before a point runs out of room. Off: each point narrows on its own (a fan where edges are short)");
+        if r.clicked() {
+            st.checkpoint("Bevel stop");
+            if let Some(b) = st.scene.get_mut(obj).and_then(|x| x.bevels.get_mut(k)) {
+                b.opt.stop = !b.opt.stop;
+            }
+            st.set_bevel_at(obj, k, bv.opt.width, bv.opt.segments, bv.opt.chamfer);
+        }
+        let r = widgets::seg_button(ui, "Support loops", bv.opt.support, 110.0).on_hover_text("Your old ShapeShifter script: a flat strip of twice the width laid on each side of the edges first (holding loops), then the bevel made inside it. Where the strips would leave it worse off, the plain bevel");
+        if r.clicked() {
+            st.checkpoint("Bevel support loops");
+            if let Some(b) = st.scene.get_mut(obj).and_then(|x| x.bevels.get_mut(k)) {
+                b.opt.support = !b.opt.support;
+            }
+            st.set_bevel_at(obj, k, bv.opt.width, bv.opt.segments, bv.opt.chamfer);
+        }
+    });
+    ui.horizontal(|ui| {
+        if widgets::seg_button(ui, "Round", !bv.opt.chamfer, 70.0).clicked() && bv.opt.chamfer {
+            st.checkpoint("Bevel round");
+            st.set_bevel_at(obj, k, bv.opt.width, bv.opt.segments, false);
+        }
+        if widgets::seg_button(ui, "Chamfer", bv.opt.chamfer, 70.0).clicked() && !bv.opt.chamfer {
+            st.checkpoint("Bevel chamfer");
+            st.set_bevel_at(obj, k, bv.opt.width, bv.opt.segments, true);
+        }
+    });
+    if cw || cs {
+        st.set_bevel_at(obj, k, w as f64, s.round().max(1.0) as usize, bv.opt.chamfer);
+    }
+    if let Some((made, clamped)) = st.evals.get(&obj).and_then(|e| e.made_at.get(&k).copied()) {
+        if clamped && bv.opt.stop {
+            ui.label(egui::RichText::new(format!("Stopped at {} mm: wider would break", fmt(made))).font(regular(12.0)).color(theme::HOT));
+        } else if clamped {
+            ui.label(egui::RichText::new(format!("Held back to {} mm where edges are short", fmt(made))).font(regular(12.0)).color(theme::HOT));
+        }
+    }
+}
+
+/// What the pop-up shows: a bevel face picked (Face mode) gives the bevels
+/// that made the picked faces; a boolean's tool selected (Object mode) gives
+/// that boolean and the bevels that take its seam.
+pub fn popup_subject(st: &AppState) -> Option<(u32, Option<usize>, Vec<usize>)> {
+    match st.mode {
+        Mode::Face => {
+            let obj = st.active?;
+            let e = st.evals.get(&obj)?;
+            let mut ks: Vec<usize> = st.sel_faces.iter().filter_map(|f| e.bevel_of.get(f).copied()).collect();
+            ks.sort_unstable();
+            ks.dedup();
+            let n = st.scene.get(obj)?.bevels.len();
+            ks.retain(|&k| k < n);
+            (!ks.is_empty()).then_some((obj, None, ks))
+        }
+        Mode::Object if st.sel_objs.len() == 1 => {
+            let tool = st.sel_objs[0];
+            let base = st.scene.get(tool)?.tool_of?;
+            let o = st.scene.get(base)?;
+            let k = o.bools.iter().position(|b| b.tool == tool)?;
+            let ks = o.bevels.iter().enumerate().filter(|(_, b)| b.seam == Some(tool)).map(|(i, _)| i).collect();
+            Some((base, Some(k), ks))
+        }
+        _ => None,
+    }
+}
+
+/// The pop-up beside the view (top right) with the history controls of the
+/// bevel a picked face comes from, or of the boolean whose tool is picked
+/// (Romain, 5 Dec.), as long as that modifier still exists.
+fn modifier_popup(ctx: &egui::Context, st: &mut AppState) {
+    if st.press.as_ref().is_some_and(|p| p.gesture == Gesture::Marking) {
+        return;
+    }
+    let Some((obj, bool_k, bevels)) = popup_subject(st) else { return };
+    let oname = st.scene.get(obj).map(|o| o.name.clone()).unwrap_or_default();
+    egui::Area::new(egui::Id::new("poly-modpop")).order(egui::Order::Foreground).fade_in(false).anchor(Align2::RIGHT_TOP, vec2(-12.0, TOP + 56.0)).show(ctx, |ui| {
+        widgets::island().show(ui, |ui| {
+            ui.set_width(LEFT_W);
+            if let Some(k) = bool_k {
+                let tname = st.scene.get(obj).and_then(|o| o.bools.get(k)).and_then(|b| st.scene.get(b.tool)).map(|t| t.name.clone()).unwrap_or_default();
+                widgets::section(ui, &format!("{tname} · boolean {} of {oname}", k + 1));
+                bool_controls(ui, st, obj, k, false);
+            } else {
+                widgets::section(ui, &format!("{oname} · bevel history"));
+            }
+            for &k in &bevels {
+                ui.add_space(4.0);
+                bevel_controls(ui, st, obj, k);
+            }
+            if let Some(err) = st.evals.get(&obj).and_then(|e| e.error.clone()) {
+                ui.label(egui::RichText::new(err).font(regular(12.0)).color(theme::ERROR));
+            }
+        });
+    });
 }
 
 fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
