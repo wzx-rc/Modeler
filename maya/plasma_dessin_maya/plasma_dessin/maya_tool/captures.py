@@ -47,6 +47,15 @@ def _window_widget(name):
     raise RuntimeError("window not found: %s" % name)
 
 
+def _settle(ms):
+    """Let Qt (and Maya's UI) run for a moment so a new window paints its
+    content before it is grabbed."""
+    from .qt import QtCore
+    loop = QtCore.QEventLoop()
+    QtCore.QTimer.singleShot(int(ms), loop.quit)
+    loop.exec()
+
+
 def _save(out_dir):
     try:
         with open(os.path.join(out_dir, "captures.json"), "w", encoding="utf-8") as f:
@@ -63,7 +72,6 @@ def _unit(v):
 def run(out_dir=None, scan=None, quit_after=True):
     import plasma_dessin
     from . import controller as ctl
-    from .qt import QtWidgets
     from ..core import surface as S
     from ..core.session import (CANCEL, CIRCLE, FREEHAND, RECT, SEGMENT, VALIDATE, Pointer)
 
@@ -361,21 +369,27 @@ def run(out_dir=None, scan=None, quit_after=True):
         # The Outliner, the container open on its drawings.
         win = cmds.window(title="Outliner", widthHeight=(340, 380))
         form = cmds.formLayout()
-        ed = cmds.outlinerEditor(showShapes=False)
+        # A bare outlinerEditor lists nothing (0.19.5b capture: empty frame):
+        # it needs the world list as its main connection.
+        ed = cmds.outlinerEditor(mainListConnection="worldList", selectionConnection="modelList",
+                                 showShapes=False)
         cmds.formLayout(form, e=True, attachForm=[(ed, k, 0) for k in ("top", "left", "bottom", "right")])
         cmds.showWindow(win)
         cmds.select(nodes, replace=True)
         cmds.outlinerEditor(ed, e=True, showSelected=True)
         cmds.refresh(force=True)
-        QtWidgets.QApplication.processEvents()
+        _settle(400)
         try:
             widget = _window_widget(win)
             bench._grab(widget, "06b_outliner_container")
-            REPORT["captures"]["06b_outliner_container"] = {"fichier": "06b_outliner_container.png"}
+            REPORT["captures"]["06b_outliner_container"] = {
+                "fichier": "06b_outliner_container.png", "container": c.scene.container_name(cont),
+                "dessins": [n.split("|")[-1] for n in nodes]}
         finally:
             cmds.deleteUI(win, window=True)
             cmds.select(clear=True)
         bench._grab(pal, "06c_palette")
+        REPORT["captures"]["06c_palette"] = {"fichier": "06c_palette.png", "message": s.message}
     step("container", container)
 
     REPORT["termine"] = True
