@@ -379,4 +379,15 @@ assert max(ds) - min(ds) < 1e-6, (min(ds), max(ds))  # plaque bruitée devenue p
 assert "Straightened at 5 %" in pal.message.text(), pal.message.text()
 print("redressement :", pal.message.text())
 cmds.ls.side_effect = ls
+
+# v0.18.6 : Maya qui quitte avec l'outil actif (kMayaExiting) : rien ne reste
+# accroché à Qt ni au scan, et l'outil repart si Maya ne quittait pas.
+c.activate()
+assert c.active and c._hover_timer is not None
+ctl._on_maya_exit()
+assert not c.active and c._hover_timer is None and c._app_filter is None and c._ui_timer is None
+assert c.scene.lifter.scan is None and c._jobs == []
+c.activate()
+assert c.active and c._app_filter is not None
+c.deactivate()
 print("SMOKE OK; refreshes:", View.refreshed)

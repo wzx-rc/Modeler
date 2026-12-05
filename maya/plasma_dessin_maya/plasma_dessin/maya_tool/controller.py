@@ -28,7 +28,7 @@ from ..core import surface as surf_core
 from ..core.surface import fit_plane, mouse_ground
 from . import surface as msurf
 from . import perf
-from .qt import QtCore, QtGui, QtWidgets, wrapInstance
+from .qt import QtCore, QtGui, QtWidgets, qt_delete, wrapInstance
 from .scene import NODES_PLUGIN, NODES_PLUGIN_PATH, MayaScene, ensure_nodes_plugin, set_icon
 
 CTX = "plasmaDessinCtx"
@@ -52,7 +52,61 @@ def get():
     global _controller
     if _controller is None:
         _controller = Controller()
+        _watch_exit()
     return _controller
+
+
+def _deferred(code, lowest=False):
+    """Runs `code` (a call on this module) when Maya is idle. Maya's idle queue
+    gets a command string, not a Python object: a Python callable still queued
+    when Maya quits is released once Python is gone (v0.18.4 and v0.18.5
+    queued their warm-ups as Python functions)."""
+    cmds.evalDeferred("import %s as _pdc; _pdc.%s" % (__name__, code), lowestPriority=lowest)
+
+
+_EXIT_CALLBACK = []
+
+
+def _watch_exit():
+    if _EXIT_CALLBACK:
+        return
+    try:
+        _EXIT_CALLBACK.append(om.MSceneMessage.addCallback(om.MSceneMessage.kMayaExiting, _on_maya_exit))
+    except Exception:  # noqa: BLE001 - comfort only
+        pass
+
+
+def _on_maya_exit(*_):
+    """Maya is quitting: the tool lets go of what ties it to Maya and Qt while
+    both still exist (event filter, timers, scriptJobs, the scan's API
+    objects), rather than leaving them to Python's own teardown."""
+    if _controller is not None:
+        try:
+            _controller.shutdown()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+    try:
+        from . import palette
+        palette._kill_selection_job()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _warm_up_source():
+    c = _controller
+    surf = c.scene.lifter.scan if c is not None else None
+    if surf is not None:
+        _warm_up(surf)
+
+
+def _deferred_deactivate():
+    if _controller is not None:
+        _controller.deactivate()
+
+
+def _deferred_check_tool():
+    if _controller is not None:
+        _controller._check_tool()
 
 
 def _warm_up(surf):
@@ -333,7 +387,7 @@ class Controller:
         try:
             # The drawing nodes' plug-in, loaded when Maya is idle rather than at the
             # first W (the bench measured 1.3 s for the first validation).
-            cmds.evalDeferred(_warm_nodes, lowestPriority=True)
+            _deferred("_warm_nodes()", lowest=True)
         except Exception:  # noqa: BLE001
             pass
         return accepted
@@ -409,14 +463,49 @@ class Controller:
         # Le composant en cours n'est pas perdu : il réapparaît à la réactivation.
         self._on_change()
 
+    def shutdown(self):
+        """Maya is quitting (kMayaExiting): no scene change, no tool switch;
+        scriptJobs killed, the Qt objects this tool made deleted while Qt is
+        still there, and the scan let go (API objects on Maya's mesh)."""
+        self.active = False
+        for job in self._jobs:
+            try:
+                if cmds.scriptJob(exists=job):
+                    cmds.scriptJob(kill=job, force=True)
+            except Exception:  # noqa: BLE001
+                pass
+        self._jobs = []
+        try:
+            self._stop_input()
+        except Exception:  # noqa: BLE001
+            pass
+        self.listeners = []
+        for name in ("_hover_timer", "_ui_timer", "_app_filter"):
+            obj = getattr(self, name, None)
+            setattr(self, name, None)
+            if obj is None:
+                continue
+            try:
+                if isinstance(obj, QtCore.QTimer):
+                    obj.stop()
+                qt_delete(obj)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self.scene.lifter.set_plane(None)
+            self.scene.lifter.set_surface(None)
+            self.scene.invalidate()
+        except Exception:  # noqa: BLE001
+            pass
+
     # Les scriptJobs ne doivent pas se tuer eux-mêmes : on diffère.
     def _deferred_deactivate(self):
         # Nouvelle scène : le mesh source n'existe plus, on l'oublie.
         self.scene.lifter.set_surface(None)
-        cmds.evalDeferred(self.deactivate)
+        _deferred("_deferred_deactivate()")
 
     def _on_tool_changed(self):
-        cmds.evalDeferred(self._check_tool)
+        _deferred("_deferred_check_tool()")
 
     def _check_tool(self):
         if not self.active or cmds.currentCtx() == CTX:
@@ -484,6 +573,8 @@ class Controller:
 
     def _start_input(self):
         app = QtWidgets.QApplication.instance()
+        if self._app_filter is None:
+            self._app_filter = _Filter(self._app_event)
         if app is not None:
             app.installEventFilter(self._app_filter)
         if self._hover_timer is None:
@@ -497,7 +588,7 @@ class Controller:
         if self._hover_timer is not None:
             self._hover_timer.stop()
         app = QtWidgets.QApplication.instance()
-        if app is not None:
+        if app is not None and self._app_filter is not None:
             app.removeEventFilter(self._app_filter)
         self.views = []
         self._hover_view = None
@@ -1106,7 +1197,7 @@ class Controller:
         self.session._warn("Source mesh: %s. Drawings lie on it, offset by %g"
                            % (node.split("|")[-1], self.scene.lifter.offset))
         try:
-            cmds.evalDeferred(lambda: _warm_up(surf), lowestPriority=True)
+            _deferred("_warm_up_source()", lowest=True)
         except Exception:  # noqa: BLE001
             pass
         return node

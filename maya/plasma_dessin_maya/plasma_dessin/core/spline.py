@@ -180,6 +180,9 @@ def _params(points, n):
 
 
 def _fit_n(points, n, params, smooth):
+    np = _np()
+    if np is not None:
+        return _fit_n_np(np, points, n, params, smooth)
     start, end = points[0], points[-1]
     size = n  # inconnues Q1..Qn (indices 1..n)
     mtx = [[0.0] * size for _ in range(size)]
@@ -216,6 +219,49 @@ def _fit_n(points, n, params, smooth):
     return [start] + list(zip(xs, zs)) + [end]
 
 
+def _fit_n_np(np, points, n, params, smooth):
+    """_fit_n with numpy: the same least squares (weights of weights(), the same
+    second-difference smoothing), built as matrices and solved at once."""
+    pts = np.asarray(points, float)
+    start, end = pts[0], pts[-1]
+    jt = np.asarray(params, float)
+    j = jt[:, 0].astype(int)
+    t = jt[:, 1]
+    mt = 1.0 - t
+    wa, wq, wb = mt * mt, 2 * mt * t, t * t
+    rows = np.arange(len(pts))
+    w = np.zeros((len(pts), n + 2))
+    first, last = j == 0, j == n - 1
+    np.add.at(w, (rows[first], 0), wa[first])
+    np.add.at(w, (rows[~first], j[~first]), 0.5 * wa[~first])
+    np.add.at(w, (rows[~first], j[~first] + 1), 0.5 * wa[~first])
+    np.add.at(w, (rows, j + 1), wq)
+    np.add.at(w, (rows[last], n + 1), wb[last])
+    np.add.at(w, (rows[~last], j[~last] + 1), 0.5 * wb[~last])
+    np.add.at(w, (rows[~last], j[~last] + 2), 0.5 * wb[~last])
+    free = w[:, 1:n + 1]
+    rhs = pts - w[:, :1] * start - w[:, n + 1:] * end
+    mtx = free.T @ free
+    r = free.T @ rhs
+    # Light smoothing: second differences of the control polygon (Pk-1 - 2Pk + Pk+1).
+    d2 = np.zeros((n, n + 2))
+    k = np.arange(n)
+    d2[k, k] = 1.0
+    d2[k, k + 1] = -2.0
+    d2[k, k + 2] = 1.0
+    dfree = d2[:, 1:n + 1]
+    known = d2[:, :1] * start + d2[:, n + 1:] * end
+    mtx += smooth * (dfree.T @ dfree)
+    r -= smooth * (dfree.T @ known)
+    try:
+        sol = np.linalg.solve(mtx, r)
+    except np.linalg.LinAlgError:
+        return None
+    if not np.all(np.isfinite(sol)):
+        return None
+    return [tuple(points[0])] + [tuple(q) for q in sol.tolist()] + [tuple(points[-1])]
+
+
 def _np():
     try:
         import numpy
@@ -224,35 +270,56 @@ def _np():
         return None
 
 
-def _distances(points, dense_pts):
-    """Rows of distances from each point to every dense sample (lists of
-    floats), computed at once with numpy; None without numpy."""
-    np = _np()
-    if np is None:
-        return None
-    p = np.asarray(points, float)
-    q = np.asarray(dense_pts, float)
-    return np.hypot(p[:, None, 0] - q[None, :, 0], p[:, None, 1] - q[None, :, 1])
+def _dense_np(np, ctrl, steps):
+    """sample(ctrl, steps) as arrays: points (m, 2), span j (m), parameter t (m).
+    The same arithmetic in the same order, so the same values to the bit."""
+    c = np.asarray(ctrl, float)
+    n = len(ctrl) - 2
+    mid = (c[1:n] + c[2:n + 1]) * 0.5
+    a = np.empty((n, 2))
+    a[0] = c[0]
+    a[1:] = mid
+    b = np.empty((n, 2))
+    b[:n - 1] = mid
+    b[n - 1] = c[-1]
+    q = c[1:n + 1]
+    t = np.arange(1, steps + 1) / float(steps)
+    mt = 1.0 - t
+    wa, wq, wb = mt * mt, 2 * mt * t, t * t
+    m = n * steps + 1
+    pts = np.empty((m, 2))
+    pts[0] = c[0]
+    for i in (0, 1):
+        pts[1:, i] = (wa[None, :] * a[:, i, None] + wq[None, :] * q[:, i, None]
+                      + wb[None, :] * b[:, i, None]).ravel()
+    pts[-1] = c[-1]
+    js = np.empty(m, dtype=int)
+    js[0] = 0
+    js[1:] = np.repeat(np.arange(n), steps)
+    ts = np.empty(m)
+    ts[0] = 0.0
+    ts[1:] = np.tile(t, n)
+    ts[-1] = 1.0
+    return pts, js, ts
 
 
 def _reparam(ctrl, points, steps=32):
     """Parameter (j, t) of each stroke point: the nearest dense sample, searched
-    forward from the previous one (the stroke runs along the curve).
-
-    The distances come from one numpy operation; the forward search is the
-    same walk as before, over plain floats (v0.18.2: 1.4 M distance calls for
-    a 241-point stroke, most of the 1.4 s of the release of a freehand)."""
+    forward from the previous one (the stroke runs along the curve): from the
+    start, the first sample nearer than all before it, as long as one comes
+    within 2 * steps samples."""
+    np = _np()
+    if np is not None:
+        return _reparam_np(np, ctrl, points, steps)
     dense = sample(ctrl, steps)
-    rows = _distances(points, [d[0] for d in dense])
     out = []
     last = 0
     m = len(dense)
-    for r, p in enumerate(points):
-        row = rows[r].tolist() if rows is not None else None
+    for p in points:
         best, bi = None, last
         lo = max(0, last - steps)
         for i in range(lo, m):
-            d = row[i] if row is not None else dist(dense[i][0], p)
+            d = dist(dense[i][0], p)
             if best is None or d < best:
                 best, bi = d, i
             elif i > bi + 2 * steps:
@@ -262,11 +329,43 @@ def _reparam(ctrl, points, steps=32):
     return out
 
 
+def _reparam_np(np, ctrl, points, steps):
+    """The same walk, by windows: from sample b, the nearest of the next
+    2 * steps + 1 samples (the first one at equal distance) becomes b if it is
+    nearer than b, else the walk stops at b: exactly where the sample-by-sample
+    walk stops. v0.18.5 computed every distance and walked them one by one
+    (0.9 s for a stroke whose tolerance is never met, 40 curves tried)."""
+    dense, js, ts = _dense_np(np, ctrl, steps)
+    dx, dy = dense[:, 0], dense[:, 1]
+    js, ts = js.tolist(), ts.tolist()
+    reach = 2 * steps + 2
+    out = []
+    last = 0
+    for px, py in np.asarray(points, float).tolist():
+        b = max(0, last - steps)
+        while True:
+            k = int(np.hypot(dx[b:b + reach] - px, dy[b:b + reach] - py).argmin())
+            if k == 0:
+                break
+            b += k
+        last = b
+        out.append((js[b], ts[b]))
+    return out
+
+
 def max_error(ctrl, points, steps=32):
+    np = _np()
+    if np is not None:
+        if not len(points):
+            return 0.0
+        # Squared distances (np.hypot is ~3x slower on the whole table), one
+        # square root at the end.
+        p = np.asarray(points, float)
+        q = _dense_np(np, ctrl, steps)[0]
+        dx = p[:, None, 0] - q[None, :, 0]
+        dy = p[:, None, 1] - q[None, :, 1]
+        return float(np.sqrt((dx * dx + dy * dy).min(axis=1).max()))
     dense = polyline(ctrl, steps)
-    rows = _distances(points, dense)
-    if rows is not None:
-        return float(rows.min(axis=1).max()) if len(points) else 0.0
     worst = 0.0
     for p in points:
         worst = max(worst, min(dist(p, q) for q in dense))

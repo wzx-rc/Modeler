@@ -1,4 +1,12 @@
-# PLASMA · Force Lines (v0.18.5)
+# PLASMA · Force Lines (v0.18.6)
+
+Corrigé en v0.18.6 (banc v0.18.5 sur HEAD_BOSS, 5 déc 2026 vers 15 h 45) :
+- **Main levée dessinée de trois quarts plus rapide au relâché** : quand la tolérance n'est jamais atteinte (trait replié vu de l'axe), 40 courbes sont essayées ; cela prenait 0,94 s dans Maya. Les échantillons de la courbe, les moindres carrés et la recherche du point le plus proche passent par numpy (recherche par fenêtres de 65 échantillons, qui s'arrête exactement au même point que l'ancienne). Même courbe (écart 1e-13). Hors Maya, pire cas : 1,19 s → 0,29 s.
+- **Fermeture de Maya** : le Maya de test plantait à la fermeture depuis la v0.18.4. Ce qui pouvait rester accroché à Maya ou à Qt après la fin de Python est lâché avant : la file des tâches au repos ne reçoit plus que des commandes texte (plus de fonctions Python en attente), et quand Maya quitte (kMayaExiting) l'outil arrête ses minuteries, retire son filtre d'événements, tue ses scriptJobs et lâche le scan, même s'il est encore actif.
+- **Banc** : l'attente au repos se fait maintenant pour de vrai (le banc rend la main à Maya et reprend depuis la file au repos) au lieu de `flushIdleQueue` (commande interne non documentée, suspecte pour le plantage) ; options `idle="real" | "flush" | "none"` et `profile=True | False` ; `bench.quit_check(out_dir)` = juste le chemin d'un artiste (palette, scan, outil actif, repos, un segment, Maya quitte avec l'outil actif), écrit `fermeture.json`.
+
+
+# Avant : v0.18.5
 
 Corrigé en v0.18.5 (profils du banc v0.18.4 sur HEAD_BOSS, 5 déc 2026 vers 14 h 35) :
 - **Plus de gel après une main levée qui part hors du scan** : la 1re image après le relâché prenait 4,8 s et le W 2 s de plus. La courbe d'un trait dessiné dans une vue de trois quarts (pas dans l'axe de projection) peut se replier vue depuis l'axe ; sa mise en courbe partait alors loin du scan, et chaque point hors du scan cherchait 48 rayons autour de lui : 400 000 rayons. Maintenant un point hors de la boîte du scan vue dans l'axe ne lance aucun rayon (sur un essai : 144 000 → 200 rayons), le point manquant prend la profondeur de son voisin en un seul passage, et la mise en courbe ne garde jamais une courbe dont les points de contrôle partent loin du trait (s'il le faut : la plus proche du trait parmi celles essayées, plus la dernière).
