@@ -115,6 +115,14 @@ def run(copy=True):
         lines.append("[INFO]   présent : %s" % cmds.objExists(ctl.PREVIEW_NODE))
 
     lines.append("")
+    lines.append("-- fluidité (depuis l'ouverture de la palette)")
+    try:
+        from . import perf
+        lines.extend("   " + t for t in perf.report().splitlines())
+    except Exception as exc:  # noqa: BLE001
+        lines.append("   mesures indisponibles : %s" % exc)
+
+    lines.append("")
     lines.append("-- journal : %s" % ctl.log_path())
     try:
         with open(ctl.log_path(), encoding="utf-8") as f:

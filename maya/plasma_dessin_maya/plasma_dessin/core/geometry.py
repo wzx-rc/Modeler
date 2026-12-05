@@ -148,3 +148,68 @@ def fillet_polygon(points, radius, segments, corners=None):
     if len(out) > 1 and dist(out[0], out[-1]) <= 1e-9:
         out.pop()
     return out
+
+
+def arc_points(a, m, b, segments):
+    """Arc de cercle de A à B qui passe par M : segments + 1 points, A et B
+    exacts. Points alignés (ou confondus) : la droite A-B, découpée pareil."""
+    n = max(1, int(segments))
+    ax, az = a
+    bx, bz = b
+    mx, mz = m
+    d = 2.0 * (ax * (mz - bz) + mx * (bz - az) + bx * (az - mz))
+    chord = dist(a, b)
+    if chord < EPS or abs(d) < 1e-9 * max(1.0, chord * chord):
+        return [lerp(a, b, k / float(n)) for k in range(n + 1)]
+    a2, m2, b2 = ax * ax + az * az, mx * mx + mz * mz, bx * bx + bz * bz
+    cx = (a2 * (mz - bz) + m2 * (bz - az) + b2 * (az - mz)) / d
+    cz = (a2 * (bx - mx) + m2 * (ax - bx) + b2 * (mx - ax)) / d
+    r = math.hypot(ax - cx, az - cz)
+    t0 = math.atan2(az - cz, ax - cx)
+    tm = math.atan2(mz - cz, mx - cx)
+    t1 = math.atan2(bz - cz, bx - cx)
+    two_pi = 2.0 * math.pi
+    sweep = (t1 - t0) % two_pi          # sens direct
+    if (tm - t0) % two_pi > sweep:      # M n'est pas sur ce côté : sens inverse
+        sweep -= two_pi
+    pts = [a]
+    for k in range(1, n):
+        ang = t0 + sweep * k / n
+        pts.append((cx + r * math.cos(ang), cz + r * math.sin(ang)))
+    pts.append(b)
+    return pts
+
+
+def corner_angle(a, b, c):
+    """Angle intérieur du coin B (radians), ou None si un côté est nul."""
+    u1 = (a[0] - b[0], a[1] - b[1])
+    u2 = (c[0] - b[0], c[1] - b[1])
+    l1, l2 = math.hypot(*u1), math.hypot(*u2)
+    if l1 < EPS or l2 < EPS:
+        return None
+    cos_t = max(-1.0, min(1.0, (u1[0] * u2[0] + u1[1] * u2[1]) / (l1 * l2)))
+    return math.acos(cos_t)
+
+
+def fillet_polyline(points, radii, segments, closed=False):
+    """Bevel de certains coins d'une ligne (fillet de sommet, comme dans 3ds Max).
+
+    radii : {indice du coin: rayon}. Les bouts d'une ligne ouverte ne sont pas
+    des coins. Le retrait de chaque coin est limité à la moitié de ses côtés,
+    pour que deux bevels voisins ne se chevauchent jamais."""
+    n = len(points)
+    out = []
+    for i in range(n):
+        b = points[i]
+        r = float(radii.get(i, 0.0) or 0.0)
+        is_corner = n >= 3 and (closed or 0 < i < n - 1)
+        if r > 0 and is_corner:
+            arc = fillet_corner(points[i - 1], b, points[(i + 1) % n], r, segments)
+        else:
+            arc = [b]
+        for p in arc:
+            if not out or dist(p, out[-1]) > 1e-9:
+                out.append(p)
+    if closed and len(out) > 1 and dist(out[0], out[-1]) <= 1e-9:
+        out.pop()
+    return out

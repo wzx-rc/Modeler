@@ -4,8 +4,8 @@ Glisser ce fichier dans une vue 3D de Maya (depuis l'Explorateur Windows).
 
 Ce qu'il fait :
   * première installation : copie le dossier plasma_dessin dans le dossier de
-    scripts Maya de l'utilisateur, ajoute un bouton PLASMA (avec icône) sur
-    l'étagère courante et ouvre la palette ;
+    scripts Maya de l'utilisateur, crée une étagère « PLASMA » avec son bouton
+    (aucune étagère existante n'est modifiée) et ouvre la palette ;
   * déjà installé : mise à jour propre. L'outil est arrêté, la palette fermée,
     le plug-in d'aperçu déchargé, l'ancien code retiré de la mémoire de Maya et
     du disque, puis la nouvelle version est copiée. L'ancien bouton d'étagère
@@ -29,6 +29,7 @@ PREVIEW_NODE = "plasmaDessinPreview"
 WORKSPACE = "plasmaDessinPaletteWorkspaceControl"
 DOC_TAG = "plasma_dessin"
 SHELF_COMMAND = "import plasma_dessin\nplasma_dessin.show()"
+OWN_SHELF = "PLASMA"   # étagère de PLASMA (jamais un bouton ajouté à une étagère existante)
 
 
 def _here():
@@ -222,7 +223,21 @@ def _shelf_button(cmds, mel, target, lines):
                 home = home or shelf
                 cmds.deleteUI(b)
                 removed += 1
-    shelf = home or cmds.tabLayout(top, q=True, selectTab=True)
+    # Jamais de bouton ajouté à une étagère existante : Maya ne charge le contenu
+    # d'un onglet d'étagère que quand on l'ouvre, et un bouton ajouté à un onglet
+    # pas encore chargé le ferait enregistrer « vide + 1 bouton » à la fermeture.
+    # Un bouton PLASMA déjà en place est remplacé au même endroit (son onglet est
+    # chargé, puisqu'on vient d'y lire le bouton) ; sinon PLASMA a son étagère.
+    shelf = home
+    if shelf is None:
+        shelf = OWN_SHELF
+        for name in shelves:
+            if name.split("|")[-1] == OWN_SHELF:
+                shelf = name
+                break
+        else:
+            shelf = cmds.shelfLayout(OWN_SHELF, parent=top)
+            _log(lines, "étagère « %s » créée" % OWN_SHELF)
     icons = os.path.join(target, "icons")
     icon = os.path.join(icons, "plasma_dessin.png").replace("\\", "/")
     cmds.shelfButton(
@@ -233,12 +248,11 @@ def _shelf_button(cmds, mel, target, lines):
                   ("Diagnostic", "import plasma_dessin\nplasma_dessin.diagnostic()"),
                   ("Arrêter l'outil", "import plasma_dessin\nplasma_dessin.stop()")],
         menuItemPython=[0, 1, 2])
-    try:
-        mel.eval("saveAllShelves $gShelfTopLevel")
-    except Exception as exc:  # noqa: BLE001
-        _log(lines, "sauvegarde des étagères : %s" % exc)
-    _log(lines, "bouton PLASMA %s sur l'étagère « %s »" % ("remplacé" if removed else "ajouté", shelf))
-    return shelf
+    # Les autres étagères ne sont ni touchées ni enregistrées ici (pas de
+    # saveAllShelves) : Maya enregistre les étagères à sa fermeture.
+    _log(lines, "bouton PLASMA %s sur l'étagère « %s »" % ("remplacé" if removed else "ajouté",
+                                                           shelf.split("|")[-1]))
+    return shelf.split("|")[-1]
 
 
 # ---------------------------------------------------------------- entrée

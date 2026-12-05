@@ -297,6 +297,24 @@ class PlaneSurface:
                             tuple(p[i] + eb[i] * half for i in range(3))))
         return out
 
+    def quad(self, half=None, along=None, lift=0.0):
+        """Quatre coins 3D d'un rectangle du plan, centré sur son point (affichage
+        du plan net dans la vue). along : direction 3D à suivre pour un côté (un
+        axe de la vue de dessin), projetée sur le plan. lift : décalage le long
+        de la normale (le dessin est posé à cette distance du plan)."""
+        half = half or self.size * 0.35
+        a = along if along is not None else ((1.0, 0.0, 0.0) if abs(self.n[0]) < 0.9 else (0.0, 0.0, 1.0))
+        k = _dot(a, self.n)
+        e1 = (a[0] - self.n[0] * k, a[1] - self.n[1] * k, a[2] - self.n[2] * k)
+        if _dot(e1, e1) < 1e-12:
+            a = (1.0, 0.0, 0.0) if abs(self.n[0]) < 0.9 else (0.0, 0.0, 1.0)
+            e1 = _cross(self.n, a)
+        e1 = _unit(e1)
+        e2 = _cross(self.n, e1)
+        c = tuple(self.point[i] + self.n[i] * lift for i in range(3))
+        return [tuple(c[i] + e1[i] * half * sx + e2[i] * half * sy for i in range(3))
+                for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+
     def to_dict(self):
         return {"point": list(self.point), "normal": list(self.n), "size": self.size}
 
@@ -409,6 +427,7 @@ class Lifter:
         self.name = name
         self.frame = frame or Frame("+Y")
         self._cache = {}
+        self._drapes = {}   # aperçu : lignes déjà relevées
 
     @property
     def active(self):
@@ -421,20 +440,24 @@ class Lifter:
             self.plane = None
         self.surface = self.plane or surface
         self._cache.clear()
+        self._drapes.clear()
 
     def set_plane(self, plane):
         """Plan de dessin : le dessin se pose sur ce plan, plus sur le scan."""
         self.plane = plane
         self.surface = plane or self.scan
         self._cache.clear()
+        self._drapes.clear()
 
     def set_offset(self, offset):
         self.offset = max(0.0, float(offset))
         self._cache.clear()
+        self._drapes.clear()
 
     def set_frame(self, name):
         self.frame = Frame(name)
         self._cache.clear()
+        self._drapes.clear()
 
     def sample(self, p):
         """(point du scan, normale) sous p, ou None hors du mesh."""
@@ -485,10 +508,11 @@ class Lifter:
                 return (fr.to3d(p[0], p[1], q3[fr.k]), n)
         return None
 
-    def lift_all(self, points):
+    def lift_all(self, points, near=True):
         """Relève une liste. Un point juste à côté du scan prend la hauteur du
         scan voisin (sample_near) ; sinon la profondeur du voisin relevé le
-        plus proche dans la liste."""
+        plus proche dans la liste. near=False (aperçu pendant un geste) : pas
+        de recherche autour, un point hors du scan coûte un seul rayon."""
         out = [None] * len(points)
         known = []
         for i, p in enumerate(points):
@@ -496,7 +520,7 @@ class Lifter:
                 out[i] = self.to3d(p)
                 known.append(i)
                 continue
-            hit = self.sample_near(p)
+            hit = self.sample_near(p) if near else self.sample(p)
             if hit is not None:
                 q, n = hit
                 d = self.offset
@@ -519,12 +543,18 @@ class Lifter:
         """Pas de découpe des lignes posées sur le scan (1/200 de sa taille)."""
         return getattr(self.surface, "size", 100.0) / 200.0
 
-    def drape(self, points, closed=False):
+    def drape(self, points, closed=False, coarse=1.0, near=True, passes=24):
         """Ligne qui épouse le scan : chaque segment est redécoupé en pas
-        réguliers, et chaque pas est relevé."""
+        réguliers, et chaque pas est relevé.
+
+        coarse > 1, near=False, passes réduites : version légère pour l'aperçu
+        pendant un geste (voir drape_preview)."""
         if self.surface is None or len(points) < 2:
             return self.lift_all(points)
-        step = self.drape_step()
+        if self.plane is not None:
+            # Sur un plan net, une ligne droite reste droite : rien à redécouper.
+            return self.lift_all(points, near=False)
+        step = self.drape_step() * coarse
         pts = list(points) + ([points[0]] if closed else [])
         dense = [pts[0]]
         for a, b in zip(pts, pts[1:]):
@@ -533,7 +563,28 @@ class Lifter:
             dense += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(1, n + 1)]
         if closed:
             dense.pop()
-        return self.smooth_over(self.lift_all(dense), closed)
+        return self.smooth_over(self.lift_all(dense, near=near), closed, passes=passes)
+
+    def drape_preview(self, points, closed=False, moving=False):
+        """Ligne relevée pour l'aperçu de la vue, redemandée à chaque image.
+
+        Tant que les points ne changent pas, la ligne déjà calculée est rendue
+        telle quelle. Pendant un geste (moving), les points changent à chaque
+        image : découpe trois fois plus large, pas de recherche au bord du
+        scan, lissage court. La ligne exacte revient dès que le geste s'arrête."""
+        if self.surface is None or len(points) < 2:
+            return self.lift_all(points, near=False)
+        key = (bool(closed), bool(moving), tuple(points))
+        hit = self._drapes.get(key)
+        if hit is None:
+            if len(self._drapes) > 256:
+                self._drapes.clear()
+            if moving:
+                hit = self.drape(points, closed, coarse=3.0, near=False, passes=6)
+            else:
+                hit = self.drape(points, closed)
+            self._drapes[key] = hit
+        return hit
 
     def smooth_over(self, pts3, closed=False, passes=24):
         """Lisse la ligne relevée sans jamais passer sous le scan : elle enjambe

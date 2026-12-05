@@ -4,17 +4,20 @@ Organisée comme le workflow, de haut en bas :
   1 Support    : où le dessin se pose (sol, scan, plan net)
   2 Dessiner   : outils, bord / guide, segments, accroche, éditer un dessin
   3 Construire : chemin, remplissage en quads, raccord d'épaisseur
-  4 Finir      : redressement hard surface, conversion en courbes Maya
-En haut, la carte « à faire » dit toujours la prochaine action, et les
-boutons qui attendent une sélection disent laquelle.
+  4 Finir      : redressement hard surface
+En haut, la carte « à faire » dit toujours la prochaine action, puis le gros
+interrupteur Dessin libre / Plan net. Chaque bouton a une infobulle, et ceux
+qui attendent une sélection disent laquelle.
 """
 from maya import cmds
 from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
 
 from .. import __version__ as VERSION
 from ..core.surface import AXES
-from ..core.session import CANCEL, CIRCLE, FREEHAND, LABELS, RECT, SEGMENT, TRACE, VALIDATE
+from ..core.session import (ARC, BEVEL, CANCEL, CIRCLE, FILLET, FREEHAND, LABELS, RECT, SEGMENT, TRACE,
+                            VALIDATE)
 from . import controller as ctl
+from . import icones
 from .qt import QtCore, QtGui, QtWidgets
 
 STEPS = (0.5, 1.0, 2.0, 5.0)
@@ -51,6 +54,10 @@ QPushButton[role="primary"] { background: #63e2b0; color: #10241d; border: none;
 QPushButton[role="primary"]:disabled { background: #2c3a36; color: #5b6672; }
 QPushButton[role="action"] { padding: 6px 12px; font-weight: 600; }
 QPushButton[next="true"] { background: #63e2b0; color: #10241d; border: none; font-weight: 700; }
+QPushButton[role="big"] { background: #63e2b0; color: #10241d; border: none; border-radius: 7px;
+                          font-weight: 800; font-size: 14px; letter-spacing: 2px; }
+QPushButton[role="big"]:hover { background: #7df0c2; }
+QPushButton[role="big"]:disabled { background: #2c3a36; color: #5b6672; }
 QPushButton[role="seg"] { border-radius: 0; padding: 4px 10px; }
 QPushButton[role="seg"][side="left"] { border-top-left-radius: 5px; border-bottom-left-radius: 5px; }
 QPushButton[role="seg"][side="right"] { border-top-right-radius: 5px; border-bottom-right-radius: 5px; }
@@ -77,35 +84,88 @@ def _restyle(w):
 
 def _tool_icon(kind, color=GREEN):
     """Petite icône dessinée : ce que fait l'outil, en un coup d'œil."""
-    pm = QtGui.QPixmap(30, 22)
-    pm.fill(QtCore.Qt.transparent)
-    g = QtGui.QPainter(pm)
-    g.setRenderHint(QtGui.QPainter.Antialiasing)
-    g.setPen(QtGui.QPen(QtGui.QColor(color), 1.8))
-    dots = []
-    if kind == SEGMENT:
-        g.drawLine(4, 17, 26, 5)
-        dots = [(4, 17), (15, 11), (26, 5)]
-    elif kind == FREEHAND:
-        path = QtGui.QPainterPath(QtCore.QPointF(3, 15))
-        path.cubicTo(8, 2, 13, 22, 18, 10)
-        path.cubicTo(21, 4, 25, 8, 27, 6)
-        g.drawPath(path)
-    elif kind == TRACE:
-        pts = [(4, 17), (10, 5), (19, 14), (26, 4)]
-        for a, b in zip(pts, pts[1:]):
-            g.drawLine(a[0], a[1], b[0], b[1])
-        dots = pts
-    elif kind == RECT:
-        g.drawRoundedRect(QtCore.QRectF(5, 4, 20, 14), 4, 4)
-    elif kind == CIRCLE:
-        g.drawEllipse(QtCore.QPointF(15, 11), 8, 8)
-        dots = [(23, 11), (15, 3), (7, 11), (15, 19)]
-    g.setBrush(QtGui.QColor(color))
-    for x, y in dots:
-        g.drawEllipse(QtCore.QPointF(x, y), 1.8, 1.8)
-    g.end()
-    return QtGui.QIcon(pm)
+    return icones.icon(kind, color)
+
+
+class ModeSwitch(QtWidgets.QAbstractButton):
+    """Gros interrupteur ON / OFF : dessin libre (suit le scan) ou plan net.
+
+    OFF : carte sombre, texte vert, comme les lignes posées sur le scan.
+    ON  : carte blanche, comme le plan blanc affiché dans la vue."""
+
+    def __init__(self):
+        super().__init__()
+        self.setCheckable(True)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.subtitle = ""
+        self.waiting = False
+
+    def sizeHint(self):
+        return QtCore.QSize(260, 58)
+
+    def minimumSizeHint(self):
+        return QtCore.QSize(200, 58)
+
+    def set_state(self, on, waiting, subtitle):
+        changed = (self.isChecked() != on) or (self.waiting != waiting) or (self.subtitle != subtitle)
+        if self.isChecked() != on:
+            self.blockSignals(True)
+            self.setChecked(on)
+            self.blockSignals(False)
+        self.waiting, self.subtitle = waiting, subtitle
+        if changed:
+            self.update()
+
+    def title(self):
+        return "PLAN NET" if self.isChecked() else "DESSIN LIBRE"
+
+    def paintEvent(self, _event):
+        g = QtGui.QPainter(self)
+        g.setRenderHint(QtGui.QPainter.Antialiasing)
+        on, enabled = self.isChecked(), self.isEnabled()
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if not enabled:
+            bg, border, fg, sub = "#20262e", "#2c343e", "#5b6672", "#5b6672"
+        elif on:
+            bg, border, fg, sub = "#f4f6f8", "#ffffff", "#10161c", "#44505c"
+        else:
+            bg, border, fg, sub = "#1f2a2a", GREEN, GREEN, "#8b96a3"
+        g.setPen(QtGui.QPen(QtGui.QColor(border), 1.6))
+        g.setBrush(QtGui.QColor(bg))
+        g.drawRoundedRect(r, 9, 9)
+        # Interrupteur à droite : piste + bouton rond + ON / OFF.
+        tw, th = 64.0, 28.0
+        track = QtCore.QRectF(r.right() - tw - 12, r.center().y() - th / 2, tw, th)
+        g.setPen(QtCore.Qt.NoPen)
+        g.setBrush(QtGui.QColor("#10161c" if on and enabled else "#39434f"))
+        g.drawRoundedRect(track, th / 2, th / 2)
+        knob_x = track.right() - th / 2 if on else track.left() + th / 2
+        g.setBrush(QtGui.QColor("#ffffff" if on and enabled else "#8b96a3" if enabled else "#4a5560"))
+        g.drawEllipse(QtCore.QPointF(knob_x, track.center().y()), th / 2 - 3, th / 2 - 3)
+        f = self.font()
+        f.setBold(True)
+        f.setPixelSize(10)
+        g.setFont(f)
+        g.setPen(QtGui.QColor("#ffffff" if on and enabled else "#c9d0d6" if enabled else "#5b6672"))
+        label = QtCore.QRectF(track.left() + (6 if on else th - 2), track.top(), tw - th - 4, th)
+        g.drawText(label, QtCore.Qt.AlignCenter, "ON" if on else "OFF")
+        # Titre et sous-titre à gauche.
+        text = QtCore.QRectF(r.left() + 14, r.top() + 8, track.left() - r.left() - 22, r.height() - 16)
+        f.setPixelSize(15)
+        f.setLetterSpacing(QtGui.QFont.AbsoluteSpacing, 1.5)
+        g.setFont(f)
+        g.setPen(QtGui.QColor(fg))
+        g.drawText(text, QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop, self.title())
+        f.setBold(False)
+        f.setPixelSize(10)
+        f.setLetterSpacing(QtGui.QFont.AbsoluteSpacing, 0.0)
+        g.setFont(f)
+        g.setPen(QtGui.QColor(sub))
+        fm = QtGui.QFontMetrics(f)
+        g.drawText(text, QtCore.Qt.AlignLeft | QtCore.Qt.AlignBottom,
+                   fm.elidedText(self.subtitle, QtCore.Qt.ElideRight, int(text.width())))
+        g.end()
 
 
 class Section(QtWidgets.QFrame):
@@ -127,6 +187,7 @@ class Section(QtWidgets.QFrame):
         self.header.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
         self.header.setArrowType(QtCore.Qt.DownArrow if open_ else QtCore.Qt.RightArrow)
         self.header.toggled.connect(self._toggle)
+        self.header.setToolTip("Clic : replier ou déplier cette étape")
         head.addWidget(self.header)
         self.summary = _label("", "summary")
         self.summary.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
@@ -234,7 +295,23 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.message.setWordWrap(True)
         texts.addWidget(self.message)
         cl.addLayout(texts, 1)
+        card.setToolTip("La prochaine action possible, selon l'outil et la sélection.\n"
+                        "En orange : le dernier résultat, ou pourquoi une action a été refusée.")
         lay.addWidget(card)
+
+        # ---------------------------------------------------------- libre / plan net
+        self.mode = ModeSwitch()
+        self.mode.clicked.connect(self._toggle_plane)
+        self.replane = QtWidgets.QPushButton("Reposer")
+        self.replane.setToolTip("Choisir un autre plan net : le prochain clic sur une face plate du scan\n"
+                                "y ajuste un nouveau plan (bosses et bruit écartés). Échap annule.")
+        self.replane.clicked.connect(self.ctrl.start_plane_pick)
+        self.replane.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Expanding)
+        mrow = QtWidgets.QHBoxLayout()
+        mrow.setSpacing(6)
+        mrow.addWidget(self.mode, 1)
+        mrow.addWidget(self.replane)
+        lay.addLayout(mrow)
 
         # ---------------------------------------------------------- 1 support
         self.sec_support = Section("1", "SUPPORT", open_=False)
@@ -274,12 +351,11 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         c.addLayout(_row("Décalage", self.offset))
         self.plane_btn = QtWidgets.QPushButton("Plan net : poser d'un clic")
         self.plane_btn.setToolTip("Puis clique sur une face plate du scan : un plan net y est ajusté\n"
-                                  "(bosses et bruit écartés), une grille bleue le montre, et le dessin se pose\n"
-                                  "sur ce plan au lieu de suivre le scan. Idéal pour la retopo hard surface.")
+                                  "(bosses et bruit écartés), un rectangle blanc le montre dans la vue, et le\n"
+                                  "dessin se pose sur ce plan au lieu de suivre le scan (retopo hard surface).\n"
+                                  "Même chose que l'interrupteur PLAN NET du haut.")
         self.plane_btn.clicked.connect(self.ctrl.start_plane_pick)
-        self.plane_clear = QtWidgets.QPushButton("Retirer")
-        self.plane_clear.clicked.connect(self.ctrl.clear_plane)
-        c.addLayout(_row(self.plane_btn, self.plane_clear, stretch=False))
+        c.addWidget(self.plane_btn)
         self.plane_zone = QtWidgets.QDoubleSpinBox()
         self.plane_zone.setRange(0.0, 1000.0)
         self.plane_zone.setDecimals(2)
@@ -308,11 +384,19 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             TRACE: "Tracé : un clic par point. Clic sur le premier point pour fermer",
             RECT: "Rectangle : deux coins opposés. Poignée sable du coin : arrondi (bevel)",
             CIRCLE: "Cercle : centre puis rayon. Maj + bouton milieu : segments",
+            ARC: "Arc de cercle : départ, arrivée, puis un point de passage qui le courbe.\n"
+                 "Les trois points restent déplaçables. Maj + bouton milieu : segments",
+            BEVEL: "Bevel : un angle arrondi. Départ, coin, arrivée ; la poignée sable règle le rayon.\n"
+                   "Maj + bouton milieu : segments (1 = chanfrein)",
+            FILLET: "Bevel point (fillet de sommet, comme dans 3ds Max) : presse sur un coin d'un tracé,\n"
+                    "d'un chemin, d'un bevel ou d'un rectangle déjà validé, et glisse pour le rayon.\n"
+                    "Relâcher enregistre ; le maillage lié est refait. Segments : champ « Segments ».\n"
+                    "Glisser à nouveau sur le même coin change son rayon (retour sur le coin : coin vif).",
         }
-        for n, kind in enumerate((SEGMENT, FREEHAND, TRACE, RECT, CIRCLE)):
+        for n, kind in enumerate((SEGMENT, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL, FILLET)):
             b = QtWidgets.QToolButton()
             b.setText(LABELS[kind])
-            b.setIcon(_tool_icon(kind))
+            b.setIcon(_tool_icon(kind, icones.SAND if kind == FILLET else GREEN))
             b.setIconSize(QtCore.QSize(30, 22))
             b.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon)
             b.setProperty("role", "tool")
@@ -357,8 +441,10 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         row.addWidget(self.segments)
         c.addLayout(row)
         self.grid = QtWidgets.QCheckBox("Grille")
+        self.grid.setToolTip("Accroche les points à la grille (Ctrl maintenu : sans accroche)")
         self.grid.toggled.connect(self._grid_changed)
         self.step = QtWidgets.QComboBox()
+        self.step.setToolTip("Pas de la grille d'accroche, en unités de la scène")
         unit = cmds.currentUnit(q=True, linear=True)
         for v in STEPS:
             self.step.addItem(("%g %s" % (v, unit)).replace(".", ","), v)
@@ -371,8 +457,11 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.edit_btn.clicked.connect(self._edit)
         c.addWidget(self.edit_btn)
         self.cancel = QtWidgets.QPushButton("Annuler   Échap")
+        self.cancel.setToolTip("Abandonne le dessin en cours (ou l'édition : le dessin reste tel quel)")
         self.cancel.clicked.connect(lambda: self.session.on_key(CANCEL))
         self.validate = QtWidgets.QPushButton("Valider   W")
+        self.validate.setToolTip("Crée le dessin en cours dans la scène (Ctrl+Z annule).\n"
+                                 "Pendant une édition : enregistre sur le même nœud, et refait le maillage lié.")
         self.validate.setProperty("role", "primary")
         self.validate.clicked.connect(lambda: self.session.on_key(VALIDATE))
         row = QtWidgets.QHBoxLayout()
@@ -394,7 +483,9 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.fill_btn.setProperty("role", "action")
         self.fill_btn.setToolTip("Entre un contour fermé et une forme fermée à l'intérieur (ex. rectangle + cercle).\n"
                                  "Dessins sélectionnés : seulement eux. Sinon : tous ceux du côté courant.\n"
-                                 "Formes emboîtées : plusieurs parties soudées. Les guides orientent les arêtes.")
+                                 "Formes emboîtées : plusieurs parties soudées. Les guides orientent les arêtes.\n"
+                                 "Le maillage reste lié à ses dessins : si tu en modifies un (Éditer, Bevel point),\n"
+                                 "il est refait tout seul.")
         self.fill_btn.clicked.connect(
             lambda: self._act(self.ctrl.fill_quads, self.rings.value(), self.respect.isChecked()))
         self.rings = QtWidgets.QSpinBox()
@@ -419,10 +510,14 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # ---------------------------------------------------------- 4 finir
         self.sec_finish = Section("4", "FINIR")
         c = self.sec_finish.content
-        self.straighten_btn = QtWidgets.QPushButton("Redresser")
-        self.straighten_btn.setProperty("role", "action")
+        self.straighten_btn = QtWidgets.QPushButton("  REDRESSER")
+        self.straighten_btn.setProperty("role", "big")
+        self.straighten_btn.setIcon(_tool_icon("straighten", "#10241d"))
+        self.straighten_btn.setIconSize(QtCore.QSize(36, 26))
+        self.straighten_btn.setMinimumHeight(44)
         self.straighten_btn.clicked.connect(
             lambda: self._act(self.ctrl.straighten_selected, self.tolerance.value()))
+        c.addWidget(self.straighten_btn)
         self.tolerance = QtWidgets.QDoubleSpinBox()
         self.tolerance.setRange(0.5, 30.0)
         self.tolerance.setDecimals(1)
@@ -430,13 +525,13 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.tolerance.setValue(5.0)
         self.tolerance.setSuffix(" %")
         self.tolerance.setToolTip("Faces presque plates (à la tolérance près) : aplaties sur leur plan moyen.\n"
-                                  "Arêtes presque alignées : redressées. Deux plans : arête vive ; trois : coin.")
-        c.addLayout(_row(self.straighten_btn, "Tolérance", self.tolerance, stretch=False))
-        self.bake_btn = QtWidgets.QPushButton("Convertir en courbes Maya")
-        self.bake_btn.setToolTip("Crée des courbes NURBS simples (groupe PLASMA_courbes) depuis les dessins\n"
-                                 "sélectionnés, ou tous : pour l'export ou d'autres outils. Les dessins restent.")
-        self.bake_btn.clicked.connect(lambda: self._act(self.ctrl.bake_selected))
-        c.addWidget(self.bake_btn)
+                                  "Arêtes presque alignées : redressées. Deux plans : arête vive ; trois : coin.\n"
+                                  "Plus grand : plus de faces rejoignent un même plan.")
+        c.addLayout(_row("Tolérance", self.tolerance))
+        note = _label("Faces presque plates : mises à plat. Arêtes presque droites : redressées. "
+                      "Les arêtes vives restent vives.", "muted")
+        note.setWordWrap(True)
+        c.addWidget(note)
         lay.addWidget(self.sec_finish)
 
         # ---------------------------------------------------------- raccourcis
@@ -447,6 +542,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             "Glisser un point, une poignée ou la ligne : éditer\n"
             "Maj + bouton milieu (glisser) : segments\n"
             "G : ligne guide / ligne de bord\n"
+            "Bevel point : presser un coin et glisser\n"
             "Ctrl maintenu : sans accroche\n"
             "Alt + souris : caméra Maya", "muted"))
         lay.addWidget(self.sec_keys)
@@ -468,6 +564,10 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.refresh()
 
     # ------------------------------------------------------------ actions
+    def _toggle_plane(self, checked):
+        self.ctrl.set_plane_mode(checked)
+        self.refresh()
+
     def _toggle_power(self, checked):
         if checked:
             self.ctrl.activate()
@@ -573,8 +673,10 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # Groupe exclusif : sans ceci, Qt refuse de décocher le dernier bouton et un
         # outil semble choisi alors que l'activation a échoué.
         self.tool_group.setExclusive(False)
+        # Pendant un geste de Bevel point, le dessin est en édition : l'outil reste Bevel point.
+        shown = FILLET if (s.editing is not None and s._before_edit and s._before_edit[0] == FILLET) else s.tool
         for kind, b in self.tool_buttons.items():
-            b.setChecked(kind == s.tool and active)
+            b.setChecked(kind == shown and active)
         self.tool_group.setExclusive(True)
 
         step, todo, advised = self.next_step()
@@ -614,7 +716,27 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         if self.plane_label.text() != plane_txt:
             self.plane_label.setText(plane_txt)
         self.plane_btn.setEnabled(lifter.scan is not None)
-        self.plane_clear.setEnabled(lifter.plane is not None or self.ctrl.picking_plane)
+        # Gros interrupteur : libre (suit le scan) ou plan net.
+        plane_on = self.ctrl.plane_mode
+        if self.ctrl.picking_plane:
+            sub = "en attente : clique une face plate du scan"
+        elif lifter.plane is not None:
+            sub = "le dessin se pose sur le plan blanc, exactement plat"
+        elif lifter.scan is not None:
+            sub = "le dessin suit le relief du scan"
+        else:
+            sub = "sur le sol Y = 0 (prends un scan pour le plan net)"
+        self.mode.setEnabled(lifter.scan is not None)
+        self.mode.set_state(plane_on, self.ctrl.picking_plane, sub)
+        tip = ("ON : le dessin se pose sur un plan net ajusté sur le scan (rectangle blanc dans la vue).\n"
+               "OFF : dessin libre, les lignes suivent le relief du scan.\n"
+               "Le premier passage sur ON attend un clic sur une face plate ; ensuite le plan est gardé :\n"
+               "OFF puis ON le remet. « Reposer » en choisit un autre.")
+        if lifter.scan is None:
+            tip += "\n\nPrends d'abord un scan (1 Support). Sur le sol Y = 0, le dessin est déjà plat."
+        if self.mode.toolTip() != tip:
+            self.mode.setToolTip(tip)
+        self.replane.setEnabled(lifter.scan is not None)
         self.projection.setEnabled(lifter.active)
         self.offset.setEnabled(lifter.active)
         self.plane_zone.setEnabled(lifter.scan is not None)
@@ -631,6 +753,11 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.guide.blockSignals(False)
         self.border.setChecked(not s.guide)
         n = s.current_segments()
+        seg_tip = ("Segments du bevel fait par l'outil Bevel point (1 = chanfrein)." if s.tool == FILLET else
+                   "Segments du dessin en cours (courbe, cercle, arc, bevel), sinon du prochain cercle ou arc.\n"
+                   "Dans la vue : Maj + glisser avec le bouton du milieu.")
+        if self.segments.toolTip() != seg_tip:
+            self.segments.setToolTip(seg_tip)
         if self.segments.value() != n:
             self.segments.blockSignals(True)
             self.segments.setValue(n)
@@ -662,8 +789,10 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.fill_btn.setEnabled(p is None)
         self.fill_btn.setText("Remplir la sélection en quads" if sel["drawings"] else "Remplir en quads (tout)")
         self._enable(self.connect_btn, len(sel["meshes"]) >= 2,
-                     "Relie les bords qui se font face (ex. dessus et dessous) par des bandes de quads.\n"
-                     "Un seul maillage fermé en sort. Ctrl+Z annule.",
+                     "Donne son épaisseur à la pièce : relie deux remplissages qui se font face\n"
+                     "(ex. le dessus et le dessous) par des bandes de quads sur les flancs et dans les trous.\n"
+                     "Un seul maillage fermé en sort. « Anneaux » : nombre de quads dans la hauteur.\n"
+                     "Ctrl+Z annule.",
                      "Sélectionne au moins deux remplissages qui se font face (ex. dessus et dessous).")
 
         # 4 finir
@@ -674,7 +803,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
         # Le bouton conseillé par la carte « à faire » est mis en avant.
         for key, b in (("path", self.path_btn), ("fill", self.fill_btn), ("connect", self.connect_btn),
-                       ("straighten", self.straighten_btn), ("edit", self.edit_btn), ("source", self.source_btn)):
+                       ("edit", self.edit_btn), ("source", self.source_btn)):
             value = "true" if key == advised and b.isEnabled() else "false"
             if b.property("next") != value:
                 b.setProperty("next", value)
@@ -724,7 +853,11 @@ def show():
         cmds.deleteUI(control, control=True)
     c = ctl.get()
     c.listeners = [f for f in c.listeners if not isinstance(getattr(f, "__self__", None), Palette)]
+    try:
+        c.scene.decorate()   # icônes des dessins et du groupe dans l'Outliner
+    except Exception:  # noqa: BLE001
+        pass
     pal = Palette()
     _PALETTE[0] = pal
-    pal.show(dockable=True, floating=True, width=330, height=760)
+    pal.show(dockable=True, floating=True, width=340, height=860)
     return pal

@@ -35,11 +35,13 @@ class MayaMeshSurface:
         self.margin = 0.01 * size + 1.0
         self.far = 1e7
         self.size = size
+        self._normals = {}   # face -> normale monde
 
     def exists(self):
         return cmds.objExists(self.node)
 
     def _hit(self, origin, direction, max_param):
+        """(point touché, indice de la face) ou None."""
         try:
             r = self.fn.closestIntersection(
                 om.MFloatPoint(*origin), om.MFloatVector(*direction), om.MSpace.kWorld,
@@ -48,21 +50,39 @@ class MayaMeshSurface:
             return None
         if not r or r[0] is None or (len(r) > 2 and r[2] is not None and r[2] < 0):
             return None
-        return r[0]
+        return r[0], (r[2] if len(r) > 2 else None)
+
+    def _face_normal(self, face, point):
+        """Normale de la face touchée. Lue une fois par face puis gardée : pas de
+        recherche du point le plus proche (getClosestNormal parcourt le scan,
+        c'était le gros du temps de chaque mouvement de souris)."""
+        n = self._normals.get(face) if face is not None else None
+        if n is None:
+            try:
+                v = self.fn.getPolygonNormal(int(face), om.MSpace.kWorld)
+                n = (v.x, v.y, v.z)
+            except Exception:  # noqa: BLE001 - repli : l'ancienne méthode, plus lente
+                m = self.fn.getClosestNormal(om.MPoint(point.x, point.y, point.z), om.MSpace.kWorld)[0]
+                m = om.MVector(m).normal()
+                n = (m.x, m.y, m.z)
+            if len(self._normals) > 200000:
+                self._normals.clear()
+            if face is not None:
+                self._normals[face] = n
+        return n
 
     def lift(self, frame, u, v):
         """Premier point du scan vu depuis l'observateur, dans l'axe du repère."""
         k = frame.k
         start = self.hi[k] + self.margin if frame.sign > 0 else self.lo[k] - self.margin
         w = frame.w()
-        p = self._hit(frame.to3d(u, v, start), (-w[0], -w[1], -w[2]),
-                      self.hi[k] - self.lo[k] + 2 * self.margin)
-        if p is None:
+        hit = self._hit(frame.to3d(u, v, start), (-w[0], -w[1], -w[2]),
+                        self.hi[k] - self.lo[k] + 2 * self.margin)
+        if hit is None:
             return None
+        p, face = hit
         try:
-            n = self.fn.getClosestNormal(om.MPoint(p.x, p.y, p.z), om.MSpace.kWorld)[0]
-            n = om.MVector(n).normal()
-            n = (n.x, n.y, n.z)
+            n = self._face_normal(face, p)
             if n[0] * w[0] + n[1] * w[1] + n[2] * w[2] < 0:
                 n = (-n[0], -n[1], -n[2])
         except Exception:
@@ -70,19 +90,21 @@ class MayaMeshSurface:
         return ((p.x, p.y, p.z), n)
 
     def ray(self, origin, direction):
-        p = self._hit(origin, direction, self.far)
-        return None if p is None else (p.x, p.y, p.z)
+        hit = self._hit(origin, direction, self.far)
+        if hit is None:
+            return None
+        p = hit[0]
+        return (p.x, p.y, p.z)
 
     def ray_near(self, origin, direction, reach):
         """Rayon court (raccords en 3D) : (point, normale tournée vers l'origine) ou None."""
-        p = self._hit(origin, direction, reach)
-        if p is None:
+        hit = self._hit(origin, direction, reach)
+        if hit is None:
             return None
+        p, face = hit
         n = (-direction[0], -direction[1], -direction[2])
         try:
-            m = self.fn.getClosestNormal(om.MPoint(p.x, p.y, p.z), om.MSpace.kWorld)[0]
-            m = om.MVector(m).normal()
-            n = (m.x, m.y, m.z)
+            n = self._face_normal(face, p)
             if n[0] * direction[0] + n[1] * direction[1] + n[2] * direction[2] > 0:
                 n = (-n[0], -n[1], -n[2])
         except Exception:  # noqa: BLE001

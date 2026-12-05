@@ -1,0 +1,49 @@
+"""Fabrique les PNG des icônes de l'Outliner (nœuds de dessin, groupe de
+rangement) depuis les tracés de plasma_dessin/maya_tool/icones.py.
+
+    QT_QPA_PLATFORM=offscreen python tools/faire_icones.py
+
+Sortie : plasma_dessin/icons/ . Maya prend out_plasmaDessin.png pour tout nœud
+plasmaDessin ; les autres sont posés nœud par nœud (MFnDependencyNode.setIcon).
+Trois tailles par icône (20 px, _150, _200) pour les écrans 4K."""
+import os
+import sys
+import types
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
+
+app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+# icones.py n'a besoin que de Qt : on le charge sans Maya.
+pkg = types.ModuleType("plasma_dessin")
+pkg.__path__ = [os.path.join(ROOT, "plasma_dessin")]
+sub = types.ModuleType("plasma_dessin.maya_tool")
+sub.__path__ = [os.path.join(ROOT, "plasma_dessin", "maya_tool")]
+sys.modules.setdefault("plasma_dessin", pkg)
+sys.modules.setdefault("plasma_dessin.maya_tool", sub)
+from plasma_dessin.maya_tool import icones  # noqa: E402
+
+OUT = os.path.join(ROOT, "plasma_dessin", "icons")
+SIZES = ((20, ""), (30, "_150"), (40, "_200"))
+
+
+def save(name, kind, color):
+    for px, suffix in SIZES:
+        pm = QtGui.QPixmap(px, px)
+        pm.fill(QtCore.Qt.transparent)
+        g = QtGui.QPainter(pm)
+        icones.paint(g, kind, px, px, color)
+        g.end()
+        pm.save(os.path.join(OUT, "%s%s.png" % (name, suffix)))
+
+
+save("out_plasmaDessin", "trace", icones.GREEN)
+save("plasma_groupe", "group", icones.GREEN)
+for kind in icones.KINDS:
+    if kind == "fillet":
+        continue
+    save("plasma_n_%s" % kind, kind, icones.GREEN)
+    save("plasma_g_%s" % kind, kind, icones.VIOLET)
+print("icônes écrites dans", OUT, ":", len(os.listdir(OUT)), "fichiers")

@@ -1,6 +1,30 @@
-# PLASMA · Lignes de force (v0.14)
+# PLASMA · Lignes de force (v0.15)
 
-Nouveau en v0.14 :
+Nouveau en v0.15 :
+- **Dessin sur le scan plus fluide.** Trois causes de lenteur retirées :
+  - à chaque mouvement de souris, la normale du scan était cherchée par une recherche du point le plus proche sur tout le scan (`getClosestNormal`). Elle est maintenant lue sur la face que le rayon vient de toucher, et gardée par face ;
+  - à chaque image, toutes les lignes de l'aperçu étaient redécoupées, relevées et lissées (24 passes). L'aperçu garde maintenant les lignes déjà relevées. Pendant un geste, il utilise une version légère (découpe 3 fois plus large, lissage court) ; la ligne exacte revient au relâchement. Le trait main levée n'est plus relissé pendant que la main dessine ;
+  - la palette était rafraîchie à chaque mouvement de souris. Elle l'est maintenant à part, au plus 15 fois par seconde, et seule la vue du geste est redessinée pendant un mouvement.
+  - aussi : les positions écran des points d'accroche sont gardées tant que la caméra ne bouge pas, et chaque dessin validé garde ses tableaux de points au lieu de relire son JSON à chaque image.
+  - Le bouton **Diagnostic** donne les temps mesurés. `plasma_dessin.maya_tool.bench.run(out_dir=...)` rejoue un trait sur le plus gros maillage de la scène et écrit un rapport.
+- **Gros interrupteur DESSIN LIBRE / PLAN NET** en haut de la palette (OFF / ON). OFF : le dessin suit le relief du scan. ON : il se pose sur un plan net. Le premier passage sur ON attend un clic sur une face plate. Le plan est gardé : OFF puis ON le remet, **Reposer** en choisit un autre. Le mode est aussi écrit en grand en haut de la vue.
+- **Plan net visible dans la vue** : un rectangle blanc, peu opaque, avec un bord blanc léger (à la place de la grille bleue). Il est aligné sur la vue de dessin.
+- **Deux composants : Arc et Bevel.**
+  - **Arc** : départ, arrivée, puis un point de passage qui le courbe. Les trois points restent déplaçables, Maj + bouton milieu règle les segments.
+  - **Bevel** : un angle arrondi. Départ, coin, arrivée ; la poignée sable règle le rayon, Maj + bouton milieu les segments (1 = chanfrein).
+- **Outil Bevel point** (fillet de sommet, comme dans 3ds Max) : presse sur un coin d'un tracé, d'un chemin, d'un bevel ou d'un rectangle déjà validé, glisse pour le rayon, relâche : c'est enregistré (Ctrl+Z revient). Le coin d'origine est gardé : glisser à nouveau change le rayon, revenir sur le coin le remet vif. Le champ Segments règle les segments du bevel.
+- **Maillage lié aux dessins** : un remplissage garde la liste de ses dessins (bords et guides). Quand l'un d'eux est modifié (Éditer puis W, Bevel point), le remplissage est refait tout seul, sous le même nom, dans le même Ctrl+Z. Si le nouveau remplissage est refusé, l'ancien maillage reste et le message dit pourquoi.
+- **Icônes dans l'Outliner** : chaque dessin a l'icône de sa forme (verte : bord, violette : guide), et le groupe `PLASMA_lignes` une icône de dossier.
+- **Redresser** est le gros bouton de l'étape 4. **Convertir en courbes Maya** est retiré.
+- **Infobulles** sur tous les boutons, cases et champs.
+- **Installateur** : PLASMA a sa propre étagère « PLASMA ». Aucune étagère existante n'est modifiée ni enregistrée. Un bouton PLASMA déjà posé est remplacé là où il est.
+
+Limites de la v0.15 :
+- Le maillage lié est refait d'après le dessin : un remplissage redressé ou retouché à la main perd ces retouches quand son dessin change. Un assemblage (Raccorder l'épaisseur) n'est plus lié.
+- Bevel point : tous les coins arrondis d'un même tracé ont le même nombre de segments. Il ne marche pas sur deux segments séparés qui se touchent : « Créer un chemin » d'abord.
+- Le remplissage peut refuser un contour dont les coins viennent d'être arrondis (nombres de points) : le message le dit.
+
+v0.14 :
 - **Palette réorganisée comme le workflow** : 1 Support, 2 Dessiner, 3 Construire, 4 Finir, en sections repliables. En haut, une carte « à faire » dit toujours la prochaine action. Le bouton conseillé est mis en avant (vert plein). Un bouton grisé dit dans son infobulle ce qu'il faut sélectionner. Les outils ont des icônes. Bord / Guide est un interrupteur à deux positions.
 - **Dessins PLASMA = nœuds à nous** (`plasmaDessin`), et plus des courbes Maya figées. Chaque dessin garde toutes ses données (points dessinés, courbe, segments, bevel, rôle, scan, plan net). Il se dessine lui-même dans la vue (ligne, points de segmentation, vert ou violet, surbrillance à la sélection). Il est sélectionnable dans la vue et l'Outliner, et sauvé avec la scène.
 - **Éditer le dessin sélectionné** : le dessin reste dynamique. Ses points, sa courbe et ses segments redeviennent éditables. W enregistre sur le même nœud (Ctrl+Z revient), Échap le laisse tel quel.
@@ -203,7 +227,7 @@ De haut en bas, dans l'ordre du travail :
 - **1 Support** (replié par défaut, résumé à droite : « Sol Y = 0 », « Scan · Dessus », « Plan net ») : scan (prendre la sélection, ou « Sol » pour revenir au sol), côté de projection, décalage, plan net d'un clic et sa zone.
 - **2 Dessiner** : les cinq outils avec icône, Ligne Bord / Guide (G), Segments, Accroche (grille, pas, points), **Éditer le dessin sélectionné**, Annuler / Valider (« Enregistrer » pendant une édition).
 - **3 Construire** (résumé : ce qui est sélectionné) : **Créer un chemin** (+ Fermer), **Remplir en quads** (« la sélection » si des dessins sont sélectionnés, sinon « tout »), Anneaux, Respecter les segments, **Raccorder l'épaisseur**.
-- **4 Finir** : **Redresser** (+ Tolérance), **Convertir en courbes Maya**.
+- **4 Finir** : **Redresser** (+ Tolérance).
 - **? Raccourcis** (replié).
 
 La section de l'étape conseillée a un bord vert. Les boutons qui attendent une sélection sont grisés tant qu'elle manque. La palette suit la sélection Maya en direct (scriptJob « sélection changée », retiré à la fermeture).
@@ -237,7 +261,7 @@ Chaque validation crée un **nœud PLASMA** sous le groupe `PLASMA_lignes`, en u
 - L'attribut `plasmaData` de la forme garde tout en JSON : type, points dessinés, fermeture, centre, rayon, phase, coins, bevel, segments, polygone de contrôle, références de départ, rôle, et avec un scan `surface` (scan, décalage, axe, points 3D, plan net). La clé `draw3d` est la ligne affichée (elle épouse le scan).
 - Le nœud se dessine dans le Viewport 2.0. Bord : ligne verte de 2 px. Guide : violette en tirets. Points de segmentation affichés (sommets du futur maillage). Sélectionné : ligne claire plus épaisse.
 - **Plug-in des dessins** : chargé avec l'outil et marqué en **chargement automatique** au démarrage de Maya (installateur et outil), pour que les scènes avec des dessins s'ouvrent bien. Il n'est jamais déchargé de force quand la scène contient des dessins. Son code ne contient que l'enveloppe du nœud : l'aspect vient du paquet, donc une mise à jour de PLASMA s'applique sans le décharger.
-- Sur un PC sans PLASMA, une scène avec des dessins s'ouvre avec des nœuds « inconnus » : Maya garde leurs données, ils réapparaissent quand PLASMA est installé. Pour donner la scène à quelqu'un sans PLASMA : **Convertir en courbes Maya** (groupe `PLASMA_courbes`), ou supprimer les dessins.
+- Sur un PC sans PLASMA, une scène avec des dessins s'ouvre avec des nœuds « inconnus » : Maya garde leurs données, ils réapparaissent quand PLASMA est installé. (La conversion en courbes Maya a été retirée en v0.15.)
 - Les **anciennes courbes PLASMA** (v0.13 et avant, courbe NURBS avec `plasmaData`) sont toujours lues : accroche, remplissage, chemin, édition.
 - Les remplissages et assemblages ont un attribut texte `plasmaPlanes` (v0.13) : les groupes de sommets dessinés sur un même plan, lus par Redresser.
 
@@ -245,7 +269,7 @@ L'aperçu n'écrit rien dans la scène. Il passe par un nœud temporaire du View
 
 ## Choix faits pour cette étape (à rediscuter)
 
-- **Cinq composants**. Arc et Bevel viendront après validation du geste.
+- **Sept composants** (v0.15 : Arc et Bevel), plus l'outil Bevel point.
 - Main levée : tolérance de vectorisation de 5 px à l'écran, et un léger lissage enlève le tremblement de la main. Le nombre de segments de départ dépend de la longueur du trait (1 pour 40 px), puis se règle avec Maj + bouton milieu.
 - Un trait main levée qui revient sur son départ n'est pas encore fermé automatiquement.
 - **Pas de mode « Reprendre un point »** séparé : l'accroche aux points existants est toujours active (et se coupe avec Ctrl ou la case à cocher). L'anneau sable montre clairement quand on part d'un point existant.
@@ -275,7 +299,7 @@ plasma_dessin/
   maya_tool/scene.py    création des courbes (annulable), lecture des points d'accroche
   maya_tool/palette.py  palette ancrable PySide6
 tests/test_core.py, test_fill.py, test_surface.py, test_assembly.py, test_straighten.py, test_texte.py,
-  test_chemin.py, test_dessin_vue.py    131 tests du noyau (Python seul)
+  test_chemin.py, test_dessin_vue.py, test_v015.py    156 tests du noyau (Python seul)
 tests/banc_formes.py                banc d'essai du remplissage sur 22 formes, dans les deux modes
 tests/banc_guides.py                banc des lignes guides : sans guide / guides oui / guides non
 tests/scan_perceuse.py              scan de test type perceuse (procédural, bruité), export OBJ

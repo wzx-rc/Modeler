@@ -37,6 +37,8 @@ def tabLayout(name, **k):
     if k.get("selectTab"): return "General"
 def shelfLayout(name, **k):
     if k.get("exists"): return name in shelves
+    if "parent" in k:   # création d'une étagère
+        shelves[name] = []; events.append(("nouvelle étagère", name)); return name
     return list(shelves[name])
 def shelfButton(name=None, **k):
     if k.get("q"):
@@ -105,7 +107,9 @@ assert len(mine) == 1 and mine[0] in shelves["Custom"], (buttons, shelves)
 assert len(shelves["Custom"]) == 2, shelves  # l'autre outil est resté
 b = buttons[mine[0]]
 assert b["image"].endswith("icons/plasma_dessin.png") and b["sourceType"] == "python"
-assert any(e[0] == "mel" and "saveAllShelves" in e[1] for e in events)
+# Règle du projet : les autres étagères ne sont jamais enregistrées par l'installateur.
+assert not any(e[0] == "mel" and "saveAllShelves" in e[1] for e in events), events
+assert "PLASMA" not in shelves, "bouton déjà en place : pas de nouvelle étagère"
 
 # 2e glisser : mise à jour propre, toujours un seul bouton, même étagère
 open(os.path.join(target, "fichier_perime.py"), "w").write("x = 1\n")
@@ -117,5 +121,22 @@ assert not os.path.exists(os.path.join(target, "fichier_perime.py")), "mise à j
 assert ("unload",) in events
 journal = open(os.path.join(app_dir, "plasma_dessin_journal.txt"), encoding="utf-8").read()
 assert "installateur" in journal and "bouton PLASMA remplacé" in journal, journal
+
+# 3e cas : première installation (aucun bouton PLASMA nulle part). Aucune étagère
+# existante n'est modifiée : PLASMA crée sa propre étagère et y pose son bouton.
+for b in list(mine):
+    deleteUI(b)
+before = {k: list(v) for k, v in shelves.items()}
+events.clear(); loaded["plugin"] = True
+drop()
+mine = [b for b, v in buttons.items() if v.get("docTag") == "plasma_dessin"]
+assert ("nouvelle étagère", "PLASMA") in events and shelves["PLASMA"] == mine and len(mine) == 1, shelves
+assert all(shelves[k] == before[k] for k in before), "une étagère existante a été modifiée"
+assert not any(e[0] == "mel" and "saveAllShelves" in e[1] for e in events)
+# 4e : mise à jour, le bouton reste sur l'étagère PLASMA, toujours un seul
+events.clear(); loaded["plugin"] = True
+drop()
+mine = [b for b, v in buttons.items() if v.get("docTag") == "plasma_dessin"]
+assert shelves["PLASMA"] == mine and len(mine) == 1 and all(shelves[k] == before[k] for k in before), shelves
 shutil.rmtree(tmp)
 print("INSTALLATEUR OK")

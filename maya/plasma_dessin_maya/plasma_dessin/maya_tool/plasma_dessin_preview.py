@@ -31,7 +31,10 @@ DARK = om.MColor((0.08, 0.10, 0.12, 1.0))
 WARN = om.MColor((1.0, 0.62, 0.35, 1.0))
 GUIDE = om.MColor((0.67, 0.55, 1.0, 1.0))      # lignes guides internes
 GUIDE_DIM = om.MColor((0.67, 0.55, 1.0, 0.45))
-PLANE_GRID = om.MColor((0.45, 0.75, 1.0, 0.35))  # grille du plan de dessin
+PLANE_FILL = om.MColor((1.0, 1.0, 1.0, 0.10))    # plan net : blanc, opacité basse
+PLANE_EDGE = om.MColor((1.0, 1.0, 1.0, 0.55))    # son bord : blanc léger
+MODE_PLANE = om.MColor((1.0, 1.0, 1.0, 1.0))
+MODE_FREE = om.MColor((0.39, 0.89, 0.69, 1.0))
 UP = om.MVector(0.0, 1.0, 0.0)
 
 
@@ -51,6 +54,15 @@ def _overlay():
         return controller.current_overlay()
     except Exception:
         return None
+
+
+def _perf(name, t0):
+    try:
+        import time
+        from plasma_dessin.maya_tool import perf
+        perf.add(name, time.perf_counter() - t0)
+    except Exception:
+        pass
 
 
 class PreviewNode(omui.MPxLocatorNode):
@@ -111,6 +123,14 @@ class PreviewOverride(omr.MPxDrawOverride):
         ov = getattr(data, "overlay", None)
         if ov is None or not ov.active:
             return
+        import time
+        t_draw = time.perf_counter()
+        try:
+            self._draw(dm, frameContext, ov)
+        finally:
+            _perf("apercu.dessiner", t_draw)
+
+    def _draw(self, dm, frameContext, ov):
         vx, vy, vw, vh = frameContext.getViewportDimensions()
         guide = getattr(ov, "guide", False)
         accent, accent_dim = (GUIDE, GUIDE_DIM) if guide else (ACCENT, ACCENT_DIM)
@@ -145,20 +165,37 @@ class PreviewOverride(omr.MPxDrawOverride):
                 arr.append(w3(points[0]))
             dm.lineStrip(arr, False)
 
-        try:
-            dm.beginDrawable(omr.MUIDrawManager.kNonSelectable)
-        except Exception:
-            dm.beginDrawable()
+        def begin():
+            try:
+                dm.beginDrawable(omr.MUIDrawManager.kNonSelectable)
+            except Exception:
+                dm.beginDrawable()
+
+        # Plan net : un rectangle blanc léger avec un bord blanc. Dessiné avec la
+        # profondeur de la scène : on voit où le scan passe devant ou derrière.
+        quad = getattr(ov, "plane_quad", None)
+        if quad and len(quad) == 4:
+            begin()
+            try:
+                pts = [om.MPoint(*q) for q in quad]
+                dm.setColor(PLANE_FILL)
+                dm.mesh(omr.MUIDrawManager.kTriangles,
+                        om.MPointArray([pts[0], pts[1], pts[2], pts[0], pts[2], pts[3]]))
+            except Exception:
+                pass
+            dm.endDrawable()
+
+        begin()
         xray = hasattr(dm, "beginDrawInXray")
         if xray:
             dm.beginDrawInXray()
 
-        # Plan de dessin (hard surface) : grille fine sur le plan.
+        # Bord du plan net, toujours visible.
         grid = getattr(ov, "plane_grid", None)
         if grid:
             dm.setLineStyle(omr.MUIDrawManager.kSolid)
-            dm.setLineWidth(1.0)
-            dm.setColor(PLANE_GRID)
+            dm.setLineWidth(1.5)
+            dm.setColor(PLANE_EDGE)
             for a, b in grid:
                 dm.line(om.MPoint(*a), om.MPoint(*b))
 
@@ -185,6 +222,9 @@ class PreviewOverride(omr.MPxDrawOverride):
         dm.setLineWidth(1.5)
         for a, b in ov.ghost_lines:
             strip([a, b], False)
+        for pts in getattr(ov, "ghost_strips", ()):
+            if len(pts) >= 2:
+                strip(pts, False)
         # Poignées de tangente des courbes, en pointillés sable.
         dm.setColor(SAND)
         dm.setLineWidth(1.0)
@@ -196,7 +236,9 @@ class PreviewOverride(omr.MPxDrawOverride):
         if len(ov.raw_stroke) >= 2:  # crayon : le trait brut suit la main
             dm.setColor(WHITE)
             dm.setLineWidth(1.5)
-            strip(ov.raw_stroke, False)
+            # Chaque point du trait est relevé une fois puis gardé : pas de
+            # redécoupe ni de lissage à chaque image pendant que la main dessine.
+            dm.lineStrip(om.MPointArray([w3(p) for p in ov.raw_stroke]), False)
         if len(ov.smooth_curve) >= 2:  # courbe idéale fine sous la ligne segmentée
             dm.setColor(accent_dim)
             dm.setLineWidth(1.0)
@@ -294,6 +336,19 @@ class PreviewOverride(omr.MPxDrawOverride):
         dm.setColor(GREY)
         dm.text2d(om.MPoint(vx + 14, vy + 14), _t(ov.keys))
 
+        # Mode de dessin, en grand en haut au centre : libre (suit le scan) ou plan net.
+        mode = getattr(ov, "mode", "")
+        if mode:
+            plane_on = mode.startswith("PLAN")
+            dm.setFontSize(18)
+            c = om.MPoint(vx + vw * 0.5, top - 2)
+            half_w = 12.0 + 5.6 * len(mode)
+            dm.setColor(om.MColor((1.0, 1.0, 1.0, 0.92)) if plane_on else om.MColor((0.08, 0.10, 0.12, 0.85)))
+            dm.rect2d(om.MPoint(c.x, c.y + 6), om.MVector(0, 1, 0), half_w, 13.0, True)
+            dm.setColor(DARK if plane_on else MODE_FREE)
+            dm.text2d(c, _t(mode), omr.MUIDrawManager.kCenter)
+            dm.setFontSize(omr.MUIDrawManager.kDefaultFontSize)
+
         if xray:
             dm.endDrawInXray()
         dm.endDrawable()
@@ -352,6 +407,13 @@ class QuadFillCmd(om.MPxCommand):
             dep = om.MFnDependencyNode(xform)
             dep.addAttribute(attr)
             dep.findPlug("plasmaPlanes", False).setString(json.dumps(planes))
+        for attr_name, text in (d.get("attrs") or {}).items():
+            # Attributs texte libres (ex. plasmaSource : les dessins du remplissage).
+            tattr = om.MFnTypedAttribute()
+            attr = tattr.create(attr_name, attr_name[:3] + str(len(attr_name)), om.MFnData.kString)
+            dep = om.MFnDependencyNode(xform)
+            dep.addAttribute(attr)
+            dep.findPlug(attr_name, False).setString(text)
         self._handle = om.MObjectHandle(xform)
         self.clearResult()
         self.setResult(path)
@@ -412,7 +474,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.14.0", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.15.0", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

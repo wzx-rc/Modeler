@@ -171,6 +171,22 @@ for fn, impl in (("createNode", create_node), ("group", group), ("objExists", ob
 cmds.objExists.return_value = None
 cmds.attributeQuery.return_value = False
 
+# Commande du plug-in simulée : le remplissage devient un vrai nœud du magasin,
+# avec ses attributs (plasmaSource : les dessins dont il dépend).
+FILLS = []
+
+
+def quad_fill(payload):
+    d = json.loads(payload)
+    FILLS.append(d)
+    t = create_node("transform", name=d["name"])
+    create_node("mesh", name=d["name"] + "Shape", parent=t)
+    NODES[_long(t)]["attrs"].update(d.get("attrs") or {})
+    return "|" + d["name"]
+
+
+cmds.plasmaQuadFill.side_effect = quad_fill
+
 
 # Courbe Maya (pas PLASMA) : un arc de degré 3 sur le sol, lu par l'API 2.0 simulée.
 class FakeCurveFn:
@@ -307,6 +323,10 @@ assert pal.fill_btn.text() == "Remplir la sélection en quads"
 pal.fill_btn.click()
 fill = json.loads(cmds.plasmaQuadFill.call_args[0][0])
 assert all(len(f) == 4 for f in fill["faces"]) and len(fill["faces"]) >= 8, s.message
+src = json.loads(fill["attrs"]["plasmaSource"])     # v0.15 : le maillage garde ses dessins
+assert len(src["ids"]) == 2 and src["respect"] is True, src
+fill_name = fill["name"]
+assert obj_exists(fill_name) and len(FILLS) == 1
 corners = {(0, 0), (6, 0), (6, 4), (0, 4)}
 verts2 = {(round(v[0], 9), round(v[2], 9)) for v in fill["vertices"]}  # sol : (x, 0, z)
 assert corners <= verts2, "les coins du chemin sont gardés"
@@ -328,6 +348,53 @@ dc = json.loads(get_attr(circle + ".plasmaData"))
 assert dc["segments"] == 12 and len(dc["points"]) == 12 and dc["radius"] == 1.0, dc
 assert NODES[NODES[circle]["parent"]]["uuid"] == uuid_before and not dessin_vue.is_edited(uuid_before)
 assert "Cercle modifié" in s.message, s.message
+# v0.15 : le remplissage lié au cercle a été refait tout seul, sous le même nom.
+assert len(FILLS) == 2 and FILLS[1]["name"] == fill_name, [f["name"] for f in FILLS]
+assert "maillage %s mis à jour" % fill_name in s.message, s.message
+assert len(FILLS[1]["vertices"]) != len(FILLS[0]["vertices"])       # 12 segments au lieu de 8
+assert len([n for n in NODES if n.startswith("|" + fill_name)]) == 2 and not obj_exists(fill_name + "_ancien")
+c.deactivate()
+
+# 4 bis. Bevel point (fillet de sommet) sur un coin du chemin : presser le coin, glisser, relâcher.
+from plasma_dessin.core.session import Pointer  # noqa: E402
+pal.tool_buttons["fillet"].click()
+assert c.active and s.tool == "fillet" and pal.tool_buttons["fillet"].isChecked()
+pal.segments.setValue(4)
+assert s.settings.fillet_segments == 4
+proj = lambda q: (q[0] * 20.0, q[1] * 20.0)  # noqa: E731
+ptr = lambda x, z: Pointer((x * 20.0, z * 20.0), (x, z), proj)  # noqa: E731
+s.on_move(ptr(6, 4)); s.on_press(ptr(6, 4))
+assert s.editing is not None and s.gesture["mode"] == "fillet", s.message
+for k in range(1, 6):
+    s.on_move(ptr(6 - 0.2 * k, 4))
+shot(pal, "bevel")
+s.on_release(ptr(5, 4))
+assert s.pending is None and s.editing is None and s.tool == "fillet"
+dpath = json.loads(get_attr(paths[0] + ".plasmaData"))
+assert dpath["type"] == "path" and dpath["closed"] and "base_points" in dpath, dpath.keys()
+assert len(dpath["base_points"]) == 8 and len(dpath["fillets"]) == 1 and len(dpath["points"]) == 8 + 4
+assert abs(list(dpath["fillets"].values())[0] - 1.0) < 1e-9
+assert "Coin arrondi" in s.message and fill_name in s.message, s.message   # maillage refait ou gardé, mais dit
+assert len(FILLS) >= 2
+c.deactivate()
+
+# 4 ter. Arc et Bevel : deux nouveaux composants, validés en nœuds PLASMA.
+pal.tool_buttons["arc"].click()
+for x, z in ((20, 0), (24, 0), (22, 2)):
+    s.on_move(ptr(x, z)); s.on_press(ptr(x, z)); s.on_release(ptr(x, z))
+assert s.pending.kind == "arc" and pal.validate.isEnabled()
+pal.validate.click()
+pal.tool_buttons["bevel"].click()
+for x, z in ((30, 0), (34, 0), (34, 4)):
+    s.on_move(ptr(x, z)); s.on_press(ptr(x, z)); s.on_release(ptr(x, z))
+assert s.pending.kind == "bevel" and s.pending.bevel > 0
+pal.validate.click()
+kinds = sorted(json.loads(get_attr(n + ".plasmaData"))["type"] for n in ls(type="plasmaDessin"))
+assert kinds == ["arc", "bevel", "circle", "path"], kinds
+for n in ls(type="plasmaDessin"):
+    d = json.loads(get_attr(n + ".plasmaData"))
+    if d["type"] in ("arc", "bevel"):
+        delete(NODES[n]["parent"])
 c.deactivate()
 
 # 5. Une courbe Maya (degré 3) + Créer un chemin : chemin ouvert, la courbe Maya reste.
@@ -342,12 +409,16 @@ arcs = [n for n in ls(type="plasmaDessin") if json.loads(get_attr(n + ".plasmaDa
 assert len(arcs) == 1 and len(json.loads(get_attr(arcs[0] + ".plasmaData"))["points"]) == 17
 assert "ouvert" in s.message and "Fermer" in s.message, s.message
 
-# 6. Convertir en courbes Maya (tous les dessins) : les nœuds restent.
-select([])
-pal.refresh_selection()
-pal.bake_btn.click()
-baked = [n for n in NODES if n.startswith("|PLASMA_courbes|") and NODES[n]["type"] == "transform"]
-assert len(baked) == 3 and len(ls(type="plasmaDessin")) == 3, (baked, s.message)
+# 6. « Convertir en courbes Maya » n'existe plus (v0.15) ; Redresser est le gros bouton de l'étape 4.
+assert not hasattr(pal, "bake_btn") and not hasattr(c, "bake_selected")
+assert pal.straighten_btn.minimumHeight() >= 44 and "REDRESSER" in pal.straighten_btn.text()
+# Tous les boutons, cases et champs de la palette ont une infobulle.
+missing = [w.text() if hasattr(w, "text") else type(w).__name__
+           for w in pal.findChildren(QtWidgets.QAbstractButton) + pal.findChildren(QtWidgets.QAbstractSpinBox)
+           + pal.findChildren(QtWidgets.QComboBox)
+           if not w.toolTip() and w.objectName() not in ("qt_spinbox_lineedit",)
+           and not isinstance(w.parent(), (QtWidgets.QAbstractSpinBox, QtWidgets.QScrollBar))]
+assert not missing, "sans infobulle : %s" % missing
 
 # 7. Ancienne courbe PLASMA (v0.13) toujours lue, et remplacée par un nœud à l'édition.
 legacy = curve(degree=1, point=[[0, 0, 10], [4, 0, 10]], knot=[0, 1], name="plasma_segment_ancien")
@@ -364,13 +435,15 @@ assert len(ls(type="plasmaDessin")) == 4, (ls(type="plasmaDessin"), s.message, [
 assert not [n for n in NODES if "ancien" in n and NODES[n]["type"] == "nurbsCurve"]
 c.deactivate()
 
-print("ESSAI UI OK : nœuds, chemin, remplissage de la sélection, édition, courbes Maya, ancienne courbe")
+print("ESSAI UI OK : nœuds, chemin, remplissage lié, édition, Bevel point, Arc, Bevel, infobulles, ancienne courbe")
 
 # ------------------------------------------------------------------ planche (rendu hors Maya)
 if OUT:
-    keys = [k for k in ("avant", "repos", "selection", "edition") if k in shots]
-    titles = {"avant": "Avant (v0.13.2)", "repos": "v0.14 : au repos",
-              "selection": "v0.14 : 4 courbes sélectionnées", "edition": "v0.14 : édition d'un cercle"}
+    os.makedirs(OUT, exist_ok=True)
+    keys = [k for k in ("avant", "repos", "selection", "edition", "bevel") if k in shots]
+    titles = {"avant": "Avant (v0.14)", "repos": "v0.15 : au repos",
+              "selection": "v0.15 : 4 courbes sélectionnées", "edition": "v0.15 : édition d'un cercle",
+              "bevel": "v0.15 : Bevel point en cours"}
     w, h = 340, 860
     W, H = 20 + len(keys) * (w + 20), h + 90
     img = QtGui.QImage(W, H, QtGui.QImage.Format_ARGB32)
@@ -390,6 +463,6 @@ if OUT:
         g.drawText(x, 62, titles[k])
         g.drawPixmap(x, 72, shots[k].scaled(w, h, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
     g.end()
-    path = os.path.join(OUT, "29-palette-avant-apres.png")
+    path = os.path.join(OUT, "30-palette-v015.png")
     img.save(path)
     print(path)

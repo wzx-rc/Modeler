@@ -115,6 +115,7 @@ class DessinData(om.MUserData):
         self.prepared = None
         self.status = "dormant"
         self.hidden = False
+        self.uuid = None
 
 
 def _status(objPath):
@@ -167,8 +168,9 @@ class DessinOverride(omr.MPxDrawOverride):
         data.hidden = False
         if vue is not None:
             try:
-                uuid = om.MFnDependencyNode(objPath.transform()).uuid().asString()
-                data.hidden = vue.is_edited(uuid)
+                if data.uuid is None:   # lu une fois par dessin, pas à chaque image
+                    data.uuid = om.MFnDependencyNode(objPath.transform()).uuid().asString()
+                data.hidden = vue.is_edited(data.uuid)
             except Exception:
                 data.hidden = False
         return data
@@ -194,8 +196,23 @@ class DessinOverride(omr.MPxDrawOverride):
             dm.endDrawable()
 
 
+def _icons_on_path():
+    """Icône des nœuds de dessin dans l'Outliner : Maya cherche out_plasmaDessin.png
+    dans XBMLANGPATH. Le dossier d'icônes du paquet y est ajouté dès le chargement
+    du plug-in (au démarrage de Maya), avant même l'ouverture de la palette."""
+    try:
+        import os
+        icons = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icons")
+        cur = os.environ.get("XBMLANGPATH", "")
+        if os.path.isdir(icons) and icons not in cur.split(os.pathsep):
+            os.environ["XBMLANGPATH"] = icons + (os.pathsep + cur if cur else "")
+    except Exception:
+        pass
+
+
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.14.0", "Any")
+    _icons_on_path()
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.15.0", "Any")
     plugin.registerNode(NODE_NAME, NODE_ID, DessinNode.creator, DessinNode.initialize,
                         om.MPxNode.kLocatorNode, DB_CLASS)
     omr.MDrawRegistry.registerDrawOverrideCreator(DB_CLASS, REGISTRANT, DessinOverride.creator)

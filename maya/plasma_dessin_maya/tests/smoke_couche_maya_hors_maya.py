@@ -274,7 +274,12 @@ ctx_state["cb"]["pressCommand"]()
 assert not c.picking_plane and c.scene.lifter.plane is not None, pal.message.text()
 assert "Plan de dessin posé" in pal.message.text() and "Plan net" in pal.plane_label.text()
 ov = ctl.current_overlay()
-assert len(ov.plane_grid) == 50 and "plan de dessin" in ov.tool_label
+assert len(ov.plane_grid) == 4 and len(ov.plane_quad) == 4 and "plan de dessin" in ov.tool_label
+assert ov.mode.startswith("PLAN NET") and pal.mode.isChecked() and pal.mode.title() == "PLAN NET"
+# le rectangle du plan net est bien dans le plan (décalé du décalage), côtés égaux
+_n, _pl = c.scene.lifter.plane.n, c.scene.lifter.plane
+_d = [sum(a * b for a, b in zip(q, _n)) - _pl.d for q in ov.plane_quad]
+assert max(abs(v - c.scene.lifter.offset) for v in _d) < 1e-9, _d
 n = c.scene.lifter.plane.n
 assert abs(math.degrees(math.atan2(-n[0], n[1])) - math.degrees(math.atan(0.05))) < 0.3, n
 cmds.plasmaQuadFill.reset_mock()
@@ -287,7 +292,18 @@ assert max(ds) - min(ds) < 1e-9, (min(ds), max(ds))  # tous exactement sur le pl
 # Échap annule une pose de plan en cours
 c.start_plane_pick(); key(QtCore.Qt.Key_Escape)
 assert not c.picking_plane and "annulée" in pal.message.text()
-pal.plane_clear.click()
+# Gros interrupteur : OFF = dessin libre (le plan est gardé), ON = le même plan revient
+kept = c.scene.lifter.plane
+pal.mode.click()
+assert c.scene.lifter.plane is None and not ctl.current_overlay().plane_grid and not pal.mode.isChecked()
+assert ctl.current_overlay().mode.startswith("DESSIN LIBRE") and pal.mode.title() == "DESSIN LIBRE"
+pal.mode.click()
+assert c.scene.lifter.plane is kept and pal.mode.isChecked() and len(ctl.current_overlay().plane_quad) == 4
+pal.replane.click()
+assert c.picking_plane and ctl.current_overlay().mode.startswith("PLAN NET : clique")
+key(QtCore.Qt.Key_Escape)
+assert not c.picking_plane and c.scene.lifter.plane is kept
+pal.mode.click()
 assert c.scene.lifter.plane is None and not ctl.current_overlay().plane_grid
 # Redresser la sélection : un remplissage bruité devient plat
 import random

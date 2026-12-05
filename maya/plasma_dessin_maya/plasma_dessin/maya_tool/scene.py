@@ -3,8 +3,7 @@ annulable des composants validés.
 
 Depuis la v0.14, chaque composant est un nœud PLASMA `plasmaDessin` (plug-in
 `plasma_dessin_noeuds`) qui garde toutes ses données de dessin et reste
-éditable. Les anciennes courbes NURBS avec `plasmaData` sont toujours lues.
-« Convertir en courbes Maya » crée des courbes simples pour l'export."""
+éditable. Les anciennes courbes NURBS avec `plasmaData` sont toujours lues."""
 import json
 import os
 
@@ -15,14 +14,49 @@ from ..core.session import LABELS, SnapPoint
 from ..core.surface import Lifter
 
 GROUP = "PLASMA_lignes"
-BAKE_GROUP = "PLASMA_courbes"
 DATA_ATTR = "plasmaData"
+SOURCE_ATTR = "plasmaSource"   # sur un remplissage : ses dessins et ses réglages
 NODE_TYPE = "plasmaDessin"
 NODES_PLUGIN = "plasma_dessin_noeuds"
 NODES_PLUGIN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), NODES_PLUGIN + ".py")
 COLOR = (0.39, 0.89, 0.69)  # vert des maquettes : lignes de bord
 GUIDE_COLOR = (0.67, 0.55, 1.0)  # violet : lignes guides internes
 LABELS = dict(LABELS, path="Chemin")
+ICONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icons")
+ICON_KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path")
+
+
+def _icons_on_path():
+    """Le dossier d'icônes de PLASMA est ajouté à XBMLANGPATH : Maya y trouve
+    out_plasmaDessin.png, l'icône de tout nœud de dessin dans l'Outliner."""
+    try:
+        cur = os.environ.get("XBMLANGPATH", "")
+        if ICONS_DIR not in cur.split(os.pathsep):
+            os.environ["XBMLANGPATH"] = ICONS_DIR + (os.pathsep + cur if cur else "")
+    except Exception:  # noqa: BLE001 - confort seulement
+        pass
+
+
+_icons_on_path()
+
+
+def set_icon(node, file_name):
+    """Icône d'un nœud dans l'Outliner (MFnDependencyNode.setIcon). Confort
+    seulement : sans effet si cette version de Maya ne le permet pas."""
+    try:
+        sel = om.MSelectionList()
+        sel.add(node)
+        om.MFnDependencyNode(sel.getDependNode(0)).setIcon(os.path.join(ICONS_DIR, file_name).replace("\\", "/"))
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def icon_for(data):
+    """Fichier d'icône d'un dessin : sa forme, en vert (bord) ou violet (guide)."""
+    kind = data.get("type")
+    return "plasma_%s_%s.png" % ("g" if data.get("role") == "guide" else "n",
+                                 kind if kind in ICON_KINDS else "trace")
 
 
 def ensure_nodes_plugin():
@@ -41,6 +75,9 @@ class MayaScene:
         self._cache = None
         # Mesh source (scan) : relève les points dessinés en (x, z) sur le mesh.
         self.lifter = Lifter(offset=0.1)
+        # Appelé après la réécriture d'un dessin, dans le même pas d'annulation :
+        # la couche outil y refait les remplissages liés à ce dessin.
+        self.after_update = None
 
     def invalidate(self):
         self._cache = None
@@ -141,6 +178,25 @@ class MayaScene:
                 continue
         return None
 
+    def decorate(self):
+        """Remet les icônes de l'Outliner : le groupe de rangement et chaque
+        dessin (forme, bord ou guide). Appelé à l'ouverture de la palette et à
+        l'activation de l'outil, au cas où la scène ne les aurait pas gardées."""
+        count = 0
+        try:
+            if cmds.objExists(GROUP):
+                count += bool(set_icon(GROUP, "plasma_groupe.png"))
+            for node, holder in self._items():
+                if holder == node:
+                    continue   # ancienne courbe Maya : son icône de courbe reste
+                try:
+                    count += bool(set_icon(node, icon_for(self._data(holder))))
+                except Exception:  # noqa: BLE001
+                    continue
+        except Exception:  # noqa: BLE001
+            pass
+        return count
+
     # ----------------------------------------------------------- sélection
     def selection(self):
         """Ce que l'artiste a sélectionné, classé pour la palette :
@@ -214,19 +270,46 @@ class MayaScene:
             pts.pop()
         return pts, closed
 
-    def create_mesh(self, vertices, faces, planes=None):
+    def create_mesh(self, vertices, faces, planes=None, source=None, name=None):
         """Maillage de quads via la commande annulable du plug-in.
 
         Avec un mesh source, les sommets sont relevés sur le scan et décalés.
+        source : dessins et réglages du remplissage, gardés sur le maillage
+        (attribut plasmaSource) pour le refaire quand un dessin change.
         """
-        existing = cmds.ls("plasma_quads_*", type="transform") or []
-        name = "plasma_quads_%02d" % (len(existing) + 1)
+        if not name:
+            count = len(cmds.ls("plasma_quads_*", type="transform") or []) + 1
+            name = "plasma_quads_%02d" % count
+            while cmds.objExists(name):
+                count += 1
+                name = "plasma_quads_%02d" % count
         verts = self.lifter.lift_all(vertices) if self.lifter.active else \
             [(v[0], 0.0, v[1]) for v in vertices]
         data = {"name": name, "vertices": [list(v) for v in verts], "faces": [list(f) for f in faces]}
         if planes:
             data["planes"] = planes
+        if source:
+            data["attrs"] = {SOURCE_ATTR: json.dumps(source)}
         return cmds.plasmaQuadFill(json.dumps(data))
+
+    def linked_meshes(self, comp_id):
+        """[(maillage, source)] des remplissages faits avec le dessin comp_id.
+        Seuls les attributs plasmaSource sont lus : jamais les sommets."""
+        out = []
+        for node in cmds.ls("*.%s" % SOURCE_ATTR, objectsOnly=True, recursive=True, long=True) or []:
+            try:
+                src = json.loads(cmds.getAttr("%s.%s" % (node, SOURCE_ATTR)) or "{}")
+            except Exception:  # noqa: BLE001
+                continue
+            if comp_id in (src.get("ids") or []):
+                out.append((node, src))
+        return out
+
+    @staticmethod
+    def delete_nodes(nodes):
+        nodes = [n for n in nodes if cmds.objExists(n)]
+        if nodes:
+            cmds.delete(nodes)
 
     def create_mesh3d(self, vertices, faces, prefix="plasma_assemblage", planes=None):
         """Maillage de quads à partir de sommets 3D (assemblage raccordé)."""
@@ -305,9 +388,11 @@ class MayaScene:
         transform est verrouillé : les données sont en coordonnées monde."""
         if not cmds.objExists(GROUP):
             cmds.group(empty=True, name=GROUP)
+            set_icon(GROUP, "plasma_groupe.png")
         xform = cmds.createNode("transform", name=name, parent=GROUP, skipSelect=True)
         shape = cmds.createNode(NODE_TYPE, name=name + "Shape", parent=xform, skipSelect=True)
         cmds.setAttr("%s.%s" % (shape, DATA_ATTR), json.dumps(data), type="string")
+        set_icon(xform, icon_for(data))
         for attr in ("translate", "rotate", "scale", "shear"):
             try:
                 cmds.setAttr("%s.%s" % (xform, attr), lock=True)
@@ -343,12 +428,16 @@ class MayaScene:
         try:
             if holder != node:
                 cmds.setAttr("%s.%s" % (holder, DATA_ATTR), json.dumps(data), type="string")
+                set_icon(node, icon_for(data))
                 result = comp_id
             else:
                 ensure_nodes_plugin()
                 short = node.split("|")[-1]
                 cmds.delete(node)
                 result = cmds.ls(self._make_node(data, short), uuid=True)[0]
+            self.invalidate()
+            if self.after_update is not None:
+                self.after_update(result)   # remplissages liés refaits, même annulation
         finally:
             cmds.undoInfo(closeChunk=True)
         self.invalidate()
@@ -360,39 +449,3 @@ class MayaScene:
             cmds.delete(nodes)
         self.invalidate()
         return len(nodes)
-
-    def bake(self, comp_ids=None):
-        """Courbes NURBS de degré 1 (groupe PLASMA_courbes) depuis les dessins :
-        pour l'export ou d'autres outils. Les dessins PLASMA restent."""
-        items = self._items()
-        if comp_ids is not None:
-            wanted = set(comp_ids)
-            items = [(t, h) for t, h in items if cmds.ls(t, uuid=True)[0] in wanted]
-        made = []
-        cmds.undoInfo(openChunk=True, chunkName="PLASMA : convertir en courbes Maya")
-        try:
-            for node, holder in items:
-                data = self._data(holder)
-                pts = [tuple(q) for q in (data.get("draw3d") or
-                       (data.get("surface") or {}).get("points3d") or
-                       [[p[0], 0.0, p[1]] for p in data.get("points", [])])]
-                if len(pts) < 2:
-                    continue
-                if not cmds.objExists(BAKE_GROUP):
-                    cmds.group(empty=True, name=BAKE_GROUP)
-                name = node.split("|")[-1] + "_courbe"
-                if data.get("closed"):
-                    curve = cmds.curve(degree=1, periodic=True, point=pts + [pts[0]],
-                                       knot=list(range(len(pts) + 1)), name=name)
-                else:
-                    curve = cmds.curve(degree=1, point=pts, knot=list(range(len(pts))), name=name)
-                curve = cmds.parent(curve, BAKE_GROUP)[0]
-                guide = data.get("role") == "guide"
-                for shape in cmds.listRelatives(curve, shapes=True, fullPath=True) or []:
-                    cmds.setAttr(shape + ".overrideEnabled", 1)
-                    cmds.setAttr(shape + ".overrideRGBColors", 1)
-                    cmds.setAttr(shape + ".overrideColorRGB", *(GUIDE_COLOR if guide else COLOR))
-                made.append(curve)
-        finally:
-            cmds.undoInfo(closeChunk=True)
-        return made

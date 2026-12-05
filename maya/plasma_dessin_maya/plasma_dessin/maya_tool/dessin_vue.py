@@ -15,7 +15,22 @@ TEMPLATE = (0.45, 0.48, 0.52)
 MAX_DOTS = 400                # au-delà, les points de segmentation ne sont pas dessinés
 
 
+_PREPARED = {}   # texte du nœud -> géométrie prête (le JSON n'est lu qu'une fois)
+_BOUNDS = {}     # texte du nœud -> boîte englobante
+
+
 def prepare(text):
+    """Géométrie à dessiner depuis le JSON du nœud, gardée en mémoire : Maya
+    redemande chaque dessin à chaque image, le JSON n'est relu que s'il change."""
+    hit = _PREPARED.get(text)
+    if hit is None:
+        if len(_PREPARED) > 2000:
+            _PREPARED.clear()
+        hit = _PREPARED[text] = _prepare(text) or False
+    return hit or None
+
+
+def _prepare(text):
     """Géométrie à dessiner depuis le JSON du nœud.
 
     line : polyligne 3D affichée (épouse le scan si le dessin a été posé dessus)
@@ -41,6 +56,15 @@ def prepare(text):
 
 def bounds(text):
     """(min, max) de la boîte englobante, avec une petite marge."""
+    hit = _BOUNDS.get(text)
+    if hit is None:
+        if len(_BOUNDS) > 2000:
+            _BOUNDS.clear()
+        hit = _BOUNDS[text] = _bounds(text)
+    return hit
+
+
+def _bounds(text):
     pr = prepare(text) or {"line": [], "dots": []}
     pts = pr["line"] + pr["dots"]
     if not pts:
@@ -76,18 +100,26 @@ def draw(dm, prepared, status, frameContext=None):
     import maya.api.OpenMaya as om
     import maya.api.OpenMayaRender as omr
     st = style(prepared, status)
-    line = prepared["line"]
-    if len(line) >= 2:
-        arr = om.MPointArray([om.MPoint(*p) for p in line])
-        if prepared["closed"]:
-            arr.append(om.MPoint(*line[0]))
+    # Les tableaux de points Maya sont faits une fois par dessin puis gardés.
+    arrays = prepared.get("_arrays")
+    if arrays is None:
+        line = prepared["line"]
+        arr = None
+        if len(line) >= 2:
+            arr = om.MPointArray([om.MPoint(*p) for p in line])
+            if prepared["closed"]:
+                arr.append(om.MPoint(*line[0]))
+        dots = prepared["dots"]
+        darr = om.MPointArray([om.MPoint(*p) for p in dots]) if dots and len(dots) <= MAX_DOTS else None
+        arrays = prepared["_arrays"] = (arr, darr)
+    arr, darr = arrays
+    if arr is not None:
         dm.setColor(om.MColor(st["color"] + (1.0,)))
         dm.setLineWidth(st["width"])
         dm.setLineStyle(omr.MUIDrawManager.kDashed if st["dashed"] else omr.MUIDrawManager.kSolid)
         dm.lineStrip(arr, False)
         dm.setLineStyle(omr.MUIDrawManager.kSolid)
-    dots = prepared["dots"]
-    if dots and len(dots) <= MAX_DOTS:
+    if darr is not None:
         dm.setColor(om.MColor(st["dot_color"] + (1.0,)))
         dm.setPointSize(st["dot"])
-        dm.points(om.MPointArray([om.MPoint(*p) for p in dots]), False)
+        dm.points(darr, False)
