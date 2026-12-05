@@ -37,7 +37,11 @@ class View:
     def worldToView(s, p): return [int(round(p.x*20)), int(round(H - p.z*20)), True]
     def getCamera(s): return "cam"
     refreshed = 0
+    forced = 0
     def scheduleRefresh(s): View.refreshed += 1
+    def refresh(s, all_views=False, force=False):   # M3dView.refresh(all, force)
+        View.forced += 1 if force else 0
+        View.refreshed += 1
 class M3dView:
     @staticmethod
     def numberOf3dViews(): return 1

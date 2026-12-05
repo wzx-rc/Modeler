@@ -58,7 +58,13 @@ M, P, R = QtCore.QEvent.MouseMove, QtCore.QEvent.MouseButtonPress, QtCore.QEvent
 s = c.session
 mouse(child, M, 20, 20, QtCore.Qt.NoButton)
 assert s.hover is not None and s.hover.pos == (1.0, 1.0), s.hover
-mouse(child, P, 20, 20); mouse(child, M, 60, 20); mouse(child, M, 100, 60); mouse(child, R, 100, 60)
+forced0 = View.forced
+mouse(child, P, 20, 20); mouse(child, M, 60, 20); mouse(child, M, 100, 60)
+# v0.17.1: during a drag the view is redrawn at once (Maya runs no idle work while
+# a dragger context drags: a scheduled refresh would only show the line at the release).
+assert View.forced - forced0 == 2 and c.drag_redraws >= 2, (View.forced, forced0)
+assert len(s.overlay().pending_line) >= 2       # the line exists while the button is down
+mouse(child, R, 100, 60)
 assert s.pending.points == [(1.0, 1.0), (5.0, 3.0)], s.pending.points
 assert pal.validate.isEnabled()
 key(QtCore.Qt.Key_W)

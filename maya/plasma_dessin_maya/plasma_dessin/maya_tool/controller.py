@@ -169,6 +169,7 @@ class Controller:
         # Fluidité : pendant un mouvement de souris, seule la vue du geste est
         # redessinée et la palette est rafraîchie à part, au plus 15 fois par seconde.
         self._moving = False
+        self.drag_redraws = 0   # immediate redraws during drags (tests, diagnostic)
         self._move_view = None
         self._ui_timer = None
         self._proj_key = None
@@ -194,7 +195,12 @@ class Controller:
             # Mouvement de souris : la vue du geste tout de suite, la palette un peu après.
             view = self._move_view
             try:
-                if view is not None:
+                if view is not None and (self.left_down or self.middle_down):
+                    # During a drag Maya runs no idle work: a scheduled refresh would only
+                    # happen at the release, so the line would appear only then. Redraw now.
+                    view.refresh(False, True)
+                    self.drag_redraws += 1
+                elif view is not None:
                     view.scheduleRefresh()
                 else:
                     self._refresh_views()

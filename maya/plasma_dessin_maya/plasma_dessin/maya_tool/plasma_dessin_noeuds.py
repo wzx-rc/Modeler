@@ -219,16 +219,42 @@ def _ae_template():
         pass
 
 
+_SCENE_CALLBACKS = []
+
+
+def _decorate(*_args):
+    """Outliner icons of the PLASMA group and drawings. Maya does not keep an icon
+    set by setIcon in the scene file: put them back after each scene open / import."""
+    try:
+        from maya import cmds
+        cmds.evalDeferred("import plasma_dessin.maya_tool.controller as _c; _c.get().scene.decorate()",
+                          lowestPriority=True)
+    except Exception:  # noqa: BLE001 - comfort only
+        pass
+
+
 def initializePlugin(obj):
     _icons_on_path()
     _ae_template()
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.17.0", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.17.1", "Any")
     plugin.registerNode(NODE_NAME, NODE_ID, DessinNode.creator, DessinNode.initialize,
                         om.MPxNode.kLocatorNode, DB_CLASS)
     omr.MDrawRegistry.registerDrawOverrideCreator(DB_CLASS, REGISTRANT, DessinOverride.creator)
+    try:
+        for msg in (om.MSceneMessage.kAfterOpen, om.MSceneMessage.kAfterImport):
+            _SCENE_CALLBACKS.append(om.MSceneMessage.addCallback(msg, _decorate))
+    except Exception:  # noqa: BLE001 - comfort only
+        pass
+    _decorate()   # a scene opened before the plug-in loaded (autoload)
 
 
 def uninitializePlugin(obj):
     plugin = om.MFnPlugin(obj)
+    for cb in _SCENE_CALLBACKS:
+        try:
+            om.MMessage.removeCallback(cb)
+        except Exception:  # noqa: BLE001
+            pass
+    del _SCENE_CALLBACKS[:]
     omr.MDrawRegistry.deregisterDrawOverrideCreator(DB_CLASS, REGISTRANT)
     plugin.deregisterNode(NODE_ID)

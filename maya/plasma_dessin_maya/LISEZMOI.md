@@ -1,4 +1,11 @@
-# PLASMA · Force Lines (v0.17)
+# PLASMA · Force Lines (v0.17.1)
+
+Corrigé en v0.17.1 (retours de Romain du 5 déc 2026, 11 h 40, dans son Maya) :
+- **Le dessin s'affiche pendant le glissé**, plus seulement au relâchement. Pendant qu'un outil de Maya glisse (draggerContext), Maya ne fait aucun travail « au repos » : la vue demandée en différé (`scheduleRefresh`) n'était redessinée qu'au relâchement. Pendant un glissé, la vue du geste est maintenant redessinée tout de suite à chaque mouvement (`M3dView.refresh(False, True)`). Le survol sans bouton garde le rafraîchissement différé.
+- **Icône du groupe `PLASMA_lines` dans l'Outliner** (et icône de forme de chaque dessin) : `MFnDependencyNode.setIcon` n'existe pas dans l'API 2.0 de Maya 2027, seulement dans l'ancienne API (`maya.OpenMaya`). L'icône passe maintenant par l'ancienne API quand l'API 2.0 ne l'a pas ; un échec est écrit dans le journal au lieu d'être avalé. Maya ne garde pas ces icônes dans le fichier de scène : le plug-in des nœuds les remet après chaque ouverture ou import de scène.
+
+
+# Avant : v0.17
 
 Nouveau en v0.17 (demande de Romain du 5 déc 2026, 10 h 16 : « un design plus en profondeur, les sliders, checkbox etc... et plus compact, les icônes sont trop gros encore ; pour le cercle possibilité de créer via le côté ou le centre ») :
 - **Palette refaite d'après la maquette v2**, compacte et dans les gris de Maya : 270 px de large au lieu de 340, texte 11 px, lignes de 20 px, libellés à droite sur 58 px.

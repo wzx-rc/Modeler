@@ -41,16 +41,61 @@ def _icons_on_path():
 _icons_on_path()
 
 
+def _fn_api1(node):
+    """MFnDependencyNode of the old Python API (maya.OpenMaya): in Maya 2027,
+    setIcon / icon exist there only, not in API 2.0."""
+    import maya.OpenMaya as om1   # noqa: N813 - Maya's own module name
+    sel = om1.MSelectionList()
+    sel.add(node)
+    obj = om1.MObject()
+    sel.getDependNode(0, obj)
+    return om1.MFnDependencyNode(obj)
+
+
 def set_icon(node, file_name):
-    """Icône d'un nœud dans l'Outliner (MFnDependencyNode.setIcon). Confort
-    seulement : sans effet si cette version de Maya ne le permet pas."""
+    """Icône d'un nœud dans l'Outliner (MFnDependencyNode.setIcon). API 2.0 if
+    this Maya has it, else the old API (Maya 2027: old API only). Comfort only:
+    False when neither works, and the reason goes to the log."""
+    path = os.path.join(ICONS_DIR, file_name).replace("\\", "/")
     try:
         sel = om.MSelectionList()
         sel.add(node)
-        om.MFnDependencyNode(sel.getDependNode(0)).setIcon(os.path.join(ICONS_DIR, file_name).replace("\\", "/"))
-        return True
+        fn = om.MFnDependencyNode(sel.getDependNode(0))
+        if hasattr(fn, "setIcon"):
+            fn.setIcon(path)
+            return True
     except Exception:  # noqa: BLE001
+        pass
+    try:
+        _fn_api1(node).setIcon(path)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _log_icon_failure(node, exc)
         return False
+
+
+def icon_of(node):
+    """Icon file set on a node ("" when none): API 2.0 if present, else the old API."""
+    try:
+        sel = om.MSelectionList()
+        sel.add(node)
+        fn = om.MFnDependencyNode(sel.getDependNode(0))
+        if hasattr(fn, "icon"):
+            return fn.icon() or ""
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return _fn_api1(node).icon() or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _log_icon_failure(node, exc):
+    try:
+        from .controller import log
+        log("icon not set on %s: %s" % (node, exc))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def group_name():
