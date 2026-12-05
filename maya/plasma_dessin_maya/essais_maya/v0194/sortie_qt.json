@@ -1,0 +1,748 @@
+{
+ "avant": {
+  "total": 1364,
+  "by_type": {
+   "PySide6.QtCore.QOperatingSystemVersion": 27,
+   "PySide6.QtCore.QMetaObject": 723,
+   "PySide6.QtGui.QColor": 247,
+   "PySide6.QtGui.QPen": 10,
+   "PySide6.QtCore.QPointF": 12,
+   "PySide6.QtGui.QPixmap": 57,
+   "PySide6.QtGui.QIcon": 19,
+   "PySide6.QtCore.QModelIndex": 11,
+   "PySide6.QtCore.QOperatingSystemVersionBase": 15,
+   "PySide6.QtWidgets.QScrollBar": 6,
+   "PySide6.QtCore.QSize": 22,
+   "PySide6.QtCore.QRect": 4,
+   "PySide6.QtCore.QLocale": 1,
+   "PySide6.QtWidgets.QApplication": 1,
+   "PySide6.QtWidgets.QLabel": 26,
+   "PySide6.QtWidgets.QHBoxLayout": 27,
+   "PySide6.QtWidgets.QWidget": 18,
+   "plasma_dessin.maya_tool.palette.DoubleSpin": 6,
+   "PySide6.QtGui.QAction": 12,
+   "PySide6.QtGui.QBrush": 7,
+   "PySide6.QtCore.QUrl": 8,
+   "PySide6.QtWidgets.QCommonStyle": 5,
+   "PySide6.QtWidgets.QVBoxLayout": 10,
+   "PySide6.QtWidgets.QWidgetItem": 19,
+   "plasma_dessin.maya_tool.palette.ValueRow": 7,
+   "PySide6.QtWidgets.QPushButton": 17,
+   "PySide6.QtWidgets.QToolButton": 12,
+   "PySide6.QtWidgets.QFrame": 3,
+   "plasma_dessin.maya_tool.palette.Check": 6,
+   "plasma_dessin.maya_tool.controller._Filter": 1,
+   "PySide6.QtCore.QTimer": 3,
+   "PySide6.QtWidgets.QButtonGroup": 4,
+   "plasma_dessin.maya_tool.palette.Spin": 3,
+   "PySide6.QtWidgets.QMenu": 1,
+   "plasma_dessin.maya_tool.palette.Palette": 1,
+   "plasma_dessin.maya_tool.palette.Slider": 7,
+   "plasma_dessin.maya_tool.palette.Combo": 2,
+   "plasma_dessin.maya_tool.palette.Section": 3,
+   "PySide6.QtWidgets.QScrollArea": 1
+  },
+  "created_by_python": [
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F6C0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F3C0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61400 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F4E0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F560 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F700 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F840 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F460 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61840 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE612C0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QPen",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QPen/000001E4D3421100 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QPen",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QPen/000001E4D34210F0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61480 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE617C0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61920 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61280 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61A80 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE62060 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61B60 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61AA0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDD90 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDEF0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDBF0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDD70 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDB50 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDE50 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDC30 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDB90 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDAB0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDBB0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDDB0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDF10 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDF50 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDF70 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDFD0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE410 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE910 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE950 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE190 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE390 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE790 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE470 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE750 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE550 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4E8AE5C10 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4E8AE5AD0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4E8AE5FF0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4E8AE5CB0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4E8AE5F90 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E8AE5DB0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4E8AE6B50 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QPixmap",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QPixmap/000001E4F1531870 \nhasOwnership...... 1\ncontainsCppWrapper 1\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QPixmap",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QPixmap/000001E4F152EED0 \nhasOwnership...... 1\ncontainsCppWrapper 1\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4F14FD0F0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4F14FD5F0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QPixmap",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QPixmap/000001E4F152E5D0 \nhasOwnership...... 1\ncontainsCppWrapper 1\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4F14FD250 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4F14FD2B0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4F14FD170 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D38C9890 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   }
+  ],
+  "maya_with_children": [
+   {
+    "type": "PySide6.QtWidgets.QScrollBar",
+    "dump": "C++ address....... PySide6.QtWidgets.QScrollBar/000001EA8AB8C0A0 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <plasma_dessin.maya_tool.palette.Palette(0x1ea8a2af080, name=\"plasmaDessinPalette\") at 0x000001EA22C30A40>\n"
+   },
+   {
+    "type": "PySide6.QtGui.QAction",
+    "dump": "C++ address....... PySide6.QtGui.QAction/000001EA8A340AF0 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <PySide6.QtWidgets.QMenu(0x1ea8a2b50e0) at 0x000001EA22C28880>\n"
+   },
+   {
+    "type": "PySide6.QtGui.QAction",
+    "dump": "C++ address....... PySide6.QtGui.QAction/000001EA8A340C30 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <PySide6.QtWidgets.QMenu(0x1ea8a2b50e0) at 0x000001EA22C28880>\n"
+   },
+   {
+    "type": "PySide6.QtGui.QAction",
+    "dump": "C++ address....... PySide6.QtGui.QAction/000001EA8A340730 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <PySide6.QtWidgets.QMenu(0x1ea8a2b50e0) at 0x000001EA22C28880>\n"
+   },
+   {
+    "type": "PySide6.QtGui.QAction",
+    "dump": "C++ address....... PySide6.QtGui.QAction/000001EA8A340C50 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <PySide6.QtWidgets.QMenu(0x1ea8a2b50e0) at 0x000001EA22C28880>\n"
+   },
+   {
+    "type": "PySide6.QtGui.QAction",
+    "dump": "C++ address....... PySide6.QtGui.QAction/000001EA8A3409F0 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <PySide6.QtWidgets.QMenu(0x1ea8a2b50e0) at 0x000001EA22C28880>\n"
+   },
+   {
+    "type": "PySide6.QtGui.QAction",
+    "dump": "C++ address....... PySide6.QtGui.QAction/000001EA8A340C10 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <PySide6.QtWidgets.QMenu(0x1ea8a2b50e0) at 0x000001EA22C28880>\n"
+   },
+   {
+    "type": "PySide6.QtGui.QAction",
+    "dump": "C++ address....... PySide6.QtGui.QAction/000001EA8A340710 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <PySide6.QtWidgets.QMenu(0x1ea8a2b50e0) at 0x000001EA22C28880>\n"
+   },
+   {
+    "type": "PySide6.QtGui.QAction",
+    "dump": "C++ address....... PySide6.QtGui.QAction/000001EA8A340830 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <PySide6.QtWidgets.QMenu(0x1ea8a2b50e0) at 0x000001EA22C28880>\n"
+   },
+   {
+    "type": "PySide6.QtWidgets.QScrollBar",
+    "dump": "C++ address....... PySide6.QtWidgets.QScrollBar/000001EA8A2C7EF0 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <plasma_dessin.maya_tool.palette.Palette(0x1ea8a2af080, name=\"plasmaDessinPalette\") at 0x000001EA22C30A40>\n"
+   },
+   {
+    "type": "PySide6.QtGui.QAction",
+    "dump": "C++ address....... PySide6.QtGui.QAction/000001EA8A340F90 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 6\nparent............ <PySide6.QtWidgets.QMenu(0x1ea8a2b50e0) at 0x000001EA22C28880>\n"
+   },
+   {
+    "type": "PySide6.QtGui.QAction",
+    "dump": "C++ address....... PySide6.QtGui.QAction/000001EA8A341430 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <PySide6.QtWidgets.QMenu(0x1ea8a2b50e0) at 0x000001EA22C28880>\n"
+   },
+   {
+    "type": "PySide6.QtGui.QAction",
+    "dump": "C++ address....... PySide6.QtGui.QAction/000001EA8A340A90 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <PySide6.QtWidgets.QMenu(0x1ea8a2b50e0) at 0x000001EA22C28880>\n"
+   },
+   {
+    "type": "PySide6.QtGui.QAction",
+    "dump": "C++ address....... PySide6.QtGui.QAction/000001EA8A340B90 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <PySide6.QtWidgets.QMenu(0x1ea8a2b50e0) at 0x000001EA22C28880>\n"
+   },
+   {
+    "type": "PySide6.QtWidgets.QScrollBar",
+    "dump": "C++ address....... PySide6.QtWidgets.QScrollBar/000001EA8A2C8160 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <plasma_dessin.maya_tool.palette.Palette(0x1ea8a2af080, name=\"plasmaDessinPalette\") at 0x000001EA22C30A40>\n"
+   },
+   {
+    "type": "PySide6.QtWidgets.QScrollBar",
+    "dump": "C++ address....... PySide6.QtWidgets.QScrollBar/000001EA8AB8C0D0 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <plasma_dessin.maya_tool.palette.Palette(0x1ea8a2af080, name=\"plasmaDessinPalette\") at 0x000001EA22C30A40>\n"
+   },
+   {
+    "type": "PySide6.QtWidgets.QScrollBar",
+    "dump": "C++ address....... PySide6.QtWidgets.QScrollBar/000001EA8A2C3840 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <plasma_dessin.maya_tool.palette.Palette(0x1ea8a2af080, name=\"plasmaDessinPalette\") at 0x000001EA22C30A40>\n"
+   },
+   {
+    "type": "PySide6.QtWidgets.QScrollBar",
+    "dump": "C++ address....... PySide6.QtWidgets.QScrollBar/000001EA8A2C3E70 \nhasOwnership...... 0\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 0\nvalue......        0\nreference count... 4\nparent............ <plasma_dessin.maya_tool.palette.Palette(0x1ea8a2af080, name=\"plasmaDessinPalette\") at 0x000001EA22C30A40>\n"
+   }
+  ]
+ },
+ "palette_supprimee": true,
+ "gc": 178,
+ "apres": {
+  "total": 1165,
+  "by_type": {
+   "PySide6.QtCore.QOperatingSystemVersion": 27,
+   "PySide6.QtCore.QMetaObject": 723,
+   "PySide6.QtGui.QColor": 247,
+   "PySide6.QtGui.QPen": 10,
+   "PySide6.QtCore.QPointF": 12,
+   "PySide6.QtGui.QPixmap": 57,
+   "PySide6.QtGui.QIcon": 19,
+   "PySide6.QtCore.QModelIndex": 11,
+   "PySide6.QtCore.QOperatingSystemVersionBase": 15,
+   "PySide6.QtCore.QSize": 22,
+   "PySide6.QtCore.QRect": 4,
+   "PySide6.QtCore.QLocale": 1,
+   "PySide6.QtWidgets.QApplication": 1,
+   "PySide6.QtWidgets.QWidget": 1,
+   "PySide6.QtGui.QBrush": 7,
+   "PySide6.QtCore.QUrl": 8
+  },
+  "created_by_python": [
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F6C0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F3C0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61400 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F4E0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F560 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F700 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F840 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D318F460 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61840 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE612C0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QPen",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QPen/000001E4D3421100 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QPen",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QPen/000001E4D34210F0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61480 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE617C0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61920 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61280 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61A80 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE62060 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61B60 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4CEE61AA0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDD90 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDEF0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDBF0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDD70 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDB50 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDE50 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDC30 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDB90 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDAB0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDBB0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDDB0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDF10 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDF50 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDF70 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EDFD0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE410 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE910 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE950 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE190 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE390 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE790 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE470 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE750 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E66EE550 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4E8AE5C10 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4E8AE5AD0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4E8AE5FF0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4E8AE5CB0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4E8AE5F90 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4E8AE5DB0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4E8AE6B50 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QPixmap",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QPixmap/000001E4F1531870 \nhasOwnership...... 1\ncontainsCppWrapper 1\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QPixmap",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QPixmap/000001E4F152EED0 \nhasOwnership...... 1\ncontainsCppWrapper 1\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4F14FD0F0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4F14FD5F0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QPixmap",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QPixmap/000001E4F152E5D0 \nhasOwnership...... 1\ncontainsCppWrapper 1\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4F14FD250 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4F14FD2B0 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtCore.QModelIndex",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtCore.QModelIndex/000001E4F14FD170 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   },
+   {
+    "type": "PySide6.QtGui.QColor",
+    "name": "",
+    "dump": "C++ address....... PySide6.QtGui.QColor/000001E4D38C9890 \nhasOwnership...... 1\ncontainsCppWrapper 0\nvalidCppObject.... 1\nwasCreatedByPython 1\nvalue......        1\nreference count... 4\n"
+   }
+  ],
+  "maya_with_children": []
+ }
+}

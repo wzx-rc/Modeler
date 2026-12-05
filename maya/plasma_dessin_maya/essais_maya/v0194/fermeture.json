@@ -1,0 +1,27 @@
+{
+ "version": "0.19.4",
+ "maya": "2027",
+ "date": "2026-12-05 19:04:03",
+ "etapes": [
+  [
+   0.68,
+   "support : |HEAD_GPT_Origin"
+  ],
+  [
+   0.83,
+   "outil actif"
+  ],
+  [
+   1.587,
+   "au repos (1 passage(s)), plug-in des noeuds : True"
+  ],
+  [
+   1.615,
+   "segment : True (Segment validated)"
+  ],
+  [
+   1.615,
+   "fermeture demandee (outil laisse actif)"
+  ]
+ ]
+}
