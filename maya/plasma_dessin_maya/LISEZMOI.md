@@ -1,4 +1,11 @@
-# PLASMA · Force Lines (v0.20.2)
+# PLASMA · Force Lines (v0.20.3)
+
+Corrigé en v0.20.3 (0.20.2 essayée dans le Maya de Romain, 5 déc 2026 20 h 45) :
+- Le maillage du Fill d'un container restait à la racine : Maya rend le nom du maillage dans une liste, le rangement sous le container échouait (erreur dans le Script Editor). Il passe maintenant sous son container.
+- Icône du container : carré sable plein avec un rectangle et un cercle sombres (le contour sable seul se lisait vert à 20 px).
+
+
+# Avant : v0.20.2
 
 Fait en v0.20.2 (Romain, 5 déc 2026 20 h 21 : « Et comment c'est dans l'Outliner ») :
 - **Path Container** : icône à lui dans l'Outliner (boîte sable avec un rectangle et un cercle), distincte du dossier vert de PLASMA_lines. Les containers déjà en scène la prennent à l'ouverture de la palette.

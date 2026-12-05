@@ -470,15 +470,21 @@ class MayaScene:
     def put_in_container(self, mesh, cont_uuid):
         """A container's fill goes under it in the Outliner (v0.20.2, Romain's
         choice « Dans son container »): hiding the container hides its mesh.
-        Absolute parenting, so the mesh does not move. Returns its short name."""
+        Absolute parenting, so the mesh does not move. `mesh` as plasmaQuadFill
+        gives it (in Maya a list: ['|plasma_quads_01'], 0.20.2 failed on it);
+        returns its new full path, in the same form."""
+        as_list = isinstance(mesh, (list, tuple))
+        node = (mesh[0] if mesh else None) if as_list else mesh
         cont = self._node_of(cont_uuid)
-        if cont is None or not mesh or not cmds.objExists(mesh):
+        if cont is None or not node or not cmds.objExists(node):
             return mesh
-        parent = (cmds.listRelatives(mesh, parent=True, fullPath=True) or [None])[0]
-        if parent == cont:
-            return mesh
-        out = cmds.parent(mesh, cont)
-        return out[0].split("|")[-1] if out else mesh
+        uuid = cmds.ls(node, uuid=True) or []        # before: the path changes
+        parent = (cmds.listRelatives(node, parent=True, fullPath=True) or [None])[0]
+        if parent != cont:
+            cmds.parent(node, cont)
+        found = cmds.ls(uuid[0], long=True) if uuid else []
+        moved = found[0] if found else cont + "|" + node.split("|")[-1]
+        return [moved] if as_list else moved
 
     def container_mesh_name(self, cont_uuid):
         """Name of a container's first fill (v0.20.2, Outliner): the container's

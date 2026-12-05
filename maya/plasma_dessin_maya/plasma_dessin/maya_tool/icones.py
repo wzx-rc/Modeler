@@ -162,14 +162,13 @@ def _paint_brand(g, kind, w, h):
         g.drawRoundedRect(QtCore.QRectF(1.5 * k, 1.5 * k, 21 * k, 21 * k), 5 * k, 5 * k)
         _force_lines(g, 0, 0, size, DARK, max(1.0, 2.2 * k))
     elif kind == "container":
-        # Path Container (v0.20.2): a sand box holding two drawings (a
-        # rectangle and a circle), unlike the green folder of PLASMA_lines.
-        pen = QtGui.QPen(QtGui.QColor(SAND), max(1.0, 1.5 * k))
-        pen.setJoinStyle(QtCore.Qt.RoundJoin)
-        g.setPen(pen)
-        g.setBrush(QtGui.QColor("#3a3020"))
-        g.drawRoundedRect(QtCore.QRectF(2.5 * k, 2.5 * k, 19 * k, 19 * k), 4 * k, 4 * k)
-        thin = QtGui.QPen(QtGui.QColor(GREEN), max(1.0, 1.6 * k))
+        # Path Container (v0.20.2): a solid sand tile holding two drawings (a
+        # rectangle and a circle), unlike the green folder of PLASMA_lines
+        # (a sand outline only read as green at 20 px in Maya's Outliner).
+        g.setPen(QtCore.Qt.NoPen)
+        g.setBrush(QtGui.QColor(SAND))
+        g.drawRoundedRect(QtCore.QRectF(2 * k, 2 * k, 20 * k, 20 * k), 4.5 * k, 4.5 * k)
+        thin = QtGui.QPen(QtGui.QColor(DARK), max(1.0, 1.8 * k))
         g.setPen(thin)
         g.setBrush(QtCore.Qt.NoBrush)
         g.drawRoundedRect(QtCore.QRectF(5.5 * k, 6.5 * k, 8.5 * k, 7 * k), 1.8 * k, 1.8 * k)

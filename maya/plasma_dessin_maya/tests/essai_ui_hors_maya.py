@@ -197,7 +197,7 @@ def quad_fill(payload):
     t = create_node("transform", name=d["name"])
     create_node("mesh", name=d["name"] + "Shape", parent=t)
     NODES[_long(t)]["attrs"].update(d.get("attrs") or {})
-    return "|" + d["name"]
+    return ["|" + d["name"]]      # like Maya: a list (0.20.2 broke on a plain name)
 
 
 cmds.plasmaQuadFill.side_effect = quad_fill
