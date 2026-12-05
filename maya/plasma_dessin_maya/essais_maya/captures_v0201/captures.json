@@ -1,0 +1,128 @@
+{
+ "captures": {
+  "07_classic_4_points": {
+   "fichier": "07_classic_4_points.png",
+   "message": "",
+   "aide": "Classic (Curve), 4 points, open curve: click = point  ·  drag a point: move  ·  Ctrl+click: insert  ·  Shift+click: sharp corner  ·  first point or Enter: close  ·  W: validate",
+   "ms": 363
+  },
+  "07b_classic_coin_vif_insertion": {
+   "fichier": "07b_classic_coin_vif_insertion.png",
+   "message": "",
+   "aide": "Classic (Curve), 6 points, open curve: click = point  ·  drag a point: move  ·  Ctrl+click: insert  ·  Shift+click: sharp corner  ·  first point or Enter: close  ·  W: validate",
+   "ms": 332
+  },
+  "07c_classic_boucle_fermee": {
+   "fichier": "07c_classic_boucle_fermee.png",
+   "message": "Loop closed: W to validate, or click beside it for the next curve",
+   "aide": "Classic (Curve), 6 points, closed loop: click = point  ·  drag a point: move  ·  Ctrl+click: insert  ·  Shift+click: sharp corner  ·  first point or Enter: close  ·  W: validate",
+   "ms": 334
+  },
+  "07d_classic_valide": {
+   "fichier": "07d_classic_valide.png",
+   "message": "Classic curve validated",
+   "aide": "Classic (Curve): click to place a point exactly under the cursor  ·  nothing follows the mouse between clicks",
+   "ms": 320
+  },
+  "07e_classic_linear": {
+   "fichier": "07e_classic_linear.png",
+   "message": "",
+   "aide": "Classic (Linear), 4 points, open curve: click = point  ·  drag a point: move  ·  Ctrl+click: insert  ·  Shift+click: sharp corner  ·  first point or Enter: close  ·  W: validate",
+   "ms": 326
+  },
+  "07f_palette_classic": {
+   "fichier": "07f_palette_classic.png"
+  }
+ },
+ "erreurs": {},
+ "version": "0.20.1",
+ "maya": "2027",
+ "scene": "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/scene/HEAD_BOSS_copie_essai.mb",
+ "date": "2026-12-05 20:06:52",
+ "endroit": {
+  "centre_uv": [
+   6.1479527155558245,
+   121.80914815266928
+  ],
+  "pente_deg": 20.2,
+  "rms": 0.06963096237983282,
+  "R": 3.3216050720214843
+ },
+ "classic_points_ecart": [
+  0.087184,
+  0.080532,
+  0.155188,
+  0.107248
+ ],
+ "classic": {
+  "points": 6,
+  "ferme": true,
+  "coins_vifs": [
+   3
+  ],
+  "message": "Loop closed: W to validate, or click beside it for the next curve",
+  "temps": {
+   "press_ms": [
+    0.36,
+    0.21,
+    0.19,
+    0.17,
+    0.44,
+    1.81,
+    1.09,
+    2.11,
+    1.46,
+    0.3,
+    0.18,
+    0.15,
+    0.17,
+    0.41,
+    0.22,
+    0.19
+   ],
+   "drag_ms": [
+    0.15,
+    0.15,
+    0.14,
+    0.15,
+    0.12,
+    0.13,
+    0.12,
+    0.12,
+    0.15,
+    0.14
+   ]
+  },
+  "apres_ctrl_z_ferme": false,
+  "valide": "Classic curve validated"
+ },
+ "classic_touches": {
+  "focus": "QWidget",
+  "avant": 3,
+  "ctrl_z": {
+   "pris": true,
+   "points": 2,
+   "cube": true
+  },
+  "ctrl_shift_z": {
+   "pris": true,
+   "points": 3,
+   "cube": true
+  },
+  "suppr": {
+   "pris": true,
+   "points": 2,
+   "cube": true
+  },
+  "ctrl_y_apres_suppr": {
+   "pris": false,
+   "points": 2
+  },
+  "ctrl_z_vers_maya": {
+   "pris": false,
+   "points": 0
+  },
+  "attendu": "avant 3 ; ctrl_z pris, 2 points, cube ; ctrl_shift_z pris, 3 points, cube ; suppr pris, 2 points, cube ; ctrl_y apres suppr pas pris (plus rien a refaire) ; ctrl_z_vers_maya pas pris (la touche va a Maya)"
+ },
+ "termine": true
+}
