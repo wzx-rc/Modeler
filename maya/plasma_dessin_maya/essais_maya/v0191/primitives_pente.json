@@ -1,0 +1,235 @@
+{
+ "version": "0.19.1",
+ "essais": [
+  {
+   "outil": "circle",
+   "fraction": [
+    0.42,
+    0.22
+   ],
+   "sur_le_scan": [
+    true,
+    true
+   ],
+   "valide": true,
+   "message": "Circle validated",
+   "noeud": "|PLASMA_lines|plasma_circle_20",
+   "surface_cles": [
+    "axis",
+    "mesh",
+    "offset",
+    "points3d",
+    "primitive"
+   ],
+   "primitive": {
+    "point": [
+     -12.28961111647817,
+     75.70672539417278,
+     -0.25737231148351425
+    ],
+    "normal": [
+     -0.5855614668872632,
+     -0.0861906862186948,
+     0.8060328368658358
+    ],
+    "center": [
+     -3.0,
+     76.0
+    ],
+    "offset": 0.1
+   },
+   "inclinaison_deg": 54.16,
+   "points3d": 16,
+   "ecart_max_au_plan": 0.1
+  },
+  {
+   "outil": "rect",
+   "fraction": [
+    0.62,
+    0.22
+   ],
+   "sur_le_scan": [
+    false,
+    true
+   ],
+   "valide": false,
+   "message": "The cursor is not over the drawing surface"
+  },
+  {
+   "outil": "circle",
+   "fraction": [
+    0.3,
+    0.5
+   ],
+   "sur_le_scan": [
+    true,
+    true
+   ],
+   "valide": true,
+   "message": "Circle validated",
+   "noeud": "|PLASMA_lines|plasma_circle_21",
+   "surface_cles": [
+    "axis",
+    "mesh",
+    "offset",
+    "points3d",
+    "primitive"
+   ],
+   "primitive": {
+    "point": [
+     -21.897507022358855,
+     97.52757652954872,
+     -7.324377663450027
+    ],
+    "normal": [
+     -0.5057998638845944,
+     -0.49433803761245837,
+     0.7069628011881456
+    ],
+    "center": [
+     -8.0,
+     98.0
+    ],
+    "offset": 0.1
+   },
+   "inclinaison_deg": 59.62,
+   "points3d": 16,
+   "ecart_max_au_plan": 0.1
+  },
+  {
+   "outil": "rect",
+   "fraction": [
+    0.52,
+    0.72
+   ],
+   "sur_le_scan": [
+    true,
+    true
+   ],
+   "valide": true,
+   "message": "Rectangle validated",
+   "noeud": "|PLASMA_lines|plasma_rect_22",
+   "surface_cles": [
+    "axis",
+    "mesh",
+    "offset",
+    "points3d",
+    "primitive"
+   ],
+   "primitive": {
+    "point": [
+     -15.363565988346252,
+     116.07781478139016,
+     12.02202987444291
+    ],
+    "normal": [
+     -0.8593677886530933,
+     0.49202045265314925,
+     0.1392942137939785
+    ],
+    "center": [
+     12.0,
+     116.0
+    ],
+    "offset": 0.1
+   },
+   "inclinaison_deg": 30.75,
+   "points3d": 4,
+   "ecart_max_au_plan": 0.1
+  },
+  {
+   "outil": "circle",
+   "fraction": [
+    0.7,
+    0.6
+   ],
+   "sur_le_scan": [
+    true,
+    true
+   ],
+   "valide": true,
+   "message": "Circle validated",
+   "noeud": "|PLASMA_lines|plasma_circle_23",
+   "surface_cles": [
+    "axis",
+    "mesh",
+    "offset",
+    "points3d",
+    "primitive"
+   ],
+   "primitive": {
+    "point": [
+     -3.1294041873388974,
+     106.12121113479314,
+     24.627702030848553
+    ],
+    "normal": [
+     -0.5501829199410048,
+     0.15832467009926296,
+     0.8198975871675375
+    ],
+    "center": [
+     24.0,
+     106.0
+    ],
+    "offset": 0.1
+   },
+   "inclinaison_deg": 56.62,
+   "points3d": 16,
+   "ecart_max_au_plan": 0.1
+  },
+  {
+   "outil": "rect",
+   "fraction": [
+    0.36,
+    0.34
+   ],
+   "sur_le_scan": [
+    true,
+    true
+   ],
+   "valide": true,
+   "message": "Rectangle validated",
+   "noeud": "|PLASMA_lines|plasma_rect_24",
+   "surface_cles": [
+    "axis",
+    "mesh",
+    "offset",
+    "points3d",
+    "primitive"
+   ],
+   "primitive": {
+    "point": [
+     -20.090808898742686,
+     82.24271426189526,
+     -5.182815470184526
+    ],
+    "normal": [
+     -0.7047543061510139,
+     -0.5476185768722046,
+     -0.4510379831300954
+    ],
+    "center": [
+     -2.5,
+     85.5
+    ],
+    "offset": 0.1
+   },
+   "inclinaison_deg": 45.19,
+   "points3d": 4,
+   "ecart_max_au_plan": 0.1
+  }
+ ],
+ "erreurs": [],
+ "scan": "|HEAD_GPT_Origin",
+ "axe": "-X",
+ "vue": "3237x1764",
+ "scan_fit": false,
+ "plane_mode": false,
+ "axe_w": [
+  -1.0,
+  0.0,
+  0.0
+ ],
+ "camera": "persp"
+}
