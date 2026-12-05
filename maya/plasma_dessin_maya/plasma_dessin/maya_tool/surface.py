@@ -110,3 +110,41 @@ class MayaMeshSurface:
         except Exception:  # noqa: BLE001
             pass
         return ((p.x, p.y, p.z), n)
+
+    # ---- faces (one-click fits: Circle, Arc, Bevel on the scan). Read face by
+    # face around the clicked one only: never a loop over the whole scan.
+    def pick_face(self, origin, direction):
+        hit = self._hit(origin, direction, self.far)
+        if hit is None or hit[1] is None:
+            return None
+        return int(hit[1])
+
+    def _poly_iter(self):
+        it = getattr(self, "_it", None)
+        if it is None:
+            sel = om.MSelectionList()
+            sel.add(self.node)
+            path = sel.getDagPath(0)
+            path.extendToShape()
+            it = self._it = om.MItMeshPolygon(path)
+        return it
+
+    def face_neighbours(self, f):
+        it = self._poly_iter()
+        it.setIndex(int(f))
+        return list(it.getConnectedFaces())
+
+    def face_normal(self, f):
+        n = self._normals.get(f)
+        if n is None:
+            v = self.fn.getPolygonNormal(int(f), om.MSpace.kWorld)
+            n = (v.x, v.y, v.z)
+            if len(self._normals) > 200000:
+                self._normals.clear()
+            self._normals[f] = n
+        return n
+
+    def face_points(self, f):
+        it = self._poly_iter()
+        it.setIndex(int(f))
+        return [(p.x, p.y, p.z) for p in it.getPoints(om.MSpace.kWorld)]

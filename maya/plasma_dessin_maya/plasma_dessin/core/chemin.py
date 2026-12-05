@@ -112,23 +112,23 @@ def describe(paths, info):
     """Phrase pour l'artiste."""
     n = len(paths)
     if n == 0:
-        return "Aucune courbe ouverte à joindre"
+        return "No open curve to join"
     closed = sum(1 for p in paths if p["closed"])
     parts = []
     if n == 1:
         p = paths[0]
-        parts.append("Chemin %s : %d courbe%s, %d points" % (
-            "fermé" if p["closed"] else "ouvert", len(p["ids"]), "s" if len(p["ids"]) > 1 else "",
+        parts.append("%s path: %d curve%s, %d points" % (
+            "Closed" if p["closed"] else "Open", len(p["ids"]), "s" if len(p["ids"]) > 1 else "",
             len(p["points"])))
     else:
-        parts.append("%d chemins (%d fermé%s)" % (n, closed, "s" if closed > 1 else ""))
+        parts.append("%d paths (%d closed)" % (n, closed))
     if info.get("forced"):
-        parts.append("fermé de force par un segment droit")
+        parts.append("closed by force with a straight segment")
     if info.get("gaps"):
-        parts.append("extrémités à %.3g l'une de l'autre : coche « Fermer » pour le fermer, "
-                     "ou accroche les bouts" % min(info["gaps"]))
+        parts.append("ends %.3g apart: tick \"Close\" to close it, "
+                     "or snap the ends together" % min(info["gaps"]))
     if info.get("kept_closed"):
-        parts.append("%d forme%s déjà fermée%s laissée%s telle%s quelle%s" % (
-            (len(info["kept_closed"]),) + ("s",) * 5 if len(info["kept_closed"]) > 1
-            else (1, "", "", "", "", "")))
+        k = len(info["kept_closed"])
+        parts.append("%d shape%s already closed left as %s" % (k, "s" if k > 1 else "",
+                                                                  "they were" if k > 1 else "it was"))
     return " · ".join(parts)

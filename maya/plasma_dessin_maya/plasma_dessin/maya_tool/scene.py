@@ -13,7 +13,8 @@ from maya import cmds
 from ..core.session import LABELS, SnapPoint
 from ..core.surface import Lifter
 
-GROUP = "PLASMA_lignes"
+GROUP = "PLASMA_lines"
+OLD_GROUPS = ("PLASMA_lignes",)   # name used before v0.16: still found and used
 DATA_ATTR = "plasmaData"
 SOURCE_ATTR = "plasmaSource"   # sur un remplissage : ses dessins et ses réglages
 NODE_TYPE = "plasmaDessin"
@@ -21,7 +22,7 @@ NODES_PLUGIN = "plasma_dessin_noeuds"
 NODES_PLUGIN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), NODES_PLUGIN + ".py")
 COLOR = (0.39, 0.89, 0.69)  # vert des maquettes : lignes de bord
 GUIDE_COLOR = (0.67, 0.55, 1.0)  # violet : lignes guides internes
-LABELS = dict(LABELS, path="Chemin")
+LABELS = dict(LABELS, path="Path")
 ICONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icons")
 ICON_KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path")
 
@@ -50,6 +51,23 @@ def set_icon(node, file_name):
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def group_name():
+    """The storage group of this scene: an existing one (any version), else the new name."""
+    for name in (GROUP,) + OLD_GROUPS:
+        if cmds.objExists(name):
+            return name
+    return GROUP
+
+
+def set_node_icons(xform, shape, file_name):
+    """Icon on the transform AND its shape: the Outliner shows the shape's icon
+    for a transform that holds one shape."""
+    ok = set_icon(xform, file_name)
+    if shape:
+        ok = set_icon(shape, file_name) or ok
+    return ok
 
 
 def icon_for(data):
@@ -184,13 +202,14 @@ class MayaScene:
         l'activation de l'outil, au cas où la scène ne les aurait pas gardées."""
         count = 0
         try:
-            if cmds.objExists(GROUP):
-                count += bool(set_icon(GROUP, "plasma_groupe.png"))
+            group = group_name()
+            if cmds.objExists(group):
+                count += bool(set_icon(group, "plasma_groupe.png"))
             for node, holder in self._items():
                 if holder == node:
                     continue   # ancienne courbe Maya : son icône de courbe reste
                 try:
-                    count += bool(set_icon(node, icon_for(self._data(holder))))
+                    count += bool(set_node_icons(node, holder, icon_for(self._data(holder))))
                 except Exception:  # noqa: BLE001
                     continue
         except Exception:  # noqa: BLE001
@@ -348,7 +367,7 @@ class MayaScene:
         path.extendToShape()
         fn = om.MFnMesh(path)
         if fn.numPolygons > 20000:
-            raise ValueError("%s a %d faces : ce n'est pas un remplissage PLASMA" % (node, fn.numPolygons))
+            raise ValueError("%s has %d faces: this is not a PLASMA fill" % (node, fn.numPolygons))
         pts = [(p.x, p.y, p.z) for p in fn.getPoints(om.MSpace.kWorld)]
         counts, ids = fn.getVertices()
         faces, k = [], 0
@@ -386,13 +405,14 @@ class MayaScene:
     def _make_node(self, data, name):
         """Transform + forme plasmaDessin sous le groupe PLASMA_lignes. Le
         transform est verrouillé : les données sont en coordonnées monde."""
-        if not cmds.objExists(GROUP):
-            cmds.group(empty=True, name=GROUP)
-            set_icon(GROUP, "plasma_groupe.png")
-        xform = cmds.createNode("transform", name=name, parent=GROUP, skipSelect=True)
+        group = group_name()
+        if not cmds.objExists(group):
+            group = cmds.group(empty=True, name=group)
+            set_icon(group, "plasma_groupe.png")
+        xform = cmds.createNode("transform", name=name, parent=group, skipSelect=True)
         shape = cmds.createNode(NODE_TYPE, name=name + "Shape", parent=xform, skipSelect=True)
         cmds.setAttr("%s.%s" % (shape, DATA_ATTR), json.dumps(data), type="string")
-        set_icon(xform, icon_for(data))
+        set_node_icons(xform, shape, icon_for(data))
         for attr in ("translate", "rotate", "scale", "shear"):
             try:
                 cmds.setAttr("%s.%s" % (xform, attr), lock=True)
@@ -406,7 +426,7 @@ class MayaScene:
         guide = data.get("role") == "guide"
         data = self._with_surface(data)
         ensure_nodes_plugin()
-        cmds.undoInfo(openChunk=True, chunkName="PLASMA : valider %s%s"
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA: validate %s%s"
                       % (LABELS.get(kind, kind), " guide" if guide else ""))
         try:
             xform = self._make_node(data, self._name(kind, guide))
@@ -424,11 +444,11 @@ class MayaScene:
             return self.create(data)
         node, holder, _old = found
         data = self._with_surface(data)
-        cmds.undoInfo(openChunk=True, chunkName="PLASMA : modifier %s" % LABELS.get(data["type"], data["type"]))
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA: modify %s" % LABELS.get(data["type"], data["type"]))
         try:
             if holder != node:
                 cmds.setAttr("%s.%s" % (holder, DATA_ATTR), json.dumps(data), type="string")
-                set_icon(node, icon_for(data))
+                set_node_icons(node, holder, icon_for(data))
                 result = comp_id
             else:
                 ensure_nodes_plugin()

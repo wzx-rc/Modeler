@@ -379,7 +379,9 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
     # ------------------------------------------------------------ icônes de l'Outliner
     def icons():
         out = {}
-        for node in ["PLASMA_lignes"] + (cmds.listRelatives("PLASMA_lignes", children=True, fullPath=True) or [])[:4]:
+        from .scene import group_name
+        _g = group_name()
+        for node in [_g] + (cmds.listRelatives(_g, children=True, fullPath=True) or [])[:4]:
             sel = om.MSelectionList()
             sel.add(node)
             out[node.split("|")[-1]] = om.MFnDependencyNode(sel.getDependNode(0)).icon()

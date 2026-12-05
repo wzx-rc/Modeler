@@ -29,6 +29,7 @@ from typing import Callable, List, Optional, Tuple
 
 from . import spline as sp
 from . import geometry as geo
+from . import fit as fitmod
 
 SEGMENT = "segment"
 FREEHAND = "freehand"
@@ -40,8 +41,8 @@ BEVEL = "bevel"   # angle arrondi : départ, coin, arrivée + rayon
 KINDS = (SEGMENT, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL)
 PATH = "path"   # chemin : courbes jointes bout à bout (pas un outil de dessin)
 FILLET = "fillet"  # outil « Bevel point » : arrondit un coin d'un dessin déjà validé
-LABELS = {SEGMENT: "Segment", FREEHAND: "Main levée", TRACE: "Tracé", RECT: "Rectangle",
-          CIRCLE: "Cercle", ARC: "Arc", BEVEL: "Bevel", PATH: "Chemin", FILLET: "Bevel point"}
+LABELS = {SEGMENT: "Segment", FREEHAND: "Freehand", TRACE: "Polyline", RECT: "Rectangle",
+          CIRCLE: "Circle", ARC: "Arc", BEVEL: "Bevel", PATH: "Path", FILLET: "Bevel point"}
 
 
 def rect_corners(a, b):
@@ -54,8 +55,8 @@ CANCEL = "cancel"
 BACK = "back"
 GUIDE = "guide"   # bascule ligne de bord / ligne guide
 
-KEYS_HELP = ("W valider   Échap annuler   Retour arrière : étape précédente   G : ligne guide   "
-             "Maj + bouton milieu : segments   Ctrl : sans accroche")
+KEYS_HELP = ("W validate   Esc cancel   Backspace: previous step   G: guide line   "
+             "Shift + middle drag: segments   Ctrl: no snapping")
 
 Vec2 = Tuple[float, float]
 
@@ -78,6 +79,7 @@ class Settings:
     stroke_step_px: float = 2.0
     arc_segments: int = 8
     fillet_segments: int = 6               # outil Bevel point
+    scan_fit: bool = True                  # Circle / Arc / Bevel: one click fits the scan
     min_length: float = 1e-4
 
 
@@ -95,6 +97,7 @@ class Pointer:
     shift: bool = False
     ctrl: bool = False
     middle: bool = False  # bouton du milieu (Maj + milieu = segments)
+    ray: Optional[tuple] = None   # (origin, direction) of the mouse ray in 3D, when known
 
 
 @dataclass
@@ -142,9 +145,15 @@ class Pending:
     def editable_curve(self):
         return self.kind in CURVES and self.ctrl is not None
 
+    def corner_points(self):
+        """Corners that Bevel point can round: a rectangle's four corners, else the points."""
+        if self.kind == RECT and len(self.points) == 2:
+            return rect_corners(self.points[0], self.points[1])
+        return self.points
+
     def segmentable(self):
         if self.kind == RECT:
-            return len(self.points) == 2 and self.bevel > 0
+            return len(self.points) == 2 and (self.bevel > 0 or bool(self.fillets))
         if self.kind == BEVEL:
             return len(self.points) == 3 and self.bevel > 0
         if self.kind == ARC:
@@ -247,6 +256,10 @@ class Pending:
                 return [], False
             corners = rect_corners(self.points[0], self.points[1])
             r = self.bevel_radius()
+            if self.fillets:
+                # Bevel point: each corner its own radius (the others keep the bevel).
+                radii = {i: self.fillets.get(i, r) for i in range(4)}
+                return geo.fillet_polyline(corners, radii, self.segments, closed=True), True
             if r > 0:
                 return geo.fillet_polygon(corners, r, self.segments), True
             return corners, True
@@ -339,39 +352,39 @@ class Pending:
         """(valide, raison) pour la validation W."""
         if self.kind == FREEHAND:
             if self.ctrl is None:
-                return False, "Dessine d'abord le trait"
+                return False, "Draw the stroke first"
             return True, ""
         if self.kind == RECT:
             if len(self.points) < 2:
-                return False, "Place le coin opposé du rectangle"
+                return False, "Place the opposite corner of the rectangle"
             a, b = self.points
             if abs(a[0] - b[0]) < min_length or abs(a[1] - b[1]) < min_length:
-                return False, "Rectangle plat : écarte les deux coins sur X et sur Z"
+                return False, "Flat rectangle: move the two corners apart on both axes"
             return True, ""
         if self.kind in (SEGMENT, CIRCLE):
             if len(self.points) < 2:
-                return False, ("Place l'arrivée du segment" if self.kind == SEGMENT
-                               else "Place le rayon du cercle")
+                return False, ("Place the end of the segment" if self.kind == SEGMENT
+                               else "Place the radius of the circle")
             if geo.dist(self.points[0], self.points[1]) < min_length:
-                return False, "Composant de taille nulle"
+                return False, "Zero-size shape"
             return True, ""
         if self.kind == ARC:
             if len(self.points) < 3:
-                return False, ("Place l'arrivée de l'arc" if len(self.points) < 2
-                               else "Place un point de passage pour courber l'arc")
+                return False, ("Place the end of the arc" if len(self.points) < 2
+                               else "Place a point the arc goes through to bend it")
             if geo.dist(self.points[0], self.points[1]) < min_length:
-                return False, "Arc de taille nulle"
+                return False, "Zero-size arc"
             return True, ""
         if self.kind == BEVEL:
             if len(self.points) < 3:
-                return False, ("Place le coin du bevel" if len(self.points) < 2
-                               else "Place l'arrivée du bevel")
+                return False, ("Place the corner of the bevel" if len(self.points) < 2
+                               else "Place the end of the bevel")
             if self._corner_frame()[2] is None:
-                return False, "Bevel plat : les trois points sont alignés ou confondus"
+                return False, "Flat bevel: the three points are aligned or on top of each other"
             return True, ""
         need = 3 if self.closed else 2
         if len(self.points) < need:
-            return False, "Un tracé a besoin d'au moins deux points"
+            return False, "A polyline needs at least two points"
         return True, ""
 
 
@@ -437,7 +450,8 @@ def pending_from_data(data):
         cs = [tuple(q) for q in data["corners"]]
         bevel = data.get("bevel") or {}
         p = Pending(RECT, [cs[0], cs[2]], segments=int(bevel.get("segments", 4)),
-                    bevel=float(bevel.get("radius", 0.0)))
+                    bevel=float(bevel.get("radius", 0.0)),
+                    fillets={int(k): float(v) for k, v in (bevel.get("corners") or {}).items()})
     elif kind in CURVES and data.get("control_polygon"):
         ctrl = [tuple(q) for q in data["control_polygon"]]
         p = Pending(kind, [ctrl[0], ctrl[-1]], segments=int(data.get("segments", max(1, len(pts) - 1))),
@@ -462,6 +476,36 @@ def pending_from_data(data):
     return p, guide
 
 
+FIT_KINDS = (CIRCLE, ARC, BEVEL)
+
+
+class LifterFitter:
+    """Scan regions for the one-click fits, read through the drawing's Lifter:
+    the scan mesh (also under a flat plane), in the current projection frame."""
+
+    def __init__(self, lifter):
+        self.lifter = lifter
+
+    def available(self):
+        scan = self.lifter.scan
+        return scan is not None and hasattr(scan, "pick_face")
+
+    def region(self, ev, mode=None):
+        """(2D points, mode, "") or (None, None, reason)."""
+        if not self.available():
+            return None, None, "no scan: pick one in Support"
+        if ev.ray is None:
+            return None, None, "no mouse ray"
+        frame = self.lifter.frame
+        res, why = fitmod.capture(self.lifter.scan, ev.ray[0], ev.ray[1], frame.w(), mode)
+        if res is None:
+            return None, None, why
+        if res["mode"] == "wall":
+            faces = [[frame.to2d(q) for q in f] for f in res["per_face"]]
+            return fitmod.round_part(faces), "wall", ""
+        return [frame.to2d(q) for q in res["points"]], res["mode"], ""
+
+
 class Session:
     def __init__(self, scene, settings=None, on_change=None):
         self.scene = scene
@@ -484,6 +528,11 @@ class Session:
         # Posé par la couche Maya : begin_edit(comp_id) vérifie le support et
         # appelle edit() ; sert à l'outil Bevel point (édition d'un clic).
         self.begin_edit = None
+        # Bevel point: the corner under the cursor, highlighted before the press.
+        self.fillet_hover = None
+        # One-click fits on the scan (Circle, Arc, Bevel), like plasma_retopo.
+        self.fitter = None
+        self.fit_a = None   # Bevel: first flat side (2D points, ghost segment)
 
     # ------------------------------------------------------------ utilitaires
     def _changed(self):
@@ -513,13 +562,13 @@ class Session:
     def edit(self, comp_id, data):
         """Reprend un dessin validé pour le modifier : W le réécrit, Échap le laisse."""
         if self.pending is not None:
-            self._warn("%s en cours : W pour valider ou Échap pour annuler avant d'éditer"
+            self._warn("%s in progress: W to validate or Esc to cancel before editing"
                        % LABELS[self.pending.kind])
             return False
         try:
             p, guide = pending_from_data(data)
         except (KeyError, IndexError, TypeError, ValueError):
-            self._warn("Données de dessin illisibles : ce dessin ne peut pas être édité")
+            self._warn("Unreadable drawing data: this drawing cannot be edited")
             return False
         self._before_edit = (self.tool, self.guide)
         self.pending = p
@@ -528,7 +577,7 @@ class Session:
         self.tool = p.kind
         self.guide = guide
         self.gesture = None
-        self.message = "Édition : déplace les points, W pour enregistrer, Échap pour laisser tel quel"
+        self.message = "Editing: move the points, W to save, Esc to leave it as it was"
         self._changed()
         return True
 
@@ -605,15 +654,84 @@ class Session:
                 return Target(geo.snap_to_grid(ev.world, s.grid_step), "grid")
         return Target(ev.world, "free")
 
+    # ------------------------------------------------------------ one-click fits
+    def fit_active(self, kind=None):
+        """Circle / Arc / Bevel fit the scan in one click (Settings.scan_fit, scan set)."""
+        kind = kind or self.tool
+        return (kind in FIT_KINDS and self.settings.scan_fit and self.fitter is not None
+                and self.fitter.available())
+
+    def set_scan_fit(self, on):
+        self.settings.scan_fit = bool(on)
+        self.fit_a = None
+        self.message = ("Fit to scan: Circle, Arc and Bevel take their shape from the scan in one click"
+                        if on else "Fit to scan off: Circle, Arc and Bevel are drawn by hand")
+        self._changed()
+
+    def _press_fit(self, ev):
+        s = self.settings
+        kind = self.tool
+        name = LABELS[kind]
+        mode = "plane" if kind == BEVEL else None
+        pts, got_mode, why = self.fitter.region(ev, mode)
+        if pts is None:
+            self._warn("%s fit: %s" % (name, why))
+            return
+        if kind == BEVEL:
+            if self.fit_a is None:
+                line = fitmod.fit_line(pts)
+                seg = None
+                if line is not None:
+                    o, d, _ = line
+                    ts = [(q[0] - o[0]) * d[0] + (q[1] - o[1]) * d[1] for q in pts]
+                    seg = ((o[0] + d[0] * min(ts), o[1] + d[1] * min(ts)),
+                           (o[0] + d[0] * max(ts), o[1] + d[1] * max(ts)))
+                self.fit_a = (pts, seg)
+                self.message = "Bevel: side A captured (%d points). Click the second flat side" % len(pts)
+                self._changed()
+                return
+            res, why = fitmod.bevel_shape(self.fit_a[0], pts)
+            self.fit_a = None
+            if res is None:
+                self._warn("Bevel fit: %s. Click side A again" % why)
+                return
+            p = self.pending = Pending(BEVEL, [res["a"], res["corner"], res["b"]], segments=4,
+                                       bevel=res["radius"])
+            if p.bevel <= 0:
+                p.default_bevel()
+            self.message = ("Bevel fitted: corner %.0f deg, radius %s. Drag the sand handle or the "
+                            "points to adjust, W to validate" % (res["angle"], self._fmt(p.bevel_radius())))
+            self._changed()
+            return
+        if kind == CIRCLE:
+            res, why = fitmod.circle_shape(pts)
+            if res is None:
+                self._warn("Circle fit: %s" % why)
+                return
+            self.pending = Pending(CIRCLE, [res["center"], res["rim"]], segments=s.circle_segments)
+            self.message = ("Circle fitted on the %s: radius %s (gap %s). Drag the center or the rim "
+                            "to adjust, W to validate" % ("rim" if got_mode == "cap" else "side",
+                                                         self._fmt(res["radius"]), self._fmt(res["rms"])))
+        else:
+            res, why = fitmod.arc_shape(pts)
+            if res is None:
+                self._warn("Arc fit: %s" % why)
+                return
+            self.pending = Pending(ARC, [res["start"], res["end"], res["through"]], segments=s.arc_segments)
+            self.message = ("Arc fitted: radius %s, %.0f deg. Drag its 3 points to adjust, W to validate"
+                            % (self._fmt(res["radius"]), math.degrees(res["sweep"])))
+        self._changed()
+
     # ------------------------------------------------------------ commandes
     def set_tool(self, kind):
         if kind not in LABELS or kind == PATH:
             raise ValueError(kind)
         if self.pending is not None and self.pending.kind != kind:
-            self._warn("%s en cours : W pour valider ou Échap pour annuler avant de changer"
+            self._warn("%s in progress: W to validate or Esc to cancel before switching"
                        % LABELS[self.pending.kind])
             return False
         self.tool = kind
+        self.fit_a = None
         self.message = ""
         self._changed()
         return True
@@ -621,8 +739,8 @@ class Session:
     def set_guide(self, on):
         """Les lignes suivantes (et celle en cours) sont des lignes guides."""
         self.guide = bool(on)
-        self.message = ("Ligne guide : elle orientera le remplissage sans en être un bord"
-                        if self.guide else "Ligne de bord")
+        self.message = ("Guide line: it steers the fill without being an edge"
+                        if self.guide else "Edge line")
         self._changed()
 
     def label(self, kind=None):
@@ -690,17 +808,20 @@ class Session:
                 self.gesture = {"mode": "segments", "x0": ev.screen[0], "n0": p.segments}
                 self._changed()
             elif p is not None and p.kind == RECT and len(p.points) == 2:
-                self._warn("Arrondis d'abord un coin (poignée sable), puis Maj + bouton milieu pour ses segments")
+                self._warn("Round a corner first (sand handle), then Shift + middle drag for its segments")
             elif p is not None and p.kind in (CIRCLE, SEGMENT):
-                self._warn("Place d'abord le second point, puis Maj + bouton milieu pour les segments")
+                self._warn("Place the second point first, then Shift + middle drag for the segments")
             else:
-                self._warn("Maj + bouton milieu règle les segments d'un composant déjà tracé")
+                self._warn("Shift + middle drag sets the segments of a shape already drawn")
             return
         if ev.world is None:
-            self._warn("Le curseur ne vise pas le sol")
+            self._warn("The cursor is not over the drawing surface")
             return
         if self.tool == FILLET and p is None:
             self._press_fillet(ev)
+            return
+        if p is None and self.fit_active():
+            self._press_fit(ev)
             return
         t = self.resolve(ev)
         if t is None:
@@ -736,7 +857,7 @@ class Session:
             self.gesture = {"mode": "place", "index": len(p.points) - 1, "first": False,
                             "press": ev.screen, "dragging": False}
         else:
-            self._warn("%s prêt : W pour valider, Échap pour annuler" % LABELS[p.kind])
+            self._warn("%s ready: W to validate, Esc to cancel" % LABELS[p.kind])
             return
         self._changed()
 
@@ -784,6 +905,12 @@ class Session:
             self._changed()
             return
 
+        if g is None and p is None and self.tool == FILLET:
+            self.fillet_hover = self._corner_under(ev)
+            self.hover = Target(ev.world, "free") if ev.world is not None else None
+            self._changed()
+            return
+        self.fillet_hover = None
         in_gesture = g is not None
         t = self.resolve(ev, include_pending=not in_gesture)
         if t is not None:
@@ -820,6 +947,20 @@ class Session:
         self._changed()
 
     # ------------------------------------------------------------ outil Bevel point
+    def _corner_under(self, ev):
+        """Point of a validated drawing under the cursor (Bevel point hover), or None."""
+        if ev.world is None or ev.project is None:
+            return None
+        best = None
+        for snap in self._snaps():
+            sc = ev.project(snap.pos)
+            if sc is None:
+                continue
+            d = geo.dist(sc, ev.screen)
+            if d <= self.settings.snap_px and (best is None or d < best[0]):
+                best = (d, snap.pos)
+        return best[1] if best else None
+
     def _press_fillet(self, ev):
         """Presse sur un coin d'un dessin validé : il passe en édition le temps
         du geste, glisser règle le rayon, relâcher enregistre."""
@@ -834,17 +975,21 @@ class Session:
             if d <= self.settings.snap_px and (best is None or d < best[0]):
                 best = (d, snap)
         if best is None:
-            self._warn("Bevel point : presse sur un coin d'un tracé, d'un chemin ou d'un rectangle, puis glisse")
+            self._warn("Bevel point: press on a corner of a polyline, path or rectangle, then drag")
             return
         snap = best[1]
         if self.begin_edit is None or not self.begin_edit(snap.comp_id):
             if self.pending is None and not self.message:
-                self._warn("Ce dessin ne peut pas être édité ici")
+                self._warn("This drawing cannot be edited here")
             return
         p = self.pending
         index = None
-        if p.kind in (RECT, BEVEL):
+        if p.kind == BEVEL:
             index = "bevel"
+        elif p.kind == RECT and len(p.points) == 2:
+            # One corner only: the one nearest to the pressed point.
+            cs = p.corner_points()
+            index = min(range(4), key=lambda k: geo.dist(cs[k], snap.pos))
         elif p.kind == TRACE and len(p.points) >= 3:
             # Le coin d'origine le plus proche du point visé (un point d'un bevel
             # déjà fait renvoie à son coin).
@@ -857,18 +1002,18 @@ class Session:
             self._end_edit()
             self.tool = FILLET
             if kind == TRACE:
-                self._warn("Bevel point : ce point est un bout de ligne, pas un coin")
+                self._warn("Bevel point: this point is the end of a line, not a corner")
             elif kind == SEGMENT:
-                self._warn("Bevel point : joins d'abord les segments avec « Créer un chemin », "
-                           "puis arrondis le coin du chemin")
+                self._warn("Bevel point: join the segments with \"Make path\" first, "
+                           "then round the corner of the path")
             else:
-                self._warn("Bevel point : seulement sur un coin de tracé, de chemin, de bevel ou de rectangle")
+                self._warn("Bevel point: only on a corner of a polyline, path, bevel or rectangle")
             return
         # Après l'édition d'un clic, on revient à l'outil Bevel point.
         self._before_edit = (FILLET, self._before_edit[1] if self._before_edit else self.guide)
-        if index != "bevel":
+        if p.kind == TRACE:
             p.fillet_segments = self.settings.fillet_segments
-        elif p.bevel <= 0:
+        elif p.bevel <= 0 and not p.fillets:
             p.segments = self.settings.fillet_segments
         self.gesture = {"mode": "fillet", "index": index, "press": ev.screen, "dragging": False,
                         "bevel": p.bevel, "fillets": dict(p.fillets)}
@@ -878,51 +1023,50 @@ class Session:
     def _fillet_corner_pos(self, g):
         p = self.pending
         if g["index"] == "bevel":
-            return p._rect_frame()[0] if p.kind == RECT else p.points[1]
-        return p.points[g["index"]]
+            return p.points[1]
+        return p.corner_points()[g["index"]]
 
     def _drag_fillet(self, g, world):
         """Le retrait du bevel le long des côtés vaut la distance coin-curseur."""
         p = self.pending
         d = geo.dist(self._fillet_corner_pos(g), world)
         if g["index"] == "bevel":
-            if p.kind == RECT:
-                p.bevel = min(d, p._rect_frame()[2])           # coin droit : rayon = retrait
-            else:
-                theta = p._corner_frame()[2]
-                p.bevel = 0.0 if theta is None else min(d * math.tan(theta / 2.0), p._corner_frame()[3])
+            theta = p._corner_frame()[2]
+            p.bevel = 0.0 if theta is None else min(d * math.tan(theta / 2.0), p._corner_frame()[3])
             return
         i = g["index"]
-        n = len(p.points)
-        a, b, c = p.points[i - 1], p.points[i], p.points[(i + 1) % n]
+        pts = p.corner_points()
+        n = len(pts)
+        a, b, c = pts[i - 1], pts[i], pts[(i + 1) % n]
         theta = geo.corner_angle(a, b, c)
         if theta is None or theta < 1e-3 or abs(theta - math.pi) < 1e-3:
             return
         retrait = min(d, min(geo.dist(a, b), geo.dist(b, c)) / 2.0)
         r = retrait * math.tan(theta / 2.0)
-        if r <= 1e-9:
+        if r <= 1e-9 and not (p.kind == RECT and p.bevel > 0):
             p.fillets.pop(i, None)
         else:
-            p.fillets[i] = r
+            p.fillets[i] = r      # a rectangle corner can also go back to sharp (0)
 
     def _fillet_radius(self, g):
         p = self.pending
         if g["index"] == "bevel":
             return p.bevel_radius()
-        return p.fillets.get(g["index"], 0.0)
+        default = p.bevel_radius() if p.kind == RECT else 0.0
+        return p.fillets.get(g["index"], default)
 
     def _finish_fillet(self, g):
         p = self.pending
         if not g["dragging"]:
             self.pending = None
             self._end_edit()
-            self._warn("Bevel point : presse sur le coin et glisse pour régler le rayon")
+            self._warn("Bevel point: press on the corner and drag to set the radius")
             return
         r = self._fillet_radius(g)
         if self.on_key(VALIDATE):
             note = self.message.split(")", 1)[1] if ")" in self.message else ""
-            self.message = ("Coin arrondi, rayon %s (Ctrl+Z pour revenir)" % self._fmt(r) if r > 0
-                            else "Coin remis vif (Ctrl+Z pour revenir)") + note
+            self.message = ("Corner rounded, radius %s (Ctrl+Z to undo)" % self._fmt(r) if r > 0
+                            else "Corner made sharp again (Ctrl+Z to undo)") + note
             self._changed()
 
     def _grab_curve(self, ref, t, ev, g):
@@ -959,14 +1103,14 @@ class Session:
             ctrl = sp.fit_stroke(raw, s.freehand_tolerance_px * world_per_px)
         if not ctrl:
             self.pending = None
-            self._warn("Trait trop court : presse et glisse pour dessiner")
+            self._warn("Stroke too short: press and drag to draw")
             return
         p.ctrl = ctrl
         p._points_from_ctrl()
         p.segments = geo.clamp(int(round(screen_len / s.freehand_px_per_segment)),
                                max(2, s.curve_min), s.curve_max)
         n = len(ctrl) - 2
-        self.message = "Trait vectorisé : %d point%s de contrôle" % (n, "s" if n > 1 else "")
+        self.message = "Stroke vectorized: %d control point%s" % (n, "s" if n > 1 else "")
 
     def on_release(self, ev):
         g = self.gesture
@@ -987,12 +1131,12 @@ class Session:
                 if p.kind == TRACE and i == 0 and len(p.points) >= 3 and not p.closed:
                     p.closed = True
                 elif p.needs_more():
-                    self._warn("Point confondu avec un point déjà posé")
+                    self._warn("Point on top of a point already placed")
                     return
             elif p.kind in (SEGMENT, CIRCLE) and len(p.points) == 2 and p.radius() < s.min_length:
                 p.points, p.ctrl, p.bent = g["origin"], g["ctrl"], g["bent"]
                 p.refs = g["refs"]
-                self._warn("Les deux extrémités ne peuvent pas être confondues")
+                self._warn("The two ends cannot be on top of each other")
                 return
         elif g["mode"] == "place":
             i = g["index"]
@@ -1000,7 +1144,7 @@ class Session:
                 p.points.pop(i)
                 p.refs.pop(i, None)
                 p.sync()
-                self._warn("Point confondu avec le précédent")
+                self._warn("Point on top of the previous one")
                 return
             p.default_bevel()
         self._changed()
@@ -1011,7 +1155,7 @@ class Session:
         p = self.pending
         if action == VALIDATE:
             if p is None:
-                self._warn("Rien à valider : dessine d'abord un composant")
+                self._warn("Nothing to validate: draw a shape first")
                 return False
             ok, reason = p.check(self.settings.min_length)
             if not ok:
@@ -1022,29 +1166,34 @@ class Session:
                 if self._edit_type == "path":
                     data["type"] = "path"
                 self.scene.update(self.editing, data)
-                label = LABELS.get(data["type"], "Dessin")
+                label = LABELS.get(data["type"], "Drawing")
                 self.pending = None
                 self._end_edit()
-                self.message = "%s modifié (Ctrl+Z pour revenir)%s" % (label, self._update_note())
+                self.message = "%s modified (Ctrl+Z to undo)%s" % (label, self._update_note())
                 self._changed()
                 return True
             self.scene.create(data)
             self.pending = None
-            self.message = "%s validé" % self.label(p.kind)
+            self.message = "%s validated" % self.label(p.kind)
             self._changed()
             return True
         if action == GUIDE:
             self.set_guide(not self.guide)
             return True
         if action == CANCEL:
+            if p is None and self.fit_a is not None:
+                self.fit_a = None
+                self.message = "Bevel: side A dropped"
+                self._changed()
+                return True
             if p is None:
                 return False
             self.pending = None
             if self.editing is not None:
                 self._end_edit()
-                self.message = "Édition abandonnée : le dessin reste tel quel"
+                self.message = "Editing dropped: the drawing stays as it was"
             else:
-                self.message = "%s annulé" % LABELS[p.kind]
+                self.message = "%s cancelled" % LABELS[p.kind]
             self._changed()
             return True
         if action == BACK:
@@ -1089,8 +1238,10 @@ class Session:
             })
         if p.kind == RECT:
             data["corners"] = [list(q) for q in rect_corners(p.points[0], p.points[1])]
-            if p.bevel_radius() > 0:
+            if p.bevel_radius() > 0 or p.fillets:
                 data["bevel"] = {"radius": p.bevel_radius(), "segments": p.segments}
+                if p.fillets:
+                    data["bevel"]["corners"] = {str(k): v for k, v in sorted(p.fillets.items())}
         if p.kind == ARC:
             data.update({"arc": {"start": list(p.points[0]), "end": list(p.points[1]),
                                  "through": list(p.points[2])},
@@ -1115,64 +1266,71 @@ class Session:
     def hint(self):
         text = self._hint()
         if self.editing is not None:
-            text = "Édition  ·  " + text
-        return "Ligne guide  ·  " + text if self.guide else text
+            text = "Editing  ·  " + text
+        return "Guide line  ·  " + text if self.guide else text
 
     def _hint(self):
         p = self.pending
         g = self.gesture
         if g is not None and g["mode"] == "segments":
-            return "%d segments  -  glisser à gauche : moins, à droite : plus" % p.segments
+            return "%d segments  -  drag left: fewer, right: more" % p.segments
         if g is not None and g["mode"] == "stroke":
-            return "Main levée : relâche pour vectoriser le trait"
+            return "Freehand: release to vectorize the stroke"
         if g is not None and g["mode"] == "fillet":
-            return "Bevel point : glisse pour le rayon, relâche pour enregistrer"
+            return "Bevel point: drag for the radius, release to save"
+        if p is None and self.fit_active():
+            if self.tool == CIRCLE:
+                return "Circle: click a round shape of the scan (its flat top or its side)"
+            if self.tool == ARC:
+                return "Arc: click a curved side of the scan"
+            return ("Bevel: click the second flat side" if self.fit_a is not None
+                    else "Bevel: click the first flat side of the corner")
         if p is None:
             return {
-                ARC: "Arc : clic pour le départ",
-                BEVEL: "Bevel : clic pour le départ",
-                FILLET: "Bevel point : presse sur un coin d'un tracé, d'un chemin ou d'un rectangle, puis glisse",
-                SEGMENT: "Segment : clic pour le départ (ou cliquer-glisser)",
-                FREEHAND: "Main levée : presse et dessine au crayon",
-                TRACE: "Tracé : clic pour le premier point",
-                CIRCLE: "Cercle : clic pour le centre (ou cliquer-glisser)",
-                RECT: "Rectangle : clic pour un coin (ou cliquer-glisser)",
+                ARC: "Arc: click for the start",
+                BEVEL: "Bevel: click for the start",
+                FILLET: "Bevel point: press on a corner of a polyline, path or rectangle, then drag",
+                SEGMENT: "Segment: click for the start (or click-drag)",
+                FREEHAND: "Freehand: press and draw like a pencil",
+                TRACE: "Polyline: click for the first point",
+                CIRCLE: "Circle: click for the center (or click-drag)",
+                RECT: "Rectangle: click for a corner (or click-drag)",
             }[self.tool]
         if p.editable_curve():
-            return ("%s, %d segments : saisir la courbe pour la cintrer, Maj + bouton milieu "
-                    "pour les segments, W pour valider" % (LABELS[p.kind], p.segments))
+            return ("%s, %d segments: grab the curve to bend it, Shift + middle drag "
+                    "for the segments, W to validate" % (LABELS[p.kind], p.segments))
         if p.kind == SEGMENT:
-            return "Segment : clic pour l'arrivée"
+            return "Segment: click for the end"
         if p.kind == RECT:
             if len(p.points) < 2:
-                return "Rectangle : clic pour le coin opposé"
+                return "Rectangle: click for the opposite corner"
             if p.bevel_radius() > 0:
-                return ("Rectangle, bevel %d segments : Maj + bouton milieu pour les segments, "
-                        "tirer la poignée sable pour le rayon, W pour valider" % p.segments)
-            return "Rectangle prêt : tirer la poignée sable du coin pour arrondir (bevel), W pour valider"
+                return ("Rectangle, bevel %d segments: Shift + middle drag for the segments, "
+                        "pull the sand handle for the radius, W to validate" % p.segments)
+            return "Rectangle ready: pull the sand handle of the corner to round it (bevel), W to validate"
         if p.kind == CIRCLE:
             if len(p.points) < 2:
-                return "Cercle : clic pour le rayon"
-            return "Cercle %d segments : Maj + bouton milieu pour régler, W pour valider" % p.segments
+                return "Circle: click for the radius"
+            return "Circle %d segments: Shift + middle drag to adjust, W to validate" % p.segments
         if p.kind == ARC:
             if len(p.points) < 2:
-                return "Arc : clic pour l'arrivée"
+                return "Arc: click for the end"
             if len(p.points) < 3:
-                return "Arc : clic sur un point de passage pour le courber"
-            return ("Arc %d segments : glisser un point pour ajuster, Maj + bouton milieu pour les "
-                    "segments, W pour valider" % p.segments)
+                return "Arc: click a point it goes through to bend it"
+            return ("Arc %d segments: drag a point to adjust, Shift + middle drag for the "
+                    "segments, W to validate" % p.segments)
         if p.kind == BEVEL:
             if len(p.points) < 2:
-                return "Bevel : clic pour le coin"
+                return "Bevel: click for the corner"
             if len(p.points) < 3:
-                return "Bevel : clic pour l'arrivée"
-            return ("Bevel %d segments : tirer la poignée sable pour le rayon, Maj + bouton milieu "
-                    "pour les segments, W pour valider" % p.segments)
+                return "Bevel: click for the end"
+            return ("Bevel %d segments: pull the sand handle for the radius, Shift + middle drag "
+                    "for the segments, W to validate" % p.segments)
         if p.closed:
-            return "Tracé fermé : W pour valider, Retour arrière pour rouvrir"
+            return "Closed polyline: W to validate, Backspace to open it again"
         if len(p.points) >= 3:
-            return "Tracé : clic pour continuer, clic sur le 1er point pour fermer, W pour valider"
-        return "Tracé : clic pour le point suivant, W pour valider"
+            return "Polyline: click to continue, click the 1st point to close, W to validate"
+        return "Polyline: click for the next point, W to validate"
 
     def _fmt(self, v):
         return "%.2f %s" % (v, self.unit)
@@ -1226,6 +1384,9 @@ class Session:
                     ov.badges.append((p._rect_frame()[0], str(p.segments)))  # au coin, hors de l'arc
                 if g is not None and g["mode"] == "grab" and g["index"] == ("bevel", 0) and g["dragging"]:
                     ov.cursor_label = "bevel " + self._fmt(p.bevel_radius())
+                if g is not None and g["mode"] == "fillet":
+                    ov.handles.append((self._fillet_corner_pos(g), "hot"))
+                    ov.cursor_label = "corner radius " + self._fmt(self._fillet_radius(g))
             else:
                 ov.handles = []
                 if (p.kind in (ARC, BEVEL) and len(p.points) == 3) or p.fillets:
@@ -1259,7 +1420,7 @@ class Session:
                                                    self._fmt(abs(ghost_target[1] - last[1])))
                 elif p.kind == CIRCLE:
                     ov.ghost_circle = (p.points[0], geo.dist(p.points[0], ghost_target))
-                    ov.cursor_label = "rayon " + self._fmt(geo.dist(last, ghost_target))
+                    ov.cursor_label = "radius " + self._fmt(geo.dist(last, ghost_target))
                 elif p.kind == ARC and len(p.points) == 2:
                     # L'arc fantôme passe par le curseur.
                     ov.ghost_lines = []
@@ -1271,12 +1432,17 @@ class Session:
             elif g is not None and g["mode"] in ("place", "grab") and g["dragging"] and len(p.points) >= 2:
                 i = g["index"]
                 if p.kind == CIRCLE:
-                    ov.cursor_label = "rayon " + self._fmt(p.radius())
+                    ov.cursor_label = "radius " + self._fmt(p.radius())
                 elif isinstance(i, int) and i > 0:
                     ov.cursor_label = self._fmt(geo.dist(p.points[i - 1], p.points[i]))
+        if p is None and self.fit_a is not None and self.fit_a[1] is not None:
+            ov.ghost_lines.append(self.fit_a[1])
+        if p is None and self.tool == FILLET and self.fillet_hover is not None:
+            ov.handles.append((self.fillet_hover, "hot"))
+            ov.cursor_label = "drag to round this corner"
         if g is not None and g["mode"] == "segments":
             ov.segment_gesture = True
             ov.cursor_label = "%d segments" % p.segments
         elif p is not None and p.segmentable() and g is None and self.shift_held:
-            ov.cursor_label = "Maj + bouton milieu : %d segments" % p.segments
+            ov.cursor_label = "Shift + middle drag: %d segments" % p.segments
         return ov

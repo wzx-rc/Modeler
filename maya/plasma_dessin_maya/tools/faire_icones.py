@@ -41,6 +41,13 @@ def save(name, kind, color):
 
 save("out_plasmaDessin", "trace", icones.GREEN)
 save("plasma_groupe", "group", icones.GREEN)
+save("plasma_logo", "logo", icones.GREEN)
+for px in (64, 128):   # Attribute Editor header
+    pm = icones.pixmap("logo", px, px)
+    pm.save(os.path.join(OUT, "plasma_logo_%d.png" % px))
+# Shelf button (the installed button points to plasma_dessin.png): the PLASMA mark.
+for px, suffix in ((32, ""), (48, "_150"), (64, "_200"), (256, "_256")):
+    icones.pixmap("logo", px, px).save(os.path.join(OUT, "plasma_dessin%s.png" % suffix))
 for kind in icones.KINDS:
     if kind == "fillet":
         continue

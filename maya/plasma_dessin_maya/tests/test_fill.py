@@ -160,7 +160,7 @@ class FreeModeTests(unittest.TestCase):
             self.assertTrue(any(geo.dist(tuple(q), v) < 1e-9 for v in res.vertices[-12:]))
         with self.assertRaises(fill.FillError) as ctx:              # écart impair : pas que des quads
             fill.fill_components([self.circle("o", (0, 0), 5, 24), self.circle("i", (0, 0), 2, 13)])
-        self.assertIn("pair", str(ctx.exception))
+        self.assertIn("even", str(ctx.exception))
         with self.assertRaises(fill.FillError):                     # intérieur plus segmenté : refusé
             fill.fill_components([self.circle("o", (0, 0), 5, 12), self.circle("i", (0, 0), 2, 24)])
         res = fill.fill_components(comps, respect_segments=False)

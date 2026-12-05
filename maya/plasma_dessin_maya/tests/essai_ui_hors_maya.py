@@ -258,7 +258,7 @@ s = c.session
 c._cursor_over_view = lambda: True
 shot(pal, "repos")
 assert pal.next_step()[0] == "2" and not pal.path_btn.isEnabled()
-assert "Sélectionne" in pal.path_btn.toolTip()
+assert "Select" in pal.path_btn.toolTip()
 
 # 0. Un maillage qui n'est pas à PLASMA (un scan) sélectionné : la carte propose de le prendre comme support.
 scan_t = create_node("transform", name="scan_brut")
@@ -287,7 +287,7 @@ segs = ls(type="plasmaDessin")
 assert len(segs) == 4, segs
 d0 = json.loads(get_attr(segs[0] + ".plasmaData"))
 assert d0["type"] == "segment" and d0["draw3d"][0] == [0, 0.0, 0] and len(d0["points"]) == 3, d0
-assert all(NODES[n]["parent"].startswith("|PLASMA_lignes|plasma_segment_") for n in segs)
+assert all(NODES[n]["parent"].startswith("|PLASMA_lines|plasma_segment_") for n in segs)
 pr = dessin_vue.prepare(get_attr(segs[0] + ".plasmaData"))
 assert pr["line"][0] == (0, 0.0, 0) and len(pr["dots"]) == 3 and not pr["guide"]
 lo, hi = dessin_vue.bounds(get_attr(segs[0] + ".plasmaData"))
@@ -299,16 +299,16 @@ c.deactivate()
 select([NODES[n]["parent"] for n in segs])
 pal.refresh_selection()
 step, todo, advised = pal.next_step()
-assert step == "3" and "4 courbes" in todo and advised == "path", (step, todo)
+assert step == "3" and "4 selected curves" in todo and advised == "path", (step, todo)
 assert pal.path_btn.property("next") == "true" and pal.fill_btn.property("next") == "false"
-assert pal.path_btn.isEnabled() and pal.sec_build.summary.text() == "4 dessins", pal.sec_build.summary.text()
+assert pal.path_btn.isEnabled() and pal.sec_build.summary.text() == "4 drawings", pal.sec_build.summary.text()
 shot(pal, "selection")
 pal.path_btn.click()
 paths = ls(type="plasmaDessin")
 assert len(paths) == 1, paths            # les 4 segments sont remplacés par le chemin
 dp = json.loads(get_attr(paths[0] + ".plasmaData"))
 assert dp["type"] == "path" and dp["closed"] and len(dp["points"]) == 8, dp
-assert "Chemin fermé : 4 courbes, 8 points" in s.message, s.message
+assert "Closed path: 4 curves, 8 points" in s.message, s.message
 
 # 3. Un cercle dedans, puis Remplir la sélection (chemin + cercle).
 c.activate("circle")
@@ -318,8 +318,8 @@ s.on_key("validate")
 c.deactivate()
 select([NODES[n]["parent"] for n in ls(type="plasmaDessin")])
 pal.refresh_selection()
-assert pal.next_step()[0] == "3" and "2 formes fermées" in pal.next_step()[1], pal.next_step()
-assert pal.fill_btn.text() == "Remplir la sélection en quads"
+assert pal.next_step()[0] == "3" and "2 selected closed shapes" in pal.next_step()[1], pal.next_step()
+assert pal.fill_btn.text() == "Fill the selection with quads"
 pal.fill_btn.click()
 fill = json.loads(cmds.plasmaQuadFill.call_args[0][0])
 assert all(len(f) == 4 for f in fill["faces"]) and len(fill["faces"]) >= 8, s.message
@@ -341,16 +341,16 @@ pal.edit_btn.click()
 assert c.active and s.editing == uuid_before and s.pending.kind == "circle"
 assert dessin_vue.is_edited(uuid_before)       # le nœud se cache, l'aperçu le remplace
 pal.segments.setValue(12)
-assert pal.validate.text().startswith("Enregistrer")
+assert pal.validate.text().startswith("Save")
 shot(pal, "edition")
 pal.validate.click()
 dc = json.loads(get_attr(circle + ".plasmaData"))
 assert dc["segments"] == 12 and len(dc["points"]) == 12 and dc["radius"] == 1.0, dc
 assert NODES[NODES[circle]["parent"]]["uuid"] == uuid_before and not dessin_vue.is_edited(uuid_before)
-assert "Cercle modifié" in s.message, s.message
+assert "Circle modified" in s.message, s.message
 # v0.15 : le remplissage lié au cercle a été refait tout seul, sous le même nom.
 assert len(FILLS) == 2 and FILLS[1]["name"] == fill_name, [f["name"] for f in FILLS]
-assert "maillage %s mis à jour" % fill_name in s.message, s.message
+assert "mesh %s updated" % fill_name in s.message, s.message
 assert len(FILLS[1]["vertices"]) != len(FILLS[0]["vertices"])       # 12 segments au lieu de 8
 assert len([n for n in NODES if n.startswith("|" + fill_name)]) == 2 and not obj_exists(fill_name + "_ancien")
 c.deactivate()
@@ -374,7 +374,7 @@ dpath = json.loads(get_attr(paths[0] + ".plasmaData"))
 assert dpath["type"] == "path" and dpath["closed"] and "base_points" in dpath, dpath.keys()
 assert len(dpath["base_points"]) == 8 and len(dpath["fillets"]) == 1 and len(dpath["points"]) == 8 + 4
 assert abs(list(dpath["fillets"].values())[0] - 1.0) < 1e-9
-assert "Coin arrondi" in s.message and fill_name in s.message, s.message   # maillage refait ou gardé, mais dit
+assert "Corner rounded" in s.message and fill_name in s.message, s.message   # maillage refait ou gardé, mais dit
 assert len(FILLS) >= 2
 c.deactivate()
 
@@ -401,17 +401,17 @@ c.deactivate()
 curve(degree=3, point=[[5, 0, 0], [8, 0, 3], [11, 0, 0]], knot=[0, 0, 0, 1, 1, 1], name="arc_maya")
 select(["arc_maya"])
 pal.refresh_selection()
-assert "1 courbe Maya" in pal.sec_build.summary.text() and pal.path_btn.isEnabled()
+assert "1 Maya curve" in pal.sec_build.summary.text() and pal.path_btn.isEnabled()
 pal.path_btn.click()
 assert obj_exists("arc_maya")
 arcs = [n for n in ls(type="plasmaDessin") if json.loads(get_attr(n + ".plasmaData"))["type"] == "path"
         and not json.loads(get_attr(n + ".plasmaData"))["closed"]]
 assert len(arcs) == 1 and len(json.loads(get_attr(arcs[0] + ".plasmaData"))["points"]) == 17
-assert "ouvert" in s.message and "Fermer" in s.message, s.message
+assert "Open" in s.message and "Close" in s.message, s.message
 
 # 6. « Convertir en courbes Maya » n'existe plus (v0.15) ; Redresser est le gros bouton de l'étape 4.
 assert not hasattr(pal, "bake_btn") and not hasattr(c, "bake_selected")
-assert pal.straighten_btn.minimumHeight() >= 44 and "REDRESSER" in pal.straighten_btn.text()
+assert pal.straighten_btn.minimumHeight() >= 44 and "STRAIGHTEN" in pal.straighten_btn.text()
 # Tous les boutons, cases et champs de la palette ont une infobulle.
 missing = [w.text() if hasattr(w, "text") else type(w).__name__
            for w in pal.findChildren(QtWidgets.QAbstractButton) + pal.findChildren(QtWidgets.QAbstractSpinBox)

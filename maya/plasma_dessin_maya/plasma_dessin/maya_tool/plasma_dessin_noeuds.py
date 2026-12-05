@@ -210,9 +210,19 @@ def _icons_on_path():
         pass
 
 
+def _ae_template():
+    """Attribute Editor header with the PLASMA mark (see plasma_dessin.maya_tool.ae)."""
+    try:
+        from plasma_dessin.maya_tool import ae
+        ae.register()
+    except Exception:
+        pass
+
+
 def initializePlugin(obj):
     _icons_on_path()
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.15.0", "Any")
+    _ae_template()
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.16.0", "Any")
     plugin.registerNode(NODE_NAME, NODE_ID, DessinNode.creator, DessinNode.initialize,
                         om.MPxNode.kLocatorNode, DB_CLASS)
     omr.MDrawRegistry.registerDrawOverrideCreator(DB_CLASS, REGISTRANT, DessinOverride.creator)

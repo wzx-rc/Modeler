@@ -120,7 +120,7 @@ assert len(mine) == 1 and mine[0] in shelves["Custom"] and not shelves["General"
 assert not os.path.exists(os.path.join(target, "fichier_perime.py")), "mise à jour pas propre"
 assert ("unload",) in events
 journal = open(os.path.join(app_dir, "plasma_dessin_journal.txt"), encoding="utf-8").read()
-assert "installateur" in journal and "bouton PLASMA remplacé" in journal, journal
+assert "installateur" in journal and "PLASMA button replaced" in journal, journal
 
 # 3e cas : première installation (aucun bouton PLASMA nulle part). Aucune étagère
 # existante n'est modifiée : PLASMA crée sa propre étagère et y pose son bouton.

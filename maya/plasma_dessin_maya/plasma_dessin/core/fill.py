@@ -117,7 +117,7 @@ def resample_loop(loop, n, corners=()):
         closed = list(loop) + [loop[0]]
         return _along(closed, n)[:-1]
     if n < len(corners):
-        raise FillError("Pas assez de points (%d) pour garder les %d coins" % (n, len(corners)))
+        raise FillError("Not enough points (%d) to keep the %d corners" % (n, len(corners)))
     pieces = []
     for ci, c in enumerate(corners):
         nxt = corners[(ci + 1) % len(corners)]
@@ -353,7 +353,7 @@ def bridge(outer, inner, rings=0, respect_inner=True, respect_outer=False,
     """
     outer, inner = _prepare(outer), _prepare(inner)
     if len(outer) < 3 or len(inner) < 3:
-        raise FillError("Les deux boucles doivent avoir au moins 3 points")
+        raise FillError("Both loops need at least 3 points")
     outer_src = _prepare(outer_curve) if outer_curve else outer
     inner_src = _prepare(inner_curve) if inner_curve else inner
     oc = find_corners(outer_src)
@@ -369,12 +369,12 @@ def bridge(outer, inner, rings=0, respect_inner=True, respect_outer=False,
             # Contour plus segmenté que la forme intérieure : transitions 3 vers 1.
             return bridge_transition(outer, inner, rings)
         if len(outer) > len(inner):
-            raise FillError("Le contour a %d segments et la forme intérieure %d : l'écart doit être pair "
-                            "pour n'avoir que des quads. Ajoute ou enlève 1 segment au cercle, ou désactive "
-                            "« Respecter les segments »" % (len(outer), len(inner)))
-        raise FillError("Les deux formes ont un nombre de segments différent (%d et %d), et la forme "
-                        "intérieure est la plus segmentée : aligne-les, ou désactive « Respecter les "
-                        "segments »" % (len(outer), len(inner)))
+            raise FillError("The outline has %d segments and the inner shape %d: the difference must be even "
+                            "to get only quads. Add or remove 1 segment on the circle, or turn off "
+                            "\"Keep segments\"" % (len(outer), len(inner)))
+        raise FillError("The two shapes have different segment counts (%d and %d), and the inner "
+                        "shape has the most: match them, or turn off \"Keep "
+                        "segments\"" % (len(outer), len(inner)))
     if respect_inner:
         n = len(inner)
     elif respect_outer:
@@ -405,8 +405,8 @@ def bridge(outer, inner, rings=0, respect_inner=True, respect_outer=False,
             oc = [(c - oc[0]) % len(outer_src) for c in oc]
         return bridge_transition(resample_loop(outer_src, n_out, oc), inner, rings)
     if (respect_inner or respect_outer) and n < max(len(oc), len(ic)):
-        raise FillError("Le cercle a %d segments mais le contour impose %d points (coins et bevels) : "
-                        "augmente sa segmentation ou désactive « Respecter les segments »"
+        raise FillError("The circle has %d segments but the outline needs %d points (corners and bevels): "
+                        "raise its segments or turn off \"Keep segments\""
                         % (n, max(len(oc), len(ic))))
     n = max(n, len(oc), len(ic), 3)
 
@@ -483,7 +483,7 @@ def _match_columns(outer, inner, max_gap):
             g = [1 + es[j + 1] - es[j] for j in range(ni)]
             best = (cost[extra], m, g)
     if best is None:
-        raise FillError("Pas de correspondance trouvée entre le contour et la forme intérieure")
+        raise FillError("No match found between the outline and the inner shape")
     return best[1], best[2]
 
 
@@ -562,7 +562,7 @@ def bridge_transition(outer, inner, rings=0):
     outer, inner = _prepare(outer), _prepare(inner)
     no, ni = len(outer), len(inner)
     if (no - ni) % 2 or no < ni:
-        raise FillError("Transition impossible entre %d et %d points" % (no, ni))
+        raise FillError("No transition possible between %d and %d points" % (no, ni))
     max_gap = 2 * int(math.ceil((no - ni) / float(2 * ni))) + 1 + 2
     m, gaps = _match_columns(outer, inner, max_gap)
     # Forme intérieure suréchantillonnée : chaque arête reçoit autant de colonnes
@@ -710,16 +710,16 @@ def fill_components(components, rings=0, respect_segments=True, density=None):
     borders = [c for c in components if not is_guide(c)]
     loops = [c for c in borders if c.get("closed") and len(c["points"]) >= 3]
     if len(loops) < 2:
-        raise FillError("Il faut deux composants fermés : un contour extérieur et une forme "
-                        "à l'intérieur (ex. un rectangle et un cercle)")
+        raise FillError("It takes two closed shapes: an outer outline and a shape "
+                        "inside it (e.g. a rectangle and a circle)")
     loops.sort(key=lambda c: abs(signed_area(c["points"])), reverse=True)
     outer = loops[0]
     inside = [c for c in loops[1:]
               if all(point_in_polygon(tuple(p), outer["points"]) for p in c["points"])]
     if not inside:
-        raise FillError("Aucune boucle fermée n'est entièrement dans le contour extérieur")
+        raise FillError("No closed loop lies fully inside the outer outline")
     if len(inside) > 1:
-        raise FillError("Plusieurs formes intérieures : ce remplissage n'en gère qu'une pour l'instant")
+        raise FillError("Several inner shapes: this fill handles only one for now")
     inner = inside[0]
     def shared(c):
         # Bord partagé avec une partie voisine déjà remplie : ses sommets sont
@@ -743,15 +743,15 @@ def fill_components(components, rings=0, respect_segments=True, density=None):
         if g.get("closed") and len(pts) >= 3:
             if not all(in_outer(p) for p in pts):
                 if any(in_outer(p) for p in pts):
-                    raise FillError("Une ligne guide fermée coupe le contour extérieur")
+                    raise FillError("A closed guide line crosses the outer outline")
                 continue
             if all(point_in_polygon(tuple(p), pts) for p in inner["points"]):
                 mids.append(g)
             elif any(point_in_polygon(tuple(p), pts) for p in inner["points"]):
-                raise FillError("Une ligne guide fermée coupe la forme intérieure")
+                raise FillError("A closed guide line crosses the inner shape")
             else:
-                raise FillError("Une ligne guide fermée doit entourer la forme intérieure "
-                                "(elle devient une boucle d'arêtes)")
+                raise FillError("A closed guide line must surround the inner shape "
+                                "(it becomes an edge loop)")
         elif len(pts) >= 2:
             line = _open_curve(g)
             mids_pts = [((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0) for a, b in zip(line, line[1:])]
@@ -772,7 +772,7 @@ def fill_components(components, rings=0, respect_segments=True, density=None):
         mids.sort(key=lambda c: abs(signed_area(c["points"])), reverse=True)
         for a, b in zip(mids, mids[1:]):
             if not all(point_in_polygon(tuple(p), a["points"]) for p in b["points"]):
-                raise FillError("Deux lignes guides fermées se croisent")
+                raise FillError("Two closed guide lines cross")
         chain = [outer] + mids + [inner]
         entries = []
         for c in chain:
@@ -799,8 +799,8 @@ def fill_components(components, rings=0, respect_segments=True, density=None):
     res.info.update({"outer": outer.get("id"), "inner": inner.get("id"),
                      "respect_segments": respect_segments})
     if res.info["flipped"] or res.info["outside"]:
-        raise FillError("Pas de remplissage propre trouvé (%d quads retournés, %d points hors zone) : "
-                        "forme trop irrégulière pour cet algorithme" % (res.info["flipped"], res.info["outside"]))
+        raise FillError("No clean fill found (%d flipped quads, %d points outside): "
+                        "shape too irregular for this algorithm" % (res.info["flipped"], res.info["outside"]))
     return res
 
 
@@ -909,10 +909,10 @@ def _spoke_anchors(path, loops, tol):
         elif hits:
             hit = hits[0]
         else:
-            what = "le contour extérieur" if b == 0 else (
-                "la forme intérieure" if b == last else "une ligne guide fermée")
-            raise FillError("Une ligne guide ouverte doit relier le contour extérieur à la forme "
-                            "intérieure : elle ne touche pas %s" % what)
+            what = "the outer outline" if b == 0 else (
+                "the inner shape" if b == last else "a closed guide line")
+            raise FillError("An open guide line must link the outer outline to the inner "
+                            "shape: it does not touch %s" % what)
         prev = hit[0]
         params.append(hit[0])
         points.append(hit[1])
@@ -1131,8 +1131,8 @@ def bridge_guided(loops, spokes, rings=0, density=None):
             tot = acc[-1]
             pos = [(acc[i] - acc[L["anchor"][0]]) % tot for i in L["anchor"]]
             if any(pos[k + 1] <= pos[k] + 1e-12 for k in range(m - 1)):
-                raise FillError("Les lignes guides se croisent ou touchent deux fois le même point : "
-                                "elles doivent rester dans le même ordre d'une boucle à l'autre")
+                raise FillError("Guide lines cross or touch the same point twice: "
+                                "they must keep the same order from one loop to the other")
         # Segments par portion (entre deux lignes guides voisines).
         mins = [1] * m
         for L in loops:
@@ -1150,15 +1150,15 @@ def bridge_guided(loops, spokes, rings=0, density=None):
             ln = len(L["work"])
             c = [((L["anchor"][(k + 1) % m] - L["anchor"][k]) % ln) or ln for k in range(m)]
             if counts is not None and c != counts:
-                raise FillError("Entre les lignes guides, les deux formes n'ont pas le même nombre "
-                                "de segments : désactive « Respecter les segments »")
+                raise FillError("Between the guide lines, the two shapes do not have the same number "
+                                "of segments: turn off \"Keep segments\"")
             counts = c
         if counts is not None:
             for k in range(m):
                 if counts[k] < mins[k]:
-                    raise FillError("Entre deux lignes guides, la forme segmentée n'a que %d segments "
-                                    "mais le contour impose %d points : augmente sa segmentation ou "
-                                    "désactive « Respecter les segments »" % (counts[k], mins[k]))
+                    raise FillError("Between two guide lines, the segmented shape has only %d segments "
+                                    "but the outline needs %d points: raise its segments or "
+                                    "turn off \"Keep segments\"" % (counts[k], mins[k]))
         else:
             n = _free_n([L["src"] for L in loops], [L["corners"] for L in loops], density)
             lengths = []
@@ -1189,14 +1189,14 @@ def bridge_guided(loops, spokes, rings=0, density=None):
     else:
         sizes = {len(L["pts"]) for L in fixed}
         if len(sizes) > 1:
-            raise FillError("Les deux formes ont un nombre de segments différent (%s) : aligne-les, "
-                            "ou désactive « Respecter les segments »" % " et ".join(str(s) for s in sorted(sizes)))
+            raise FillError("The two shapes have different segment counts (%s): match them, "
+                            "or turn off \"Keep segments\"" % " and ".join(str(s) for s in sorted(sizes)))
         need = max([len(L["corners"]) for L in loops if not L["fixed"]] + [0])
         if sizes:
             n = sizes.pop()
             if n < need:
-                raise FillError("Le cercle a %d segments mais une boucle impose %d points (coins) : "
-                                "augmente sa segmentation ou désactive « Respecter les segments »" % (n, need))
+                raise FillError("The circle has %d segments but a loop needs %d points (corners): "
+                                "raise its segments or turn off \"Keep segments\"" % (n, need))
         else:
             n = _free_n([L["src"] for L in loops], [L["corners"] for L in loops], density)
         cols = []

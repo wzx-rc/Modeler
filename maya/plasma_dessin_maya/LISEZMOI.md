@@ -1,4 +1,21 @@
-# PLASMA · Lignes de force (v0.15)
+# PLASMA · Force Lines (v0.16)
+
+Nouveau en v0.16 (demandes de Romain du 5 déc 2026, 9 h 48) :
+- **Toute l'interface en anglais** (palette, messages, textes de la vue, Attribute Editor, diagnostic, installateur). Le groupe de rangement s'appelle `PLASMA_lines` ; un ancien `PLASMA_lignes` est toujours retrouvé et utilisé.
+- **W valide et l'outil reste actif.** W est aussi le raccourci Translate de Maya. Le filtre clavier le prend même quand le curseur est sur la palette (sauf dans un champ texte). Et si Maya traite W avant nous, l'outil le voit au changement d'outil : il valide le dessin et revient tout seul à PLASMA.
+- **Circle, Arc, Bevel ajustés sur le scan d'un clic** (case *Fit to scan*, active dès qu'un scan est pris), comme Trou / Cylindre / Biseau de plasma_retopo :
+  - Circle : clic sur le dessus plat d'une forme ronde (bossage, fond de trou) : le cercle passe par son bord ; ou clic sur son flanc : le cercle passe par le flanc vu dans l'axe.
+  - Arc : clic sur un flanc arrondi (coin arrondi, cylindre partiel) : l'arc couvre la partie arrondie, pas les murs plats qui la prolongent.
+  - Bevel : clic sur les deux faces plates d'un coin arrondi : coin là où elles se croisent, rayon là où elles s'arrêtent.
+  - Le résultat reste un dessin en cours, réglable avec ses poignées et Maj + milieu, jusqu'à W. Case décochée, ou sans scan : dessin à la main comme avant.
+  - Faces lues autour du clic seulement (15 000 au plus), jamais tout le scan. Une face penchée (ni dessus ni flanc) est refusée avec un message.
+- **Bevel point coin par coin** : sur un rectangle, seul le coin pressé s'arrondit (avant : les quatre). Chaque coin garde son rayon. Le coin visé est surligné avant de presser.
+- **Icônes** : marque PLASMA (trois lignes de force) dans la barre de titre de la palette et sur le bouton d'étagère, dossier vert pour le groupe, icône par dessin sur le transform et la forme. La version est dans le titre de la fenêtre.
+- **Attribute Editor** d'un dessin : en-tête avec la marque PLASMA, ce qu'est le dessin (type, bord / guide, points, segments, rayon, scan) et deux boutons *Edit in PLASMA* / *Open palette* ; le JSON brut et les attributs de localisateur sont cachés.
+
+Pas encore vérifié dans Maya : tout ce qui précède a ses tests hors Maya (164 tests + 3 bancs), pas d'essai dans un vrai Maya.
+
+# Avant : v0.15
 
 Nouveau en v0.15 :
 - **Dessin sur le scan plus fluide.** Trois causes de lenteur retirées :

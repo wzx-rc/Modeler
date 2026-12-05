@@ -90,23 +90,23 @@ def _stop_running(cmds, lines):
     if mod is not None:
         try:
             mod.stop()
-            _log(lines, "outil arrêté")
+            _log(lines, "tool stopped")
         except Exception as exc:  # noqa: BLE001 - on continue le nettoyage
-            _log(lines, "arrêt de l'outil : %s" % exc)
+            _log(lines, "stopping the tool: %s" % exc)
     try:
         if cmds.workspaceControl(WORKSPACE, exists=True):
             cmds.workspaceControl(WORKSPACE, e=True, close=True)
             cmds.deleteUI(WORKSPACE, control=True)
-            _log(lines, "palette fermée")
+            _log(lines, "palette closed")
     except Exception as exc:  # noqa: BLE001
-        _log(lines, "fermeture de la palette : %s" % exc)
+        _log(lines, "closing the palette: %s" % exc)
     try:
         if cmds.currentCtx() == CTX:
             cmds.setToolTo("selectSuperContext")
         if cmds.contextInfo(CTX, exists=True):
             cmds.deleteUI(CTX, toolContext=True)
     except Exception as exc:  # noqa: BLE001
-        _log(lines, "contexte d'outil : %s" % exc)
+        _log(lines, "tool context: %s" % exc)
     try:
         if cmds.objExists(PREVIEW_NODE):
             state = cmds.undoInfo(q=True, state=True)
@@ -116,13 +116,13 @@ def _stop_running(cmds, lines):
             finally:
                 cmds.undoInfo(stateWithoutFlush=state)
     except Exception as exc:  # noqa: BLE001
-        _log(lines, "nœud d'aperçu : %s" % exc)
+        _log(lines, "preview node: %s" % exc)
     try:
         if cmds.pluginInfo(PLUGIN, q=True, loaded=True):
             cmds.unloadPlugin(PLUGIN, force=True)
-            _log(lines, "plug-in d'aperçu déchargé")
+            _log(lines, "preview plug-in unloaded")
     except Exception as exc:  # noqa: BLE001
-        _log(lines, "déchargement du plug-in : %s" % exc)
+        _log(lines, "unloading the plug-in: %s" % exc)
     # Plug-in des dessins : jamais déchargé de force si la scène contient des
     # dessins PLASMA (ils deviendraient inconnus). Son enveloppe ne change pas ;
     # l'aspect des dessins vient du paquet, qui est bien mis à jour.
@@ -130,18 +130,18 @@ def _stop_running(cmds, lines):
         if cmds.pluginInfo(NODES_PLUGIN, q=True, loaded=True):
             drawings = cmds.ls(type=NODE_TYPE) or []
             if drawings:
-                _log(lines, "plug-in des dessins gardé chargé (%d dessins dans la scène)" % len(drawings))
+                _log(lines, "drawings plug-in kept loaded (%d drawings in the scene)" % len(drawings))
             else:
                 cmds.unloadPlugin(NODES_PLUGIN)
-                _log(lines, "plug-in des dessins déchargé")
+                _log(lines, "drawings plug-in unloaded")
     except Exception as exc:  # noqa: BLE001
-        _log(lines, "plug-in des dessins : %s" % exc)
+        _log(lines, "drawings plug-in: %s" % exc)
     gone = [n for n in list(sys.modules) if n == PACKAGE or n.startswith(PACKAGE + ".") or n == PLUGIN
             or n == NODES_PLUGIN]
     for n in gone:
         del sys.modules[n]
     if gone:
-        _log(lines, "ancien code retiré de la mémoire (%d modules)" % len(gone))
+        _log(lines, "old code removed from memory (%d modules)" % len(gone))
 
 
 # ---------------------------------------------------------------- fichiers
@@ -163,7 +163,7 @@ def _install_files(cmds, src, lines):
         old = os.path.join(d, PACKAGE)
         if os.path.normcase(old) == src_norm or not _is_ours(old):
             continue
-        _log(lines, "ancienne version %s retirée : %s" % (_version_of(old), old))
+        _log(lines, "old version %s removed: %s" % (_version_of(old), old))
         _rmtree(old)
     # Autres copies visibles par Python (dossier ajouté à la main) : on ne
     # touche pas aux fichiers, mais elles ne masquent plus la nouvelle version.
@@ -176,11 +176,11 @@ def _install_files(cmds, src, lines):
             continue
         if _is_ours(os.path.join(p, PACKAGE)):
             sys.path.remove(p)
-            _log(lines, "ATTENTION : autre copie ignorée pour cette session : %s. "
-                        "Supprime-la (ou retire ce chemin de userSetup.py) pour éviter un conflit "
-                        "au prochain démarrage." % os.path.join(p, PACKAGE))
+            _log(lines, "WARNING: other copy ignored for this session: %s. "
+                        "Delete it (or remove that path from userSetup.py) to avoid a conflict "
+                        "at the next start." % os.path.join(p, PACKAGE))
     if os.path.normcase(os.path.normpath(target)) == src_norm:
-        _log(lines, "le zip a été décompressé dans le dossier de scripts : rien à copier")
+        _log(lines, "the zip was unpacked in the scripts folder: nothing to copy")
     else:
         if os.path.isdir(target):
             if _is_ours(target):
@@ -188,13 +188,13 @@ def _install_files(cmds, src, lines):
             else:  # dossier homonyme qui n'est pas PLASMA : mis de côté, pas supprimé
                 backup = "%s_sauvegarde_%d" % (target, int(time.time()))
                 os.rename(target, backup)
-                _log(lines, "dossier homonyme mis de côté : %s" % backup)
+                _log(lines, "folder with the same name set aside: %s" % backup)
         if not os.path.isdir(target_root):
             os.makedirs(target_root)
         shutil.copytree(src, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     if target_root not in sys.path:
         sys.path.insert(0, target_root)
-    _log(lines, "version %s copiée dans %s" % (_version_of(target), target))
+    _log(lines, "version %s copied to %s" % (_version_of(target), target))
     return target
 
 
@@ -205,7 +205,7 @@ def _shelf_button(cmds, mel, target, lines):
     except Exception:  # noqa: BLE001
         top = None
     if not top or not cmds.tabLayout(top, exists=True):
-        _log(lines, "étagère introuvable : pas de bouton (la palette s'ouvre quand même)")
+        _log(lines, "shelf not found: no button (the palette opens anyway)")
         return None
     shelves = cmds.tabLayout(top, q=True, childArray=True) or []
     home = None
@@ -237,20 +237,20 @@ def _shelf_button(cmds, mel, target, lines):
                 break
         else:
             shelf = cmds.shelfLayout(OWN_SHELF, parent=top)
-            _log(lines, "étagère « %s » créée" % OWN_SHELF)
+            _log(lines, "shelf \"%s\" created" % OWN_SHELF)
     icons = os.path.join(target, "icons")
     icon = os.path.join(icons, "plasma_dessin.png").replace("\\", "/")
     cmds.shelfButton(
         parent=shelf, label="PLASMA", docTag=DOC_TAG, image=icon, image1=icon,
-        annotation="PLASMA · Lignes de force : ouvrir la palette",
+        annotation="PLASMA · Force Lines: open the palette",
         command=SHELF_COMMAND, sourceType="python",
-        menuItem=[("Ouvrir la palette", SHELF_COMMAND),
+        menuItem=[("Open the palette", SHELF_COMMAND),
                   ("Diagnostic", "import plasma_dessin\nplasma_dessin.diagnostic()"),
-                  ("Arrêter l'outil", "import plasma_dessin\nplasma_dessin.stop()")],
+                  ("Stop the tool", "import plasma_dessin\nplasma_dessin.stop()")],
         menuItemPython=[0, 1, 2])
     # Les autres étagères ne sont ni touchées ni enregistrées ici (pas de
     # saveAllShelves) : Maya enregistre les étagères à sa fermeture.
-    _log(lines, "bouton PLASMA %s sur l'étagère « %s »" % ("remplacé" if removed else "ajouté",
+    _log(lines, "PLASMA button %s on the shelf \"%s\"" % ("replaced" if removed else "added",
                                                            shelf.split("|")[-1]))
     return shelf.split("|")[-1]
 
@@ -262,8 +262,8 @@ def install():
     lines = []
     src = os.path.join(_here(), PACKAGE)
     if not _is_ours(src):
-        msg = ("Dossier %s introuvable à côté de l'installateur. Décompresse tout le zip, "
-               "puis glisse INSTALLER_glisser_dans_maya.py depuis le dossier décompressé." % PACKAGE)
+        msg = ("Folder %s not found next to the installer. Unpack the whole zip, "
+               "then drag INSTALLER_glisser_dans_maya.py from the unpacked folder." % PACKAGE)
         cmds.confirmDialog(title="PLASMA", message=msg, button=["OK"])
         raise RuntimeError(msg)
     new_version = _version_of(src)
@@ -274,7 +274,7 @@ def install():
 
     import plasma_dessin  # la copie qui vient d'être installée
     if os.path.normcase(os.path.dirname(os.path.abspath(plasma_dessin.__file__))) != os.path.normcase(target):
-        _log(lines, "ATTENTION : Python charge %s au lieu de %s" % (plasma_dessin.__file__, target))
+        _log(lines, "WARNING: Python loads %s instead of %s" % (plasma_dessin.__file__, target))
     # Plug-in des dessins : chargé et marqué en chargement automatique, pour que
     # les scènes qui contiennent des dessins PLASMA s'ouvrent toujours bien.
     nodes_path = os.path.join(target, "maya_tool", NODES_PLUGIN + ".py")
@@ -282,12 +282,12 @@ def install():
         if not cmds.pluginInfo(NODES_PLUGIN, q=True, loaded=True):
             cmds.loadPlugin(nodes_path, quiet=True)
         cmds.pluginInfo(nodes_path, edit=True, autoload=True)
-        _log(lines, "plug-in des dessins chargé, chargement automatique au démarrage de Maya")
+        _log(lines, "drawings plug-in loaded, auto-loaded when Maya starts")
     except Exception as exc:  # noqa: BLE001
-        _log(lines, "plug-in des dessins : %s" % exc)
+        _log(lines, "drawings plug-in: %s" % exc)
     _write_log(cmds, lines)
     plasma_dessin.show()
-    text = "PLASMA %s installé%s" % (new_version, (" · bouton sur l'étagère %s" % shelf) if shelf else "")
+    text = "PLASMA %s installed%s" % (new_version, (" · button on the shelf %s" % shelf) if shelf else "")
     try:
         cmds.inViewMessage(amg="<hl>%s</hl>" % text, pos="topCenter", fade=True, fadeStayTime=4000)
     except Exception:  # noqa: BLE001
@@ -316,4 +316,4 @@ if __name__ == "__main__":
     if importlib.util.find_spec("maya") is not None:
         install()
     else:
-        print("Glisse ce fichier dans une vue 3D de Maya.")
+        print("Drag this file into a Maya 3D view.")

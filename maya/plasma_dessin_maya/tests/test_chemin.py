@@ -38,7 +38,7 @@ class Join(unittest.TestCase):
         self.assertEqual(len(paths), 1)
         self.assertFalse(paths[0]["closed"])
         self.assertAlmostEqual(info["gaps"][0], ((0.5 ** 2) + 25) ** 0.5)
-        self.assertIn("Fermer", chemin.describe(paths, info))
+        self.assertIn("Close", chemin.describe(paths, info))
         paths, info = chemin.join(pieces, close=True)
         self.assertTrue(paths[0]["closed"])
         self.assertEqual(info["forced"], 1)
@@ -63,7 +63,7 @@ class Join(unittest.TestCase):
         paths, info = chemin.join(pieces)
         self.assertEqual(info["kept_closed"], ["c"])
         self.assertEqual([p["ids"] for p in paths], [["s"]])
-        self.assertIn("déjà fermée", chemin.describe(paths, info))
+        self.assertIn("already closed", chemin.describe(paths, info))
 
     def test_single_open_loop_closes_itself(self):
         # Un trait main levée qui revient sur son départ devient un contour.
@@ -75,7 +75,7 @@ class Join(unittest.TestCase):
     def test_nothing_to_join(self):
         paths, info = chemin.join([piece(1, (0, 0), (1, 1), (2, 0), closed=True)])
         self.assertEqual(paths, [])
-        self.assertIn("Aucune courbe ouverte", chemin.describe(paths, info))
+        self.assertIn("No open curve", chemin.describe(paths, info))
 
 
 if __name__ == "__main__":

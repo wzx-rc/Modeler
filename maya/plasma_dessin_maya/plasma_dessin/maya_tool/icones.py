@@ -12,6 +12,9 @@ KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path
 def paint(g, kind, w, h, color=GREEN):
     """Dessine l'icône `kind` dans le rectangle (0, 0, w, h) du QPainter g.
     Le tracé est fait sur une grille 30 x 22, mise à l'échelle."""
+    if kind in ("logo", "group"):
+        _paint_brand(g, kind, w, h)
+        return
     g.save()
     g.setRenderHint(QtGui.QPainter.Antialiasing)
     s = min(w / 30.0, h / 22.0)
@@ -106,6 +109,62 @@ def paint(g, kind, w, h, color=GREEN):
     g.restore()
 
 
+DARK = "#10241d"
+
+
+def _force_lines(g, x0, y0, size, color, width):
+    """Three flowing 'lines of force' converging to the right (the PLASMA mark)."""
+    pen = QtGui.QPen(QtGui.QColor(color), width)
+    pen.setCapStyle(QtCore.Qt.RoundCap)
+    g.setPen(pen)
+    g.setBrush(QtCore.Qt.NoBrush)
+    k = size / 24.0
+    for dy in (-5.0, 0.0, 5.0):
+        path = QtGui.QPainterPath(QtCore.QPointF(x0 + 4 * k, y0 + (14.5 + dy) * k))
+        path.cubicTo(x0 + 10 * k, y0 + (14.5 + dy) * k, x0 + 14 * k, y0 + (9.5 + dy) * k,
+                     x0 + 20 * k, y0 + (9.5 + dy) * k)
+        g.drawPath(path)
+
+
+def _paint_brand(g, kind, w, h):
+    """Square icons on a 24 x 24 grid: the PLASMA mark (window, Attribute Editor)
+    and the storage group (Outliner)."""
+    g.save()
+    g.setRenderHint(QtGui.QPainter.Antialiasing)
+    size = float(min(w, h))
+    g.translate((w - size) / 2.0, (h - size) / 2.0)
+    k = size / 24.0
+    if kind == "logo":
+        g.setPen(QtCore.Qt.NoPen)
+        g.setBrush(QtGui.QColor(GREEN))
+        g.drawRoundedRect(QtCore.QRectF(1.5 * k, 1.5 * k, 21 * k, 21 * k), 5 * k, 5 * k)
+        _force_lines(g, 0, 0, size, DARK, max(1.0, 2.2 * k))
+    else:
+        # Folder (container) filled dark green, green outline, the mark inside.
+        path = QtGui.QPainterPath(QtCore.QPointF(2 * k, 6 * k))
+        path.lineTo(2 * k, 4.5 * k)
+        path.quadTo(2 * k, 3 * k, 3.5 * k, 3 * k)
+        path.lineTo(8.5 * k, 3 * k)
+        path.lineTo(10.5 * k, 5.5 * k)
+        path.lineTo(20.5 * k, 5.5 * k)
+        path.quadTo(22 * k, 5.5 * k, 22 * k, 7 * k)
+        path.lineTo(22 * k, 19.5 * k)
+        path.quadTo(22 * k, 21 * k, 20.5 * k, 21 * k)
+        path.lineTo(3.5 * k, 21 * k)
+        path.quadTo(2 * k, 21 * k, 2 * k, 19.5 * k)
+        path.closeSubpath()
+        pen = QtGui.QPen(QtGui.QColor(GREEN), max(1.0, 1.4 * k))
+        pen.setJoinStyle(QtCore.Qt.RoundJoin)
+        g.setPen(pen)
+        g.setBrush(QtGui.QColor("#1f3a33"))
+        g.drawPath(path)
+        g.save()
+        g.translate(4.5 * k, 6.5 * k)
+        _force_lines(g, 0, 0, 15 * k, GREEN, max(1.0, 1.5 * k))
+        g.restore()
+    g.restore()
+
+
 def pixmap(kind, w=30, h=22, color=GREEN):
     pm = QtGui.QPixmap(w, h)
     pm.fill(QtCore.Qt.transparent)
@@ -117,3 +176,11 @@ def pixmap(kind, w=30, h=22, color=GREEN):
 
 def icon(kind, color=GREEN):
     return QtGui.QIcon(pixmap(kind, 30, 22, color))
+
+
+def app_icon():
+    """Window icon (title bar, task bar): the PLASMA mark at several sizes."""
+    ic = QtGui.QIcon()
+    for px in (16, 20, 24, 32, 48, 64, 128):
+        ic.addPixmap(pixmap("logo", px, px))
+    return ic

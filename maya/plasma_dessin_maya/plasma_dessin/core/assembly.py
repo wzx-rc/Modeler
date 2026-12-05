@@ -52,8 +52,8 @@ def regions(components):
     for i, c in enumerate(loops):
         kids = [j for j in parent if parent[j] == i]
         if len(kids) > 1:
-            raise FillError("Plusieurs formes directement dans le même contour : ce remplissage n'en "
-                            "gère qu'une par contour pour l'instant")
+            raise FillError("Several shapes directly inside the same outline: this fill handles "
+                            "only one per outline for now")
         if kids:
             out.append((c, loops[kids[0]]))
     return out
@@ -148,7 +148,7 @@ def fill_regions(components, rings=0, respect_segments=True, density=None):
             res = fill_components([o, inner] + _region_guides(guides, outer, inner),
                                   rings=rings, respect_segments=respect_segments, density=density)
         except FillError as exc:
-            raise FillError("Partie %d sur %d : %s" % (len(results) + 1, len(parts), exc))
+            raise FillError("Part %d of %d: %s" % (len(results) + 1, len(parts), exc))
         # Bord intérieur tel que maillé : imposé à la partie suivante.
         loops = boundary_loops(res.faces)
         if loops:
@@ -291,8 +291,8 @@ def connect_loops(vertices, faces, segments=0, surface=None, offset=0.0, pairs=N
     else:
         unpaired = []
     if not pairs:
-        raise FillError("Aucun couple de bords à raccorder : il faut deux bords libres qui se font face "
-                        "avec le même nombre de sommets (ex. contour du dessus et du dessous)")
+        raise FillError("No pair of edges to connect: it takes two free edges facing each other "
+                        "with the same number of vertices (e.g. top and bottom outlines)")
     bands, missing, rows_info = [], 0, []
     for a, b, s in pairs:
         n = len(a)

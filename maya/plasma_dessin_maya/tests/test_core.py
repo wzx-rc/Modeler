@@ -125,7 +125,7 @@ class SegmentTests(unittest.TestCase):
         click(s, 20, 20)
         click(s, 21, 21)  # même case de grille
         self.assertEqual(len(s.pending.points), 1)
-        self.assertIn("confondu", s.message)
+        self.assertIn("on top of", s.message)
 
     def test_ghost_and_length_label(self):
         s, _ = new_session()
@@ -163,7 +163,7 @@ class SegmentTests(unittest.TestCase):
         s, _ = new_session()
         s.on_press(ev(10, 10, world=False))
         self.assertIsNone(s.pending)
-        self.assertIn("sol", s.message)
+        self.assertIn("surface", s.message)
 
     def test_tool_switch_blocked_while_drawing(self):
         s, _ = new_session()
@@ -357,7 +357,7 @@ class CircleTests(unittest.TestCase):
         s.on_move(ev(160, 100))
         ov = s.overlay()
         self.assertEqual(ov.ghost_circle, ((5.0, 5.0), 3.0))
-        self.assertEqual(ov.cursor_label, "rayon 3.00 cm")
+        self.assertEqual(ov.cursor_label, "radius 3.00 cm")
 
 
 if __name__ == "__main__":
@@ -482,7 +482,7 @@ class FreehandTests(unittest.TestCase):
         # Proche de l'arc voulu, malgré le tremblement.
         self.assertLess(max(abs(geo.dist(c, (15.0, 15.0)) - 10.0) for c in curve), 0.25)
         self.assertEqual(p.ctrl[0], (pts[0][0] / SCALE, pts[0][1] / SCALE))
-        self.assertIn("vectorisé", s.message)
+        self.assertIn("vectorized", s.message)
         self.assertEqual(s.overlay().badges[0][1], str(p.segments))
 
     def test_wavy_stroke_gets_more_controls(self):
@@ -525,7 +525,7 @@ class FreehandTests(unittest.TestCase):
         s.set_tool(FREEHAND)
         drag(s, 100, 100, 104, 100)
         self.assertIsNone(s.pending)
-        self.assertIn("court", s.message)
+        self.assertIn("too short", s.message)
 
     def test_stroke_starts_on_existing_point(self):
         s, scene = new_session(grid_snap=False)
@@ -600,7 +600,7 @@ class EditTests(unittest.TestCase):
         s.set_tool(SEGMENT)                       # l'outil courant est remis après l'édition
         self.assertTrue(s.edit("c0", scene.created[0]))
         self.assertEqual(s.tool, CIRCLE)
-        self.assertIn("Édition", s.hint())
+        self.assertIn("Editing", s.hint())
         s.set_segments(24)
         s.on_key(VALIDATE)
         self.assertEqual(len(scene.created), 1)   # réécrit, pas recréé
@@ -608,7 +608,7 @@ class EditTests(unittest.TestCase):
         self.assertEqual(len(scene.created[0]["points"]), 24)
         self.assertIsNone(s.editing)
         self.assertEqual(s.tool, SEGMENT)
-        self.assertIn("modifié", s.message)
+        self.assertIn("modified", s.message)
 
     def test_escape_leaves_drawing_untouched(self):
         s, scene = new_session()
@@ -626,7 +626,7 @@ class EditTests(unittest.TestCase):
         self.assertEqual(scene.created[0], before)
         self.assertIsNone(s.editing)
         self.assertFalse(s.guide)
-        self.assertIn("tel quel", s.message)
+        self.assertIn("as it was", s.message)
 
     def test_edited_drawing_does_not_snap_to_itself(self):
         s, scene = new_session()
@@ -647,7 +647,7 @@ class EditTests(unittest.TestCase):
         s.set_tool(CIRCLE)
         click(s, 300, 300)
         self.assertFalse(s.edit("c0", scene.created[0]))
-        self.assertIn("W pour valider", s.message)
+        self.assertIn("W to validate", s.message)
 
     def test_path_is_edited_as_trace_and_stays_a_path(self):
         s, scene = new_session()

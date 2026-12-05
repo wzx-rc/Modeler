@@ -42,12 +42,12 @@ def _unit(v):
 # Le dessin se fait dans un plan (u, v) ; la projection relève chaque point le
 # long de -w, depuis le côté w du scan (là où se trouve celui qui regarde).
 AXES = {
-    "+Y": (1, 1, "Dessus (+Y)"),
-    "-Y": (1, -1, "Dessous (-Y)"),
-    "+X": (0, 1, "Droite (+X)"),
-    "-X": (0, -1, "Gauche (-X)"),
-    "+Z": (2, 1, "Face (+Z)"),
-    "-Z": (2, -1, "Arrière (-Z)"),
+    "+Y": (1, 1, "Top (+Y)"),
+    "-Y": (1, -1, "Bottom (-Y)"),
+    "+X": (0, 1, "Right (+X)"),
+    "-X": (0, -1, "Left (-X)"),
+    "+Z": (2, 1, "Front (+Z)"),
+    "-Z": (2, -1, "Back (-Z)"),
 }
 _UV = {1: (0, 2), 0: (2, 1), 2: (0, 1)}  # axe -> indices (u, v)
 
@@ -150,10 +150,39 @@ class TriangleSurface:
                 best = (w * frame.sign, frame.to3d(u, v, w), nrm)
         return None if best is None else (best[1], best[2])
 
+    # ---- faces (one-click fits: Circle, Arc, Bevel on the scan)
+    def pick_face(self, origin, direction):
+        hit = self._ray_hit(origin, direction)
+        return None if hit is None else hit[1]
+
+    def face_normal(self, f):
+        return self.normals[f]
+
+    def face_points(self, f):
+        return [self.v[i] for i in self.t[f]]
+
+    def face_neighbours(self, f):
+        if not hasattr(self, "_adj"):
+            edges = {}
+            for n, (a, b, c) in enumerate(self.t):
+                for e in ((a, b), (b, c), (c, a)):
+                    edges.setdefault((min(e), max(e)), []).append(n)
+            adj = [[] for _ in self.t]
+            for tris in edges.values():
+                for x in tris:
+                    adj[x].extend(y for y in tris if y != x)
+            self._adj = adj
+        return self._adj[f]
+
     def ray(self, origin, direction):
+        hit = self._ray_hit(origin, direction)
+        return None if hit is None else hit[0]
+
+    def _ray_hit(self, origin, direction):
         """Premier triangle touché (Möller-Trumbore, sans accélération : tests)."""
         best = None
-        for a, b, c in self.t:
+        best_n = None
+        for n, (a, b, c) in enumerate(self.t):
             pa, pb, pc = self.v[a], self.v[b], self.v[c]
             e1, e2 = _sub(pb, pa), _sub(pc, pa)
             h = _cross(direction, e2)
@@ -171,9 +200,10 @@ class TriangleSurface:
             t = _dot(e2, q) / det
             if t > 1e-9 and (best is None or t < best):
                 best = t
+                best_n = n
         if best is None:
             return None
-        return tuple(origin[i] + direction[i] * best for i in range(3))
+        return tuple(origin[i] + direction[i] * best for i in range(3)), best_n
 
 
 class _Voxels:

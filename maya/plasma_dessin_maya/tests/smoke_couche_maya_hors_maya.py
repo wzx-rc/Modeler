@@ -87,7 +87,7 @@ assert not c.middle_down and not c.left_down
 assert pal.segments.value() == 20
 # switching tools while drawing refused
 pal.tool_buttons["segment"].click()
-assert s.tool == "circle" and "Échap" in pal.message.text(), pal.message.text()
+assert s.tool == "circle" and "Esc" in pal.message.text(), pal.message.text()
 key(QtCore.Qt.Key_Escape)
 assert s.pending is None
 # freehand: pencil stroke -> vectorized -> edit -> W
@@ -130,10 +130,10 @@ call = cmds.plasmaQuadFill.call_args
 assert call, s.message
 payload = _json.loads(call[0][0])
 assert len(payload["faces"]) % 20 == 0 and all(len(f) == 4 for f in payload["faces"]), len(payload["faces"])
-assert "quads créés" in pal.message.text(), pal.message.text()
+assert "quads created" in pal.message.text(), pal.message.text()
 pal.respect.setChecked(False); pal.fill_btn.click()
 payload2 = _json.loads(cmds.plasmaQuadFill.call_args[0][0])
-assert len(payload2["faces"]) > 0 and "quads créés" in pal.message.text()
+assert len(payload2["faces"]) > 0 and "quads created" in pal.message.text()
 # G -> guide line; segment from the right edge to the circle, then fill follows it
 key(QtCore.Qt.Key_G)
 assert s.guide and pal.guide.isChecked() and ctl.current_overlay().guide
@@ -145,7 +145,7 @@ assert recorded[-1].get("role") == "guide" and created[-1].startswith("plasma_gu
 pal.guide.click()
 assert not s.guide
 pal.respect.setChecked(True); pal.fill_btn.click()
-assert "1 ligne guide" in pal.message.text(), pal.message.text()
+assert "1 guide line" in pal.message.text(), pal.message.text()
 # Mesh source (scan): select, offset, draw on it, fill lifted above it
 from plasma_dessin.maya_tool import surface as msurf
 from plasma_dessin.core.surface import heightfield
@@ -156,7 +156,7 @@ pal.source_btn.click()
 assert c.scene.lifter.active and "scan" in pal.source.text(), pal.source.text()
 pal.offset.setValue(0.5)
 assert abs(c.scene.lifter.offset - 0.5) < 1e-12
-assert ctl.current_overlay().lift is not None and "sur scan" in ctl.current_overlay().tool_label
+assert ctl.current_overlay().lift is not None and "on scan" in ctl.current_overlay().tool_label
 mouse(child, M, 100, 100, QtCore.Qt.NoButton)
 assert s.hover is not None and abs(s.hover.pos[0] - 5.0) < 1e-6 and abs(s.hover.pos[1] - 5.0) < 1e-6, s.hover
 pal.tool_buttons["segment"].click()
@@ -184,7 +184,7 @@ assert all(len(v) == 3 for v in payload3["vertices"]) and any(v[1] > 1 for v in 
 # projection axis: combo switches frame; refused while drawing
 assert pal.projection.isEnabled()
 pal.projection.setCurrentIndex(pal.projection.findData("+Z"))
-assert c.scene.lifter.frame.name == "+Z" and "Face" in pal.source.text(), pal.source.text()
+assert c.scene.lifter.frame.name == "+Z" and "Front" in pal.source.text(), pal.source.text()
 pal.tool_buttons["trace"].click()
 mouse(child, P, 100, 100); mouse(child, R, 100, 100)
 pal.projection.setCurrentIndex(pal.projection.findData("+X"))
@@ -214,8 +214,8 @@ c.deactivate()
 cmds.setToolTo.side_effect = lambda *a: None
 cmds.currentCtx.return_value = "selectSuperContext"
 pal.tool_buttons["rect"].click()
-assert not c.active and "Activation impossible" in pal.message.text(), pal.message.text()
-assert not pal.tool_buttons["rect"].isChecked() and pal.power.text() == "Outil inactif" and not pal.power.isChecked()
+assert not c.active and "Cannot activate" in pal.message.text(), pal.message.text()
+assert not pal.tool_buttons["rect"].isChecked() and pal.power.text() == "Tool off" and not pal.power.isChecked()
 assert "selectSuperContext" in c.last_error, c.last_error
 cmds.currentCtx.return_value = "plasmaDessinCtx"
 # plug-in d'une ancienne installation : déchargé puis rechargé depuis la bonne copie
@@ -228,8 +228,8 @@ cmds.allNodeTypes.return_value = ["transform", "plasmaDessinPreview"]
 cmds.exists.return_value = True
 cmds.about.return_value = "2027"
 rep = plasma_dessin.diagnostic()
-assert "PLASMA · diagnostic" in rep and "[OK]     chargement" in rep, rep
-assert "vue 0" in rep and "Diagnostic" in pal.message.text(), pal.message.text()
+assert "PLASMA · diagnostic" in rep and "[OK]     loading" in rep, rep
+assert "view 0" in rep and "Diagnostic" in pal.message.text(), pal.message.text()
 print(rep.split("-- journal")[0])
 # Remplissage en plusieurs parties (dents > moyeu > trou) puis raccord de l'épaisseur
 import json
@@ -244,7 +244,7 @@ nested = [{"id": "g", "type": "trace", "closed": True, "points": gear_pts(12, 5.
 c.scene.components = lambda: nested
 cmds.plasmaQuadFill.reset_mock()
 c.fill_quads()
-assert "2 parties soudées" in pal.message.text(), pal.message.text()
+assert "2 welded parts" in pal.message.text(), pal.message.text()
 payload = json.loads(cmds.plasmaQuadFill.call_args[0][0])
 assert len(payload["faces"]) > 300
 res = __import__("plasma_dessin.core.assembly", fromlist=["x"]).fill_regions(nested)
@@ -258,7 +258,7 @@ def ls_sel(*a, **k):
 cmds.ls.side_effect = ls_sel
 cmds.delete.reset_mock(); cmds.plasmaQuadFill.reset_mock()
 c.connect_selected()
-assert "étanche" in pal.message.text() and "2 raccords" in pal.message.text(), pal.message.text()
+assert "watertight" in pal.message.text() and "2 joins" in pal.message.text(), pal.message.text()
 cmds.delete.assert_called_with(list(meshes))
 payload = json.loads(cmds.plasmaQuadFill.call_args[0][0])
 assert payload["name"].startswith("plasma_assemblage") and len(payload["vertices"][0]) == 3
@@ -272,10 +272,10 @@ assert c.start_plane_pick() and c.active and c.picking_plane
 ctx_state["anchorPoint"] = [200, H - 200, 0]
 ctx_state["cb"]["pressCommand"]()
 assert not c.picking_plane and c.scene.lifter.plane is not None, pal.message.text()
-assert "Plan de dessin posé" in pal.message.text() and "Plan net" in pal.plane_label.text()
+assert "Flat plane placed" in pal.message.text() and "Flat plane" in pal.plane_label.text()
 ov = ctl.current_overlay()
-assert len(ov.plane_grid) == 4 and len(ov.plane_quad) == 4 and "plan de dessin" in ov.tool_label
-assert ov.mode.startswith("PLAN NET") and pal.mode.isChecked() and pal.mode.title() == "PLAN NET"
+assert len(ov.plane_grid) == 4 and len(ov.plane_quad) == 4 and "flat plane" in ov.tool_label
+assert ov.mode.startswith("FLAT PLANE") and pal.mode.isChecked() and pal.mode.title() == "FLAT PLANE"
 # le rectangle du plan net est bien dans le plan (décalé du décalage), côtés égaux
 _n, _pl = c.scene.lifter.plane.n, c.scene.lifter.plane
 _d = [sum(a * b for a, b in zip(q, _n)) - _pl.d for q in ov.plane_quad]
@@ -291,16 +291,16 @@ ds = [sum(a * b for a, b in zip(v, n)) for v in payload["vertices"]]
 assert max(ds) - min(ds) < 1e-9, (min(ds), max(ds))  # tous exactement sur le plan de dessin
 # Échap annule une pose de plan en cours
 c.start_plane_pick(); key(QtCore.Qt.Key_Escape)
-assert not c.picking_plane and "annulée" in pal.message.text()
+assert not c.picking_plane and "cancelled" in pal.message.text()
 # Gros interrupteur : OFF = dessin libre (le plan est gardé), ON = le même plan revient
 kept = c.scene.lifter.plane
 pal.mode.click()
 assert c.scene.lifter.plane is None and not ctl.current_overlay().plane_grid and not pal.mode.isChecked()
-assert ctl.current_overlay().mode.startswith("DESSIN LIBRE") and pal.mode.title() == "DESSIN LIBRE"
+assert ctl.current_overlay().mode.startswith("FREE DRAW") and pal.mode.title() == "FREE DRAW"
 pal.mode.click()
 assert c.scene.lifter.plane is kept and pal.mode.isChecked() and len(ctl.current_overlay().plane_quad) == 4
 pal.replane.click()
-assert c.picking_plane and ctl.current_overlay().mode.startswith("PLAN NET : clique")
+assert c.picking_plane and ctl.current_overlay().mode.startswith("FLAT PLANE: click")
 key(QtCore.Qt.Key_Escape)
 assert not c.picking_plane and c.scene.lifter.plane is kept
 pal.mode.click()
@@ -315,13 +315,13 @@ c.scene.read_planes = lambda node, n: [(list(range(n)), False)]
 cmds.ls.side_effect = lambda *a, **k: ["|plasma_quads_09"] if k.get("selection") else ls(*a, **k)
 cmds.objectType.side_effect = lambda n, **k: "transform" if str(n).startswith("|plasma_quads") else "mesh"
 assert not pal.straighten_btn.isEnabled()   # rien de sélectionné : bouton grisé, l'infobulle dit quoi faire
-assert "Sélectionne" in pal.straighten_btn.toolTip()
+assert "Select" in pal.straighten_btn.toolTip()
 pal.refresh_selection()                      # comme le scriptJob « sélection changée »
 assert pal.straighten_btn.isEnabled()
 was = c.active; c.active = False             # outil coupé : la carte « à faire » propose l'étape 4
 assert pal.next_step()[0] == "4", pal.next_step()
 c.active = was
-assert "1 maillage" in pal.sec_build.summary.text(), pal.sec_build.summary.text()
+assert "1 mesh" in pal.sec_build.summary.text(), pal.sec_build.summary.text()
 cmds.plasmaSetPoints.reset_mock()
 pal.straighten_btn.click()
 sent = json.loads(cmds.plasmaSetPoints.call_args[0][0])
@@ -331,7 +331,7 @@ d1 = [P[24][i] - P[0][i] for i in range(3)]; d2 = [P[20][i] - P[4][i] for i in r
 nn = (d1[1] * d2[2] - d1[2] * d2[1], d1[2] * d2[0] - d1[0] * d2[2], d1[0] * d2[1] - d1[1] * d2[0])
 ds = [sum(a * b for a, b in zip(q, nn)) / math.sqrt(sum(x * x for x in nn)) for q in P]
 assert max(ds) - min(ds) < 1e-6, (min(ds), max(ds))  # plaque bruitée devenue plane
-assert "Redressé à 5 %" in pal.message.text(), pal.message.text()
+assert "Straightened at 5 %" in pal.message.text(), pal.message.text()
 print("redressement :", pal.message.text())
 cmds.ls.side_effect = ls
 print("SMOKE OK; refreshes:", View.refreshed)

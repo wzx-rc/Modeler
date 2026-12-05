@@ -23,7 +23,7 @@ from maya import cmds
 from ..core import assembly, chemin, fill
 from ..core import straighten as st
 from ..core import geometry as geo
-from ..core.session import BACK, CANCEL, GUIDE, VALIDATE, Pointer, Session
+from ..core.session import BACK, CANCEL, GUIDE, VALIDATE, LifterFitter, Pointer, Session
 from ..core import surface as surf_core
 from ..core.surface import fit_plane, mouse_ground
 from . import surface as msurf
@@ -71,17 +71,17 @@ def current_overlay():
         # Pendant un geste, la ligne change à chaque image : version légère.
         moving = c.left_down or c.middle_down or c.session.gesture is not None
         ov.drape = lambda pts, closed, _m=moving: lifter.drape_preview(pts, closed, moving=_m)
-        ov.tool_label += "  ·  sur %s, %s" % (lifter.name.split("|")[-1], lifter.frame.label)
+        ov.tool_label += "  ·  on %s, %s" % (lifter.name.split("|")[-1], lifter.frame.label)
         if lifter.plane is not None:
-            ov.tool_label += ", plan de dessin"
+            ov.tool_label += ", flat plane"
             ov.plane_grid = c._grid
             ov.plane_quad = c._quad
-            ov.mode = "PLAN NET : ON"
+            ov.mode = "FLAT PLANE: ON"
         else:
-            ov.mode = "DESSIN LIBRE (suit le scan)"
+            ov.mode = "FREE DRAW (follows the scan)"
     if c.picking_plane:
-        ov.mode = "PLAN NET : clique une face plate"
-        ov.hint = "Clique sur une face plate du scan : le plan de dessin s'y ajuste (Échap : annuler)"
+        ov.mode = "FLAT PLANE: click a flat face"
+        ov.hint = "Click a flat face of the scan: the drawing plane fits it (Esc: cancel)"
     perf.add("apercu.preparer", time.perf_counter() - t0)
     return ov
 
@@ -106,6 +106,24 @@ def log(text):
 
 def _has(mods, flag):
     return bool(mods & flag)
+
+
+def _key_down(vk):
+    """Windows: is the key physically held right now? (False elsewhere)."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _typing_widget():
+    """True when the keyboard focus is in a text field (W must stay a letter there)."""
+    w = QtWidgets.QApplication.focusWidget()
+    return isinstance(w, (QtWidgets.QLineEdit, QtWidgets.QTextEdit, QtWidgets.QPlainTextEdit,
+                          QtWidgets.QAbstractSpinBox, QtWidgets.QComboBox))
 
 
 def _view_ray(view, x, y):
@@ -156,9 +174,11 @@ class Controller:
         self._proj_key = None
         self._proj_memo = {}
         self.session.begin_edit = self._begin_edit
+        self.session.fitter = LifterFitter(self.scene.lifter)   # Circle / Arc / Bevel on the scan
         self.scene.after_update = self._refill_linked
         self.scene.update_note = self.refill_note
         self._last_refill = ([], [])
+        self._validate_key_at = 0.0   # last W / Enter handled by the tool (time.time())
 
     # ---------------------------------------------------------- écouteurs UI
     def add_listener(self, fn):
@@ -223,12 +243,12 @@ class Controller:
         if self.active:
             return accepted
         steps = [
-            ("chargement du plug-in d'aperçu", self._load_plugin),
-            ("création du contexte d'outil", self._ensure_context),
-            ("lecture de la scène", self._read_scene),
-            ("création du nœud d'aperçu", self._ensure_preview_node),
-            ("repérage des vues 3D", self._collect_views),
-            ("activation du contexte", self._set_context),
+            ("loading the preview plug-in", self._load_plugin),
+            ("creating the tool context", self._ensure_context),
+            ("reading the scene", self._read_scene),
+            ("creating the preview node", self._ensure_preview_node),
+            ("finding the 3D views", self._collect_views),
+            ("activating the context", self._set_context),
         ]
         for label, fn in steps:
             try:
@@ -248,21 +268,21 @@ class Controller:
                 self._jobs.append(cmds.scriptJob(event=[event, fn]))
             except Exception as exc:  # noqa: BLE001 - non bloquant
                 log("scriptJob %s indisponible : %s" % (event, exc))
-        self.session.message = ("Dessin en cours repris" if self.session.pending is not None
-                                else "Outil actif : clique dans une vue 3D")
+        self.session.message = ("Drawing in progress resumed" if self.session.pending is not None
+                                else "Tool active: click in a 3D view")
         self._on_change()
         return accepted
 
     def _fail(self, label, exc):
         detail = traceback.format_exc()
-        self.last_error = "Activation impossible (%s) : %s" % (label, exc)
+        self.last_error = "Cannot activate (%s): %s" % (label, exc)
         log(self.last_error + "\n" + detail)
         try:
             self._stop_input()
             self._delete_preview_node()
         except Exception:  # noqa: BLE001
             pass
-        self.session.message = self.last_error + "  ·  détail : bouton Diagnostic"
+        self.session.message = self.last_error + "  ·  details: Diagnostic button"
         self._on_change()
 
     def _load_plugin(self):
@@ -273,13 +293,13 @@ class Controller:
                 if os.path.normcase(os.path.abspath(path)) != os.path.normcase(PLUGIN_PATH):
                     self._delete_preview_node()
                     cmds.unloadPlugin(PLUGIN, force=True)
-                    log("ancien plug-in déchargé : %s" % path)
+                    log("old plug-in unloaded: %s" % path)
             except Exception as exc:  # noqa: BLE001 - on garde l'ancien plutôt que rien
-                log("ancien plug-in conservé : %s" % exc)
+                log("old plug-in kept: %s" % exc)
         if not cmds.pluginInfo(PLUGIN, q=True, loaded=True):
             cmds.loadPlugin(PLUGIN_PATH, quiet=True)
         if not cmds.pluginInfo(PLUGIN, q=True, loaded=True):
-            raise RuntimeError("le plug-in %s ne s'est pas chargé" % PLUGIN_PATH)
+            raise RuntimeError("the plug-in %s did not load" % PLUGIN_PATH)
         ensure_nodes_plugin()
 
     def _ensure_context(self):
@@ -289,11 +309,11 @@ class Controller:
         cmds.draggerContext(CTX, e=True, space="screen", pressCommand=self._ctx_press,
                             dragCommand=self._ctx_drag, releaseCommand=self._ctx_release)
         for flags in ({"cursor": "crossHair"}, {"undoMode": "step"},
-                      {"helpString": "PLASMA : dessin des lignes de force"}):
+                      {"helpString": "PLASMA: draw force lines"}):
             try:  # confort seulement : une option refusée ne bloque pas l'outil
                 cmds.draggerContext(CTX, e=True, **flags)
             except Exception as exc:  # noqa: BLE001
-                log("option de contexte %s refusée : %s" % (flags, exc))
+                log("context option %s refused: %s" % (flags, exc))
 
     def _read_scene(self):
         self.scene.invalidate()
@@ -303,7 +323,7 @@ class Controller:
     def _set_context(self):
         cmds.setToolTo(CTX)
         if cmds.currentCtx() != CTX:
-            raise RuntimeError("Maya a refusé l'outil (outil courant : %s)" % cmds.currentCtx())
+            raise RuntimeError("Maya refused the tool (current tool: %s)" % cmds.currentCtx())
 
     def deactivate(self, *_):
         if not self.active:
@@ -334,8 +354,22 @@ class Controller:
         cmds.evalDeferred(self._check_tool)
 
     def _check_tool(self):
-        if self.active and cmds.currentCtx() != CTX:
-            self.deactivate()
+        if not self.active or cmds.currentCtx() == CTX:
+            return
+        # W is also Maya's Move tool hotkey. Maya can process its hotkeys before Qt
+        # filters see the key: when the tool changes right after W, W meant
+        # "validate" for us, so validate (if the filter missed it) and come back.
+        recent = time.time() - self._validate_key_at < 0.8
+        if recent or _key_down(0x57):
+            if not recent:
+                self._validate_key_at = time.time()
+                self.session.on_key(VALIDATE)
+            try:
+                cmds.setToolTo(CTX)
+                return
+            except Exception as exc:  # noqa: BLE001
+                log("return to the tool after W refused: %s" % exc)
+        self.deactivate()
 
     def _on_undo_redo(self):
         self.scene.invalidate()
@@ -460,7 +494,8 @@ class Controller:
         mods = QtWidgets.QApplication.queryKeyboardModifiers()
         return Pointer((px / ratio, (port_h - py) / ratio), world, project,
                        shift=_has(mods, QtCore.Qt.ShiftModifier),
-                       ctrl=_has(mods, QtCore.Qt.ControlModifier))
+                       ctrl=_has(mods, QtCore.Qt.ControlModifier),
+                       ray=((origin.x, origin.y, origin.z), (direction.x, direction.y, direction.z)))
 
     def _projection_memo(self, view, port_h):
         """Positions écran déjà calculées, valables tant que la caméra, la vue et
@@ -516,7 +551,7 @@ class Controller:
                 self._pick_plane()
             except Exception as exc:  # noqa: BLE001
                 log(traceback.format_exc())
-                self.session._warn("Plan de dessin impossible : %s" % exc)
+                self.session._warn("Cannot place the flat plane: %s" % exc)
             return
         try:
             self.left_down = True
@@ -528,15 +563,15 @@ class Controller:
     def start_plane_pick(self):
         """Le prochain clic dans une vue pose le plan de dessin sur le scan."""
         if self.scene.lifter.scan is None:
-            self.session._warn("Plan de dessin : choisis d'abord le mesh source (scan)")
+            self.session._warn("Flat plane: pick the source mesh (scan) first")
             return False
         if self.session.pending is not None:
-            self.session._warn("Dessin en cours : W ou Échap avant de poser un plan")
+            self.session._warn("Drawing in progress: W or Esc before placing a plane")
             return False
         if not self.active and not self.activate():
             return False
         self.picking_plane = True
-        self.session._warn("Clique sur une face plate du scan, dans la vue %s" % self.scene.lifter.frame.label)
+        self.session._warn("Click a flat face of the scan, in the %s view" % self.scene.lifter.frame.label)
         return True
 
     def _pick_plane(self, xy=None):
@@ -548,25 +583,25 @@ class Controller:
         origin, direction = _view_ray(view, x, y)
         hit = scan.ray((origin.x, origin.y, origin.z), (direction.x, direction.y, direction.z))
         if hit is None:
-            self.session._warn("Le clic ne touche pas le scan : clique sur une face plate")
+            self.session._warn("The click misses the scan: click a flat face")
             return None
         frame = lifter.frame
         radius = self.plane_zone or getattr(scan, "size", 10.0) * 0.04
         plane, info = fit_plane(scan, frame, frame.to2d(hit), radius)
         self.picking_plane = False
         if plane is None:
-            self.session._warn("Pas assez de scan autour du clic pour ajuster un plan : agrandis la zone")
+            self.session._warn("Not enough scan around the click to fit a plane: enlarge the area")
             return None
         if info["tilt"] > 70:
-            self.session._warn("Ce plan est presque parallèle à l'axe de projection (%.0f°) : change de "
-                               "projection pour dessiner dessus" % info["tilt"])
+            self.session._warn("This plane is almost parallel to the projection axis (%.0f deg): switch "
+                               "projection to draw on it" % info["tilt"])
             return None
         lifter.set_plane(plane)
         self.scene.invalidate()
         self._show_plane(plane, max(4.0 * radius, plane.size * 0.15))
-        self.session._warn("Plan de dessin posé (%d points du scan, écart %.3g, incliné de %.1f° sur l'axe) : "
-                           "le dessin se pose sur ce plan net" % (info["kept"], info["rms"], info["tilt"]))
-        log("plan de dessin : %s · %s" % (plane.to_dict(), info))
+        self.session._warn("Flat plane placed (%d scan points, gap %.3g, tilted %.1f deg from the axis): "
+                           "drawings now lie on this flat plane" % (info["kept"], info["rms"], info["tilt"]))
+        log("flat plane: %s · %s" % (plane.to_dict(), info))
         return plane
 
     def _show_plane(self, plane, half=None):
@@ -600,17 +635,17 @@ class Controller:
                 lifter.set_plane(None)
                 self._grid, self._quad = [], []
                 self.scene.invalidate()
-            self.session._warn("Dessin libre : le dessin suit le scan" if lifter.active
-                               else "Dessin libre sur le sol Y = 0")
+            self.session._warn("Free draw: drawings follow the scan" if lifter.active
+                               else "Free draw on the ground Y = 0")
             return False
         if lifter.plane is not None:
             return True
         if lifter.scan is None:
-            self.session._warn("Plan net : prends d'abord un scan (1 Support). Sur le sol Y = 0, "
-                               "le dessin est déjà exactement plat")
+            self.session._warn("Flat plane: pick a scan first (Support). On the ground Y = 0, "
+                               "drawings are already exactly flat")
             return False
         if self.session.pending is not None:
-            self.session._warn("Dessin en cours : W ou Échap avant de passer en plan net")
+            self.session._warn("Drawing in progress: W or Esc before switching to the flat plane")
             return False
         last = self._last_plane
         if last is not None and last[2] is lifter.scan and abs(
@@ -618,7 +653,7 @@ class Controller:
             lifter.set_plane(last[0])
             self.scene.invalidate()
             self._show_plane(last[0], last[1])
-            self.session._warn("Plan net remis : le dessin se pose dessus (« Reposer » pour en choisir un autre)")
+            self.session._warn("Flat plane back: drawings lie on it (\"Re-pick\" to choose another)")
             return True
         return self.start_plane_pick()
 
@@ -627,8 +662,8 @@ class Controller:
         self.scene.lifter.set_plane(None)
         self._grid, self._quad = [], []
         self.scene.invalidate()
-        self.session._warn("Plus de plan de dessin : le dessin suit à nouveau le scan" if self.scene.lifter.active
-                           else "Plus de plan de dessin")
+        self.session._warn("No flat plane: drawings follow the scan again" if self.scene.lifter.active
+                           else "No flat plane")
 
     # ---------------------------------------------------------- redressement
     def straighten_selected(self, tolerance_pct=5.0):
@@ -641,13 +676,13 @@ class Controller:
             src = cmds.ls(lifter.name, long=True) or []
             nodes = [n for n in nodes if n not in src]
         if not nodes:
-            self.session._warn("Sélectionne le ou les maillages à redresser (remplissage ou assemblage)")
+            self.session._warn("Select the mesh(es) to straighten (fill or assembly)")
             return None
         if not cmds.pluginInfo(PLUGIN, q=True, loaded=True):
             cmds.loadPlugin(PLUGIN_PATH, quiet=True)
         tol = max(0.1, float(tolerance_pct)) / 100.0
         done = []
-        cmds.undoInfo(openChunk=True, chunkName="PLASMA : redresser")
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA: straighten")
         try:
             for node in nodes:
                 try:
@@ -666,8 +701,8 @@ class Controller:
             return None
         planes = sum(i["planes"] for i in done)
         drawn = sum(i["drawn_planes"] for i in done)
-        self.session._warn("Redressé à %g %% : %d plans (dont %d du dessin), %d arêtes droites, %d coins vifs, "
-                           "déplacement moyen %.3g, max %.3g. Ctrl+Z pour annuler"
+        self.session._warn("Straightened at %g %%: %d planes (%d from the drawing), %d straight edges, %d sharp corners, "
+                           "mean move %.3g, max %.3g. Ctrl+Z to undo"
                            % (tolerance_pct, planes, drawn, sum(i["lines"] for i in done),
                               sum(i["corners"] for i in done), max(i["mean_move"] for i in done),
                               max(i["max_move"] for i in done)))
@@ -764,7 +799,11 @@ class Controller:
                 self.session.set_shift(t == Q.KeyPress)
             return False
         action = KEY_ACTIONS.get(key)
-        if action is None or not self._cursor_over_view():
+        if action is None or _typing_widget():
+            return False
+        # W / Enter validate wherever the cursor is (over the palette too): the
+        # other keys only act over a 3D view.
+        if action != VALIDATE and not self._cursor_over_view():
             return False
         mods = event.modifiers()
         if _has(mods, QtCore.Qt.ControlModifier) or _has(mods, QtCore.Qt.AltModifier) \
@@ -776,8 +815,10 @@ class Controller:
         if t == Q.KeyPress and not event.isAutoRepeat():
             if self.picking_plane and action == CANCEL:
                 self.picking_plane = False
-                self.session._warn("Pose du plan de dessin annulée")
+                self.session._warn("Flat plane placing cancelled")
                 return True
+            if action == VALIDATE:
+                self._validate_key_at = time.time()
             self.session.on_key(action)
         return True
 
@@ -826,8 +867,8 @@ class Controller:
         q = res.info
         parts = q.get("regions", 1)
         if missing:
-            self.session._warn("%d quads créés, mais %d sommets sont hors du mesh source : ils prennent "
-                               "la hauteur de leur voisin. Ctrl+Z pour annuler" % (q["quads"], missing))
+            self.session._warn("%d quads created, but %d vertices are off the source mesh: they take "
+                               "the height of their neighbour. Ctrl+Z to undo" % (q["quads"], missing))
             return name
         if lifter.active:
             # Contrôle toujours fait contre le scan, même dessiné sur un plan net.
@@ -836,17 +877,17 @@ class Controller:
             gap, crossed = surf_core.clearance(scan_lf, res.vertices, lifter.lift_all(res.vertices),
                                                surf_core.mesh_edges(res.faces))
             if crossed:
-                self.session._warn("%d quads créés sur le scan, mais le scan dépasse de %.3g au-dessus de "
-                                   "%d arêtes (bosses entre deux sommets) : augmente le décalage ou les "
-                                   "segments. Ctrl+Z pour annuler" % (q["quads"], -gap, crossed))
+                self.session._warn("%d quads created on the scan, but the scan pokes %.3g above "
+                                   "%d edges (bumps between two vertices): raise the offset or the "
+                                   "segments. Ctrl+Z to undo" % (q["quads"], -gap, crossed))
                 return name
         guides = len(q.get("guides") or [])
-        guide_txt = (", %d ligne%s guide%s" % (guides, "s" * (guides > 1), "s" * (guides > 1))) if guides else ""
+        guide_txt = (", %d guide line%s" % (guides, "s" * (guides > 1))) if guides else ""
         if parts > 1:
-            self.session._warn("%d quads créés en %d parties soudées%s, angle min %d° : Ctrl+Z pour annuler"
+            self.session._warn("%d quads created in %d welded parts%s, min angle %d deg: Ctrl+Z to undo"
                                % (q["quads"], parts, guide_txt, round(q["min_angle"])))
             return name
-        self.session._warn("%d quads créés (%d points x %d anneaux%s, angle min %d°) : Ctrl+Z pour annuler"
+        self.session._warn("%d quads created (%d points x %d rings%s, min angle %d deg): Ctrl+Z to undo"
                            % (q["quads"], res.loop_points, res.rings, guide_txt, round(q["min_angle"])))
         return name
 
@@ -893,9 +934,9 @@ class Controller:
         self._last_refill = ([], [])
         parts = []
         if done:
-            parts.append("maillage %s mis à jour" % ", ".join(done))
+            parts.append("mesh %s updated" % ", ".join(done))
         for short, why in failed:
-            parts.append("maillage %s gardé tel quel (%s)" % (short, why or "remplissage impossible"))
+            parts.append("mesh %s kept as it was (%s)" % (short, why or "remplissage impossible"))
         return " · ".join(parts)
 
     # ---------------------------------------------------------- raccord (épaisseur)
@@ -912,12 +953,12 @@ class Controller:
         if lifter.scan is not None:
             src = cmds.ls(lifter.name, long=True) or []
             if any(n in src for n in nodes):
-                self.session._warn("Le scan est sélectionné : sélectionne seulement les remplissages "
-                                   "(plasma_quads_...) à raccorder")
+                self.session._warn("The scan is selected: select only the fills "
+                                   "(plasma_quads_...) to connect")
                 return None
         if not nodes:
-            self.session._warn("Sélectionne les remplissages à raccorder (ex. dessus et dessous), "
-                               "puis « Raccorder »")
+            self.session._warn("Select the fills to connect (e.g. top and bottom), "
+                               "then \"Thickness\"")
             return None
         if not cmds.pluginInfo(PLUGIN, q=True, loaded=True):
             cmds.loadPlugin(PLUGIN_PATH, quiet=True)
@@ -942,7 +983,7 @@ class Controller:
             self.session._warn(str(exc))
             return None
         rep = assembly.mesh_report(verts, faces)
-        cmds.undoInfo(openChunk=True, chunkName="PLASMA : raccorder")
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA: thickness")
         try:
             planes = {"vertices": len(verts),
                       "groups": [{"verts": idx, "exact": exact} for idx, exact in groups]} if groups else None
@@ -951,14 +992,14 @@ class Controller:
         finally:
             cmds.undoInfo(closeChunk=True)
         bands = info["bands"]
-        state = ("maillage fermé, étanche" if rep["watertight"]
-                 else "%d arêtes de bord encore libres" % rep["border_edges"])
+        state = ("closed, watertight mesh" if rep["watertight"]
+                 else "%d border edges still open" % rep["border_edges"])
         extra = ""
         if info["missing"]:
-            extra += ", %d sommets de raccord hors du scan" % info["missing"]
+            extra += ", %d joining vertices off the scan" % info["missing"]
         if rep["inconsistent_edges"]:
-            extra += ", %d arêtes d'orientation opposée" % rep["inconsistent_edges"]
-        self.session._warn("%d raccord%s (%s) : %d quads au total, %s%s. Ctrl+Z pour annuler"
+            extra += ", %d edges with opposite orientation" % rep["inconsistent_edges"]
+        self.session._warn("%d join%s (%s): %d quads in all, %s%s. Ctrl+Z to undo"
                            % (len(bands), "s" * (len(bands) > 1),
                               ", ".join("%d x %d" % (b["points"], b["segments"]) for b in bands),
                               rep["quads"], state, extra))
@@ -973,19 +1014,19 @@ class Controller:
         de Maya) : il n'est ni modifié, ni parcouru sommet par sommet."""
         node = node or msurf.mesh_from_selection()
         if not node:
-            self.session._warn("Sélectionne d'abord le mesh scan dans la scène, puis « Utiliser la sélection »")
+            self.session._warn("Select the scan mesh in the scene first, then \"Scan\"")
             return None
         try:
             surf = msurf.MayaMeshSurface(node)
         except Exception as exc:  # noqa: BLE001 - message clair plutôt qu'une trace
-            self.session._warn("Mesh source refusé : %s" % exc)
+            self.session._warn("Source mesh refused: %s" % exc)
             return None
         self.scene.lifter.set_plane(None)
         self._grid, self._quad = [], []
         self._last_plane = None
         self.scene.lifter.set_surface(surf, node)
         self.scene.invalidate()
-        self.session._warn("Mesh source : %s. Le dessin se pose dessus, décalé de %g"
+        self.session._warn("Source mesh: %s. Drawings lie on it, offset by %g"
                            % (node.split("|")[-1], self.scene.lifter.offset))
         return node
 
@@ -995,19 +1036,19 @@ class Controller:
         self.picking_plane = False
         self.scene.lifter.set_surface(None)
         self.scene.invalidate()
-        self.session._warn("Plus de mesh source : dessin sur le sol Y = 0")
+        self.session._warn("No source mesh: drawing on the ground Y = 0")
 
     def set_projection(self, name):
         """Axe de projection sur le mesh source (dessus, côté, face...)."""
         if self.session.pending is not None:
-            self.session._warn("Dessin en cours : W ou Échap avant de changer d'axe de projection")
+            self.session._warn("Drawing in progress: W or Esc before changing the projection axis")
             return False
         if self.scene.lifter.plane is not None:
             self.scene.lifter.set_plane(None)  # plan posé pour l'ancien axe
             self._grid, self._quad = [], []
         self.scene.lifter.set_frame(name)
         self.scene.invalidate()
-        self.session._warn("Projection : %s. Dessine dans une vue qui regarde dans cet axe"
+        self.session._warn("Projection: %s. Draw in a view looking along this axis"
                            % self.scene.lifter.frame.label)
         return True
 
@@ -1022,7 +1063,7 @@ class Controller:
             self._grid, self._quad = [], []
             self._last_plane = None
             self.scene.lifter.set_surface(None)
-            self.session.message = "Le mesh source a été supprimé : retour au sol Y = 0"
+            self.session.message = "The source mesh was deleted: back to the ground Y = 0"
 
     # ---------------------------------------------------------- palette
     # ---------------------------------------------------------- dessins : éditer, chemin, courbes
@@ -1039,7 +1080,7 @@ class Controller:
         segments redeviennent éditables. W enregistre, Échap le laisse tel quel."""
         sel = self.selection_info()
         if len(sel["drawings"]) != 1:
-            self.session._warn("Sélectionne un seul dessin PLASMA (vert ou violet) à éditer")
+            self.session._warn("Select a single PLASMA drawing (green or purple) to edit")
             return False
         if not self._begin_edit(sel["drawings"][0]):
             return False
@@ -1051,20 +1092,20 @@ class Controller:
         Sert au bouton « Éditer » et à l'outil Bevel point (édition d'un geste)."""
         found = self.scene.find(comp_id)
         if found is None:
-            self.session._warn("Ce dessin n'existe plus")
+            self.session._warn("This drawing no longer exists")
             return False
         data = found[2]
         surf = data.get("surface") or {}
         lifter = self.scene.lifter
         if surf and not lifter.active:
-            self.session._warn("Ce dessin est posé sur « %s » : reprends ce scan comme mesh source pour "
-                               "l'éditer" % (surf.get("mesh") or "un scan").split("|")[-1])
+            self.session._warn("This drawing lies on \"%s\": pick that scan as source mesh again to "
+                               "edit it" % (surf.get("mesh") or "a scan").split("|")[-1])
             return False
         if not surf and lifter.active:
-            self.session._warn("Ce dessin est sur le sol Y = 0 : retire le mesh source pour l'éditer")
+            self.session._warn("This drawing is on the ground Y = 0: remove the source mesh to edit it")
             return False
         if surf and surf.get("axis", "+Y") != lifter.frame.name:
-            self.session._warn("Ce dessin a été fait en projection %s : choisis cette projection pour l'éditer"
+            self.session._warn("This drawing was made in the %s projection: choose that projection to edit it"
                                % surf.get("axis"))
             return False
         if not self.active and not self.activate():
@@ -1085,7 +1126,7 @@ class Controller:
         contour au remplissage. Les dessins PLASMA joints sont remplacés par le
         chemin ; les courbes Maya restent intactes. Ctrl+Z annule."""
         if self.session.pending is not None:
-            self.session._warn("Dessin en cours : W ou Échap avant de créer un chemin")
+            self.session._warn("Drawing in progress: W or Esc before making a path")
             return None
         sel = self.selection_info()
         pieces, roles = [], {}
@@ -1104,8 +1145,8 @@ class Controller:
                 continue
             pieces.append({"id": "maya:" + node, "points": pts, "closed": closed})
         if not pieces:
-            self.session._warn("Sélectionne des courbes (dessins PLASMA ou courbes Maya) à joindre, "
-                               "puis « Créer un chemin »")
+            self.session._warn("Select curves (PLASMA drawings or Maya curves) to join, "
+                               "then \"Path\"")
             return None
         paths, info = chemin.join(pieces, close=close)
         if not paths:
@@ -1113,7 +1154,7 @@ class Controller:
             return None
         made = []
         used = [i for p in paths for i in p["ids"] if not str(i).startswith("maya:")]
-        cmds.undoInfo(openChunk=True, chunkName="PLASMA : créer un chemin")
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA: make path")
         try:
             for pth in paths:
                 guide = bool(pth["ids"]) and all(roles.get(i, False) for i in pth["ids"])
@@ -1127,7 +1168,7 @@ class Controller:
         finally:
             cmds.undoInfo(closeChunk=True)
         self.scene.invalidate()
-        self.session._warn(chemin.describe(paths, info) + " · Ctrl+Z pour annuler")
+        self.session._warn(chemin.describe(paths, info) + " · Ctrl+Z to undo")
         return made
 
     def select_tool(self, kind):

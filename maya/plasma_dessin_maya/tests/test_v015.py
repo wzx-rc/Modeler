@@ -218,7 +218,7 @@ class BevelTool(unittest.TestCase):
         for x, y in ((0, 0), (40, 0), (80, 0)):
             click(s, x, y)
         self.assertFalse(s.on_key(VALIDATE))
-        self.assertIn("alignés", s.message)
+        self.assertIn("aligned", s.message)
 
 
 def closed_trace(sc):
@@ -243,7 +243,7 @@ class BevelPoint(unittest.TestCase):
         self.assertAlmostEqual(d["fillets"]["1"], 1.0, places=9)   # coin droit : rayon = retrait
         self.assertEqual(len(d["points"]), 3 + 5)
         self.assertIn([7.0, 0.0], [[round(v, 9) for v in q] for q in d["points"]])
-        self.assertIn("Coin arrondi", s.message)
+        self.assertIn("Corner rounded", s.message)
 
     def test_second_corner_and_change_radius(self):
         s, sc = session()
@@ -286,10 +286,10 @@ class BevelPoint(unittest.TestCase):
                            "phase": 0.0, "segments": 4, "points": [[21, 20], [20, 21], [19, 20], [20, 19]]})
         s.set_tool(FILLET)
         drag(s, 0, 0, 20, 20)
-        self.assertIn("bout de ligne", s.message)
+        self.assertIn("end of a line", s.message)
         self.assertEqual((sc.updates, s.pending, s.editing, s.tool), (0, None, None, FILLET))
         drag(s, 420, 400, 440, 420)
-        self.assertIn("seulement sur un coin", s.message)
+        self.assertIn("only on a corner", s.message)
         self.assertEqual(sc.updates, 0)
         drag(s, 80, 0, 80, 20)                  # le coin (4, 0) de la ligne ouverte : accepté
         self.assertEqual(sc.updates, 1)
@@ -304,9 +304,18 @@ class BevelPoint(unittest.TestCase):
         drag(s, 160, 0, 140, 0)
         d = sc.created[0]
         self.assertEqual(d["type"], "rect")
-        self.assertAlmostEqual(d["bevel"]["radius"], 1.0, places=9)
+        # v0.16: only the pressed corner (8, 0) is rounded, the 3 others stay sharp.
+        self.assertEqual(d["bevel"]["radius"], 0.0)
+        self.assertEqual(list(d["bevel"]["corners"]), ["1"])
+        self.assertAlmostEqual(d["bevel"]["corners"]["1"], 1.0, places=9)
         self.assertEqual(d["bevel"]["segments"], 3)
-        self.assertEqual(len(d["points"]), 16)
+        self.assertEqual(len(d["points"]), 3 + 4)
+        # A second corner, its own radius: both kept.
+        drag(s, 160, 120, 160, 80)
+        d = sc.created[0]
+        self.assertEqual(sorted(d["bevel"]["corners"]), ["1", "2"])
+        self.assertAlmostEqual(d["bevel"]["corners"]["2"], 2.0, places=9)
+        self.assertAlmostEqual(d["bevel"]["corners"]["1"], 1.0, places=9)
 
     def test_filleted_trace_stays_editable(self):
         s, sc = session()

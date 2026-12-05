@@ -18,10 +18,10 @@ from maya import cmds
 def _check(lines, label, fn):
     try:
         value = fn()
-        lines.append("[OK]     %s%s" % (label, (" : %s" % value) if value not in (None, "") else ""))
+        lines.append("[OK]     %s%s" % (label, (": %s" % value) if value not in (None, "") else ""))
         return True
     except Exception as exc:  # noqa: BLE001 - tout est rapporté
-        lines.append("[ÉCHEC]  %s : %s" % (label, exc))
+        lines.append("[FAIL]   %s: %s" % (label, exc))
         lines.append("         " + traceback.format_exc().strip().replace("\n", "\n         "))
         return False
 
@@ -45,36 +45,36 @@ def run(copy=True):
                                                      cmds.about(operatingSystem=True)))
     lines.append("[INFO]   Python %s" % sys.version.split()[0])
     lines.append("[INFO]   Qt %s" % QtCore.qVersion())
-    lines.append("[INFO]   outil actif : %s  ·  outil Maya courant : %s" % (c.active, cmds.currentCtx()))
+    lines.append("[INFO]   tool on: %s  ·  current Maya tool: %s" % (c.active, cmds.currentCtx()))
     if c.last_error:
-        lines.append("[INFO]   dernière erreur : %s" % c.last_error)
+        lines.append("[INFO]   last error: %s" % c.last_error)
 
     lines.append("")
-    lines.append("-- plug-in d'aperçu")
-    lines.append("[INFO]   fichier attendu : %s (%s)" % (ctl.PLUGIN_PATH,
-                                                         "présent" if os.path.isfile(ctl.PLUGIN_PATH)
-                                                         else "ABSENT"))
-    if _check(lines, "chargement", lambda: (c._load_plugin(), cmds.pluginInfo(ctl.PLUGIN, q=True, path=True))[1]):
-        _check(lines, "type de nœud plasmaDessinPreview",
-               lambda: _need("plasmaDessinPreview" in (cmds.allNodeTypes() or []), "non enregistré"))
-        _check(lines, "commande plasmaQuadFill", lambda: _need(cmds.exists("plasmaQuadFill"), "absente"))
+    lines.append("-- preview plug-in")
+    lines.append("[INFO]   expected file: %s (%s)" % (ctl.PLUGIN_PATH,
+                                                         "present" if os.path.isfile(ctl.PLUGIN_PATH)
+                                                         else "MISSING"))
+    if _check(lines, "loading", lambda: (c._load_plugin(), cmds.pluginInfo(ctl.PLUGIN, q=True, path=True))[1]):
+        _check(lines, "node type plasmaDessinPreview",
+               lambda: _need("plasmaDessinPreview" in (cmds.allNodeTypes() or []), "not registered"))
+        _check(lines, "command plasmaQuadFill", lambda: _need(cmds.exists("plasmaQuadFill"), "missing"))
 
     lines.append("")
-    lines.append("-- plug-in des dessins (nœud plasmaDessin)")
+    lines.append("-- drawings plug-in (plasmaDessin node)")
     from . import scene as _scene
-    lines.append("[INFO]   fichier attendu : %s (%s)" % (_scene.NODES_PLUGIN_PATH,
-                                                         "présent" if os.path.isfile(_scene.NODES_PLUGIN_PATH)
-                                                         else "ABSENT"))
-    if _check(lines, "chargement", lambda: (_scene.ensure_nodes_plugin(),
+    lines.append("[INFO]   expected file: %s (%s)" % (_scene.NODES_PLUGIN_PATH,
+                                                         "present" if os.path.isfile(_scene.NODES_PLUGIN_PATH)
+                                                         else "MISSING"))
+    if _check(lines, "loading", lambda: (_scene.ensure_nodes_plugin(),
                                             cmds.pluginInfo(_scene.NODES_PLUGIN, q=True, path=True))[1]):
-        _check(lines, "type de nœud plasmaDessin",
-               lambda: _need(_scene.NODE_TYPE in (cmds.allNodeTypes() or []), "non enregistré"))
-        lines.append("[INFO]   dessins dans la scène : %d" % len(cmds.ls(type=_scene.NODE_TYPE) or []))
+        _check(lines, "node type plasmaDessin",
+               lambda: _need(_scene.NODE_TYPE in (cmds.allNodeTypes() or []), "not registered"))
+        lines.append("[INFO]   drawings in the scene: %d" % len(cmds.ls(type=_scene.NODE_TYPE) or []))
 
     lines.append("")
-    lines.append("-- contexte d'outil")
+    lines.append("-- tool context")
     before = cmds.currentCtx()
-    _check(lines, "création des rappels clic / glisser / relâche", c._ensure_context)
+    _check(lines, "click / drag / release callbacks", c._ensure_context)
     if not c.active:
         def try_ctx():
             cmds.setToolTo(ctl.CTX)
@@ -83,53 +83,53 @@ def run(copy=True):
                 cmds.setToolTo(before)
             except Exception:  # noqa: BLE001
                 cmds.setToolTo("selectSuperContext")
-            return _need(now == ctl.CTX, "Maya garde l'outil %s" % now)
-        _check(lines, "Maya accepte l'outil", try_ctx)
+            return _need(now == ctl.CTX, "Maya keeps the tool %s" % now)
+        _check(lines, "Maya accepts the tool", try_ctx)
 
     lines.append("")
-    lines.append("-- vues 3D")
+    lines.append("-- 3D views")
     import maya.api.OpenMayaUI as omui
     n = omui.M3dView.numberOf3dViews()
-    lines.append("[INFO]   %d vue(s) 3D" % n)
+    lines.append("[INFO]   %d 3D view(s)" % n)
     for i in range(n):
         def one(i=i):
             v = omui.M3dView.get3dView(i)
             w = wrapInstance(int(v.widget()), QtWidgets.QWidget)
-            return "port %dx%d, widget %s %dx%d, visible %s, ratio écran %.2f" % (
+            return "port %dx%d, widget %s %dx%d, visible %s, screen ratio %.2f" % (
                 v.portWidth(), v.portHeight(), type(w).__name__, w.width(), w.height(),
                 w.isVisible(), w.devicePixelRatioF())
-        _check(lines, "vue %d" % i, one)
-    _check(lines, "vue active", lambda: "port %dx%d" % (omui.M3dView.active3dView().portWidth(),
+        _check(lines, "view %d" % i, one)
+    _check(lines, "active view", lambda: "port %dx%d" % (omui.M3dView.active3dView().portWidth(),
                                                        omui.M3dView.active3dView().portHeight()))
 
     lines.append("")
-    lines.append("-- nœud d'aperçu")
+    lines.append("-- preview node")
     if not c.active:
         def node():
             c._ensure_preview_node()
             ok = cmds.objExists(ctl.PREVIEW_NODE)
             c._delete_preview_node()
-            return _need(ok, "non créé")
-        _check(lines, "création puis suppression (hors annulation)", node)
+            return _need(ok, "not created")
+        _check(lines, "create then delete (outside undo)", node)
     else:
-        lines.append("[INFO]   présent : %s" % cmds.objExists(ctl.PREVIEW_NODE))
+        lines.append("[INFO]   present: %s" % cmds.objExists(ctl.PREVIEW_NODE))
 
     lines.append("")
-    lines.append("-- fluidité (depuis l'ouverture de la palette)")
+    lines.append("-- smoothness (since the palette opened)")
     try:
         from . import perf
         lines.extend("   " + t for t in perf.report().splitlines())
     except Exception as exc:  # noqa: BLE001
-        lines.append("   mesures indisponibles : %s" % exc)
+        lines.append("   no measurements: %s" % exc)
 
     lines.append("")
-    lines.append("-- journal : %s" % ctl.log_path())
+    lines.append("-- log: %s" % ctl.log_path())
     try:
         with open(ctl.log_path(), encoding="utf-8") as f:
             tail = f.read().splitlines()[-40:]
         lines.extend("   " + t for t in tail)
     except OSError:
-        lines.append("   (vide)")
+        lines.append("   (empty)")
 
     text = "\n".join(lines)
     print(text)
@@ -144,9 +144,9 @@ def run(copy=True):
             QtWidgets.QApplication.clipboard().setText(text)
         except Exception:  # noqa: BLE001
             pass
-    fails = sum(1 for t in lines if t.startswith("[ÉCHEC]"))
-    c.session._warn(("Diagnostic : %d échec(s)" % fails if fails else "Diagnostic : tout est OK")
-                    + "  ·  rapport copié dans le presse-papiers" + (" et dans %s" % path if path else ""))
+    fails = sum(1 for t in lines if t.startswith("[FAIL]"))
+    c.session._warn(("Diagnostic: %d failure(s)" % fails if fails else "Diagnostic: all OK")
+                    + "  ·  report copied to the clipboard" + (" and to %s" % path if path else ""))
     return text
 
 
