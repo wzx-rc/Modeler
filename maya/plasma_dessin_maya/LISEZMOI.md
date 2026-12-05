@@ -1,4 +1,11 @@
-# PLASMA · Force Lines (v0.20.3)
+# PLASMA · Force Lines (v0.20.4)
+
+Fait en v0.20.4 (Romain, 5 déc 2026 21 h 15 : « une icône et couleur bleu pour les path car c'est du polygonal, pour différencier des traits ») :
+- Les maillages faits par PLASMA (Fill, Thickness) sont en **bleu** : icône à quads bleus dans l'Outliner, nom en bleu dans l'Outliner, wireframe bleu dans la vue. Les maillages déjà en scène le prennent à l'ouverture de la palette.
+- Banc `tests/banc_formes_difficiles.py` : 20 formes (étoiles, bevels, croix, grand S, U profond, bande 20:1, contours Classic, 3 niveaux, refus attendus) passées par le même calcul que le bouton Fill.
+
+
+# Avant : v0.20.3
 
 Corrigé en v0.20.3 (0.20.2 essayée dans le Maya de Romain, 5 déc 2026 20 h 45) :
 - Le maillage du Fill d'un container restait à la racine : Maya rend le nom du maillage dans une liste, le rangement sous le container échouait (erreur dans le Script Editor). Il passe maintenant sous son container.

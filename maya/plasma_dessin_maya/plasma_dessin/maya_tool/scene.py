@@ -20,6 +20,8 @@ DATA_ATTR = "plasmaData"
 SOURCE_ATTR = "plasmaSource"   # sur un remplissage : ses dessins et ses réglages
 CONTAINER_ATTR = "plasmaContainer"   # Path Container: the drawings a fill takes (v0.19.3)
 CONTAINER_ICON = "plasma_container.png"   # sand box, unlike the PLASMA_lines folder (v0.20.2)
+MESH_ICON = "plasma_mesh.png"   # blue quads: polygonal, unlike the green lines (v0.20.4)
+MESH_COLOR = (0.36, 0.62, 1.0)  # Outliner name + wireframe of the meshes PLASMA makes
 NODE_TYPE = "plasmaDessin"
 NODES_PLUGIN = "plasma_dessin_noeuds"
 NODES_PLUGIN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), NODES_PLUGIN + ".py")
@@ -116,6 +118,32 @@ def set_node_icons(xform, shape, file_name):
     if shape:
         ok = set_icon(shape, file_name) or ok
     return ok
+
+
+def style_mesh(mesh):
+    """v0.20.4 (Romain: « une icône et couleur bleu pour les path car c'est du
+    polygonal pour différencier des traits »): a mesh PLASMA made (Fill,
+    Thickness) gets the blue quads icon, its name in blue in the Outliner and
+    a blue wireframe. `mesh` as plasmaQuadFill gives it (a list in Maya).
+    Comfort only: never raises."""
+    node = mesh[0] if isinstance(mesh, (list, tuple)) else mesh
+    if not node:
+        return False
+    try:
+        if not cmds.objExists(node):
+            return False
+        shapes = cmds.listRelatives(node, shapes=True, fullPath=True, noIntermediate=True) or []
+        set_node_icons(node, shapes[0] if shapes else None, MESH_ICON)
+        cmds.setAttr(node + ".useOutlinerColor", True)
+        cmds.setAttr(node + ".outlinerColor", *MESH_COLOR)
+        for sh in shapes:
+            cmds.setAttr(sh + ".overrideEnabled", True)
+            cmds.setAttr(sh + ".overrideRGBColors", True)
+            cmds.setAttr(sh + ".overrideColorRGB", *MESH_COLOR)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _log_icon_failure(node, exc)
+        return False
 
 
 def icon_for(data):
@@ -256,6 +284,12 @@ class MayaScene:
                 for node in cmds.listRelatives(group, children=True, type="transform", fullPath=True) or []:
                     if self.is_container(node):
                         count += bool(set_icon(node, CONTAINER_ICON))
+            # Meshes PLASMA made (v0.20.4): blue, wherever they are.
+            made = set(cmds.ls("*.%s" % SOURCE_ATTR, "*.plasmaPlanes", objectsOnly=True,
+                               recursive=True, long=True) or [])
+            for node in sorted(made):
+                if cmds.objectType(node) == "transform":
+                    count += bool(style_mesh(node))
             for node, holder in self._items():
                 if holder == node:
                     continue   # ancienne courbe Maya : son icône de courbe reste
@@ -367,7 +401,9 @@ class MayaScene:
             data["planes"] = planes
         if source:
             data["attrs"] = {SOURCE_ATTR: json.dumps(source)}
-        return cmds.plasmaQuadFill(json.dumps(data))
+        made = cmds.plasmaQuadFill(json.dumps(data))
+        style_mesh(made)
+        return made
 
     def linked_meshes(self, comp_id):
         """[(maillage, source)] des remplissages faits avec le dessin comp_id.
@@ -524,7 +560,9 @@ class MayaScene:
         data = {"name": name, "vertices": [list(v) for v in vertices], "faces": [list(f) for f in faces]}
         if planes:
             data["planes"] = planes
-        return cmds.plasmaQuadFill(json.dumps(data))
+        made = cmds.plasmaQuadFill(json.dumps(data))
+        style_mesh(made)
+        return made
 
     @staticmethod
     def read_planes(node, nverts):

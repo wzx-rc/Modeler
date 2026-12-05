@@ -42,6 +42,7 @@ def save(name, kind, color):
 save("out_plasmaDessin", "trace", icones.GREEN)
 save("plasma_groupe", "group", icones.GREEN)
 save("plasma_container", "container", icones.GREEN)
+save("plasma_mesh", "mesh", icones.BLUE)
 save("plasma_logo", "logo", icones.GREEN)
 for px in (64, 128):   # Attribute Editor header
     pm = icones.pixmap("logo", px, px)

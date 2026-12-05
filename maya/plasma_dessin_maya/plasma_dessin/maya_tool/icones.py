@@ -6,6 +6,7 @@ from .qt import QtCore, QtGui
 GREEN = "#63e2b0"
 VIOLET = "#ab8cff"
 SAND = "#f2bf73"
+BLUE = "#5c9dff"      # polygonal: the meshes PLASMA makes (Fill, Thickness), v0.20.4
 KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "fillet", "classic")
 
 
@@ -108,6 +109,16 @@ def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
         path = QtGui.QPainterPath(QtCore.QPointF(8, 15))
         path.cubicTo(12, 8, 16, 18, 22, 10)
         g.drawPath(path)
+    elif kind == "mesh":
+        # Polygonal (v0.20.4): a 2 x 2 patch of quads seen in perspective.
+        quad = [(3, 16), (17, 20), (27, 7), (13, 3)]
+        g.setBrush(QtGui.QColor(color).darker(260))
+        g.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(*q) for q in quad]))
+        g.setBrush(QtCore.Qt.NoBrush)
+        mid = lambda a, b: ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)  # noqa: E731
+        lines([mid(quad[0], quad[1]), mid(quad[3], quad[2])])
+        lines([mid(quad[0], quad[3]), mid(quad[1], quad[2])])
+        dots = quad
     elif kind == "straighten":
         # Redresser : une ligne tremblée devient une droite.
         thin = QtGui.QPen(QtGui.QColor(color), 1.2, QtCore.Qt.DotLine)
