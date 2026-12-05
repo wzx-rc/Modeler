@@ -184,99 +184,14 @@ pub fn fill_holes(m: &mut Mesh, only: Option<&[(u32, u32)]>) -> Vec<u32> {
 /// (each corner to the one facing it, the pairing that joins nearest).
 /// Returns the new faces' ids, or why not.
 pub fn bridge(m: &mut Mesh, f1: usize, f2: usize) -> Result<Vec<u32>, String> {
-    if f1 == f2 {
-        return Err("pick two faces".into());
-    }
-    let (a, b) = (m.faces[f1].clone(), m.faces[f2].clone());
-    if a.loops.len() != 1 || b.loops.len() != 1 {
-        return Err("faces with holes cannot be bridged yet".into());
-    }
-    let (la, lb) = (&a.loops[0], &b.loops[0]);
-    let n = la.len();
-    if lb.len() != n {
-        return Err(format!("the two faces need as many corners ({} and {})", n, lb.len()));
-    }
-    if la.iter().any(|v| lb.contains(v)) {
-        return Err("the two faces touch: nothing to bridge".into());
-    }
-    // pair(i) = lb[(k - i) mod n]: b runs the other way
-    let ca = la.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / n as f64;
-    let cb = lb.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / n as f64;
-    let shift = cb - ca;
-    let mut best = (f64::MAX, 0usize);
-    for k in 0..n {
-        let s: f64 = (0..n).map(|i| (m.pos[la[i] as usize] + shift - m.pos[lb[(k + n - i) % n] as usize]).length()).sum();
-        if s < best.0 {
-            best = (s, k);
-        }
-    }
-    let k = best.1;
-    let pair = |i: usize| lb[(k + n * 2 - i) % n];
-    let mut ids = Vec::new();
-    let mut out = m.clone();
-    out.faces.retain(|f| f.id != a.id && f.id != b.id);
-    for i in 0..n {
-        let i1 = (i + 1) % n;
-        let q = vec![la[i], la[i1], pair(i1), pair(i)];
-        ids.push(out.add_face(vec![q], a.mat));
-    }
-    let before = crate::mesh::check(m).closed();
-    if before && !crate::mesh::check(&out).closed() {
-        return Err("the bridge would not close the part".into());
-    }
-    if out.volume() < 0.0 && m.volume() > 0.0 {
-        return Err("the two faces look the same way: a bridge would turn the part inside out".into());
-    }
-    *m = out;
-    Ok(ids)
+    crate::maya::bridge_faces(m, f1, f2, 0)
 }
 
 /// Maya's Merge to Center: the points given made one, at their middle;
 /// faces left with fewer than three points go. Returns the point kept.
 pub fn merge_verts(m: &mut Mesh, verts: &[u32]) -> Option<u32> {
     let vs: Vec<u32> = verts.iter().copied().filter(|&v| (v as usize) < m.pos.len()).collect();
-    if vs.len() < 2 {
-        return None;
-    }
-    let c = vs.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / vs.len() as f64;
-    let keep = vs[0];
-    m.pos[keep as usize] = c;
-    let gone: HashSet<u32> = vs[1..].iter().copied().collect();
-    for f in &mut m.faces {
-        for l in &mut f.loops {
-            for v in l.iter_mut() {
-                if gone.contains(v) {
-                    *v = keep;
-                }
-            }
-        }
-    }
-    m.tidy();
-    // two faces left with the same points (a quad squashed both sides)
-    let mut seen: HashMap<Vec<u32>, usize> = HashMap::default();
-    let mut drop: HashSet<usize> = HashSet::default();
-    for (fi, f) in m.faces.iter().enumerate() {
-        if f.loops.len() != 1 {
-            continue;
-        }
-        let mut k = f.loops[0].clone();
-        k.sort();
-        if let Some(&g) = seen.get(&k) {
-            drop.insert(g);
-            drop.insert(fi);
-        } else {
-            seen.insert(k, fi);
-        }
-    }
-    if !drop.is_empty() {
-        let mut i = 0;
-        m.faces.retain(|_| {
-            let k = !drop.contains(&i);
-            i += 1;
-            k
-        });
-    }
-    Some(keep)
+    crate::maya::merge_groups(m, &[vs]).first().copied()
 }
 
 /// Maya's Mesh > Mirror: the side of the plane (axis = at) holding most

@@ -97,6 +97,16 @@ pub enum Last {
     Bevel { obj: u32 },
     Inset { obj: u32, before: Mesh, faces: Vec<u32>, t: f64 },
     Extrude { obj: u32, before: Mesh, faces: Vec<u32>, d: f64 },
+    /// Border edges extruded (Ctrl + E or Shift + drag in Edge mode).
+    EdgeExtrude { obj: u32, before: Mesh, edges: Vec<(u32, u32)>, d: f64 },
+    /// Connect (Shift + C): the picked edges (or points) joined across
+    /// their faces; `only` the faces it may cut (Face mode).
+    Connect { obj: u32, before: Mesh, edges: Vec<(u32, u32)>, verts: Vec<u32>, only: Option<Vec<u32>>, segs: usize, slide: f64 },
+    /// Bridge (Shift + B): two faces, or two runs of border edges.
+    Bridge { obj: u32, before: Mesh, faces: Vec<u32>, edges: Vec<(u32, u32)>, div: usize },
+    /// Merge (Shift + M): points within `tol` made one (Vertex mode), or
+    /// each connected piece of the picked edges or faces (`pieces`).
+    Merge { obj: u32, before: Mesh, verts: Vec<u32>, pieces: Vec<Vec<u32>>, tol: f64, span: f64 },
 }
 
 #[derive(Clone, Debug)]
@@ -107,7 +117,7 @@ pub enum Drag {
     /// from: after a modifier was baked for the edit, the picked points
     /// name the baked mesh's (moved on `before`, they read past it: a
     /// crash, 4 déc.).
-    Gizmo { axis: usize, start: Vec2, before: Scene, work: Scene, verts: Vec<(u32, Vec<u32>)>, objs: Vec<u32>, moved: DVec3 },
+    Gizmo { axis: usize, start: Vec2, before: Scene, work: Scene, verts: Vec<(u32, Vec<u32>)>, objs: Vec<u32>, moved: DVec3, label: &'static str },
     /// Shift + drag on faces: extruded along their normal.
     Extrude { obj: u32, before: Mesh, faces: Vec<u32>, start: Vec2, per_mm: Vec2, scene_before: Scene },
     /// The middle button on the last operation.
@@ -186,7 +196,7 @@ pub struct Toast {
 }
 
 /// What is picked, kept with each undo step.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picked {
     pub mode: Option<Mode>,
     pub sel_objs: Vec<u32>,
@@ -223,6 +233,9 @@ pub struct AppState {
     pub redo: Vec<(String, Scene, Picked)>,
     pub toast: Option<Toast>,
     pub last: Option<Last>,
+    /// What was picked when the last operation was made or changed: its
+    /// settings card shows while the pick stays so (Maya's in-view editor).
+    pub last_picked: Option<Picked>,
     pub drag: Option<Drag>,
     pub marking: Option<Marking>,
     pub cut: Option<CutState>,
@@ -292,6 +305,7 @@ impl AppState {
             redo: Vec::new(),
             toast: None,
             last: None,
+            last_picked: None,
             drag: None,
             marking: None,
             cut: None,
@@ -1002,11 +1016,16 @@ impl AppState {
         self.redo_last(t, 0);
     }
 
-    /// Ctrl + E: the picked faces extruded (out: added; in: taken away).
+    /// Ctrl + E: the picked faces extruded (out: added; in: taken away);
+    /// in Edge mode the picked border edges, out in their faces' plane.
     pub fn extrude(&mut self) {
         let Some(obj) = self.active else { return };
+        if self.mode == Mode::Edge && !self.sel_edges.is_empty() {
+            self.extrude_edges(obj);
+            return;
+        }
         if self.mode != Mode::Face || self.sel_faces.is_empty() {
-            self.toast("Pick faces to extrude (3: Face mode)", true);
+            self.toast("Extrude: pick faces, or border edges", true);
             return;
         }
         self.checkpoint("Extrude");
@@ -1020,8 +1039,175 @@ impl AppState {
         self.redo_last(d, 0);
     }
 
+
+    /// Ctrl + E in Edge mode: the picked border edges copied out.
+    fn extrude_edges(&mut self, obj: u32) {
+        let Some(m0) = self.mesh_of(obj) else { return };
+        if let Err(e) = forme_poly::maya::extrude_edges(m0, &self.sel_edges, 0.0) {
+            self.toast(format!("Extrude: {e}"), true);
+            return;
+        }
+        let len = self.sel_edges.iter().map(|&(a, b)| (m0.pos[a as usize] - m0.pos[b as usize]).length()).sum::<f64>() / self.sel_edges.len() as f64;
+        self.checkpoint("Extrude edges");
+        self.bake_for_edit(obj);
+        let Some(before) = self.mesh_of(obj).cloned() else { return };
+        let d = nice((len * 0.5).max(0.1));
+        self.last = Some(Last::EdgeExtrude { obj, before, edges: self.sel_edges.clone(), d });
+        self.redo_last(d, 0);
+    }
+
+    /// Connect (Shift + C, Maya's Connect): Edge mode, each picked edge
+    /// cut in its middle and the points joined across every face holding
+    /// two (an edge ring: a loop); Face mode, the picked faces' edges (a
+    /// cross in each); Vertex mode, the picked points of each face joined.
+    /// The middle button slides the cut, Shift + middle its segments.
+    pub fn connect(&mut self) {
+        let Some(obj) = self.active else {
+            self.toast("Connect: pick edges, faces or points", true);
+            return;
+        };
+        let Some(m0) = self.mesh_of(obj).cloned() else { return };
+        let (edges, verts, only) = match self.mode {
+            Mode::Edge => (self.sel_edges.clone(), vec![], None),
+            Mode::Face => {
+                let fs = m0.faces_of(&self.sel_faces);
+                let mut es: Vec<(u32, u32)> = fs.iter().flat_map(|&f| face_edges(&m0, f)).map(|(a, b)| ekey(a, b)).collect();
+                es.sort_unstable();
+                es.dedup();
+                (es, vec![], Some(self.sel_faces.clone()))
+            }
+            Mode::Vertex => (vec![], self.sel_verts.clone(), None),
+            Mode::Object => (vec![], vec![], None),
+        };
+        if edges.is_empty() && verts.len() < 2 {
+            self.toast("Connect: pick two edges of a face (an edge ring), faces, or two points of a face", true);
+            return;
+        }
+        let last = Last::Connect { obj, before: m0, edges, verts, only, segs: 1, slide: 0.5 };
+        if let Err(e) = Self::connect_made(&last) {
+            self.toast(format!("Connect: {e}"), true);
+            return;
+        }
+        self.checkpoint("Connect");
+        self.bake_for_edit(obj);
+        let Some(before) = self.mesh_of(obj).cloned() else { return };
+        self.last = Some(match last {
+            Last::Connect { edges, verts, only, segs, slide, .. } => Last::Connect { obj, before, edges, verts, only, segs, slide },
+            x => x,
+        });
+        self.redo_last(0.5, 1);
+    }
+
+    /// What a Connect gives: the mesh and the edges made.
+    fn connect_made(last: &Last) -> Result<(Mesh, Vec<(u32, u32)>), String> {
+        let Last::Connect { before, edges, verts, only, segs, slide, .. } = last else { return Err("no connect".into()) };
+        let mut m = before.clone();
+        let made = if !edges.is_empty() {
+            let only_det: Option<forme_poly::HashSet<u32>> = only.as_ref().map(|o| o.iter().copied().collect());
+            forme_poly::maya::connect_edges(&mut m, edges, *segs, *slide, only_det.as_ref())?.edges
+        } else {
+            let made = forme_poly::maya::connect_verts(&mut m, verts);
+            if made.is_empty() {
+                return Err("no two picked points share a face (neighbours along an edge are already joined)".into());
+            }
+            made
+        };
+        Ok((m, made))
+    }
+
+    /// Bridge (Shift + B, Maya's): two picked faces (Face mode) or two
+    /// runs of picked border edges (Edge mode) joined by quads; the middle
+    /// button sets its divisions.
+    pub fn bridge(&mut self) {
+        let Some(obj) = self.active else {
+            self.toast("Bridge: pick two faces, or two runs of border edges", true);
+            return;
+        };
+        let Some(m0) = self.mesh_of(obj).cloned() else { return };
+        let (faces, edges) = match self.mode {
+            Mode::Face if self.sel_faces.len() == 2 => (self.sel_faces.clone(), vec![]),
+            Mode::Edge if !self.sel_edges.is_empty() => (vec![], self.sel_edges.clone()),
+            _ => {
+                self.toast("Bridge: pick two faces (Face mode), or two runs of border edges (Edge mode)", true);
+                return;
+            }
+        };
+        let last = Last::Bridge { obj, before: m0, faces, edges, div: 0 };
+        if let Err(e) = Self::bridge_made(&last) {
+            self.toast(format!("Bridge: {e}"), true);
+            return;
+        }
+        self.checkpoint("Bridge");
+        self.bake_for_edit(obj);
+        let Some(before) = self.mesh_of(obj).cloned() else { return };
+        self.last = Some(match last {
+            Last::Bridge { faces, edges, div, .. } => Last::Bridge { obj, before, faces, edges, div },
+            x => x,
+        });
+        self.redo_last(0.0, 0);
+    }
+
+    fn bridge_made(last: &Last) -> Result<(Mesh, Vec<u32>), String> {
+        let Last::Bridge { before, faces, edges, div, .. } = last else { return Err("no bridge".into()) };
+        let mut m = before.clone();
+        let ids = if faces.len() == 2 {
+            let fs = m.faces_of(faces);
+            if fs.len() != 2 {
+                return Err("its faces are gone".into());
+            }
+            forme_poly::maya::bridge_faces(&mut m, fs[0], fs[1], *div)?
+        } else {
+            forme_poly::maya::bridge_edges(&mut m, edges, *div)?
+        };
+        Ok((m, ids))
+    }
+
+    /// Merge (Shift + M, Maya's Merge / Merge to Center): Vertex mode, the
+    /// picked points made one (the middle button lowers the threshold:
+    /// only those that close together); Edge or Face mode, each connected
+    /// piece of what is picked made one point.
+    pub fn merge(&mut self) {
+        let Some(obj) = self.active else {
+            self.toast("Merge: pick two points or more (or edges, faces)", true);
+            return;
+        };
+        let Some(m0) = self.mesh_of(obj).cloned() else { return };
+        let (verts, pieces) = match self.mode {
+            Mode::Vertex => (self.sel_verts.clone(), vec![]),
+            Mode::Edge => (vec![], forme_poly::maya::pieces(&self.sel_edges)),
+            Mode::Face => {
+                let es: Vec<(u32, u32)> = m0.faces_of(&self.sel_faces).iter().flat_map(|&f| face_edges(&m0, f)).collect();
+                (vec![], forme_poly::maya::pieces(&es))
+            }
+            Mode::Object => (vec![], vec![]),
+        };
+        if verts.len() < 2 && pieces.is_empty() {
+            self.toast("Merge: pick two points or more (or edges, faces)", true);
+            return;
+        }
+        // the threshold that takes them all: the farthest two
+        let span = verts.iter().flat_map(|&a| verts.iter().map(move |&b| (a, b))).map(|(a, b)| (m0.pos[a as usize] - m0.pos[b as usize]).length()).fold(0.0, f64::max);
+        self.checkpoint("Merge");
+        self.bake_for_edit(obj);
+        let Some(before) = self.mesh_of(obj).cloned() else { return };
+        let tol = span * 1.0001 + 1e-9;
+        self.last = Some(Last::Merge { obj, before, verts, pieces, tol, span: span.max(1e-6) });
+        self.redo_last(tol, 0);
+    }
+
     /// The last operation made again at another size (and segments).
-    fn redo_last(&mut self, v: f64, seg: usize) {
+    pub fn redo_last(&mut self, v: f64, seg: usize) {
+        self.redo_last_inner(v, seg);
+        self.last_picked = Some(self.picked());
+    }
+
+    /// Whether the last operation's settings card shows: what it picked
+    /// is still what is picked.
+    pub fn last_open(&self) -> bool {
+        self.last.is_some() && self.last_picked.as_ref() == Some(&self.picked())
+    }
+
+    fn redo_last_inner(&mut self, v: f64, seg: usize) {
         match self.last.clone() {
             Some(Last::Bevel { obj }) => {
                 let opt = self.scene.get(obj).and_then(|o| o.bevel()).map(|b| b.opt).unwrap_or_default();
@@ -1043,6 +1229,81 @@ impl AppState {
                 self.readout = Some(format!("Extrude {} mm{}", fmt(v), if v < 0.0 { " · into the part" } else { "" }));
                 self.refresh();
             }
+            Some(Last::EdgeExtrude { obj, before, edges, .. }) => {
+                if let Ok(r) = forme_poly::maya::extrude_edges(&before, &edges, v) {
+                    self.set_base(obj, r.mesh);
+                    self.active = Some(obj);
+                    self.sel_edges = r.edges;
+                    self.readout = Some(format!("Extrude edges {} mm", fmt(v)));
+                    self.last = Some(Last::EdgeExtrude { obj, before, edges, d: v });
+                    self.refresh();
+                }
+            }
+            Some(Last::Connect { obj, before, edges, verts, only, segs, .. }) => {
+                let segs = if seg == 0 { segs } else { seg };
+                let last = Last::Connect { obj, before, edges, verts, only, segs, slide: v.clamp(0.0, 1.0) };
+                match Self::connect_made(&last) {
+                    Ok((m, made)) => {
+                        self.set_base(obj, m);
+                        self.active = Some(obj);
+                        let vertex = matches!(&last, Last::Connect { edges, .. } if edges.is_empty());
+                        if vertex {
+                            self.set_mode(Mode::Edge);
+                            self.sel_verts.clear();
+                        }
+                        self.sel_edges = made.iter().map(|&(a, b)| ekey(a, b)).collect();
+                        let n = format!("{} edge{}", made.len(), if made.len() > 1 { "s" } else { "" });
+                        if vertex {
+                            self.readout = Some(format!("Connect · {n} between the points"));
+                        } else if let Last::Connect { segs, slide, .. } = &last {
+                            self.readout = Some(format!("Connect · {n} · {} segment{} · slide {}", segs, if *segs > 1 { "s" } else { "" }, fmt(*slide)));
+                        }
+                        self.last = Some(last);
+                        self.refresh();
+                    }
+                    Err(e) => self.toast(format!("Connect: {e}"), true),
+                }
+            }
+            Some(Last::Bridge { obj, before, faces, edges, .. }) => {
+                let last = Last::Bridge { obj, before, faces, edges, div: v.round().clamp(0.0, 64.0) as usize };
+                match Self::bridge_made(&last) {
+                    Ok((m, ids)) => {
+                        self.set_base(obj, m);
+                        self.active = Some(obj);
+                        self.set_mode(Mode::Face);
+                        self.sel_faces = ids;
+                        if let Last::Bridge { div, .. } = &last {
+                            self.readout = Some(format!("Bridge · {} division{}", div, if *div == 1 { "" } else { "s" }));
+                        }
+                        self.last = Some(last);
+                        self.refresh();
+                    }
+                    Err(e) => self.toast(format!("Bridge: {e}"), true),
+                }
+            }
+            Some(Last::Merge { obj, before, verts, pieces, span, .. }) => {
+                let tol = v.max(0.0);
+                let groups = if pieces.is_empty() { forme_poly::maya::clusters(&before, &verts, tol) } else { pieces.clone() };
+                let mut m = before.clone();
+                let kept = forme_poly::maya::merge_groups(&mut m, &groups);
+                let at: Vec<DVec3> = kept.iter().map(|&k| m.pos[k as usize]).collect();
+                m.compact();
+                // the points kept, found again after the compaction
+                let keep: Vec<u32> = at.iter().filter_map(|p| (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - *p).length().total_cmp(&(m.pos[b as usize] - *p).length()))).collect();
+                let open = !forme_poly::mesh::check(&m).closed() && forme_poly::mesh::check(&before).closed();
+                let n: usize = groups.iter().map(|g| g.len()).sum();
+                self.set_base(obj, m);
+                self.active = Some(obj);
+                self.set_mode(Mode::Vertex);
+                self.sel_verts = keep;
+                self.readout = Some(if pieces.is_empty() {
+                    format!("Merge · threshold {} mm · {} points into {}{}", fmt(tol), n, groups.len(), if open { " · the part is open there" } else { "" })
+                } else {
+                    format!("Merge · {} points into {}{}", n, groups.len(), if open { " · the part is open there" } else { "" })
+                });
+                self.last = Some(Last::Merge { obj, before, verts, pieces, tol, span });
+                self.refresh();
+            }
             None => {}
         }
     }
@@ -1052,7 +1313,12 @@ impl AppState {
         match &self.last {
             Some(Last::Bevel { obj }) => self.scene.get(*obj).and_then(|o| o.bevel()).map(|b| (b.opt.width, b.opt.segments)),
             Some(Last::Inset { t, .. }) => Some((*t, 0)),
-            Some(Last::Extrude { d, .. }) => Some((*d, 0)),
+            Some(Last::Extrude { d, .. }) | Some(Last::EdgeExtrude { d, .. }) => Some((*d, 0)),
+            // points joined: nothing for the middle button to size
+            Some(Last::Connect { edges, .. }) if edges.is_empty() => None,
+            Some(Last::Connect { slide, segs, .. }) => Some((*slide, *segs)),
+            Some(Last::Bridge { div, .. }) => Some((*div as f64, 0)),
+            Some(Last::Merge { tol, .. }) => Some((*tol, 0)),
             None => None,
         }
     }
@@ -1162,7 +1428,9 @@ impl AppState {
             return;
         };
         let Some(m0) = self.mesh_of(obj) else { return };
-        let only: Option<Vec<(u32, u32)>> = (self.mode == Mode::Edge && !self.sel_edges.is_empty()).then(|| self.sel_edges.clone());
+        // Maya's: the borders the picked edges lie on; picked edges on no
+        // border (or none picked) fill every hole of the object
+        let only: Option<Vec<(u32, u32)>> = (self.mode == Mode::Edge && !self.sel_edges.is_empty() && !forme_poly::edit::borders(m0, Some(&self.sel_edges)).is_empty()).then(|| self.sel_edges.clone());
         if forme_poly::edit::borders(m0, only.as_deref()).is_empty() {
             self.toast("No open border there to fill", true);
             return;
@@ -1176,66 +1444,6 @@ impl AppState {
         self.set_mode(Mode::Face);
         self.sel_faces = made.clone();
         self.toast(format!("{} hole{} filled", made.len(), if made.len() > 1 { "s" } else { "" }), false);
-        self.last = None;
-        self.changed();
-        self.refresh();
-    }
-
-    /// Bridge (Ctrl + B in Face mode, as in the NURBS tab): two picked faces
-    /// of as many corners joined by a ring of quads, both taken away.
-    pub fn bridge(&mut self) {
-        let Some(obj) = self.active else { return };
-        if self.mode != Mode::Face || self.sel_faces.len() != 2 {
-            self.toast("Bridge: pick two faces (3: Face mode)", true);
-            return;
-        }
-        let Some(m0) = self.mesh_of(obj).cloned() else { return };
-        let fs = m0.faces_of(&self.sel_faces);
-        if fs.len() != 2 {
-            return;
-        }
-        let mut m = m0.clone();
-        match forme_poly::edit::bridge(&mut m, fs[0], fs[1]) {
-            Ok(ids) => {
-                self.checkpoint("Bridge");
-                self.bake_for_edit(obj);
-                // the faces' indices are the same after baking: made again
-                let Some(mut mb) = self.mesh_of(obj).cloned() else { return };
-                let fs = mb.faces_of(&self.sel_faces);
-                let ids = if fs.len() == 2 { forme_poly::edit::bridge(&mut mb, fs[0], fs[1]).unwrap_or(ids) } else { ids };
-                self.set_base(obj, mb);
-                self.sel_faces = ids;
-                self.toast("Bridge: the two faces joined", false);
-                self.last = None;
-                self.changed();
-                self.refresh();
-            }
-            Err(e) => self.toast(format!("Bridge: {e}"), true),
-        }
-    }
-
-    /// Merge (M): the picked points (or the picked edges' ends, or the
-    /// picked faces' corners) made one at their middle, Maya's Merge to
-    /// Center.
-    pub fn merge(&mut self) {
-        let Some(obj) = self.active else { return };
-        let vs = self.picked_verts();
-        if vs.len() < 2 {
-            self.toast("Merge: pick two points or more (or an edge)", true);
-            return;
-        }
-        self.checkpoint("Merge");
-        self.bake_for_edit(obj);
-        let Some(mut m) = self.mesh_of(obj).cloned() else { return };
-        let Some(v) = forme_poly::edit::merge_verts(&mut m, &vs) else { return };
-        let at = m.pos[v as usize];
-        m.compact();
-        let v = (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - at).length().total_cmp(&(m.pos[b as usize] - at).length())).unwrap_or(0);
-        let closed = forme_poly::mesh::check(&m).closed();
-        self.set_base(obj, m);
-        self.set_mode(Mode::Vertex);
-        self.sel_verts = vec![v];
-        self.toast(format!("{} points merged{}", vs.len(), if closed { "" } else { " (the part is open there)" }), false);
         self.last = None;
         self.changed();
         self.refresh();
@@ -2009,7 +2217,7 @@ impl AppState {
             (vec![(obj, self.picked_verts())], vec![])
         };
         let work = self.scene.clone();
-        self.drag = Some(Drag::Gizmo { axis, start, before, work, verts, objs, moved: DVec3::ZERO });
+        self.drag = Some(Drag::Gizmo { axis, start, before, work, verts, objs, moved: DVec3::ZERO, label: "Move" });
     }
 
     /// The drag goes on, free (Romain, 4 déc.: in half millimetres it went
@@ -2173,9 +2381,9 @@ impl AppState {
 
     pub fn end_drag(&mut self) {
         match self.drag.take() {
-            Some(Drag::Gizmo { before, moved, .. }) => {
+            Some(Drag::Gizmo { before, moved, label, .. }) => {
                 if moved.length() > 1e-12 {
-                    self.push_undo("Move", before);
+                    self.push_undo(label, before);
                     self.commit_seams();
                 } else if before != self.scene {
                     // a press on the gizmo that moved nothing changes nothing:
@@ -2185,13 +2393,12 @@ impl AppState {
                     self.refresh();
                 }
             }
-            Some(Drag::Extrude { scene_before, faces, obj, before, .. }) => {
-                self.push_undo("Extrude", scene_before);
-                let d = match &self.last {
-                    Some(Last::Extrude { d, .. }) => *d,
-                    _ => 0.0,
-                };
-                self.last = Some(Last::Extrude { obj, before, faces, d });
+            Some(Drag::Extrude { scene_before, .. }) => {
+                // the last operation already holds the size reached
+                if scene_before != self.scene {
+                    let label = if matches!(self.last, Some(Last::EdgeExtrude { .. })) { "Extrude edges" } else { "Extrude" };
+                    self.push_undo(label, scene_before);
+                }
             }
             Some(Drag::MidEdit { scene_before, .. }) => {
                 if scene_before != self.scene {
@@ -2205,26 +2412,84 @@ impl AppState {
         self.readout = None;
     }
 
-    /// Shift + press on faces in Face mode: the extrusion follows the
-    /// pointer along their normal.
+    /// Shift + press on faces in Face mode (or on border edges in Edge
+    /// mode, Maya's quick edge extrude): the extrusion follows the pointer
+    /// along their normal (the edges: out in their faces' plane).
     pub fn begin_shift_extrude(&mut self, start: Vec2) -> bool {
         let Some(obj) = self.active else { return false };
-        if self.mode != Mode::Face || self.sel_faces.is_empty() {
+        let edges = self.mode == Mode::Edge;
+        if !(self.mode == Mode::Face && !self.sel_faces.is_empty()) && !(edges && !self.sel_edges.is_empty()) {
+            return false;
+        }
+        if edges && self.mesh_of(obj).map(|m| forme_poly::maya::extrude_edges(m, &self.sel_edges, 0.0).is_err()).unwrap_or(true) {
             return false;
         }
         let scene_before = self.scene.clone();
         self.bake_for_edit(obj);
         let Some(before) = self.mesh_of(obj).cloned() else { return false };
-        let fs = before.faces_of(&self.sel_faces);
-        if fs.is_empty() {
-            return false;
-        }
-        let n = fs.iter().map(|&f| before.face_normal(f)).sum::<DVec3>().normalize_or_zero();
-        let c = fs.iter().map(|&f| before.face_centre(f)).sum::<DVec3>() / fs.len() as f64;
+        let (n, c) = if edges {
+            let Ok(r) = forme_poly::maya::extrude_edges(&before, &self.sel_edges, 1.0) else { return false };
+            // the copies' middle against the edges' middle: the way out
+            let k = r.verts.len().max(1) as f64;
+            let moved = r.verts.iter().map(|&v| r.mesh.pos[v as usize]).sum::<DVec3>() / k;
+            let ends: HashSet<u32> = self.sel_edges.iter().flat_map(|&(a, b)| [a, b]).collect();
+            let c = ends.iter().map(|&v| before.pos[v as usize]).sum::<DVec3>() / ends.len().max(1) as f64;
+            ((moved - c).normalize_or_zero(), c)
+        } else {
+            let fs = before.faces_of(&self.sel_faces);
+            if fs.is_empty() {
+                return false;
+            }
+            let n = fs.iter().map(|&f| before.face_normal(f)).sum::<DVec3>().normalize_or_zero();
+            (n, fs.iter().map(|&f| before.face_centre(f)).sum::<DVec3>() / fs.len() as f64)
+        };
         let (Some(a), Some(b)) = (self.screen_of(c), self.screen_of(c + n)) else { return false };
         let per_mm = b - a;
         self.drag = Some(Drag::Extrude { obj, before: before.clone(), faces: self.sel_faces.clone(), start, per_mm, scene_before });
-        self.last = Some(Last::Extrude { obj, before, faces: self.sel_faces.clone(), d: 0.0 });
+        self.last = Some(if edges {
+            Last::EdgeExtrude { obj, before, edges: self.sel_edges.clone(), d: 0.0 }
+        } else {
+            Last::Extrude { obj, before, faces: self.sel_faces.clone(), d: 0.0 }
+        });
+        true
+    }
+
+    /// Shift + drag on the move gizmo with faces or border edges picked
+    /// (Maya's): they are extruded in place, then the gizmo moves the copy
+    /// along the arrow, the plane or freely, as a move would.
+    pub fn begin_gizmo_extrude(&mut self, axis: usize, start: Vec2) -> bool {
+        let Some(obj) = self.active else { return false };
+        let faces = self.mode == Mode::Face && !self.sel_faces.is_empty();
+        let edges = self.mode == Mode::Edge && !self.sel_edges.is_empty();
+        if !faces && !edges {
+            return false;
+        }
+        if edges && self.mesh_of(obj).map(|m| forme_poly::maya::extrude_edges(m, &self.sel_edges, 0.0).is_err()).unwrap_or(true) {
+            self.toast("Extrude: only open border edges (an inner edge would make a fin)", true);
+            return false;
+        }
+        let before = self.scene.clone();
+        self.bake_for_edit(obj);
+        let Some(m) = self.mesh_of(obj).cloned() else { return false };
+        let verts: Vec<u32> = if faces {
+            let fs = m.faces_of(&self.sel_faces);
+            let r = forme_poly::ops::extrude_plain(&m, &fs, 0.0);
+            let mut vs: Vec<u32> = r.mesh.faces_of(&r.tops).iter().flat_map(|&f| r.mesh.faces[f].corners().collect::<Vec<u32>>()).collect();
+            vs.sort_unstable();
+            vs.dedup();
+            self.set_base(obj, r.mesh);
+            vs
+        } else {
+            let Ok(r) = forme_poly::maya::extrude_edges(&m, &self.sel_edges, 0.0) else { return false };
+            self.set_base(obj, r.mesh);
+            self.sel_edges = r.edges;
+            r.verts
+        };
+        self.refresh();
+        self.last = None;
+        let work = self.scene.clone();
+        let label = if faces { "Extrude" } else { "Extrude edges" };
+        self.drag = Some(Drag::Gizmo { axis, start, before, work, verts: vec![(obj, verts)], objs: vec![], moved: DVec3::ZERO, label });
         true
     }
 
@@ -2233,7 +2498,7 @@ impl AppState {
         let mut d = ((p - start).dot(per_mm) / per_mm.length_squared().max(1e-9)) as f64;
         d = if fine { (d * 10.0).round() / 10.0 } else { (d * 2.0).round() / 2.0 };
         if d.abs() < 1e-9 {
-            if let Some(Last::Extrude { obj, before, .. }) = &self.last {
+            if let Some(Last::Extrude { obj, before, .. } | Last::EdgeExtrude { obj, before, .. }) = &self.last {
                 let (o, b) = (*obj, before.clone());
                 self.set_base(o, b);
                 self.refresh();
@@ -2271,7 +2536,24 @@ impl AppState {
             return;
         }
         let v = match &self.last {
-            Some(Last::Extrude { .. }) => width0 + dx * 0.05 * width0.abs().max(1.0) / 5.0,
+            Some(Last::Extrude { .. }) | Some(Last::EdgeExtrude { .. }) => width0 + dx * 0.05 * width0.abs().max(1.0) / 5.0,
+            // the slide: across the edge in 300 points
+            Some(Last::Connect { .. }) => {
+                let v = (width0 + dx as f64 / 300.0).clamp(0.0, 1.0);
+                self.redo_last((v * 100.0).round() / 100.0, 0);
+                return;
+            }
+            // divisions: one per 24 points
+            Some(Last::Bridge { .. }) => {
+                self.redo_last((width0 + dx / 24.0).round().clamp(0.0, 64.0), 0);
+                return;
+            }
+            // the threshold: from none to all of them in 300 points
+            Some(Last::Merge { span, .. }) => {
+                let v = (width0 + dx * span / 300.0).clamp(0.0, span * 1.0001 + 1e-9);
+                self.redo_last(v, 0);
+                return;
+            }
             _ => (width0 * (dx * 0.006).exp()).max(0.01),
         };
         let v = if v.abs() > 0.2 { (v * 100.0).round() / 100.0 } else { (v * 1000.0).round() / 1000.0 };

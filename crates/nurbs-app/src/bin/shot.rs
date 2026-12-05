@@ -1990,6 +1990,9 @@ fn main() {
     if want("fpoly") {
         fpoly_tab(&mut h);
     }
+    if want("ptools") {
+        poly_tools(&mut h);
+    }
     if want("pbevel") {
         poly_bevel(&mut h);
     }
@@ -13277,4 +13280,455 @@ fn fpoly_tab(h: &mut Harness) {
     h.key(Key::F3);
     h.steps(3);
     h.shot("fpoly/07-back-in-poly");
+}
+
+
+// ---- ptools: the Poly tab's Maya tools, by keys and pointer -------------
+
+/// Romain, 5 Dec.: "assure toi que les outils de modélisation polygonale
+/// fonctionnent bien… proche de Maya: Knife (S), Connect (Shift + C), Bevel,
+/// Extrude (Ctrl + E), Quick Edge extrude, Merge (Shift + M), Bridge
+/// (Shift + B), Fill Hole (Shift + A)". Each tool on a cube of its own,
+/// driven by keys and pointer events in the Poly tab; after each gesture a
+/// line in ptools.txt with the mesh's topology checked (open, bad,
+/// degenerate, bent faces), the undo step and the readout, and a shot.
+struct PtLog {
+    lines: Vec<String>,
+    bad: usize,
+}
+
+fn pt_obj(h: &Harness, obj: u32) -> forme_poly::Mesh {
+    h.st.fpoly.as_ref().unwrap().mesh_of(obj).cloned().unwrap_or_default()
+}
+
+fn pt_screen(h: &Harness, p: DVec3) -> Pos2 {
+    let q = h.st.fpoly.as_ref().unwrap().view().project(p.as_vec3()).unwrap_or([0.0, 0.0]);
+    pos2(q[0], q[1])
+}
+
+impl PtLog {
+    /// One line: what was done, the mesh's state, and whether it is as
+    /// wanted (`closed`: Some(true) must be closed, Some(false) open).
+    fn note(&mut self, h: &mut Harness, what: &str, obj: u32, closed: Option<bool>, shot: &str) {
+        h.steps(2);
+        let m = pt_obj(h, obj);
+        let c = forme_poly::check(&m);
+        let p = h.st.fpoly.as_ref().unwrap();
+        let undo = h.st.undo_labels().last().cloned().unwrap_or_default();
+        let toast = h.st.toast.as_ref().map(|t| format!("{}{}", if t.warn { "WARN " } else { "" }, t.text)).unwrap_or_default();
+        let readout = p.readout.clone().unwrap_or_default();
+        let mut flags = Vec::new();
+        if c.bad > 0 {
+            flags.push(format!("{} bad edges", c.bad));
+        }
+        if c.degenerate > 0 {
+            flags.push(format!("{} degenerate", c.degenerate));
+        }
+        if c.zero > 0 {
+            flags.push(format!("{} zero-length", c.zero));
+        }
+        if let Some(want) = closed {
+            if want != c.closed() {
+                flags.push(if want { format!("open ({} open edges)", c.open) } else { "closed".into() });
+            }
+        }
+        if closed == Some(true) && m.volume() < 0.0 {
+            flags.push("inside out".into());
+        }
+        let mark = if flags.is_empty() { "  " } else { "!!" };
+        if !flags.is_empty() {
+            self.bad += 1;
+        }
+        let line = format!("{mark} {what}: {c}; mode {:?}, picked {}f {}e {}v; undo «{undo}»; readout «{readout}»; toast «{toast}»{}", p.mode, p.sel_faces.len(), p.sel_edges.len(), p.sel_verts.len(), if flags.is_empty() { String::new() } else { format!(" · {}", flags.join(", ")) });
+        eprintln!("ptools: {line}");
+        self.lines.push(line);
+        h.shot(&format!("ptools/{shot}"));
+        h.st.toast = None;
+    }
+}
+
+/// A fresh cube at x (20 mm, standing on the ground), picked, the camera on it.
+fn pt_cube(h: &mut Harness, x: f64) -> u32 {
+    use nurbs_app::fpoly::state::Prim;
+    h.key(egui::Key::Num1);
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.create_at_origin(Prim::Cube);
+    let id = p.sel_objs[0];
+    p.checkpoint("Move");
+    p.scene.get_mut(id).unwrap().base.translate(DVec3::new(x, 0.0, 0.0));
+    p.changed();
+    p.refresh();
+    p.active = Some(id);
+    let (lo, hi) = p.mesh_of(id).and_then(|m| m.bounds()).unwrap();
+    let c = (lo + hi) * 0.5;
+    pt_look(h, c.as_vec3(), 150.0, 0.6, 0.5);
+    id
+}
+
+/// The app's camera (the editor takes it each frame).
+fn pt_look(h: &mut Harness, target: Vec3, dist: f32, yaw: f32, pitch: f32) {
+    h.st.camera.target = target;
+    h.st.camera.dist = dist;
+    h.st.camera.yaw = yaw;
+    h.st.camera.pitch = pitch;
+    h.steps(2);
+}
+
+/// The face of the mesh whose normal is nearest `n` (index).
+fn pt_face(m: &forme_poly::Mesh, n: DVec3) -> usize {
+    (0..m.faces.len()).max_by(|&a, &b| m.face_normal(a).dot(n).total_cmp(&m.face_normal(b).dot(n))).unwrap()
+}
+
+/// The edge whose middle is nearest `p`.
+fn pt_edge(m: &forme_poly::Mesh, p: DVec3) -> (u32, u32) {
+    m.edges().into_iter().min_by(|&(a, b), &(c, d)| {
+        let ma = (m.pos[a as usize] + m.pos[b as usize]) * 0.5;
+        let mb = (m.pos[c as usize] + m.pos[d as usize]) * 0.5;
+        (ma - p).length().total_cmp(&(mb - p).length())
+    }).unwrap()
+}
+
+/// A click on a face's middle (Shift: added).
+fn pt_click_face(h: &mut Harness, obj: u32, f: usize, add: bool) -> bool {
+    let m = pt_obj(h, obj);
+    let id = m.faces[f].id;
+    let q = pt_screen(h, m.face_centre(f));
+    h.hold(if add { Modifiers::SHIFT } else { Modifiers::NONE });
+    h.click(q);
+    h.hold(Modifiers::NONE);
+    let ok = h.st.fpoly.as_ref().unwrap().sel_faces.contains(&id);
+    if !ok {
+        eprintln!("ptools: !! the click on face {id} did not pick it");
+    }
+    ok
+}
+
+/// A click on an edge's middle (Shift: added).
+fn pt_click_edge(h: &mut Harness, obj: u32, e: (u32, u32), add: bool) -> bool {
+    let m = pt_obj(h, obj);
+    let q = pt_screen(h, (m.pos[e.0 as usize] + m.pos[e.1 as usize]) * 0.5);
+    h.hold(if add { Modifiers::SHIFT } else { Modifiers::NONE });
+    h.click(q);
+    h.hold(Modifiers::NONE);
+    let k = forme_poly::mesh::ekey(e.0, e.1);
+    let ok = h.st.fpoly.as_ref().unwrap().sel_edges.iter().any(|&(a, b)| forme_poly::mesh::ekey(a, b) == k);
+    if !ok {
+        eprintln!("ptools: !! the click on edge {e:?} did not pick it");
+    }
+    ok
+}
+
+/// A click on a point (Shift: added).
+fn pt_click_vert(h: &mut Harness, obj: u32, v: u32, add: bool) -> bool {
+    let m = pt_obj(h, obj);
+    let q = pt_screen(h, m.pos[v as usize]);
+    h.hold(if add { Modifiers::SHIFT } else { Modifiers::NONE });
+    h.click(q);
+    h.hold(Modifiers::NONE);
+    let ok = h.st.fpoly.as_ref().unwrap().sel_verts.contains(&v);
+    if !ok {
+        eprintln!("ptools: !! the click on point {v} did not pick it");
+    }
+    ok
+}
+
+fn pt_keys(h: &mut Harness, m: Modifiers, k: egui::Key) {
+    h.hold(m);
+    h.key(k);
+    h.hold(Modifiers::NONE);
+    h.steps(1);
+}
+
+/// The middle button dragged across the view (the last operation's size;
+/// Shift: its segments).
+fn pt_mid(h: &mut Harness, dx: f32, shift: bool) {
+    let a = pos2(700.0, 650.0);
+    h.hold(if shift { Modifiers::SHIFT } else { Modifiers::NONE });
+    h.mpress(a, true);
+    for i in 1..=10 {
+        h.move_to(a + egui::vec2(dx * i as f32 / 10.0, 0.0));
+    }
+    h.mpress(a + egui::vec2(dx, 0.0), false);
+    h.hold(Modifiers::NONE);
+    h.steps(1);
+}
+
+/// Shift + drag on the move gizmo's arrow `axis` by `px` points.
+fn pt_gizmo_shift(h: &mut Harness, axis: usize, px: f32) {
+    h.key(egui::Key::W);
+    h.steps(2);
+    let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() else {
+        eprintln!("ptools: !! no gizmo");
+        return;
+    };
+    eprintln!("ptools: gizmo at {c:?}, arrow {axis} to {:?}", ends[axis]);
+    let d = (ends[axis] - c).normalize();
+    let a = c + (ends[axis] - c) * 0.8;
+    h.hold(Modifiers::SHIFT);
+    h.drag(pos2(a.x, a.y), pos2(a.x + d.x * px, a.y + d.y * px), 12, true);
+    h.hold(Modifiers::NONE);
+    h.key(egui::Key::Q);
+    h.steps(1);
+}
+
+fn poly_tools(h: &mut Harness) {
+    use egui::Key;
+    h.reset(Doc::default(), "Poly tools");
+    h.key(Key::F3);
+    h.steps(3);
+    let mut log = PtLog { lines: Vec::new(), bad: 0 };
+    let (x, y, z) = (DVec3::X, DVec3::Y, DVec3::Z);
+
+    // 1. Extrude (Ctrl + E) on the top face, then the middle button
+    let o = pt_cube(h, 0.0);
+    h.key(Key::Num4);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    log.note(h, "Ctrl + E on the top face", o, Some(true), "01-extrude");
+    pt_mid(h, 80.0, false);
+    log.note(h, "middle drag right 80", o, Some(true), "02-extrude-mid");
+
+    // 2. Shift + drag on the gizmo's Y arrow: extruded, the copy moved up
+    let o = pt_cube(h, 60.0);
+    h.key(Key::Num4);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    let n0 = pt_obj(h, o).faces.len();
+    pt_gizmo_shift(h, 1, 60.0);
+    log.note(h, &format!("Shift + drag on the gizmo's Y arrow (faces {n0} → {})", pt_obj(h, o).faces.len()), o, Some(true), "03-gizmo-extrude");
+    // and on its X arrow with a side face: the copy goes along X
+    let m = pt_obj(h, o);
+    h.key(Key::Num4);
+    pt_click_face(h, o, pt_face(&m, x), false);
+    pt_gizmo_shift(h, 0, 50.0);
+    log.note(h, "Shift + drag on the gizmo's X arrow, the +X face", o, Some(true), "04-gizmo-extrude-x");
+
+    // 3. Quick edge extrude, Ctrl + E on edges, Fill Hole
+    let o = pt_cube(h, 120.0);
+    h.key(Key::Num4);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    h.key(Key::Delete);
+    log.note(h, "the top face deleted", o, Some(false), "05-top-deleted");
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let front_top = pt_edge(&m, DVec3::new((lo.x + hi.x) * 0.5, hi.y, hi.z));
+    pt_click_edge(h, o, front_top, false);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    log.note(h, "Ctrl + E on the front top border edge", o, Some(false), "06-edge-extrude");
+    pt_mid(h, 60.0, false);
+    log.note(h, "middle drag right 60", o, Some(false), "07-edge-extrude-mid");
+    // Shift + drag on the picked (new) edge, off the gizmo
+    let m = pt_obj(h, o);
+    let e = h.st.fpoly.as_ref().unwrap().sel_edges.first().copied();
+    if let Some(e) = e {
+        let mid = (m.pos[e.0 as usize] + m.pos[e.1 as usize]) * 0.5;
+        let a = pt_screen(h, mid);
+        let b = pt_screen(h, mid + DVec3::new(0.0, 8.0, 0.0));
+        h.hold(Modifiers::SHIFT);
+        h.drag(a, a + (b - a), 12, true);
+        h.hold(Modifiers::NONE);
+        log.note(h, "Shift + drag on the picked border edge (quick edge extrude)", o, Some(false), "08-quick-edge");
+    }
+    // Shift + drag on the gizmo's Y arrow with the border edge picked
+    // (the camera lower: the arrow clear of the top bar)
+    let m = pt_obj(h, o);
+    if let Some((lo, hi)) = m.bounds() {
+        pt_look(h, DVec3::new((lo.x + hi.x) * 0.5, hi.y + 25.0, (lo.z + hi.z) * 0.5).as_vec3(), 190.0, 0.6, 0.25);
+    }
+    pt_gizmo_shift(h, 1, 50.0);
+    log.note(h, "Shift + drag on the gizmo's Y arrow, the border edge picked", o, Some(false), "09-gizmo-edge");
+    // an inner edge: refused, said so
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let inner = pt_edge(&m, DVec3::new(hi.x.min(130.0), lo.y + 10.0, 10.0));
+    let _ = inner;
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    if let Some((lo, hi)) = m.bounds() {
+        pt_look(h, ((lo + hi) * 0.5).as_vec3(), 150.0, 0.6, 0.5);
+    }
+    let bottom_front = pt_edge(&m, DVec3::new(120.0, 0.0, 10.0));
+    pt_click_edge(h, o, bottom_front, false);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    log.note(h, "Ctrl + E on an inner edge (refused)", o, Some(false), "10-inner-edge");
+    let _ = (lo, hi);
+    // Fill Hole: the border closed
+    h.key(Key::Num3);
+    pt_keys(h, Modifiers::SHIFT, Key::A);
+    log.note(h, "Shift + A (Fill Hole)", o, Some(true), "11-fill-hole");
+
+    // 4. Connect an edge ring (Shift + C), segments and slide
+    let o = pt_cube(h, 180.0);
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    // the front face's two upright edges and the right face's back one: a ring of three
+    let e1 = pt_edge(&m, DVec3::new(lo.x, c.y, hi.z));
+    let e2 = pt_edge(&m, DVec3::new(hi.x, c.y, hi.z));
+    let e3 = pt_edge(&m, DVec3::new(hi.x, c.y, lo.z));
+    pt_click_edge(h, o, e1, false);
+    pt_click_edge(h, o, e2, true);
+    pt_click_edge(h, o, e3, true);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    log.note(h, "Shift + C on three upright edges (a ring over two faces)", o, Some(true), "12-connect");
+    pt_mid(h, 48.0, true);
+    log.note(h, "Shift + middle drag (segments)", o, Some(true), "13-connect-segs");
+    pt_mid(h, -60.0, false);
+    log.note(h, "middle drag left (slide)", o, Some(true), "14-connect-slide");
+    // the card's sliders: the same operation
+    h.st.settings.show_scopes = true;
+    h.steps(2);
+    h.shot("ptools/14b-connect-card");
+    h.st.settings.show_scopes = false;
+    // Connect on a face: a cross
+    h.key(Key::Num4);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    log.note(h, "Shift + C on the top face (a cross)", o, Some(true), "15-connect-face");
+    // Connect two points: a fresh cube's right face, its diagonal
+    let o = pt_cube(h, -60.0);
+    h.key(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    let rf = pt_face(&m, x);
+    let l = m.faces[rf].loops[0].clone();
+    let corners: Vec<u32> = l.iter().copied().filter(|&v| {
+        let p = m.pos[v as usize];
+        (p.y - lo.y).abs() < 1e-6 || (p.y - hi.y).abs() < 1e-6
+    }).filter(|&v| {
+        let p = m.pos[v as usize];
+        (p.z - lo.z).abs() < 1e-6 || (p.z - hi.z).abs() < 1e-6
+    }).collect();
+    let pick = corners.iter().copied().find(|&v| m.pos[v as usize].y > c.y && m.pos[v as usize].z < c.z);
+    let pick2 = corners.iter().copied().find(|&v| m.pos[v as usize].y < c.y && m.pos[v as usize].z > c.z);
+    if let (Some(a), Some(b)) = (pick, pick2) {
+        pt_click_vert(h, o, a, false);
+        pt_click_vert(h, o, b, true);
+        pt_keys(h, Modifiers::SHIFT, Key::C);
+        log.note(h, "Shift + C on two points of a face", o, Some(true), "16-connect-points");
+    }
+
+    // 5. Merge (Shift + M): an edge's two points, the threshold lowered,
+    // then an edge by piece in Edge mode
+    let o = pt_cube(h, 240.0);
+    h.key(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let ft = pt_edge(&m, DVec3::new((lo.x + hi.x) * 0.5, hi.y, hi.z));
+    pt_click_vert(h, o, ft.0, false);
+    pt_click_vert(h, o, ft.1, true);
+    pt_keys(h, Modifiers::SHIFT, Key::M);
+    log.note(h, "Shift + M on the front top edge's two points", o, Some(true), "17-merge");
+    pt_mid(h, -200.0, false);
+    log.note(h, "middle drag left (the threshold under their distance: nothing merged)", o, Some(true), "18-merge-threshold");
+    pt_keys(h, Modifiers::CTRL, Key::Z);
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    let rt = pt_edge(&m, DVec3::new(hi.x, hi.y, (lo.z + hi.z) * 0.5));
+    pt_click_edge(h, o, rt, false);
+    pt_keys(h, Modifiers::SHIFT, Key::M);
+    log.note(h, "Shift + M on the right top edge (Edge mode)", o, Some(true), "19-merge-edge");
+
+    // 6. Bridge (Shift + B): an arch. The top cut in three along X
+    // (Connect, 2 segments), the two outer strips extruded up, their facing
+    // walls bridged, then divisions
+    let o = pt_cube(h, 300.0);
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    let tf = pt_edge(&m, DVec3::new(c.x, hi.y, hi.z));
+    let tb = pt_edge(&m, DVec3::new(c.x, hi.y, lo.z));
+    pt_click_edge(h, o, tf, false);
+    pt_click_edge(h, o, tb, true);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    pt_mid(h, 24.0, true);
+    log.note(h, "Shift + C on the top's front and back edges, 2 segments", o, Some(true), "20-arch-connect");
+    h.key(Key::Num4);
+    let m = pt_obj(h, o);
+    let tops: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.9).collect();
+    let left = tops.iter().copied().min_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+    let right = tops.iter().copied().max_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+    pt_click_face(h, o, left, false);
+    pt_click_face(h, o, right, true);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 120.0, false);
+    // a second storey: its facing walls are bridged (the first storey's
+    // would lie on the middle strip, a face already there)
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 80.0, false);
+    log.note(h, "the two outer strips extruded twice (Ctrl + E, middle drag)", o, Some(true), "21-arch-posts");
+    let m = pt_obj(h, o);
+    let inner: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).x.abs() > 0.9 && m.face_centre(f).y > hi.y + 0.1 && (m.face_centre(f).x - c.x).abs() < (hi.x - lo.x) * 0.3).collect();
+    let top_y = inner.iter().map(|&f| m.face_centre(f).y).fold(f64::MIN, f64::max);
+    let walls: Vec<usize> = inner.into_iter().filter(|&f| m.face_centre(f).y > top_y - 0.1).collect();
+    eprintln!("ptools: facing walls {}", walls.len());
+    if walls.len() == 2 {
+        let a = pt_click_face(h, o, walls[0], false);
+        let b = pt_click_face(h, o, walls[1], true);
+        if !(a && b) {
+            // the far wall hidden by the near post: picked by code (said)
+            let ids: Vec<u32> = walls.iter().map(|&f| m.faces[f].id).collect();
+            h.st.fpoly.as_mut().unwrap().sel_faces = ids;
+            eprintln!("ptools: the facing walls picked by code (one hides the other)");
+        }
+        pt_keys(h, Modifiers::SHIFT, Key::B);
+        log.note(h, "Shift + B on the two facing walls (an arch)", o, Some(true), "22-bridge");
+        pt_mid(h, 72.0, false);
+        log.note(h, "middle drag right (divisions)", o, Some(true), "23-bridge-div");
+    }
+    // Bridge between border edges: two holes' rims facing each other
+    let o = pt_cube(h, 360.0);
+    h.key(Key::Num4);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let top = pt_face(&m, y);
+    pt_click_face(h, o, top, false);
+    h.key(Key::I);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 80.0, false);
+    let _ = (lo, hi, z);
+    log.note(h, "a post: the top inset and extruded", o, Some(true), "24-post");
+
+    // 7. Multi-Cut (S): a cut across the front face, then Enter
+    let o = pt_cube(h, 420.0);
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    h.key(Key::S);
+    h.steps(1);
+    let a = pt_screen(h, DVec3::new(lo.x, c.y + 3.0, hi.z));
+    let b = pt_screen(h, DVec3::new(hi.x, c.y - 3.0, hi.z));
+    h.click(a);
+    h.click(b);
+    h.key(Key::Enter);
+    log.note(h, "S, two clicks across the front face, Enter", o, Some(true), "25-knife");
+
+    // 8. Bevel (B and Ctrl + B) on the front top edge
+    let o = pt_cube(h, 480.0);
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let ft = pt_edge(&m, DVec3::new((lo.x + hi.x) * 0.5, hi.y, hi.z));
+    pt_click_edge(h, o, ft, false);
+    pt_keys(h, Modifiers::CTRL, Key::B);
+    pt_mid(h, 40.0, false);
+    h.key(Key::Enter);
+    log.note(h, "Ctrl + B on the front top edge, middle drag", o, Some(true), "26-bevel");
+
+    // the whole scene
+    pt_look(h, Vec3::new(240.0, 15.0, 0.0), 560.0, 0.35, 0.45);
+    h.key(Key::Num1);
+    h.steps(3);
+    h.shot("ptools/27-all");
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/ptools.txt", h.out), text);
+    eprintln!("ptools: {} problem line(s)", log.bad);
 }

@@ -98,9 +98,10 @@ pub const ELEMENTS: &[Element] = &[
     el("Sculpt controls", SCULPT, "SIZE, STRENGTH, MIRROR"),
     el("Sculpt tools", SCULPT, "the brushes, new clay"),
     // Poly's own
-    el("Poly tools", POLY, "Create, Booleans, Bevel, Inset, Extrude, Multi-Cut, Bridge, Merge, Fill Hole, Mirror"),
+    el("Poly tools", POLY, "Create, Booleans, Bevel, Inset, Extrude, Multi-Cut, Connect, Bridge, Merge, Fill Hole, Mirror"),
     el("Poly modifiers", POLY, "an object's booleans and bevels, live (the operation window)"),
     el("Poly edges", POLY, "Hard, Seams, Grow, Shrink (the operation window, Edge mode)"),
+    el("Poly operation", POLY, "the last operation's settings: Extrude, Inset, Connect, Bridge, Merge (the operation window)"),
     el("Poly marking menu", POLY, "the right button's menu on the Poly objects"),
     el("Poly status", POLY, "objects, faces, evaluation time"),
     el("Linked surface", POLY, "a linked surface's Poly layer tools (SMOOTH, Extrude, Inset, Edge loop, Bevel, Cut)"),

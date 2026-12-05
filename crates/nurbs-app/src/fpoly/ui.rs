@@ -144,13 +144,15 @@ fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
             0 => {
                 if st.tool != Tool::Cut {
                     if let Some(ax) = st.gizmo_handle_at(p) {
-                        if m.shift && st.tool == Tool::Move && st.mode == Mode::Face && st.begin_shift_extrude(p) {
-                            gesture = Gesture::Extrude;
+                        // Maya: Shift + drag on the move gizmo extrudes what
+                        // is picked (faces, border edges) and moves the copy
+                        if m.shift && st.tool == Tool::Move && matches!(st.mode, Mode::Face | Mode::Edge) && st.begin_gizmo_extrude(ax, p) {
+                            gesture = Gesture::Gizmo;
                         } else {
                             st.begin_gizmo(ax, p);
                             gesture = Gesture::Gizmo;
                         }
-                    } else if m.shift && st.mode == Mode::Face && picked_face_under(st, p) && st.begin_shift_extrude(p) {
+                    } else if m.shift && ((st.mode == Mode::Face && picked_face_under(st, p)) || (st.mode == Mode::Edge && picked_edge_under(st, p))) && st.begin_shift_extrude(p) {
                         gesture = Gesture::Extrude;
                     } else {
                         gesture = Gesture::Pending;
@@ -184,6 +186,14 @@ fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
 fn picked_face_under(st: &AppState, p: Vec2) -> bool {
     match st.pick(p) {
         Hover::Face(o, f) => st.mesh_of(o).and_then(|m| m.faces.get(f)).map(|x| st.sel_faces.contains(&x.id)).unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// A picked edge under the pointer (Shift + drag: the quick edge extrude).
+fn picked_edge_under(st: &AppState, p: Vec2) -> bool {
+    match st.pick(p) {
+        Hover::Edge(_, a, b, _) => st.sel_edges.iter().any(|&(x, y)| forme_poly::mesh::ekey(x, y) == forme_poly::mesh::ekey(a, b)),
         _ => false,
     }
 }
@@ -305,11 +315,14 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
             (Key::H, false, true) => st.select_seams(None, m.ctrl),
             (Key::Period, false, _) => st.grow_edges(true),
             (Key::Comma, false, _) => st.grow_edges(false),
-            (Key::B, false, _) => st.bevel(),
-            (Key::B, true, _) if st.mode == Mode::Face => st.bridge(),
-            (Key::B, true, _) => st.bevel(),
+            // Maya's keys (Romain, 5 Dec.): Shift + B Bridge, Shift + M
+            // Merge, Shift + C Connect, Shift + A Fill Hole, Ctrl + B Bevel
+            (Key::B, false, true) => st.bridge(),
+            (Key::B, _, _) => st.bevel(),
             (Key::M, false, _) if m.alt => st.mirror(),
             (Key::M, false, _) => st.merge(),
+            (Key::C, false, true) => st.connect(),
+            (Key::A, false, true) => st.fill_hole(),
             (Key::I, true, _) => st.toggle_isolate(),
             (Key::I, false, _) => st.inset(),
             (Key::E, true, _) => st.extrude(),
@@ -367,9 +380,9 @@ enum Item {
     Extrude,
     Inset,
     Bridge,
+    Connect,
     FillHole,
     Merge,
-    Delete,
 }
 
 /// N, NE, E, SE, S, SW, W, NW: the modes where Maya and the NURBS tab put
@@ -378,9 +391,9 @@ enum Item {
 fn items(mode: Mode) -> [(Item, &'static str); 8] {
     let (e, se, sw, nw) = match mode {
         Mode::Object => ((Item::Cut, "Multi-Cut"), (Item::Bevel, "Bevel"), (Item::Sub, "Boolean Sub"), (Item::Union, "Boolean Union")),
-        Mode::Edge => ((Item::Cut, "Multi-Cut"), (Item::Bevel, "Bevel"), (Item::FillHole, "Fill Hole"), (Item::Delete, "Delete Edge")),
-        Mode::Face => ((Item::Extrude, "Extrude"), (Item::Inset, "Inset"), (Item::Bridge, "Bridge"), (Item::FillHole, "Fill Hole")),
-        Mode::Vertex => ((Item::Cut, "Multi-Cut"), (Item::Merge, "Merge"), (Item::Delete, "Delete Vertex"), (Item::FillHole, "Fill Hole")),
+        Mode::Edge => ((Item::Connect, "Connect"), (Item::Bevel, "Bevel"), (Item::Bridge, "Bridge"), (Item::Extrude, "Extrude")),
+        Mode::Face => ((Item::Extrude, "Extrude"), (Item::Inset, "Inset"), (Item::Bridge, "Bridge"), (Item::Connect, "Connect")),
+        Mode::Vertex => ((Item::Connect, "Connect"), (Item::Merge, "Merge"), (Item::Cut, "Multi-Cut"), (Item::FillHole, "Fill Hole")),
     };
     [(Item::Edge, "Edge"), (Item::Object, "Object Mode"), e, se, (Item::Face, "Face"), sw, (Item::Vertex, "Vertex"), nw]
 }
@@ -416,9 +429,9 @@ fn run_item(st: &mut AppState, item: Item) {
         Item::Extrude => st.extrude(),
         Item::Inset => st.inset(),
         Item::Bridge => st.bridge(),
+        Item::Connect => st.connect(),
         Item::FillHole => st.fill_hole(),
         Item::Merge => st.merge(),
-        Item::Delete => st.delete(),
     }
 }
 
@@ -470,7 +483,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     (Tool::Move, Icon::Move, "Move (W): arrows, plane squares, the centre free"),
                     (Tool::Rotate, Icon::Rotate, "Rotate (E): free, Ctrl 15° steps"),
                     (Tool::Scale, Icon::Scale, "Scale (R): a cube per axis, the middle one all three"),
-                    (Tool::Cut, Icon::PolyCut, "Multi-Cut (K) · Ctrl + click: an edge loop"),
+                    (Tool::Cut, Icon::PolyCut, "Multi-Cut (S or K) · Ctrl + click: an edge loop"),
                 ] {
                     if widgets::icon_btn(ui, icon, st.tool == t, tip, 28.0).clicked() {
                         if t == Tool::Cut {
@@ -494,8 +507,20 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 if widgets::icon_btn(ui, Icon::Inset, matches!(st.last, Some(Last::Inset { .. })), "Inset (I)", 28.0).clicked() {
                     st.inset();
                 }
-                if widgets::icon_btn(ui, Icon::Extrude, matches!(st.last, Some(Last::Extrude { .. })), "Extrude (Ctrl + E, or Shift + drag a face) · in: it cuts", 28.0).clicked() {
+                if widgets::icon_btn(ui, Icon::Extrude, matches!(st.last, Some(Last::Extrude { .. } | Last::EdgeExtrude { .. })), "Extrude (Ctrl + E): faces, or border edges · Shift + drag a face, a border edge or the move gizmo · in: it cuts", 28.0).clicked() {
                     st.extrude();
+                }
+                if widgets::icon_btn(ui, Icon::EdgePoint, matches!(st.last, Some(Last::Connect { .. })), "Connect (Shift + C): an edge ring's middles joined, a face's edges crossed, two points of a face joined · middle drag: slide · Shift + middle drag: segments", 28.0).clicked() {
+                    st.connect();
+                }
+                if widgets::icon_btn(ui, Icon::EdgeLoop, matches!(st.last, Some(Last::Bridge { .. })), "Bridge (Shift + B): two faces, or two runs of border edges · middle drag: divisions", 28.0).clicked() {
+                    st.bridge();
+                }
+                if widgets::icon_btn(ui, Icon::ModeVertex, matches!(st.last, Some(Last::Merge { .. })), "Merge (Shift + M): the picked points made one; edges, faces: each piece · middle drag: the threshold", 28.0).clicked() {
+                    st.merge();
+                }
+                if widgets::icon_btn(ui, Icon::ModeFace, false, "Fill Hole (Shift + A): the open border closed by one face", 28.0).clicked() {
+                    st.fill_hole();
                 }
                 widgets::island_sep(ui);
                 if widgets::icon_btn(ui, Icon::Undo, false, "Undo (Ctrl + Z)", 28.0).clicked() {
@@ -537,6 +562,9 @@ fn left_panel(ctx: &egui::Context, st: &mut AppState) {
             ui.add_space(4.0);
             widgets::section(ui, "Objects");
             outliner(ui, st);
+            if st.last_open() && !matches!(st.last, Some(Last::Bevel { .. })) {
+                last_card(ui, st);
+            }
             if st.mode == Mode::Edge {
                 select_edges(ui, st);
             }
@@ -918,6 +946,9 @@ pub fn dock_kind(st: &AppState) -> Option<&'static str> {
     if st.mode == Mode::Object && st.sel_objs.len() == 1 && st.scene.get(st.sel_objs[0]).is_some_and(|o| !o.bools.is_empty() || !o.bevels.is_empty()) {
         return Some("Poly modifiers");
     }
+    if st.last_open() && !matches!(st.last, Some(Last::Bevel { .. })) {
+        return Some("Poly operation");
+    }
     if st.mode == Mode::Edge {
         return Some("Poly edges");
     }
@@ -931,8 +962,71 @@ pub fn dock_card(ui: &mut egui::Ui, st: &mut AppState) {
     } else if st.mode == Mode::Object && st.sel_objs.len() == 1 {
         let obj = st.sel_objs[0];
         modifiers(ui, st, obj);
+    } else if st.last_open() && !matches!(st.last, Some(Last::Bevel { .. })) {
+        last_card(ui, st);
     } else if st.mode == Mode::Edge {
         select_edges(ui, st);
+    }
+}
+
+/// The last operation's settings (Maya's in-view editor): Extrude,
+/// Inset, Connect, Bridge, Merge; the same as the middle button.
+fn last_card(ui: &mut egui::Ui, st: &mut AppState) {
+    let Some(last) = st.last.clone() else { return };
+    ui.add_space(4.0);
+    match last {
+        Last::Extrude { d, .. } | Last::EdgeExtrude { d, .. } => {
+            widgets::section(ui, if matches!(last, Last::Extrude { .. }) { "Extrude" } else { "Extrude edges" });
+            let mut a = d.abs().max(0.01);
+            if pslider(ui, "Offset", &mut a, Scale::Log(0.01, 500.0), "mm").0 {
+                st.redo_last(a * if d < 0.0 { -1.0 } else { 1.0 }, 0);
+            }
+            if matches!(last, Last::Extrude { .. }) && widgets::chip(ui, None, if d < 0.0 { "In (cuts)" } else { "Out" }, false, "Out adds, in cuts").clicked() {
+                st.redo_last(-d, 0);
+            }
+        }
+        Last::Inset { t, .. } => {
+            widgets::section(ui, "Inset");
+            let mut a = t.max(0.01);
+            if pslider(ui, "Offset", &mut a, Scale::Log(0.01, 500.0), "mm").0 {
+                st.redo_last(a, 0);
+            }
+        }
+        Last::Connect { ref edges, .. } if edges.is_empty() => {
+            // points joined: nothing to size
+            widgets::section(ui, "Connect");
+        }
+        Last::Connect { segs, slide, .. } => {
+            widgets::section(ui, "Connect");
+            let mut sl = slide;
+            if pslider(ui, "Slide", &mut sl, Scale::Lin(0.0, 1.0), "").0 {
+                st.redo_last(sl, 0);
+            }
+            let mut sg = segs as f64;
+            if pslider(ui, "Segments", &mut sg, Scale::Int(1.0, 16.0, 14.0), "").0 {
+                st.redo_last(slide, sg.round().max(1.0) as usize);
+            }
+        }
+        Last::Bridge { div, .. } => {
+            widgets::section(ui, "Bridge");
+            let mut dv = div as f64;
+            if pslider(ui, "Divisions", &mut dv, Scale::Int(0.0, 16.0, 14.0), "").0 {
+                st.redo_last(dv.round(), 0);
+            }
+        }
+        Last::Merge { tol, span, ref pieces, .. } => {
+            widgets::section(ui, "Merge");
+            if pieces.is_empty() {
+                let mut t = tol.max(span * 0.001);
+                if pslider(ui, "Threshold", &mut t, Scale::Log(span * 0.001, span * 1.0001 + 1e-9), "mm").0 {
+                    st.redo_last(t, 0);
+                }
+            }
+        }
+        Last::Bevel { .. } => {}
+    }
+    if let Some(r) = &st.readout {
+        ui.label(egui::RichText::new(r.clone()).font(regular(12.0)).color(TEXT2()));
     }
 }
 
@@ -941,6 +1035,8 @@ pub fn dock_card(ui: &mut egui::Ui, st: &mut AppState) {
 #[derive(Clone, Copy)]
 enum Scale {
     Log(f64, f64),
+    /// a fraction, even along the track
+    Lin(f64, f64),
     /// a count, and how many points of drag a step takes
     Int(f64, f64, f32),
 }
@@ -948,7 +1044,7 @@ enum Scale {
 impl Scale {
     fn range(self) -> (f64, f64) {
         match self {
-            Scale::Log(a, b) | Scale::Int(a, b, _) => (a, b),
+            Scale::Log(a, b) | Scale::Lin(a, b) | Scale::Int(a, b, _) => (a, b),
         }
     }
     fn to_t(self, v: f64) -> f64 {
@@ -964,6 +1060,7 @@ impl Scale {
         let (a, b) = self.range();
         match self {
             Scale::Log(..) => 4f64.ln() / (b / a).ln(),
+            Scale::Lin(..) => 1.0,
             Scale::Int(_, _, px) => (w / px) as f64 / (b - a).max(1.0),
         }
     }
@@ -973,6 +1070,7 @@ impl Scale {
         match self {
             Scale::Log(..) => a * (b / a).powf(t),
             Scale::Int(..) => (a + t * (b - a)).round(),
+            Scale::Lin(..) => a + t * (b - a),
         }
     }
 }
@@ -1043,6 +1141,7 @@ fn pslider(ui: &mut egui::Ui, label: &str, v: &mut f64, sc: Scale, suffix: &str)
         let mut dv = *v;
         let speed = match sc {
             Scale::Log(..) => (dv * 0.01).max(0.0005),
+            Scale::Lin(a, b) => (b - a) * 0.005,
             Scale::Int(..) => 0.05,
         };
         let dec = match sc {
@@ -1085,11 +1184,11 @@ fn width_scale(st: &AppState, obj: u32, w: f64) -> Scale {
 pub fn help_lines(st: &AppState) -> (&'static str, Vec<(&'static str, &'static str)>) {
     let lines: &[(&str, &str)] = match (st.tool, st.mode) {
         (Tool::Create(_), _) => &[("Move", "it follows the pointer: on a face (its middle catches), else the ground"), ("Click", "put there"), ("Ctrl", "no catch"), ("Esc / right click", "cancel")],
-        (Tool::Cut, _) => &[("Click", "a point on an edge (a corner catches), joined to the one before"), ("Shift", "steps of 25 %"), ("Ctrl + click", "an edge loop (shown first)"), ("First point", "closes the chain"), ("Backspace", "the last point back"), ("Enter / Esc / Q / W", "done")],
+        (Tool::Cut, _) => &[("S / K", "Multi-Cut (Maya's Knife)"), ("Click", "a point on an edge (a corner catches), joined to the one before"), ("Shift", "steps of 25 %"), ("Ctrl + click", "an edge loop (shown first)"), ("First point", "closes the chain"), ("Backspace", "the last point back"), ("Enter / Esc / Q / W", "done")],
         (_, Mode::Object) => &[("1 2 3", "Vertex, Edge, Face"), ("Right drag", "marking menu"), ("Pick 2+", "Union / Sub: live, the cutters stay movable"), ("Q W E R", "select, move, rotate, scale"), ("Alt + drag", "orbit, pan, zoom"), ("Ctrl + I", "isolate"), ("Alt + M", "mirror across X"), ("Ctrl + D", "duplicate")],
-        (_, Mode::Face) => &[("Ctrl + B", "bridge two faces"), ("Ctrl + D", "copy the faces apart"), ("Del", "delete (Fill Hole: marking menu)"), ("B", "bevel its border"), ("I", "inset"), ("Shift + drag", "extrude, in: it cuts"), ("Middle drag", "the last operation's size"), ("Double-click", "the faces joined")],
-        (_, Mode::Edge) => &[("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("Del", "delete edge: its faces made one"), ("B", "bevel"), ("Middle drag", "its width"), ("Shift + middle drag", "its segments"), ("C", "round / chamfer")],
-        (_, Mode::Vertex) => &[("Click", "the point nearest the pointer, even from the middle of a face"), ("W E R", "move, rotate, scale"), ("B", "bevel the edges between them"), ("M", "merge to their middle"), ("Del", "delete: the faces round made one"), ("4", "Object mode")],
+        (_, Mode::Face) => &[("Ctrl + E", "extrude, in: it cuts"), ("Shift + drag", "extrude (on the gizmo: along its arrow)"), ("I", "inset"), ("B / Ctrl + B", "bevel its border"), ("Shift + B", "bridge two faces"), ("Shift + C", "connect: a cross in each"), ("S", "Multi-Cut"), ("Shift + A", "fill hole"), ("Ctrl + D", "copy the faces apart"), ("Del", "delete"), ("Middle drag", "the last operation's size"), ("Double-click", "the faces joined")],
+        (_, Mode::Edge) => &[("Shift + C", "connect: the ring's middles joined"), ("Ctrl + E", "extrude border edges"), ("Shift + drag", "quick edge extrude (on the gizmo: along its arrow)"), ("Shift + B", "bridge two runs of border edges"), ("Shift + M", "merge each piece to one point"), ("Shift + A", "fill the hole"), ("B / Ctrl + B", "bevel"), ("S", "Multi-Cut"), ("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("Del", "delete edge: its faces made one"), ("Middle drag", "the last operation's size"), ("Shift + middle drag", "its segments")],
+        (_, Mode::Vertex) => &[("Click", "the point nearest the pointer, even from the middle of a face"), ("W E R", "move, rotate, scale"), ("Shift + M", "merge (middle drag: the threshold)"), ("Shift + C", "connect two points of a face"), ("B", "bevel the edges between them"), ("S", "Multi-Cut"), ("Del", "delete: the faces round made one"), ("4", "Object mode")],
     };
     let title = match (st.tool, st.mode) {
         (Tool::Create(k), _) => k.name(),

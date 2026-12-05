@@ -1098,20 +1098,23 @@ fn fpoly_rail(ui: &mut Ui, st: &mut AppState) {
     if card(ui, Some(Icon::Inset), "INSET", "FACES · I", matches!(p.last, Some(Last::Inset { .. })), FACE_SEL, "Inset (I): the picked faces inset together; middle drag: how much").clicked() {
         p.inset();
     }
-    if card(ui, Some(Icon::Extrude), "EXTRUDE", "FACES · CTRL+E", matches!(p.last, Some(Last::Extrude { .. })), FACE_SEL, "Extrude (Ctrl + E, or Shift + drag a face): out adds, in cuts; middle drag: how far").clicked() {
+    if card(ui, Some(Icon::Extrude), "EXTRUDE", "CTRL+E", matches!(p.last, Some(Last::Extrude { .. } | Last::EdgeExtrude { .. })), FACE_SEL, "Extrude (Ctrl + E): the picked faces (out adds, in cuts) or border edges; Shift + drag a picked face, a border edge, or the move gizmo (the copy follows its arrow); middle drag: how far").clicked() {
         p.extrude();
     }
-    if card(ui, Some(Icon::PolyCut), "MULTI-CUT", "EDGES · K", p.tool == PTool::Cut, EDGE_SEL, "Multi-Cut (K or S): clicks on edges join across the faces; Ctrl + click: an edge loop; Enter, Esc, Q or W end it").clicked() {
+    if card(ui, Some(Icon::PolyCut), "MULTI-CUT", "KNIFE · S", p.tool == PTool::Cut, EDGE_SEL, "Multi-Cut, Maya's Knife (S or K): clicks on edges join across the faces; Ctrl + click: an edge loop; Enter, Esc, Q or W end it").clicked() {
         p.place_cancel();
         p.start_cut();
     }
-    if card(ui, Some(Icon::EdgeLoop), "BRIDGE", "2 FACES · CTRL+B", false, FACE_SEL, "Bridge (Ctrl + B in Face mode): two picked faces joined by a tube of faces").clicked() {
+    if card(ui, Some(Icon::EdgePoint), "CONNECT", "SHIFT+C", matches!(p.last, Some(Last::Connect { .. })), EDGE_SEL, "Connect (Shift + C): the picked edges' middles joined across their faces (an edge ring: a loop); faces: a cross in each; two points of a face: an edge; middle drag: slide, Shift + middle drag: segments").clicked() {
+        p.connect();
+    }
+    if card(ui, Some(Icon::EdgeLoop), "BRIDGE", "SHIFT+B", matches!(p.last, Some(Last::Bridge { .. })), FACE_SEL, "Bridge (Shift + B): two picked faces, or two runs of border edges, joined by quads; middle drag: divisions").clicked() {
         p.bridge();
     }
-    if card(ui, Some(Icon::ModeVertex), "MERGE", "VERTICES · M", false, TEXT2(), "Merge (M): the picked vertices made one, at their middle").clicked() {
+    if card(ui, Some(Icon::ModeVertex), "MERGE", "SHIFT+M", matches!(p.last, Some(Last::Merge { .. })), TEXT2(), "Merge (Shift + M): the picked points made one at their middle (middle drag: the threshold, only those that close); picked edges or faces: each connected piece made one point").clicked() {
         p.merge();
     }
-    if card(ui, Some(Icon::ModeFace), "FILL HOLE", "BORDER", false, FACE_SEL, "Fill Hole: the open border by the picked edges (or faces, vertices) closed by one face").clicked() {
+    if card(ui, Some(Icon::ModeFace), "FILL HOLE", "SHIFT+A", false, FACE_SEL, "Fill Hole (Shift + A): the open border by the picked edges (else every one) closed by one face").clicked() {
         p.fill_hole();
     }
     if card(ui, Some(Icon::Mirror), "MIRROR", "OBJECT · ALT+M", false, TEXT2(), "Mirror (Alt + M): the picked object made symmetric across its X").clicked() {
