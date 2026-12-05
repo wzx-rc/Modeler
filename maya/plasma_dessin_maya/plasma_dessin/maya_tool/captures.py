@@ -481,7 +481,48 @@ def run(out_dir=None, scan=None, quit_after=True, only=None):
         s.set_classic_mode(classic_core.SMOOTH)
         bench._grab(pal, "07f_palette_classic")
         REPORT["captures"]["07f_palette_classic"] = {"fichier": "07f_palette_classic.png"}
+        keys_check(press, pts3, vroot)
         s.set_tool(SEGMENT)
+
+    def keys_check(press, pts3, vroot):
+        """Real key events (QTest) through Maya's hotkeys: Ctrl+Z and Delete go to
+        the Classic contour while it has steps, and to Maya after that."""
+        from .qt import QtCore, QtGui
+        try:
+            from PySide6.QtTest import QTest
+        except ImportError:
+            REPORT["classic_touches"] = "QtTest absent"
+            return
+        out = {}
+        cube = cmds.polyCube(name="plasma_essai_touches")[0]     # one Maya undo step
+        cmds.select(cube, replace=True)
+        for p3 in pts3[:3]:
+            press(p3)
+        cmds.select(cube, replace=True)
+        try:
+            QtGui.QCursor.setPos(vroot.mapToGlobal(vroot.rect().center()))
+        except Exception:  # noqa: BLE001
+            pass
+        _settle(150)
+        out["avant"] = len(s.classic.c.points)
+        QTest.keyClick(vroot, QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
+        _settle(150)
+        out["ctrl_z"] = {"points": len(s.classic.c.points), "cube": cmds.objExists(cube)}
+        QTest.keyClick(vroot, QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier)
+        _settle(150)
+        out["ctrl_shift_z"] = {"points": len(s.classic.c.points), "cube": cmds.objExists(cube)}
+        QTest.keyClick(vroot, QtCore.Qt.Key_Delete)
+        _settle(150)
+        out["suppr"] = {"points": len(s.classic.c.points), "cube": cmds.objExists(cube)}
+        s._classic_reset()                                         # no step left in the contour
+        _settle(50)
+        QTest.keyClick(vroot, QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
+        _settle(150)
+        out["ctrl_z_vers_maya"] = {"points": len(s.classic.c.points), "cube": cmds.objExists(cube)}
+        out["attendu"] = "avant 3, ctrl_z 2 + cube, ctrl_shift_z 3 + cube, suppr 2 + cube, puis Maya defait le cube"
+        REPORT["classic_touches"] = out
+        if cmds.objExists(cube):
+            cmds.delete(cube)
     step("classic", classic)
 
     REPORT["termine"] = True
