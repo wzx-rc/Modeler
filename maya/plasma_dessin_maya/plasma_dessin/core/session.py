@@ -80,6 +80,9 @@ class Settings:
     arc_segments: int = 8
     fillet_segments: int = 6               # outil Bevel point
     scan_fit: bool = True                  # Circle / Arc / Bevel: one click fits the scan
+    fit_angle: float = 18.0                # plasma_retopo "region angle" (deg)
+    fit_tolerance: float = 0.0             # fit tolerance in scene units, 0 = Auto
+    fit_phase: float = 0.0                 # turns the fitted circle / arc (deg)
     circle_from: str = "center"            # Circle by hand: "center" (center, radius) or "edge" (across)
     min_length: float = 1e-4
 
@@ -421,6 +424,7 @@ class Overlay:
     drape: Optional[Callable] = None  # mesh source : polyligne (x, z) -> ligne 3D qui épouse le scan
     plane_grid: List[Tuple[Tuple[float, float, float], Tuple[float, float, float]]] = field(default_factory=list)
     plane_quad: List[Tuple[float, float, float]] = field(default_factory=list)  # 4 coins du plan net
+    fit_region: list = field(default_factory=list)  # 3D border of the scan region a fit captured
     mode: str = ""   # « DESSIN LIBRE » ou « PLAN NET : ON », affiché en grand dans la vue
 
 
@@ -483,8 +487,9 @@ FIT_KINDS = (CIRCLE, ARC, BEVEL)
 
 
 class LifterFitter:
-    """Scan regions for the one-click fits, read through the drawing's Lifter:
-    the scan mesh (also under a flat plane), in the current projection frame."""
+    """One-click fits on the scan (Circle, Arc, Bevel), read through the
+    drawing's Lifter: the scan mesh (also under a flat plane), in the current
+    projection frame. The fits are plasma_retopo's (core.fit, core.retopo_fit)."""
 
     def __init__(self, lifter):
         self.lifter = lifter
@@ -493,20 +498,31 @@ class LifterFitter:
         scan = self.lifter.scan
         return scan is not None and hasattr(scan, "pick_face")
 
-    def region(self, ev, mode=None):
-        """(2D points, mode, "") or (None, None, reason)."""
+    @property
+    def frame(self):
+        return self.lifter.frame
+
+    def _check(self, ray):
         if not self.available():
-            return None, None, "no scan: pick one in Support"
-        if ev.ray is None:
-            return None, None, "no mouse ray"
-        frame = self.lifter.frame
-        res, why = fitmod.capture(self.lifter.scan, ev.ray[0], ev.ray[1], frame.w(), mode)
-        if res is None:
-            return None, None, why
-        if res["mode"] == "wall":
-            faces = [[frame.to2d(q) for q in f] for f in res["per_face"]]
-            return fitmod.round_part(faces), "wall", ""
-        return [frame.to2d(q) for q in res["points"]], res["mode"], ""
+            return "no scan: pick one in Support"
+        if ray is None:
+            return "no mouse ray"
+        return ""
+
+    def round(self, ray, angle, tolerance):
+        why = self._check(ray)
+        if why:
+            return None, why
+        return fitmod.fit_round(self.lifter.scan, self.frame, ray[0], ray[1], angle, tolerance)
+
+    def side(self, ray, angle, tolerance):
+        why = self._check(ray)
+        if why:
+            return None, why
+        return fitmod.fit_side(self.lifter.scan, ray[0], ray[1], angle, tolerance)
+
+    def bevel(self, a, b):
+        return fitmod.bevel_from_sides(a, b, self.frame)
 
 
 class Session:
@@ -535,7 +551,8 @@ class Session:
         self.fillet_hover = None
         # One-click fits on the scan (Circle, Arc, Bevel), like plasma_retopo.
         self.fitter = None
-        self.fit_a = None   # Bevel: first flat side (2D points, ghost segment)
+        self.fit_a = None     # Bevel: first flat side captured (core.fit.fit_side)
+        self.fit_ctx = None   # last fit: rays and result, refitted when its options change
 
     # ------------------------------------------------------------ utilitaires
     def _changed(self):
@@ -698,58 +715,140 @@ class Session:
             p.refs[1] = p.edge_ref
 
     def _press_fit(self, ev):
+        if self.tool == BEVEL:
+            self._fit_side(ev.ray)
+        else:
+            self._fit_round(self.tool, ev.ray)
+
+    def _fit_round(self, kind, ray, segments=None):
+        """Circle / Arc from the round shape under the ray (plasma_retopo's cylinder
+        or rim fit). True when the pending shape was made."""
         s = self.settings
-        kind = self.tool
         name = LABELS[kind]
-        mode = "plane" if kind == BEVEL else None
-        pts, got_mode, why = self.fitter.region(ev, mode)
-        if pts is None:
+        res, why = self.fitter.round(ray, s.fit_angle, s.fit_tolerance)
+        if res is None:
             self._warn("%s fit: %s" % (name, why))
-            return
-        if kind == BEVEL:
-            if self.fit_a is None:
-                line = fitmod.fit_line(pts)
-                seg = None
-                if line is not None:
-                    o, d, _ = line
-                    ts = [(q[0] - o[0]) * d[0] + (q[1] - o[1]) * d[1] for q in pts]
-                    seg = ((o[0] + d[0] * min(ts), o[1] + d[1] * min(ts)),
-                           (o[0] + d[0] * max(ts), o[1] + d[1] * max(ts)))
-                self.fit_a = (pts, seg)
-                self.message = "Bevel: side A captured (%d points). Click the second flat side" % len(pts)
+            return False
+        shape, why = self._fit_shape(kind, res)
+        if shape is None:
+            self._warn("%s fit: %s" % (name, why))
+            return False
+        n = segments or (s.circle_segments if kind == CIRCLE else s.arc_segments)
+        self.pending = Pending(kind, list(shape), segments=n)
+        self.fit_ctx = {"kind": kind, "rays": [ray], "res": res, "pending": self.pending}
+        self.message = self._fit_message(kind, res)
+        self._changed()
+        return True
+
+    def _fit_shape(self, kind, res):
+        frame, phase = self.fitter.frame, self.settings.fit_phase
+        if kind == CIRCLE:
+            return fitmod.circle_points(res, frame, phase), ""
+        return fitmod.arc_points(res, frame, phase)
+
+    def _fit_message(self, kind, res):
+        f, cov = res["fit"], res["coverage"]
+        stats = "%d faces, RMS %s, %.0f ms" % (res["faces"], self._fmt(f["rms"]), res["ms"])
+        tilt = (", axis %.0f deg off the view" % res["tilt"]) if res["tilt"] >= 3.0 else ""
+        if kind == CIRCLE:
+            return ("Circle fitted on the %s: radius %s (%s%s). Drag the center or the rim to adjust, "
+                    "W to validate" % (res["where"], self._fmt(f["radius"]), stats, tilt))
+        sweep = min(math.degrees(cov["sweep"]), 358.0)
+        full = ". Full turn probable: use Circle" if cov["complete_candidate"] else ""
+        return ("Arc fitted on the %s: radius %s, %.0f deg (%s%s)%s. Drag its 3 points to adjust, "
+                "W to validate" % (res["where"], self._fmt(f["radius"]), sweep, stats, tilt, full))
+
+    def _fit_side(self, ray, again=False):
+        """Bevel: each click captures one flat side (plasma_retopo's planar region
+        and robust plane); the second one makes the bevel."""
+        s = self.settings
+        side, why = self.fitter.side(ray, s.fit_angle, s.fit_tolerance)
+        if side is None:
+            self._warn("Bevel fit: %s" % why)
+            return False
+        if self.fit_a is None or again:
+            self.fit_a = side
+            self.message = ("Bevel: side A captured (%d faces, RMS %s, %.0f ms). Click the second flat side"
+                            % (side["faces"], self._fmt(side["fit"]["rms"]), side["ms"]))
+            self._changed()
+            return True
+        return self._fit_bevel(self.fit_a, side)
+
+    def _fit_bevel(self, a, b, segments=None):
+        res, why = self.fitter.bevel(a, b)
+        self.fit_a = None
+        if res is None:
+            self._warn("Bevel fit: %s. Click side A again" % why)
+            return False
+        p = self.pending = Pending(BEVEL, [res["a"], res["corner"], res["b"]], segments=segments or 4,
+                                   bevel=res["radius"])
+        if p.bevel <= 0:
+            p.default_bevel()
+        self.fit_ctx = {"kind": BEVEL, "rays": [a["ray"], b["ray"]], "sides": (a, b), "pending": p}
+        rms = max(a["fit"]["rms"], b["fit"]["rms"])
+        self.message = ("Bevel fitted: corner %.0f deg, radius %s (sides %d + %d faces, RMS %s). "
+                        "Drag the sand handle or the points to adjust, W to validate"
+                        % (res["angle"], self._fmt(p.bevel_radius()), a["faces"], b["faces"], self._fmt(rms)))
+        self._changed()
+        return True
+
+    def _fit_live(self):
+        """The last fit, while its shape is still the one being drawn."""
+        ctx = self.fit_ctx
+        if ctx is not None and self.pending is not None and ctx["pending"] is self.pending:
+            return ctx
+        return None
+
+    def set_fit_option(self, key, value):
+        """Angle / tolerance / phase of the fits (plasma_retopo's parameters).
+        Like the script, the current fit is rebuilt with the new value."""
+        if key not in ("angle", "tolerance", "phase"):
+            raise ValueError(key)
+        setattr(self.settings, "fit_" + key, float(value))
+        ctx = self._fit_live()
+        if ctx is not None:
+            p = self.pending
+            if ctx["kind"] == BEVEL:
+                if key != "phase":
+                    a, b = ctx["sides"]
+                    sa, why = self.fitter.side(a["ray"], self.settings.fit_angle, self.settings.fit_tolerance)
+                    sb, why2 = (self.fitter.side(b["ray"], self.settings.fit_angle, self.settings.fit_tolerance)
+                                if sa is not None else (None, why))
+                    if sa is None or sb is None:
+                        self._warn("Bevel fit: %s" % (why or why2))
+                        return
+                    self.pending = None
+                    if not self._fit_bevel(sa, sb, p.segments):
+                        self.pending = p
+                return
+            if key == "phase":
+                shape, why = self._fit_shape(ctx["kind"], ctx["res"])
+                if shape is None:
+                    self._warn("%s fit: %s" % (LABELS[ctx["kind"]], why))
+                    return
+                p.points = list(shape)
                 self._changed()
                 return
-            res, why = fitmod.bevel_shape(self.fit_a[0], pts)
-            self.fit_a = None
-            if res is None:
-                self._warn("Bevel fit: %s. Click side A again" % why)
-                return
-            p = self.pending = Pending(BEVEL, [res["a"], res["corner"], res["b"]], segments=4,
-                                       bevel=res["radius"])
-            if p.bevel <= 0:
-                p.default_bevel()
-            self.message = ("Bevel fitted: corner %.0f deg, radius %s. Drag the sand handle or the "
-                            "points to adjust, W to validate" % (res["angle"], self._fmt(p.bevel_radius())))
-            self._changed()
+            self.pending = None
+            if not self._fit_round(ctx["kind"], ctx["rays"][0], p.segments):
+                self.pending, self.fit_ctx = p, ctx
             return
-        if kind == CIRCLE:
-            res, why = fitmod.circle_shape(pts)
-            if res is None:
-                self._warn("Circle fit: %s" % why)
-                return
-            self.pending = Pending(CIRCLE, [res["center"], res["rim"]], segments=s.circle_segments)
-            self.message = ("Circle fitted on the %s: radius %s (gap %s). Drag the center or the rim "
-                            "to adjust, W to validate" % ("rim" if got_mode == "cap" else "side",
-                                                         self._fmt(res["radius"]), self._fmt(res["rms"])))
-        else:
-            res, why = fitmod.arc_shape(pts)
-            if res is None:
-                self._warn("Arc fit: %s" % why)
-                return
-            self.pending = Pending(ARC, [res["start"], res["end"], res["through"]], segments=s.arc_segments)
-            self.message = ("Arc fitted: radius %s, %.0f deg. Drag its 3 points to adjust, W to validate"
-                            % (self._fmt(res["radius"]), math.degrees(res["sweep"])))
+        if key != "phase" and self.fit_a is not None and self.pending is None:
+            self._fit_side(self.fit_a["ray"], again=True)
+            return
         self._changed()
+
+    def fit_region(self):
+        """3D border of the scan region of the current fit (side A while waiting
+        for side B), drawn in the view."""
+        if self.pending is None and self.fit_a is not None:
+            return self.fit_a["outline"]
+        ctx = self._fit_live()
+        if ctx is None:
+            return []
+        if ctx["kind"] == BEVEL:
+            return ctx["sides"][0]["outline"] + ctx["sides"][1]["outline"]
+        return ctx["res"]["outline"]
 
     # ------------------------------------------------------------ commandes
     def set_tool(self, kind):
@@ -1480,8 +1579,8 @@ class Session:
                                        else "radius " + self._fmt(p.radius()))
                 elif isinstance(i, int) and i > 0:
                     ov.cursor_label = self._fmt(geo.dist(p.points[i - 1], p.points[i]))
-        if p is None and self.fit_a is not None and self.fit_a[1] is not None:
-            ov.ghost_lines.append(self.fit_a[1])
+        if self.fitter is not None:
+            ov.fit_region = self.fit_region()
         if p is None and self.tool == FILLET and self.fillet_hover is not None:
             ov.handles.append((self.fillet_hover, "hot"))
             ov.cursor_label = "drag to round this corner"

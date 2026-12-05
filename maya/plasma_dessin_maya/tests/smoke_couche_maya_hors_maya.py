@@ -313,6 +313,31 @@ key(QtCore.Qt.Key_Escape)
 assert not c.picking_plane and c.scene.lifter.plane is kept
 pal.sup_scan.click()
 assert c.scene.lifter.plane is None and not ctl.current_overlay().plane_grid
+# v0.18: plasma_retopo's parameters (Angle, Tolerance, Phase) come with Fit on a scan
+c.session.set_tool("circle")
+pal.refresh()
+assert not pal.fit_angle_row.isHidden() and not pal.fit_tol_row.isHidden() and not pal.fit_phase_row.isHidden()
+assert pal.fit_tol.text() == "Auto" and pal.fit_angle.value() == 18.0
+pal.fit_angle.setValue(30.0)
+assert c.session.settings.fit_angle == 18.0          # refit 240 ms after the last change
+pal.refresh()
+assert pal.fit_angle.value() == 30.0                 # not put back while it waits
+pal._fit_apply()
+assert c.session.settings.fit_angle == 30.0
+pal.fit_phase.setValue(45.0)
+assert c.session.settings.fit_phase == 45.0
+c.session.set_tool("bevel")
+pal.refresh()
+assert pal.fit_phase_row.isHidden() and not pal.fit_angle_row.isHidden()
+c.session.set_scan_fit(False)
+pal.refresh()
+assert pal.fit_angle_row.isHidden() and pal.fit_tol_row.isHidden()
+c.session.set_scan_fit(True)
+c.session.set_fit_option("angle", 18.0)
+c.session.set_fit_option("phase", 0.0)
+c.session.set_tool("segment")
+pal.refresh()
+assert pal.fit_angle.value() == 18.0 and pal.fit_angle_row.isHidden()
 # Redresser la sélection : un remplissage bruité devient plat
 import random
 rnd = random.Random(2)

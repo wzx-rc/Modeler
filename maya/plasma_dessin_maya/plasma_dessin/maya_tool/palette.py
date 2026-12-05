@@ -615,6 +615,52 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.fit.toggled.connect(self._fit_changed)
         self.fit_row = _row("Scan", self.fit, stretch=True)
         c.addWidget(self.fit_row)
+        # plasma_retopo's own parameters: region angle, fit tolerance, phase.
+        # Changing one rebuilds the current fit, like the script's preview.
+        st = self.session.settings
+        self.fit_angle = DoubleSpin()
+        self.fit_angle.setRange(1.0, 80.0)
+        self.fit_angle.setDecimals(0)
+        self.fit_angle.setSingleStep(1.0)
+        self.fit_angle.setSuffix("\u00b0")
+        self.fit_angle.setValue(st.fit_angle)
+        self.fit_angle.setToolTip("Region angle (plasma_retopo, 18\u00b0): a face joins the region when its normal\n"
+                                  "turns less than this from its neighbour (round side) or from the clicked\n"
+                                  "face (flat top, bevel side). Noisy scan: raise it. The region is drawn in sand.")
+        self.fit_angle_row = ValueRow("Angle", self.fit_angle, slider_max=80.0, field_w=40)
+        self.fit_angle_row.setToolTip(self.fit_angle.toolTip())
+        c.addWidget(self.fit_angle_row)
+        self.fit_tol = DoubleSpin()
+        self.fit_tol.setRange(0.0, 10.0)
+        self.fit_tol.setDecimals(3)
+        self.fit_tol.setSingleStep(0.01)
+        self.fit_tol.setSpecialValueText("Auto")
+        self.fit_tol.setValue(st.fit_tolerance)
+        self.fit_tol.setToolTip("Fit tolerance (%s), like plasma_retopo: how far a point of the scan may be from\n"
+                                "the fitted plane, circle or cylinder and still count. Auto (0): from the\n"
+                                "size of the scan and of the region." % unit)
+        self.fit_tol_row = ValueRow("Tolerance", self.fit_tol, slider_max=0.5, field_w=46, scale=200)
+        self.fit_tol_row.setToolTip(self.fit_tol.toolTip())
+        c.addWidget(self.fit_tol_row)
+        self.fit_phase = DoubleSpin()
+        self.fit_phase.setRange(-180.0, 180.0)
+        self.fit_phase.setDecimals(1)
+        self.fit_phase.setSingleStep(5.0)
+        self.fit_phase.setSuffix("\u00b0")
+        self.fit_phase.setValue(st.fit_phase)
+        self.fit_phase.setToolTip("Angular phase (plasma_retopo): turns the fitted circle (its rim handle, where\n"
+                                  "its segments start) or the fitted arc.")
+        self.fit_phase_row = ValueRow("Phase", self.fit_phase, slider_max=180.0, field_w=40)
+        self.fit_phase_row.setToolTip(self.fit_phase.toolTip())
+        c.addWidget(self.fit_phase_row)
+        self._fit_waiting = {}
+        self._fit_timer = QtCore.QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.setInterval(240)          # plasma_retopo's preview delay
+        self._fit_timer.timeout.connect(self._fit_apply)
+        self.fit_angle.valueChanged.connect(lambda v: self._fit_later("angle", v))
+        self.fit_tol.valueChanged.connect(lambda v: self._fit_later("tolerance", v))
+        self.fit_phase.valueChanged.connect(lambda v: self.session.set_fit_option("phase", v))
         self.segments = Spin()
         self.segments.setRange(1, self.session.settings.circle_max)
         self.segments.valueChanged.connect(self.session.set_segments)
@@ -782,6 +828,17 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
     def _fit_changed(self, checked):
         self.session.set_scan_fit(checked)
 
+    def _fit_later(self, key, value):
+        """Angle / tolerance: the fit is rebuilt 240 ms after the last change
+        (a slider drag does not refit the scan at every step)."""
+        self._fit_waiting[key] = value
+        self._fit_timer.start()
+
+    def _fit_apply(self):
+        waiting, self._fit_waiting = self._fit_waiting, {}
+        for key, value in waiting.items():
+            self.session.set_fit_option(key, value)
+
     def _sync_settings(self):
         s = self.session.settings
         for w in (self.fit, self.grid, self.step, self.points):
@@ -931,6 +988,19 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.fit.setText(fit_text)
             self.fit.updateGeometry()
         self.fit_row.setVisible(tool in (CIRCLE, ARC, BEVEL))
+        fit_rows = fit_on and tool in (CIRCLE, ARC, BEVEL)
+        self.fit_angle_row.setVisible(fit_rows)
+        self.fit_tol_row.setVisible(fit_rows)
+        self.fit_phase_row.setVisible(fit_rows and tool in (CIRCLE, ARC))
+        for key, spin, row, value in (("angle", self.fit_angle, self.fit_angle_row, s.settings.fit_angle),
+                                      ("tolerance", self.fit_tol, self.fit_tol_row, s.settings.fit_tolerance),
+                                      ("phase", self.fit_phase, self.fit_phase_row, s.settings.fit_phase)):
+            # A value waiting for its refit (240 ms) is newer than the settings.
+            if abs(spin.value() - value) > 1e-9 and key not in self._fit_waiting:
+                spin.blockSignals(True)
+                spin.setValue(value)
+                spin.blockSignals(False)
+                row._from_spin(value)
         self.from_row.setVisible(tool == CIRCLE)
         self.from_row.setEnabled(not fit_on and not (p is not None and p.kind == CIRCLE and len(p.points) == 2))
         edge = s.settings.circle_from == "edge"

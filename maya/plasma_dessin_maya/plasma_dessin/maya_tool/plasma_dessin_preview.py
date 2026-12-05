@@ -35,6 +35,7 @@ PLANE_FILL = om.MColor((1.0, 1.0, 1.0, 0.10))    # plan net : blanc, opacité ba
 PLANE_EDGE = om.MColor((1.0, 1.0, 1.0, 0.55))    # son bord : blanc léger
 MODE_PLANE = om.MColor((1.0, 1.0, 1.0, 1.0))
 MODE_FREE = om.MColor((0.39, 0.89, 0.69, 1.0))
+FIT_REGION = om.MColor((0.95, 0.75, 0.45, 0.8))   # scan region a fit captured (sand)
 UP = om.MVector(0.0, 1.0, 0.0)
 
 
@@ -198,6 +199,23 @@ class PreviewOverride(omr.MPxDrawOverride):
             dm.setColor(PLANE_EDGE)
             for a, b in grid:
                 dm.line(om.MPoint(*a), om.MPoint(*b))
+
+        # Scan region captured by a fit (Circle / Arc / Bevel), like the face
+        # selection plasma_retopo makes: its border, always visible.
+        region = getattr(ov, "fit_region", None)
+        if region:
+            dm.setLineStyle(omr.MUIDrawManager.kSolid)
+            dm.setLineWidth(1.5)
+            dm.setColor(FIT_REGION)
+            arr = om.MPointArray()
+            for a, b in region:
+                arr.append(om.MPoint(float(a[0]), float(a[1]), float(a[2])))
+                arr.append(om.MPoint(float(b[0]), float(b[1]), float(b[2])))
+            try:
+                dm.mesh(omr.MUIDrawManager.kLines, arr)
+            except Exception:
+                for i in range(0, len(arr), 2):
+                    dm.line(arr[i], arr[i + 1])
 
         # Points des composants validés : cibles possibles de reprise.
         dm.setColor(ACCENT_DIM)
@@ -474,7 +492,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.17.1", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.18.0", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

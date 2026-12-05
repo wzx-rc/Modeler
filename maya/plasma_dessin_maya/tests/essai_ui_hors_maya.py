@@ -462,6 +462,13 @@ assert pal.sup_plane.isChecked() and pal.side_row.isVisibleTo(pal) and pal.offse
 assert pal.plane_row.isVisibleTo(pal) and pal.from_row.isVisibleTo(pal) and pal.from_row.isEnabled()
 assert pal.fit_row.isVisibleTo(pal) and pal.fit.isEnabled() and not pal.fit.isChecked()   # Fit off: by hand
 shot(pal, "scan")
+# 9. v0.18: Circle on the scan with Fit on: plasma_retopo's Angle / Tolerance / Phase rows.
+pal.sup_scan.click()
+s.set_scan_fit(True)
+pal.refresh_selection()
+assert pal.fit.isChecked() and pal.fit_angle_row.isVisibleTo(pal) and pal.fit_tol_row.isVisibleTo(pal)
+assert pal.fit_phase_row.isVisibleTo(pal) and pal.fit_tol.text() == "Auto" and not pal.from_row.isEnabled()
+shot(pal, "fit")
 c.deactivate()
 
 print("ESSAI UI OK : nœuds, chemin, remplissage lié, édition, Bevel point, Arc, Bevel, infobulles, ancienne courbe")
@@ -469,12 +476,13 @@ print("ESSAI UI OK : nœuds, chemin, remplissage lié, édition, Bevel point, Ar
 # ------------------------------------------------------------------ planche (rendu hors Maya)
 if OUT:
     os.makedirs(OUT, exist_ok=True)
-    keys = [k for k in ("avant", "repos", "selection", "edition", "bevel", "scan") if k in shots]
+    keys = [k for k in ("avant", "repos", "selection", "edition", "bevel", "scan", "fit") if k in shots]
     vtag = "v" + pal.windowTitle().rsplit("v", 1)[-1].strip()
     titles = {"avant": "Avant (v0.16)", "repos": vtag + " : au repos",
               "selection": vtag + " : 4 courbes sélectionnées", "edition": vtag + " : édition d'un cercle",
               "bevel": vtag + " : Bevel point en cours",
-              "scan": vtag + " : plan net, cercle par le bord"}
+              "scan": vtag + " : plan net, cercle par le bord",
+              "fit": vtag + " : Circle sur le scan, réglages du script"}
     widths = [shots[k].width() / max(shots[k].devicePixelRatio(), 1.0) for k in keys]
     heights = [shots[k].height() / max(shots[k].devicePixelRatio(), 1.0) for k in keys]
     W = int(20 + sum(w + 24 for w in widths))
