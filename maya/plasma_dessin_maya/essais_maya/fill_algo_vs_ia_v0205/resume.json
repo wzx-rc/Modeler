@@ -1,0 +1,200 @@
+{
+ "version": "0.20.5",
+ "cas": [
+  {
+   "cas": "1_rect_bevel",
+   "titre": "1. Rectangle, un coin arrondi au Bevel",
+   "image": "vs_1_rect_bevel.png",
+   "message_algo": "plasma_container_01 made with 1 drawing. 47 quads created (16 points x 3 rings, min angle 39 deg): Ctrl+Z to undo",
+   "algo": {
+    "faces": 47,
+    "quads": 47,
+    "tris": 0,
+    "ngons": 0,
+    "sommets": 56,
+    "aire": 544.041,
+    "aretes_de_bord": 16,
+    "non_manifold": 0,
+    "angle_min": 38.7,
+    "angle_max": 145.1,
+    "quads_non_convexes": 0
+   },
+   "ia": {
+    "faces": 48,
+    "quads": 48,
+    "tris": 0,
+    "ngons": 0,
+    "sommets": 63,
+    "aire": 544.041,
+    "aretes_de_bord": 28,
+    "non_manifold": 0,
+    "angle_min": 34.8,
+    "angle_max": 165.0,
+    "quads_non_convexes": 0
+   },
+   "aire_contour": 544.041
+  },
+  {
+   "cas": "2_etoile",
+   "titre": "2. Etoile seule",
+   "image": "vs_2_etoile.png",
+   "message_algo": "plasma_container_02 made with 1 drawing. 120 quads created (26 points x 6 rings, min angle 16 deg): Ctrl+Z to undo",
+   "algo": {
+    "faces": 120,
+    "quads": 120,
+    "tris": 0,
+    "ngons": 0,
+    "sommets": 134,
+    "aire": 240.5,
+    "aretes_de_bord": 26,
+    "non_manifold": 0,
+    "angle_min": 16.1,
+    "angle_max": 177.4,
+    "quads_non_convexes": 1
+   },
+   "ia": {
+    "faces": 45,
+    "quads": 45,
+    "tris": 0,
+    "ngons": 0,
+    "sommets": 56,
+    "aire": 240.5,
+    "aretes_de_bord": 20,
+    "non_manifold": 0,
+    "angle_min": 27.0,
+    "angle_max": 135.8,
+    "quads_non_convexes": 0
+   },
+   "aire_contour": 240.5
+  },
+  {
+   "cas": "3_grand_tordu",
+   "titre": "3. Grand contour tordu (Classic)",
+   "image": "vs_3_grand_tordu.png",
+   "message_algo": "No clean fill found for this single shape (4 flipped quads, 2 points outside): shape too irregular for this algorithm",
+   "algo": null,
+   "ia": {
+    "faces": 140,
+    "quads": 140,
+    "tris": 0,
+    "ngons": 0,
+    "sommets": 165,
+    "aire": 2696.045,
+    "aretes_de_bord": 48,
+    "non_manifold": 0,
+    "angle_min": 34.4,
+    "angle_max": 167.9,
+    "quads_non_convexes": 0
+   },
+   "aire_contour": 2708.437
+  },
+  {
+   "cas": "4_L_concave",
+   "titre": "4. Forme en L",
+   "image": "vs_4_L_concave.png",
+   "message_algo": "No clean fill found for this single shape (no room for a centre patch): shape too irregular for this algorithm",
+   "algo": null,
+   "ia": {
+    "faces": 33,
+    "quads": 33,
+    "tris": 0,
+    "ngons": 0,
+    "sommets": 48,
+    "aire": 528.0,
+    "aretes_de_bord": 28,
+    "non_manifold": 0,
+    "angle_min": 90.0,
+    "angle_max": 90.0,
+    "quads_non_convexes": 0
+   },
+   "aire_contour": 528.0
+  },
+  {
+   "cas": "5_etoile_trou",
+   "titre": "5. Etoile avec un trou rond",
+   "image": "vs_5_etoile_trou.png",
+   "message_algo": "plasma_container_05 made with 2 drawings. 32 quads created (16 points x 2 rings, min angle 17 deg): Ctrl+Z to undo",
+   "algo": {
+    "faces": 32,
+    "quads": 32,
+    "tris": 0,
+    "ngons": 0,
+    "sommets": 48,
+    "aire": 212.947,
+    "aretes_de_bord": 32,
+    "non_manifold": 0,
+    "angle_min": 17.4,
+    "angle_max": 160.6,
+    "quads_non_convexes": 0
+   },
+   "ia": {
+    "faces": 45,
+    "quads": 45,
+    "tris": 0,
+    "ngons": 0,
+    "sommets": 65,
+    "aire": 212.688,
+    "aretes_de_bord": 40,
+    "non_manifold": 0,
+    "angle_min": 19.1,
+    "angle_max": 149.7,
+    "quads_non_convexes": 0
+   },
+   "aire_contour": 212.947
+  },
+  {
+   "cas": "6_rect_2_trous",
+   "titre": "6. Rectangle avec deux trous",
+   "image": "vs_6_rect_2_trous.png",
+   "message_algo": "Several shapes directly inside the same outline: this fill handles only one per outline for now",
+   "algo": null,
+   "ia": {
+    "faces": 72,
+    "quads": 72,
+    "tris": 0,
+    "ngons": 0,
+    "sommets": 105,
+    "aire": 626.928,
+    "aretes_de_bord": 68,
+    "non_manifold": 0,
+    "angle_min": 55.2,
+    "angle_max": 112.9,
+    "quads_non_convexes": 0
+   },
+   "aire_contour": 626.926
+  },
+  {
+   "cas": "7_etoile_2_anneaux",
+   "titre": "7. Etoile, reglage 2 anneaux",
+   "image": "vs_7_etoile_2_anneaux.png",
+   "message_algo": "plasma_container_07 made with 1 drawing. 94 quads created (26 points x 5 rings, min angle 20 deg): Ctrl+Z to undo",
+   "algo": {
+    "faces": 94,
+    "quads": 94,
+    "tris": 0,
+    "ngons": 0,
+    "sommets": 108,
+    "aire": 240.5,
+    "aretes_de_bord": 26,
+    "non_manifold": 0,
+    "angle_min": 19.7,
+    "angle_max": 164.1,
+    "quads_non_convexes": 0
+   },
+   "ia": {
+    "faces": 65,
+    "quads": 65,
+    "tris": 0,
+    "ngons": 0,
+    "sommets": 76,
+    "aire": 240.5,
+    "aretes_de_bord": 20,
+    "non_manifold": 0,
+    "angle_min": 22.4,
+    "angle_max": 142.8,
+    "quads_non_convexes": 0
+   },
+   "aire_contour": 240.5
+  }
+ ]
+}
