@@ -122,11 +122,25 @@ class _Welder:
         return i
 
 
+def alone(components):
+    """Formes fermées seules : ni dans une autre, ni autour d'une autre (v0.20.5 :
+    elles se remplissent entières, avec un cœur de quads)."""
+    loops = _loops_of(components)
+    return [c for c in loops
+            if not any(o is not c and (_inside(c, o) or _inside(o, c)) for o in loops)]
+
+
 def fill_regions(components, rings=0, respect_segments=True, density=None):
     """Remplit toutes les parties emboîtées et les soude en un seul maillage 2D.
 
-    Une seule partie : résultat identique à fill_components."""
+    Une seule partie : résultat identique à fill_components. Les formes seules
+    (v0.20.5) sont remplies entières, à côté des parties."""
     parts = regions(components)
+    caps = alone(components)
+    if caps and (parts or len(caps) > 1):
+        rest = [c for c in components if not any(c is k for k in caps)]
+        done = [fill_regions(rest, rings, respect_segments, density)] if parts else []
+        return _merge(done, caps, rings, respect_segments, density)
     if not parts:
         return fill_components(components, rings=rings, respect_segments=respect_segments, density=density)
     guides = [c for c in components if is_guide(c)]
@@ -176,6 +190,33 @@ def fill_regions(components, rings=0, respect_segments=True, density=None):
 
 
 # ------------------------------------------------------------ raccord 3D
+def _merge(done, caps, rings, respect_segments, density):
+    """Résultats déjà faits + formes seules remplies, en un seul maillage 2D
+    (des morceaux séparés : rien à souder entre eux)."""
+    from .fill import fill_single, face_area
+    results = list(done)
+    for k, c in enumerate(caps):
+        try:
+            results.append(fill_single(c, rings=rings, respect_segments=respect_segments, density=density))
+        except FillError as exc:
+            raise FillError("Shape %d of %d alone: %s" % (k + 1, len(caps), exc))
+    verts, faces = [], []
+    for r in results:
+        base = len(verts)
+        verts += list(r.vertices)
+        faces += [tuple(base + i for i in f) for f in r.faces]
+    ref = face_area(verts, faces[0]) > 0
+    faces = [f if (face_area(verts, f) > 0) == ref else tuple(reversed(f)) for f in faces]
+    infos = [r.info for r in results]
+    info = {"regions": len(results), "quads": len(faces),
+            "min_angle": min(i.get("min_angle", 90.0) for i in infos),
+            "flipped": sum(i.get("flipped", 0) for i in infos),
+            "outside": sum(i.get("outside", 0) for i in infos),
+            "transitions": sum(i.get("transitions", 0) for i in infos),
+            "guides": [g for i in infos for g in (i.get("guides") or [])], "parts": infos}
+    return FillResult(verts, faces, results[0].loop_points, max(r.rings for r in results), info)
+
+
 def _sub(a, b):
     return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
 

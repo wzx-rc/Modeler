@@ -940,6 +940,9 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             return "3", "Fill the selected Path Container (or update its mesh)", "fill"
         if sel["closed"] >= 2:
             return "3", "Fill with quads between the %d selected closed shapes" % sel["closed"], "fill"
+        if sel["closed"] == 1 and drawings == 1:
+            # v0.20.5: a closed shape alone fills too (a core of quads in the middle).
+            return "3", "Fill the selected closed shape with quads, or Edit it", "fill"
         if drawings == 1:
             return "2", "Edit the selected drawing, or pick a tool to draw", "edit"
         if not lifter.active:
@@ -1129,8 +1132,9 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         else:
             fill_what = "Group the drawings that are in no container yet, and fill them"
         self.fill_btn.setToolTip(
-            fill_what + ".\nQuads between a closed outline and a closed shape inside it (e.g. rectangle +\n"
-            "circle). Nested shapes: several welded parts. Guides steer the edges.\n"
+            fill_what + ".\nQuads inside a closed shape alone, or between a closed outline and a closed\n"
+            "shape inside it (e.g. rectangle + circle). Nested shapes: several welded parts.\n"
+            "Guides steer the edges.\n"
             "The mesh stays linked to its container: when you change a drawing (Edit, Bevel\n"
             "point) it is rebuilt by itself; select the container and Fill to update it.")
         self._enable(self.connect_btn, len(sel["meshes"]) >= 2,

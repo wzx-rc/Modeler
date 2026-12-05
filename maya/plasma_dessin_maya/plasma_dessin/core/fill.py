@@ -739,9 +739,11 @@ def fill_components(components, rings=0, respect_segments=True, density=None):
     guides = [c for c in components if is_guide(c)]
     borders = [c for c in components if not is_guide(c)]
     loops = [c for c in borders if c.get("closed") and len(c["points"]) >= 3]
+    if len(loops) == 1:
+        return fill_single(loops[0], rings=rings, respect_segments=respect_segments, density=density)
     if len(loops) < 2:
-        raise FillError("It takes two closed shapes: an outer outline and a shape "
-                        "inside it (e.g. a rectangle and a circle)")
+        raise FillError("It takes a closed shape (alone, or an outer outline with a shape "
+                        "inside it, e.g. a rectangle and a circle)")
     loops.sort(key=lambda c: abs(signed_area(c["points"])), reverse=True)
     outer = loops[0]
     inside = [c for c in loops[1:]
@@ -831,6 +833,173 @@ def fill_components(components, rings=0, respect_segments=True, density=None):
     if res.info["flipped"] or res.info["outside"]:
         raise FillError("No clean fill found (%d flipped quads, %d points outside): "
                         "shape too irregular for this algorithm" % (res.info["flipped"], res.info["outside"]))
+    return res
+
+
+# ------------------------------------------------------------ forme seule (v0.20.5)
+# Romain, 5 déc 2026 : une étoile, un rectangle ou un contour Classic seul doit
+# se remplir aussi. Un « cœur » rectangulaire de a x b quads est posé au centre
+# de la forme, dans ses axes ; le contour est relié à son bord par les anneaux
+# du pont habituel (bridge), puis l'intérieur est relâché.
+
+def _frame_of(src, corners):
+    """Centre, axes (u, v) et demi-étendues de la forme. L'axe u suit le plus
+    long côté droit quand la forme a des coins (un carré tourné reste un carré),
+    sinon l'axe principal des points du contour."""
+    c = _centroid(src)
+    ang = None
+    if len(corners) >= 3:
+        best = 0.0
+        cs = sorted(corners)
+        for k, i in enumerate(cs):
+            j = cs[(k + 1) % len(cs)]
+            a, b = src[i], src[j]
+            L = dist(a, b)
+            if L > best:
+                best, ang = L, math.atan2(b[1] - a[1], b[0] - a[0])
+    if ang is None:
+        pts = resample_loop(src, 128)
+        sxx = sum((p[0] - c[0]) ** 2 for p in pts)
+        syy = sum((p[1] - c[1]) ** 2 for p in pts)
+        sxy = sum((p[0] - c[0]) * (p[1] - c[1]) for p in pts)
+        ang = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
+    u = (math.cos(ang), math.sin(ang))
+    v = (-u[1], u[0])
+    eu = max(abs((p[0] - c[0]) * u[0] + (p[1] - c[1]) * u[1]) for p in src)
+    ev = max(abs((p[0] - c[0]) * v[0] + (p[1] - c[1]) * v[1]) for p in src)
+    return c, u, v, eu, ev
+
+
+def _core(c, u, v, hu, hv, a, b):
+    """Grille a x b du cœur : points [i][j] et son bord dans le sens trigo."""
+    def at(i, j):
+        s, t = -hu + 2.0 * hu * i / a, -hv + 2.0 * hv * j / b
+        return (c[0] + u[0] * s + v[0] * t, c[1] + u[1] * s + v[1] * t)
+    grid = [[at(i, j) for j in range(b + 1)] for i in range(a + 1)]
+    ring = ([(i, 0) for i in range(a)] + [(a, j) for j in range(b)]
+            + [(i, b) for i in range(a, 0, -1)] + [(0, j) for j in range(b, 0, -1)])
+    return grid, ring
+
+
+def _relax(verts, faces, fixed, iters):
+    """Lissage laplacien des sommets libres (le contour reste en place)."""
+    nbrs = [set() for _ in verts]
+    for f in faces:
+        for k in range(4):
+            a, b = f[k], f[(k + 1) % 4]
+            nbrs[a].add(b)
+            nbrs[b].add(a)
+    pts = list(verts)
+    for _ in range(iters):
+        new = list(pts)
+        for i, nb in enumerate(nbrs):
+            if i in fixed or not nb:
+                continue
+            ax = sum(pts[j][0] for j in nb) / len(nb)
+            az = sum(pts[j][1] for j in nb) / len(nb)
+            new[i] = (pts[i][0] + 0.5 * (ax - pts[i][0]), pts[i][1] + 0.5 * (az - pts[i][1]))
+        pts = new
+    return pts
+
+
+def fill_single(comp, rings=0, respect_segments=True, density=None):
+    """Remplit une forme fermée seule (sans forme intérieure) en quads."""
+    data = comp.get("data") or {}
+    outer = _prepare([tuple(p) for p in comp["points"]])
+    if len(outer) < 3:
+        raise FillError("The shape needs at least 3 points")
+    keep_all = comp.get("type") in ("trace", "rect", "path") or bool(data.get("bevel"))
+    respected = respect_segments and comp.get("type") in SEGMENTED
+    src = _prepare(_curve_of(comp))
+    corners = find_corners(src)
+    if keep_all:
+        src, corners = outer, list(range(len(outer)))
+    area = abs(signed_area(src))
+    perim = _arc_positions(src)[-1]
+    if area < 1e-12:
+        raise FillError("The shape has no area")
+    if respected:
+        n = len(outer)
+        if n % 2:
+            raise FillError("A single shape with %d segments cannot close in quads: give it an even "
+                            "count (%d or %d), or turn off \"Keep segments\"" % (n, n - 1, n + 1))
+    else:
+        base = density or max(8, int(round(perim / (math.sqrt(area) / 4.0))))
+        n = max(base, len(corners))
+        n = _round_to_multiple(n, [k for k in (len(corners),) if 2 <= k <= 8])
+        if not density:
+            tol = 0.02 * math.sqrt(area)
+            while n < 400 and _deviation(src, n, corners) > tol:
+                n += max(2, n // 8)
+        n += n % 2
+    c, u, v, eu, ev = _frame_of(src, corners)
+    if len(corners) < 3 and abs(eu / max(ev, 1e-12) - 1.0) < 0.1:
+        # Round shape (circle): no main axis; the core faces the first point,
+        # so its corners fall on outline points and the fill stays symmetric.
+        p0 = outer[0]
+        ang = math.atan2(p0[1] - c[1], p0[0] - c[0])
+        u = (math.cos(ang), math.sin(ang))
+        v = (-u[1], u[0])
+        eu = ev = max(eu, ev)
+    half = n // 2
+    if half < 2:
+        raise FillError("Not enough points to fill the shape")
+    ratio = eu / max(ev, 1e-12)
+    a = min(half - 1, max(1, int(round(half * ratio / (1.0 + ratio)))))
+    b = half - a
+    outer_pts = outer if respected else resample_loop(
+        src[corners[0]:] + src[:corners[0]] if corners else src, n,
+        [(k - corners[0]) % len(src) for k in corners] if corners else ())
+    best = None
+    for scale in (0.5, 0.4, 0.3, 0.2, 0.12):
+        # Cœur aux proportions des quads du bord : côtés a et b dans le rapport de la forme.
+        hu, hv = eu * scale, ev * scale
+        grid, ring = _core(c, u, v, hu, hv, a, b)
+        inner = [grid[i][j] for i, j in ring]
+        if not all(point_in_polygon(p, src) for p in inner):
+            continue
+        try:
+            res = bridge(outer_pts, inner, rings=rings, respect_inner=True, respect_outer=True,
+                         inner_keep_all=True, outer_keep_all=True)
+        except FillError:
+            continue
+        verts = list(res.vertices)
+        faces = list(res.faces)
+        nb = len(verts)
+        last = {(round(p[0], 9), round(p[1], 9)): nb - n + k for k, p in enumerate(verts[nb - n:])}
+        index = {}
+        for (i, j), p in zip(ring, inner):
+            index[(i, j)] = last.get((round(p[0], 9), round(p[1], 9)))
+        if any(x is None for x in index.values()):
+            continue
+        for i in range(1, a):
+            for j in range(1, b):
+                index[(i, j)] = len(verts)
+                verts.append(grid[i][j])
+        ref = face_area(verts, faces[0]) > 0
+        for i in range(a):
+            for j in range(b):
+                f = (index[(i, j)], index[(i + 1, j)], index[(i + 1, j + 1)], index[(i, j + 1)])
+                faces.append(f if (face_area(verts, f) > 0) == ref else tuple(reversed(f)))
+        fixed = set(range(len(outer_pts)))
+        for iters in (0, 15, 60):
+            pts = _relax(verts, faces, fixed, iters) if iters else verts
+            cand = FillResult(pts, faces, n, res.rings + min(a, b) // 2,
+                              {"corners": len(corners), "core": [a, b], "core_scale": scale, "smooth": iters,
+                               "single": True})
+            q = quality(cand)
+            q["outside"] = sum(1 for p in pts[len(outer_pts):] if not point_in_polygon(p, src))
+            score = (q["flipped"] + q["outside"], -(q["min_angle"] - 0.5 * q["mean_dev"]))
+            if best is None or score < best[0]:
+                cand.info.update(q)
+                best = (score, cand)
+    if best is None or best[1].info["flipped"] or best[1].info["outside"]:
+        why = ("%d flipped quads, %d points outside" % (best[1].info["flipped"], best[1].info["outside"])
+               if best else "no room for a centre patch")
+        raise FillError("No clean fill found for this single shape (%s): shape too irregular for this "
+                        "algorithm" % why)
+    res = best[1]
+    res.info.update({"outer": comp.get("id"), "inner": None, "respect_segments": respect_segments})
     return res
 
 

@@ -85,8 +85,9 @@ class FillTests(unittest.TestCase):
         self.assertEqual(res.info["flipped"], 0)
 
     def test_errors(self):
-        with self.assertRaises(fill.FillError):
-            fill.fill_components([comp("a", "trace", SQUARE)])
+        # v0.20.5: a closed shape alone fills (core of quads), it is no longer an error.
+        alone = fill.fill_components([comp("a", "trace", SQUARE)])
+        self.assertTrue(alone.info["single"] and alone.info["flipped"] == 0)
         outside = geo.circle_points((20, 0), 2, 0, 12)
         with self.assertRaises(fill.FillError):
             fill.fill_components([comp("a", "trace", SQUARE), comp("b", "circle", outside)])

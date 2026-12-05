@@ -1,4 +1,12 @@
-# PLASMA · Force Lines (v0.20.4)
+# PLASMA · Force Lines (v0.20.5)
+
+Fait en v0.20.5 (Romain, 5 déc 2026 21 h 22 : « Une forme seule, sans trou » en premier) :
+- **Fill d'une forme seule** (étoile, rectangle, cercle, contour Classic, croix...) : un cœur de a x b quads est posé au centre, dans les axes de la forme (le plus long côté droit, sinon l'axe principal ; face au 1er point pour un cercle), le contour est relié à son bord par des anneaux, puis l'intérieur est relâché. Plusieurs formes seules sélectionnées : chacune la sienne, dans un seul maillage ; une forme seule à côté d'un contour troué aussi.
+- Un cercle seul en « Keep segments » doit avoir un nombre pair de segments (le message le dit).
+- Limites : une forme qui s'enroule (grand S) est refusée avec un message ; un L passe mais avec des quads biais au coin rentrant.
+
+
+# Avant : v0.20.4
 
 Fait en v0.20.4 (Romain, 5 déc 2026 21 h 15 : « une icône et couleur bleu pour les path car c'est du polygonal, pour différencier des traits ») :
 - Les maillages faits par PLASMA (Fill, Thickness) sont en **bleu** : icône à quads bleus dans l'Outliner, nom en bleu dans l'Outliner, wireframe bleu dans la vue. Les maillages déjà en scène le prennent à l'ouverture de la palette.

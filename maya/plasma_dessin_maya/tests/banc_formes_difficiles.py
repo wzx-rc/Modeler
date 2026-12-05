@@ -136,8 +136,21 @@ SHAPES = [
     # --- emboîtements
     ("3 niveaux : carré > cercle > carré", [poly("o", rect_pts((0, 0), 6.5, 6.5), "rect"), circle("m", (0, 0), 4.2, 24),
                                             poly("i", rect_pts((0, 0), 1.5, 1.5), "rect")]),
-    # --- refus attendus (l'outil doit le dire, pas faire un maillage cassé)
+    # --- formes seules (v0.20.5 : cœur de quads au centre)
     ("Étoile seule", [poly("o", star_pts(5, 6.5, 3.0))]),
+    ("Rectangle seul", [poly("o", rect_pts((0, 0), 7, 4), "rect")]),
+    ("Carré tourné seul", [poly("o", [(0, -6), (6, 0), (0, 6), (-6, 0)], "rect")]),
+    ("Cercle 24 seul", [circle("o", (0, 0), 5.5, 24)]),
+    ("Rectangle bevel 4 seul", [beveled("o", rect_pts((0, 0), 7, 4.5), 1.6, 4, "rect")]),
+    ("Croix bevel seule", [beveled("o", [(-2, -6), (2, -6), (2, -2), (6, -2), (6, 2), (2, 2), (2, 6),
+                                         (-2, 6), (-2, 2), (-6, 2), (-6, -2), (-2, -2)], 0.7, 3)]),
+    ("Classic Curve seul", [classic_blob("o", [(-6, -1), (-2, -5), (4, -4), (6.5, 1), (2, 5), (-4, 4)])]),
+    ("L seul", [poly("o", [(-6, -5), (6, -5), (6, 0), (0, 0), (0, 5), (-6, 5)])]),
+    ("Étoile 8 fine seule", [poly("o", star_pts(8, 6.8, 3.6))]),
+    ("Hexagone seul", [poly("o", geo.circle_points((0, 0), 6, 0.0, 6))]),
+    ("Triangle seul", [poly("o", geo.circle_points((0, 1), 6.5, -math.pi / 2, 3))]),
+    ("Grand S seul", [poly("o", band_pts(SNAKE, 1.0))]),
+    # --- refus attendus (l'outil doit le dire, pas faire un maillage cassé)
     ("Rectangle + 2 cercles", [poly("o", rect_pts((0, 0), 7, 4), "rect"), circle("a", (-3, 0), 1.5, 16),
                                circle("b", (3, 0), 1.5, 16)]),
 ]
