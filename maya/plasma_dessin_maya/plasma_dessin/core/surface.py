@@ -1,0 +1,634 @@
+"""Mesh source (scan) : le dessin reste plan (u, v), puis chaque point est
+relevé sur le mesh dans l'axe de projection choisi (dessus, côté, face...) et
+décalé le long de sa normale.
+
+Le noyau du dessin ne change pas : il travaille toujours dans un plan 2D (u, v)
+(x, z vu de dessus par défaut). Une `Surface` répond à deux questions :
+  * lift(frame, u, v) -> (point 3D, normale) du premier point du mesh vu depuis
+                         l'observateur dans l'axe du repère, ou None ;
+  * ray(o, d)         -> point 3D touché par un rayon (souris), ou None.
+`Lifter` applique le décalage et met les résultats en cache. Sans surface, il
+rend (x, 0, z) : le comportement d'origine (sol Y = 0) est inchangé.
+
+Limite assumée : projection plane. Les parties cachées vues depuis l'axe
+choisi ne sont pas atteignables, et les zones très inclinées par rapport à
+l'axe donnent des quads étirés en 3D : on change d'axe pour elles.
+"""
+import math
+from typing import Callable, Optional, Tuple
+
+Vec2 = Tuple[float, float]
+Vec3 = Tuple[float, float, float]
+
+
+def _sub(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _unit(v):
+    n = math.sqrt(_dot(v, v))
+    return (0.0, 1.0, 0.0) if n < 1e-15 else (v[0] / n, v[1] / n, v[2] / n)
+
+
+# ------------------------------------------------------------ axes de projection
+# Le dessin se fait dans un plan (u, v) ; la projection relève chaque point le
+# long de -w, depuis le côté w du scan (là où se trouve celui qui regarde).
+AXES = {
+    "+Y": (1, 1, "Dessus (+Y)"),
+    "-Y": (1, -1, "Dessous (-Y)"),
+    "+X": (0, 1, "Droite (+X)"),
+    "-X": (0, -1, "Gauche (-X)"),
+    "+Z": (2, 1, "Face (+Z)"),
+    "-Z": (2, -1, "Arrière (-Z)"),
+}
+_UV = {1: (0, 2), 0: (2, 1), 2: (0, 1)}  # axe -> indices (u, v)
+
+
+class Frame:
+    """Repère de projection : (u, v) dans le plan, w vers l'observateur."""
+
+    def __init__(self, name="+Y"):
+        self.name = name
+        self.k, self.sign, self.label = AXES[name]
+        self.iu, self.iv = _UV[self.k]
+
+    def to3d(self, u, v, w):
+        p = [0.0, 0.0, 0.0]
+        p[self.iu], p[self.iv], p[self.k] = u, v, w
+        return tuple(p)
+
+    def to2d(self, p):
+        return (p[self.iu], p[self.iv])
+
+    def depth(self, p):
+        """Plus grand = plus près de l'observateur."""
+        return p[self.k] * self.sign
+
+    def w(self):
+        v = [0.0, 0.0, 0.0]
+        v[self.k] = float(self.sign)
+        return tuple(v)
+
+    def uv_cross_w(self):
+        """Signe de (u x v) . w : orientation des faces vues de l'observateur."""
+        u = [0.0, 0.0, 0.0]
+        v = [0.0, 0.0, 0.0]
+        u[self.iu] = 1.0
+        v[self.iv] = 1.0
+        return _dot(_cross(tuple(u), tuple(v)), self.w())
+
+
+TOP = Frame("+Y")
+
+
+class TriangleSurface:
+    """Surface en Python pur (tests, rendus hors Maya) : triangles + une grille
+    2D par axe de projection, construite à la demande."""
+
+    def __init__(self, vertices, triangles, cells=64):
+        self.v = [tuple(map(float, p)) for p in vertices]
+        self.t = [tuple(t) for t in triangles]
+        self.cells = cells
+        self.lo = [min(p[i] for p in self.v) for i in range(3)]
+        self.hi = [max(p[i] for p in self.v) for i in range(3)]
+        self.normals = [_unit(_cross(_sub(self.v[b], self.v[a]), _sub(self.v[c], self.v[a])))
+                        for a, b, c in self.t]
+        self.size = max(self.hi[i] - self.lo[i] for i in range(3)) or 1e-9
+        self._grids = {}
+
+    def _grid(self, k):
+        g = self._grids.get(k)
+        if g is not None:
+            return g
+        iu, iv = _UV[k]
+        cu = max((self.hi[iu] - self.lo[iu]) / self.cells, 1e-9)
+        cv = max((self.hi[iv] - self.lo[iv]) / self.cells, 1e-9)
+        cells = {}
+
+        def ix(x, i, c):
+            return max(0, min(self.cells - 1, int((x - self.lo[i]) / c)))
+        for n, tri in enumerate(self.t):
+            pts = [self.v[i] for i in tri]
+            i0, i1 = ix(min(p[iu] for p in pts), iu, cu), ix(max(p[iu] for p in pts), iu, cu)
+            j0, j1 = ix(min(p[iv] for p in pts), iv, cv), ix(max(p[iv] for p in pts), iv, cv)
+            for i in range(i0, i1 + 1):
+                for j in range(j0, j1 + 1):
+                    cells.setdefault((i, j), []).append(n)
+        g = (cells, cu, cv, ix)
+        self._grids[k] = g
+        return g
+
+    def lift(self, frame, u, v):
+        """Premier point du scan vu depuis l'observateur, à la verticale de (u, v)
+        dans l'axe du repère : (point 3D, normale tournée vers l'observateur)."""
+        cells, cu, cv, ix = self._grid(frame.k)
+        iu, iv, k = frame.iu, frame.iv, frame.k
+        best = None
+        for n in cells.get((ix(u, iu, cu), ix(v, iv, cv)), ()):
+            a, b, c = (self.v[i] for i in self.t[n])
+            d = (b[iv] - c[iv]) * (a[iu] - c[iu]) + (c[iu] - b[iu]) * (a[iv] - c[iv])
+            if abs(d) < 1e-15:
+                continue
+            l1 = ((b[iv] - c[iv]) * (u - c[iu]) + (c[iu] - b[iu]) * (v - c[iv])) / d
+            l2 = ((c[iv] - a[iv]) * (u - c[iu]) + (a[iu] - c[iu]) * (v - c[iv])) / d
+            l3 = 1.0 - l1 - l2
+            if min(l1, l2, l3) < -1e-9:
+                continue
+            w = l1 * a[k] + l2 * b[k] + l3 * c[k]
+            if best is None or w * frame.sign > best[0]:
+                nrm = self.normals[n]
+                if nrm[k] * frame.sign < 0:
+                    nrm = (-nrm[0], -nrm[1], -nrm[2])
+                best = (w * frame.sign, frame.to3d(u, v, w), nrm)
+        return None if best is None else (best[1], best[2])
+
+    def ray(self, origin, direction):
+        """Premier triangle touché (Möller-Trumbore, sans accélération : tests)."""
+        best = None
+        for a, b, c in self.t:
+            pa, pb, pc = self.v[a], self.v[b], self.v[c]
+            e1, e2 = _sub(pb, pa), _sub(pc, pa)
+            h = _cross(direction, e2)
+            det = _dot(e1, h)
+            if abs(det) < 1e-15:
+                continue
+            s = _sub(origin, pa)
+            u = _dot(s, h) / det
+            if u < -1e-9 or u > 1 + 1e-9:
+                continue
+            q = _cross(s, e1)
+            v = _dot(direction, q) / det
+            if v < -1e-9 or u + v > 1 + 1e-9:
+                continue
+            t = _dot(e2, q) / det
+            if t > 1e-9 and (best is None or t < best):
+                best = t
+        if best is None:
+            return None
+        return tuple(origin[i] + direction[i] * best for i in range(3))
+
+
+class _Voxels:
+    """Grille 3D des triangles (rayons courts autour d'un point)."""
+
+    def __init__(self, surf, cells=48):
+        self.s = surf
+        self.c = max(surf.size / cells, 1e-9)
+        self.cells = {}
+        for n, tri in enumerate(surf.t):
+            pts = [surf.v[i] for i in tri]
+            lo = [int(math.floor(min(p[i] for p in pts) / self.c)) for i in range(3)]
+            hi = [int(math.floor(max(p[i] for p in pts) / self.c)) for i in range(3)]
+            for i in range(lo[0], hi[0] + 1):
+                for j in range(lo[1], hi[1] + 1):
+                    for k in range(lo[2], hi[2] + 1):
+                        self.cells.setdefault((i, j, k), []).append(n)
+
+    def near(self, a, b):
+        lo = [int(math.floor(min(a[i], b[i]) / self.c)) for i in range(3)]
+        hi = [int(math.floor(max(a[i], b[i]) / self.c)) for i in range(3)]
+        out = set()
+        for i in range(lo[0], hi[0] + 1):
+            for j in range(lo[1], hi[1] + 1):
+                for k in range(lo[2], hi[2] + 1):
+                    out.update(self.cells.get((i, j, k), ()))
+        return out
+
+
+def _tri_hit(pa, pb, pc, origin, direction):
+    e1, e2 = _sub(pb, pa), _sub(pc, pa)
+    h = _cross(direction, e2)
+    det = _dot(e1, h)
+    if abs(det) < 1e-15:
+        return None
+    s = _sub(origin, pa)
+    u = _dot(s, h) / det
+    if u < -1e-9 or u > 1 + 1e-9:
+        return None
+    q = _cross(s, e1)
+    v = _dot(direction, q) / det
+    if v < -1e-9 or u + v > 1 + 1e-9:
+        return None
+    t = _dot(e2, q) / det
+    return t if t > 1e-9 else None
+
+
+def ray_near(surf, origin, direction, reach):
+    """Premier point du scan sur le segment origin -> origin + direction * reach
+    (direction unitaire) : (point, normale tournée vers l'origine) ou None.
+
+    Accepte une TriangleSurface (grille 3D construite une fois) ou toute
+    surface qui fournit sa propre méthode ray_near (Maya)."""
+    own = getattr(surf, "ray_near", None)
+    if own is not None:
+        return own(origin, direction, reach)
+    vox = getattr(surf, "_voxels", None)
+    if vox is None:
+        vox = surf._voxels = _Voxels(surf)
+    end = tuple(origin[i] + direction[i] * reach for i in range(3))
+    best = None
+    for n in vox.near(origin, end):
+        a, b, c = surf.t[n]
+        t = _tri_hit(surf.v[a], surf.v[b], surf.v[c], origin, direction)
+        if t is not None and t <= reach and (best is None or t < best[0]):
+            best = (t, n)
+    if best is None:
+        return None
+    t, n = best
+    nrm = surf.normals[n]
+    if _dot(nrm, direction) > 0:
+        nrm = (-nrm[0], -nrm[1], -nrm[2])
+    return tuple(origin[i] + direction[i] * t for i in range(3)), nrm
+
+
+class PlaneSurface:
+    """Plan de dessin (hard surface) : on dessine sur un plan net, ajusté sur le
+    scan, au lieu de suivre ses bosses. Même interface qu'un scan (lift, ray)."""
+
+    def __init__(self, point, normal, size=10.0):
+        self.point = tuple(map(float, point))
+        self.n = _unit(tuple(map(float, normal)))
+        self.d = _dot(self.n, self.point)
+        self.size = float(size)
+
+    def exists(self):
+        return True
+
+    def lift(self, frame, u, v):
+        w = frame.w()
+        den = _dot(self.n, w)
+        if abs(den) < 0.15:  # plan presque parallèle à l'axe de projection
+            return None
+        p0 = frame.to3d(u, v, 0.0)
+        t = (self.d - _dot(self.n, p0)) / den
+        p = (p0[0] + w[0] * t, p0[1] + w[1] * t, p0[2] + w[2] * t)
+        nrm = self.n if den > 0 else (-self.n[0], -self.n[1], -self.n[2])
+        return p, nrm
+
+    def ray(self, origin, direction):
+        den = _dot(self.n, direction)
+        if abs(den) < 1e-12:
+            return None
+        t = (self.d - _dot(self.n, origin)) / den
+        if t <= 0:
+            return None
+        return tuple(origin[i] + direction[i] * t for i in range(3))
+
+    def grid(self, half=None, lines=10):
+        """Segments 3D d'une grille sur le plan, centrée sur son point (affichage)."""
+        half = half or self.size * 0.35
+        a = (1.0, 0.0, 0.0) if abs(self.n[0]) < 0.9 else (0.0, 0.0, 1.0)
+        e1 = _unit(_cross(self.n, a))
+        e2 = _cross(self.n, e1)
+        out = []
+        for k in range(-lines, lines + 1):
+            t = half * k / float(lines)
+            for ea, eb in ((e1, e2), (e2, e1)):
+                p = tuple(self.point[i] + ea[i] * t for i in range(3))
+                out.append((tuple(p[i] - eb[i] * half for i in range(3)),
+                            tuple(p[i] + eb[i] * half for i in range(3))))
+        return out
+
+    def to_dict(self):
+        return {"point": list(self.point), "normal": list(self.n), "size": self.size}
+
+    @classmethod
+    def from_dict(cls, d):
+        return cls(d["point"], d["normal"], d.get("size", 10.0))
+
+    def same(self, other, eps=1e-6):
+        return other is not None and _dot(self.n, other.n) > 1 - eps and abs(self.d - other.d) < eps * max(1.0, self.size)
+
+
+def _smallest_axis(points):
+    """Normale du plan moyen : plus petit axe de la covariance."""
+    n = float(len(points))
+    c = tuple(sum(p[i] for p in points) / n for i in range(3))
+    cov = [[0.0] * 3 for _ in range(3)]
+    for p in points:
+        d = _sub(p, c)
+        for i in range(3):
+            for j in range(3):
+                cov[i][j] += d[i] * d[j]
+
+    def power(m, v):
+        for _ in range(60):
+            w = tuple(sum(m[i][j] * v[j] for j in range(3)) for i in range(3))
+            l = math.sqrt(_dot(w, w))
+            if l < 1e-30:
+                return v, 0.0
+            v = (w[0] / l, w[1] / l, w[2] / l)
+        return v, l
+    _, lmax = power(cov, _unit((1.0, 0.7, 0.3)))
+    shifted = [[(lmax if i == j else 0.0) - cov[i][j] for j in range(3)] for i in range(3)]
+    v, _ = power(shifted, _unit((0.3, 1.0, 0.5)))
+    return c, v
+
+
+def fit_plane(surface, frame, center, radius, samples=11):
+    """Plan moyen du scan autour de center (u, v), dans l'axe de projection.
+
+    Des rayons sont lancés sur une grille dans le disque ; le plan est ajusté
+    puis réajusté sans les points trop éloignés (bord, bosse, autre face).
+    Retourne (PlaneSurface, info) ou (None, info)."""
+    pts = []
+    for i in range(samples):
+        for j in range(samples):
+            du = (2.0 * i / (samples - 1) - 1.0) * radius
+            dv = (2.0 * j / (samples - 1) - 1.0) * radius
+            if du * du + dv * dv > radius * radius:
+                continue
+            hit = surface.lift(frame, center[0] + du, center[1] + dv)
+            if hit is not None:
+                pts.append(hit[0])
+    info = {"samples": len(pts), "kept": 0, "rms": None}
+    if len(pts) < 6:
+        return None, info
+    kept = pts
+    c, n = _smallest_axis(kept)
+    for _ in range(3):
+        res = sorted(abs(_dot(n, _sub(p, c))) for p in pts)
+        lim = max(2.5 * res[len(res) // 2], 1e-6 * getattr(surface, "size", 1.0))
+        kept = [p for p in pts if abs(_dot(n, _sub(p, c))) <= lim]
+        if len(kept) < 6:
+            kept = pts
+            break
+        c, n = _smallest_axis(kept)
+    w = frame.w()
+    if _dot(n, w) < 0:
+        n = (-n[0], -n[1], -n[2])
+    # Point du plan sous le centre du clic (là où la grille s'affiche).
+    plane = PlaneSurface(c, n, getattr(surface, "size", 10.0))
+    under = plane.lift(frame, center[0], center[1])
+    if under is not None:
+        plane = PlaneSurface(under[0], n, plane.size)
+    info.update(kept=len(kept),
+                rms=math.sqrt(sum(_dot(n, _sub(p, c)) ** 2 for p in kept) / len(kept)),
+                tilt=math.degrees(math.acos(max(-1.0, min(1.0, abs(_dot(n, w)))))))
+    return plane, info
+
+
+def heightfield(fn, x0, x1, z0, z1, nx, nz):
+    """Grille triangulée y = fn(x, z) : un « scan » de test."""
+    verts = []
+    for j in range(nz + 1):
+        for i in range(nx + 1):
+            x = x0 + (x1 - x0) * i / nx
+            z = z0 + (z1 - z0) * j / nz
+            verts.append((x, fn(x, z), z))
+    tris = []
+    for j in range(nz):
+        for i in range(nx):
+            a = j * (nx + 1) + i
+            b, c, d = a + 1, a + nx + 2, a + nx + 1
+            tris += [(a, d, c), (a, c, b)]
+    return TriangleSurface(verts, tris)
+
+
+class Lifter:
+    """(u, v) du dessin -> point 3D posé sur le mesh source, décalé de `offset`.
+
+    Le décalage suit la normale du mesh (côté observateur), pour que lignes et
+    quads flottent un peu au-dessus du scan sans s'y enfoncer, même en pente.
+    Sans mesh source : (x, 0, z), le sol d'origine.
+    """
+
+    def __init__(self, surface=None, offset=0.0, name="", frame=None):
+        self.surface = surface   # ce sur quoi on dessine : le scan, ou le plan de dessin
+        self.scan = surface      # le mesh source lui-même
+        self.plane = None        # plan de dessin (PlaneSurface) ou None
+        self.offset = offset
+        self.name = name
+        self.frame = frame or Frame("+Y")
+        self._cache = {}
+
+    @property
+    def active(self):
+        return self.surface is not None
+
+    def set_surface(self, surface, name=""):
+        """Mesh source (scan). Le retirer retire aussi le plan de dessin."""
+        self.scan, self.name = surface, name
+        if surface is None:
+            self.plane = None
+        self.surface = self.plane or surface
+        self._cache.clear()
+
+    def set_plane(self, plane):
+        """Plan de dessin : le dessin se pose sur ce plan, plus sur le scan."""
+        self.plane = plane
+        self.surface = plane or self.scan
+        self._cache.clear()
+
+    def set_offset(self, offset):
+        self.offset = max(0.0, float(offset))
+        self._cache.clear()
+
+    def set_frame(self, name):
+        self.frame = Frame(name)
+        self._cache.clear()
+
+    def sample(self, p):
+        """(point du scan, normale) sous p, ou None hors du mesh."""
+        if self.surface is None:
+            return ((p[0], 0.0, p[1]), (0.0, 1.0, 0.0))
+        key = (round(p[0], 6), round(p[1], 6))
+        hit = self._cache.get(key, False)
+        if hit is False:
+            if len(self._cache) > 50000:
+                self._cache.clear()
+            hit = self.surface.lift(self.frame, p[0], p[1])
+            self._cache[key] = hit
+        return hit
+
+    def to3d(self, p, fallback=None):
+        """Point 3D décalé. Hors du mesh : profondeur `fallback` (ou 0), sans décalage."""
+        if self.surface is None:
+            return (p[0], 0.0, p[1])
+        hit = self.sample(p)
+        if hit is None:
+            return self.frame.to3d(p[0], p[1], 0.0 if fallback is None else fallback)
+        q, n = hit
+        d = self.offset
+        return (q[0] + n[0] * d, q[1] + n[1] * d, q[2] + n[2] * d)
+
+    def sample_near(self, p, rings=6):
+        """Comme sample, mais un point qui tombe juste à côté du scan (bord,
+        coin arrondi par le scan) prend la hauteur et la normale du scan le
+        plus proche, jusqu'à quelques pas de découpe autour."""
+        hit = self.sample(p)
+        if hit is not None or self.surface is None:
+            return hit
+        step = self.drape_step() * 0.5
+        fr = self.frame
+        w = fr.w()
+        for k in range(1, rings + 1):
+            hits = []
+            for a in range(8):
+                ang = math.pi * a / 4.0
+                h = self.sample((p[0] + k * step * math.cos(ang), p[1] + k * step * math.sin(ang)))
+                if h is not None:
+                    hits.append(h)
+            if hits:
+                # Le plus près de l'observateur (le dessus, pas le bas d'un flanc).
+                q3, n = max(hits, key=lambda h: fr.depth(h[0]))
+                if _dot(n, w) < 0.5:
+                    n = w  # bord vertical : décalage dans l'axe, pas sur le côté
+                return (fr.to3d(p[0], p[1], q3[fr.k]), n)
+        return None
+
+    def lift_all(self, points):
+        """Relève une liste. Un point juste à côté du scan prend la hauteur du
+        scan voisin (sample_near) ; sinon la profondeur du voisin relevé le
+        plus proche dans la liste."""
+        out = [None] * len(points)
+        known = []
+        for i, p in enumerate(points):
+            if self.surface is None:
+                out[i] = self.to3d(p)
+                known.append(i)
+                continue
+            hit = self.sample_near(p)
+            if hit is not None:
+                q, n = hit
+                d = self.offset
+                out[i] = (q[0] + n[0] * d, q[1] + n[1] * d, q[2] + n[2] * d)
+                known.append(i)
+        for i, p in enumerate(points):
+            if out[i] is None:
+                w = 0.0
+                if known:
+                    j = min(known, key=lambda k: abs(k - i))
+                    w = out[j][self.frame.k]
+                out[i] = self.frame.to3d(p[0], p[1], w)
+        return out
+
+    def to2d(self, p3):
+        """Point 3D -> (u, v) du repère courant (sol : (x, z))."""
+        return self.frame.to2d(p3) if self.surface is not None else (p3[0], p3[2])
+
+    def drape_step(self):
+        """Pas de découpe des lignes posées sur le scan (1/200 de sa taille)."""
+        return getattr(self.surface, "size", 100.0) / 200.0
+
+    def drape(self, points, closed=False):
+        """Ligne qui épouse le scan : chaque segment est redécoupé en pas
+        réguliers, et chaque pas est relevé."""
+        if self.surface is None or len(points) < 2:
+            return self.lift_all(points)
+        step = self.drape_step()
+        pts = list(points) + ([points[0]] if closed else [])
+        dense = [pts[0]]
+        for a, b in zip(pts, pts[1:]):
+            n = max(1, int(math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / step)))
+            n = min(n, 400)
+            dense += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(1, n + 1)]
+        if closed:
+            dense.pop()
+        return self.smooth_over(self.lift_all(dense), closed)
+
+    def smooth_over(self, pts3, closed=False, passes=24):
+        """Lisse la ligne relevée sans jamais passer sous le scan : elle enjambe
+        les creux (fentes, trous, bruit du scan) et garde les bosses.
+
+        Lissage de la profondeur (dans l'axe de projection) en gardant à chaque
+        passe le maximum entre la valeur lissée et la valeur relevée."""
+        if self.surface is None or len(pts3) < 3:
+            return pts3
+        fr = self.frame
+        raw = [fr.depth(p) for p in pts3]
+        d = list(raw)
+        n = len(d)
+        for _ in range(passes):
+            new = list(d)
+            for i in range(n):
+                if not closed and i in (0, n - 1):
+                    continue
+                a, b = d[i - 1], d[(i + 1) % n]
+                new[i] = max(raw[i], 0.25 * a + 0.5 * d[i] + 0.25 * b)
+            d = new
+        out = []
+        for p, r, v in zip(pts3, raw, d):
+            q = list(p)
+            q[fr.k] += (v - r) * fr.sign
+            out.append(tuple(q))
+        return out
+
+    def missing(self, points):
+        """Nombre de points hors du mesh source (même en cherchant tout près)."""
+        if self.surface is None:
+            return 0
+        return sum(1 for p in points if self.sample_near(p) is None)
+
+
+def clearance(lifter, points2d, points3d, edges, samples=3):
+    """Écart minimal entre les arêtes droites créées et le scan, mesuré dans
+    l'axe de projection en quelques points de chaque arête (hors extrémités).
+
+    Une arête est droite entre deux sommets relevés : sur une bosse, le scan
+    peut remonter au-dessus d'elle si le décalage est plus petit que la flèche.
+    Renvoie (écart minimal, nombre d'arêtes traversées par le scan)."""
+    if lifter.surface is None:
+        return float("inf"), 0
+    fr = lifter.frame
+    worst, crossed = float("inf"), 0
+    for a, b in edges:
+        low = float("inf")
+        for k in range(1, samples + 1):
+            t = k / float(samples + 1)
+            q = tuple(points3d[a][i] + (points3d[b][i] - points3d[a][i]) * t for i in range(3))
+            hit = lifter.surface.lift(fr, *fr.to2d(q))
+            if hit is not None:
+                low = min(low, fr.depth(q) - fr.depth(hit[0]))
+        if low < 0:
+            crossed += 1
+        worst = min(worst, low)
+    return worst, crossed
+
+
+def quad_stats(points3d, faces):
+    """Qualité 3D des quads relevés : angle minimal, écart moyen à 90°."""
+    min_angle, dev, count = 180.0, 0.0, 0
+    for f in faces:
+        pts = [points3d[i] for i in f]
+        for k in range(len(pts)):
+            a, b, c = pts[k - 1], pts[k], pts[(k + 1) % len(pts)]
+            v1, v2 = _sub(a, b), _sub(c, b)
+            l1, l2 = math.sqrt(_dot(v1, v1)), math.sqrt(_dot(v2, v2))
+            if l1 < 1e-12 or l2 < 1e-12:
+                min_angle = 0.0
+                continue
+            ang = math.degrees(math.acos(max(-1.0, min(1.0, _dot(v1, v2) / (l1 * l2)))))
+            min_angle = min(min_angle, ang)
+            dev += abs(90.0 - ang)
+            count += 1
+    return {"min_angle_3d": min_angle, "mean_dev_3d": dev / max(count, 1)}
+
+
+def mesh_edges(faces):
+    out = set()
+    for f in faces:
+        for i in range(len(f)):
+            a, b = f[i], f[(i + 1) % len(f)]
+            out.add((min(a, b), max(a, b)))
+    return sorted(out)
+
+
+def mouse_ground(lifter: Lifter, origin: Vec3, direction: Vec3,
+                 plane: Callable[[Vec3, Vec3], Optional[Vec2]]) -> Optional[Vec2]:
+    """Point (u, v) visé par la souris : sur le mesh source s'il y en a un
+    (premier point touché), sinon sur le sol Y = 0 via `plane`."""
+    if lifter.surface is None:
+        return plane(origin, direction)
+    hit = lifter.surface.ray(origin, direction)
+    if hit is None:
+        return None
+    return lifter.frame.to2d(hit)

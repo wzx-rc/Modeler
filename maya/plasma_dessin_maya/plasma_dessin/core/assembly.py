@@ -1,0 +1,424 @@
+"""Assemblage de plusieurs parties raccordées (au lieu de formes isolées).
+
+Deux mécanismes, sans dépendance à Maya :
+
+1. Remplir des formes emboîtées en plusieurs parties (`fill_regions`).
+   Exemple, le dessus d'un engrenage : contour des dents > cercle du moyeu >
+   trou. Chaque boucle qui contient exactement une autre boucle forme une
+   partie. Les parties sont remplies de l'extérieur vers l'intérieur, et le
+   bord commun reçoit les MÊMES sommets des deux côtés : les parties se
+   soudent en un seul maillage (pas de fente, pas de sommet en T).
+
+2. Raccorder deux bords en 3D (`connect_loops`).
+   Exemple, l'épaisseur d'un engrenage : le contour du dessus et celui du
+   dessous sont reliés par une bande de quads (le flanc des dents), et le trou
+   du dessus à celui du dessous (l'alésage). La bande réutilise exactement
+   les sommets des deux bords ; ses sommets intérieurs sont posés sur le scan
+   (rayon court le long de la normale de la bande) puis décalés.
+
+`mesh_report` vérifie l'assemblage : uniquement des quads, arêtes partagées
+par exactement deux faces (étanche), orientation cohérente, angles.
+"""
+import math
+
+from .fill import FillError, FillResult, fill_components, is_guide, point_in_polygon, signed_area
+from .surface import ray_near
+
+MIN_ROWS_ON_SCAN = 3  # quads minimum dans la hauteur d'un raccord posé sur un scan : une rangée
+# du milieu sans sommet de bord donne au redressement l'orientation fiable du flanc.
+
+
+# ------------------------------------------------------------ parties emboîtées
+def _loops_of(components):
+    return [c for c in components
+            if not is_guide(c) and c.get("closed") and len(c["points"]) >= 3]
+
+
+def _inside(a, b):
+    """La boucle a est entièrement dans la boucle b."""
+    return all(point_in_polygon(tuple(p), b["points"]) for p in a["points"])
+
+
+def regions(components):
+    """Parties à remplir : [(contour, forme intérieure)], de l'extérieur vers
+    l'intérieur. Une boucle qui contient exactement une boucle (directement)
+    forme une partie avec elle ; la plus profonde reste un trou."""
+    loops = sorted(_loops_of(components), key=lambda c: abs(signed_area(c["points"])), reverse=True)
+    parent = {}
+    for i, c in enumerate(loops):
+        holders = [j for j in range(i) if _inside(c, loops[j])]
+        parent[i] = holders[-1] if holders else None  # le plus petit qui la contient
+    out = []
+    for i, c in enumerate(loops):
+        kids = [j for j in parent if parent[j] == i]
+        if len(kids) > 1:
+            raise FillError("Plusieurs formes directement dans le même contour : ce remplissage n'en "
+                            "gère qu'une par contour pour l'instant")
+        if kids:
+            out.append((c, loops[kids[0]]))
+    return out
+
+
+def _region_guides(guides, outer, inner):
+    """Lignes guides de la partie : dans le contour, pas entièrement dans la forme intérieure."""
+    out = []
+    for g in guides:
+        pts = [tuple(p) for p in g["points"]]
+        if not any(point_in_polygon(p, outer["points"]) for p in pts):
+            continue
+        if all(point_in_polygon(p, inner["points"]) for p in pts):
+            continue
+        out.append(g)
+    return out
+
+
+def boundary_loops(faces):
+    """Bords libres d'un maillage, en boucles d'indices orientées comme les faces."""
+    directed = {}
+    for f in faces:
+        for k in range(len(f)):
+            directed[(f[k], f[(k + 1) % len(f)])] = True
+    nxt = {}
+    for a, b in directed:
+        if (b, a) not in directed:
+            nxt.setdefault(a, []).append(b)
+    loops, used = [], set()
+    for a in list(nxt):
+        for b in nxt[a]:
+            if (a, b) in used:
+                continue
+            loop, cur, prev = [a], b, a
+            used.add((a, b))
+            while cur != a:
+                loop.append(cur)
+                cands = [c for c in nxt.get(cur, []) if (cur, c) not in used]
+                if not cands:
+                    break
+                prev, cur = cur, cands[0]
+                used.add((prev, cur))
+            if cur == a:
+                loops.append(loop)
+    return loops
+
+
+def _loop_match(loop_pts, comp_pts):
+    """Écart moyen entre une boucle de sommets et les points d'un composant."""
+    total = 0.0
+    for p in loop_pts:
+        total += min(math.hypot(p[0] - q[0], p[1] - q[1]) for q in comp_pts)
+    return total / max(1, len(loop_pts))
+
+
+class _Welder:
+    def __init__(self):
+        self.verts, self.index = [], {}
+
+    def add(self, p):
+        key = (round(p[0], 9), round(p[1], 9))
+        i = self.index.get(key)
+        if i is None:
+            i = self.index[key] = len(self.verts)
+            self.verts.append(tuple(p))
+        return i
+
+
+def fill_regions(components, rings=0, respect_segments=True, density=None):
+    """Remplit toutes les parties emboîtées et les soude en un seul maillage 2D.
+
+    Une seule partie : résultat identique à fill_components."""
+    parts = regions(components)
+    if not parts:
+        return fill_components(components, rings=rings, respect_segments=respect_segments, density=density)
+    guides = [c for c in components if is_guide(c)]
+    if len(parts) == 1:
+        outer, inner = parts[0]
+        return fill_components([outer, inner] + _region_guides(guides, outer, inner),
+                               rings=rings, respect_segments=respect_segments, density=density)
+    fixed = {}
+    welder = _Welder()
+    faces, infos, results = [], [], []
+    for outer, inner in parts:
+        key_o = outer.get("id") or id(outer)
+        o = outer
+        if key_o in fixed:
+            # Bord déjà maillé par la partie extérieure : mêmes sommets, imposés.
+            o = {"id": outer.get("id"), "type": "trace", "closed": True,
+                 "points": fixed[key_o], "data": {"fixed": True}}
+        try:
+            res = fill_components([o, inner] + _region_guides(guides, outer, inner),
+                                  rings=rings, respect_segments=respect_segments, density=density)
+        except FillError as exc:
+            raise FillError("Partie %d sur %d : %s" % (len(results) + 1, len(parts), exc))
+        # Bord intérieur tel que maillé : imposé à la partie suivante.
+        loops = boundary_loops(res.faces)
+        if loops:
+            best = min(loops, key=lambda lp: _loop_match([res.vertices[i] for i in lp], inner["points"]))
+            fixed[inner.get("id") or id(inner)] = [tuple(res.vertices[i]) for i in best]
+        remap = [welder.add(v) for v in res.vertices]
+        faces += [tuple(remap[i] for i in f) for f in res.faces]
+        infos.append(res.info)
+        results.append(res)
+    info = {
+        "regions": len(parts),
+        "quads": len(faces),
+        "min_angle": min(i.get("min_angle", 90.0) for i in infos),
+        "flipped": sum(i.get("flipped", 0) for i in infos),
+        "outside": sum(i.get("outside", 0) for i in infos),
+        "transitions": sum(i.get("transitions", 0) for i in infos),
+        "guides": [g for i in infos for g in (i.get("guides") or [])],
+        "parts": infos,
+    }
+    # Toutes les faces dans le même sens que la première partie.
+    from .fill import face_area
+    ref = face_area(welder.verts, faces[0]) > 0
+    faces = [f if (face_area(welder.verts, f) > 0) == ref else tuple(reversed(f)) for f in faces]
+    return FillResult(welder.verts, faces, results[0].loop_points, max(r.rings for r in results), info)
+
+
+# ------------------------------------------------------------ raccord 3D
+def _sub(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _add(a, b):
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def _mul(a, k):
+    return (a[0] * k, a[1] * k, a[2] * k)
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _len(a):
+    return math.sqrt(_dot(a, a))
+
+
+def _unit(a):
+    n = _len(a)
+    return (a[0] / n, a[1] / n, a[2] / n) if n > 1e-12 else (0.0, 0.0, 0.0)
+
+
+def _alignment(va, vb):
+    """Meilleur décalage s pour la bande a_i <-> b_(s - i) (parcours opposés :
+    c'est ce qui garde l'orientation des faces cohérente) et écart moyen."""
+    n = len(va)
+    best = None
+    for s in range(n):
+        d = sum(_len(_sub(va[i], vb[(s - i) % n])) for i in range(n)) / n
+        if best is None or d < best[1]:
+            best = (s, d)
+    return best
+
+
+def _components_of(faces, nverts):
+    parent = list(range(nverts))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for f in faces:
+        for k in range(1, len(f)):
+            ra, rb = find(f[0]), find(f[k])
+            if ra != rb:
+                parent[ra] = rb
+    return find
+
+
+def weld(vertices, faces, eps=1e-5, with_map=False):
+    """Fusionne les sommets confondus (plusieurs remplissages sélectionnés
+    ensemble). Retourne (sommets, faces), et l'ancien -> nouvel indice si with_map."""
+    index, out, remap = {}, [], []
+    for p in vertices:
+        key = tuple(int(round(c / eps)) for c in p)
+        i = index.get(key)
+        if i is None:
+            i = index[key] = len(out)
+            out.append(tuple(p))
+        remap.append(i)
+    if with_map:
+        return out, [tuple(remap[i] for i in f) for f in faces], remap
+    return out, [tuple(remap[i] for i in f) for f in faces]
+
+
+def pair_loops(vertices, faces, max_ratio=1.5):
+    """Associe les bords libres qui se font face (même nombre de sommets,
+    écart moyen faible devant leur taille). Retourne [(boucle a, boucle b, s)]."""
+    loops = boundary_loops(faces)
+    cands = []
+    for i in range(len(loops)):
+        for j in range(i + 1, len(loops)):
+            a, b = loops[i], loops[j]
+            if len(a) != len(b):
+                continue
+            va = [vertices[k] for k in a]
+            vb = [vertices[k] for k in b]
+            s, d = _alignment(va, vb)
+            size = max(sum(_len(_sub(p, q)) for p, q in zip(va, va[1:] + va[:1])) / (2 * math.pi), 1e-9)
+            if d < max_ratio * size:
+                cands.append((d / size, i, j, s))
+    cands.sort()
+    used, out = set(), []
+    for _, i, j, s in cands:
+        if i in used or j in used:
+            continue
+        used.update((i, j))
+        out.append((loops[i], loops[j], s))
+    return out, [lp for k, lp in enumerate(loops) if k not in used]
+
+
+def connect_loops(vertices, faces, segments=0, surface=None, offset=0.0, pairs=None):
+    """Raccorde les bords libres qui se font face par des bandes de quads.
+
+    vertices : sommets 3D ; faces : quads. Les bandes réutilisent les sommets
+    des bords (soudure exacte). segments : nombre de quads dans la hauteur de
+    la bande (0 = automatique, quads à peu près carrés). Avec un scan
+    (surface), les sommets intérieurs des bandes sont posés dessus et décalés
+    de `offset` le long de sa normale.
+    Retourne (sommets, faces, info)."""
+    verts = [tuple(v) for v in vertices]
+    faces = [tuple(f) for f in faces]
+    if pairs is None:
+        pairs, unpaired = pair_loops(verts, faces)
+    else:
+        unpaired = []
+    if not pairs:
+        raise FillError("Aucun couple de bords à raccorder : il faut deux bords libres qui se font face "
+                        "avec le même nombre de sommets (ex. contour du dessus et du dessous)")
+    bands, missing, rows_info = [], 0, []
+    for a, b, s in pairs:
+        n = len(a)
+        bidx = [b[(s - i) % n] for i in range(n)]
+        rung = sum(_len(_sub(verts[a[i]], verts[bidx[i]])) for i in range(n)) / n
+        edge = sum(_len(_sub(verts[a[i]], verts[a[(i + 1) % n]])) +
+                   _len(_sub(verts[bidx[i]], verts[bidx[(i + 1) % n]])) for i in range(n)) / (2 * n)
+        # Avec un scan, au moins 2 quads dans la hauteur : la rangée du milieu se pose dessus.
+        m = segments if segments > 0 else max(MIN_ROWS_ON_SCAN if surface is not None else 1,
+                                              int(round(rung / max(edge, 1e-9))))
+        # Rangées : 0 = bord a, m = bord b, intérieures créées.
+        rows = [list(a)]
+        for r in range(1, m):
+            t = r / float(m)
+            row = []
+            for i in range(n):
+                p = _add(_mul(verts[a[i]], 1 - t), _mul(verts[bidx[i]], t))
+                row.append(len(verts))
+                verts.append(p)
+            rows.append(row)
+        rows.append(bidx)
+        # Quads : le bord a est parcouru à l'envers de sa partie (orientation cohérente).
+        band = []
+        for r in range(m):
+            for i in range(n):
+                j = (i + 1) % n
+                band.append((rows[r][j], rows[r][i], rows[r + 1][i], rows[r + 1][j]))
+        if surface is not None and m > 1:
+            missing += _settle(verts, band, rows[1:-1], surface, offset, rung)
+        bands += band
+        rows_info.append({"points": n, "segments": m, "height": rung})
+    faces = faces + bands
+    return verts, faces, {"bands": rows_info, "band_quads": len(bands), "missing": missing,
+                          "unpaired": len(unpaired)}
+
+
+def _vertex_normals(verts, faces, wanted):
+    acc = {i: (0.0, 0.0, 0.0) for i in wanted}
+    for f in faces:
+        p = [verts[i] for i in f]
+        nrm = _cross(_sub(p[2], p[0]), _sub(p[3], p[1]))
+        for i in f:
+            if i in acc:
+                acc[i] = _add(acc[i], nrm)
+    return {i: _unit(v) for i, v in acc.items()}
+
+
+def _settle(verts, band, inner_rows, surface, offset, rung):
+    """Pose les rangées intérieures d'une bande sur le scan : rayon court le
+    long de la normale de la bande, puis décalage. Retourne les ratés."""
+    wanted = [i for row in inner_rows for i in row]
+    linear = {i: verts[i] for i in wanted}
+    normals = _vertex_normals(verts, band, set(wanted))
+    reach = max(4 * offset, 0.6 * rung)
+    missing = 0
+    for i in wanted:
+        nrm = normals[i]
+        if _len(nrm) < 0.5:
+            missing += 1
+            continue
+        start = _add(verts[i], _mul(nrm, reach))
+        hit = ray_near(surface, start, _mul(nrm, -1.0), 2 * reach)
+        if hit is None:
+            missing += 1
+            continue
+        q, n2 = hit
+        if _dot(n2, nrm) < 0:
+            n2 = _mul(n2, -1.0)
+        verts[i] = _add(q, _mul(n2, offset))
+    # Lissage léger du déplacement le long des rangées : le bruit du scan ne fait
+    # pas onduler la bande, et les coins (dents) restent nets, car on lisse
+    # l'écart à la position droite et non la position elle-même.
+    for row in inner_rows:
+        n = len(row)
+        disp = [_sub(verts[i], linear[i]) for i in row]
+        for _ in range(2):
+            disp = [_add(_mul(disp[k], 0.5), _mul(_add(disp[k - 1], disp[(k + 1) % n]), 0.25)) for k in range(n)]
+        for i, d in zip(row, disp):
+            verts[i] = _add(linear[i], d)
+    # Puis dans la hauteur (rangées intérieures seulement) : la bande reste
+    # droite d'un bord à l'autre au lieu de suivre le bruit du scan.
+    if len(inner_rows) > 1:
+        n = len(inner_rows[0])
+        for _ in range(2):
+            disp = [[_sub(verts[i], linear[i]) for i in row] for row in inner_rows]
+            for r, row in enumerate(inner_rows):
+                lo, hi = disp[max(r - 1, 0)], disp[min(r + 1, len(inner_rows) - 1)]
+                for k in range(n):
+                    d = _add(_mul(disp[r][k], 0.5), _mul(_add(lo[k], hi[k]), 0.25))
+                    verts[row[k]] = _add(linear[row[k]], d)
+    return missing
+
+
+# ------------------------------------------------------------ contrôle
+def mesh_report(vertices, faces):
+    """Contrôle d'un assemblage : quads, étanchéité, orientation, angles."""
+    edges = {}
+    directed = {}
+    for f in faces:
+        for k in range(len(f)):
+            a, b = f[k], f[(k + 1) % len(f)]
+            edges[(min(a, b), max(a, b))] = edges.get((min(a, b), max(a, b)), 0) + 1
+            directed[(a, b)] = directed.get((a, b), 0) + 1
+    border = sum(1 for c in edges.values() if c == 1)
+    nonmanifold = sum(1 for c in edges.values() if c > 2)
+    flipped = sum(1 for c in directed.values() if c > 1)  # même arête dans le même sens : faces opposées
+    used = set(i for f in faces for i in f)
+    min_angle, max_angle = 180.0, 0.0
+    for f in faces:
+        p = [vertices[i] for i in f]
+        for k in range(len(p)):
+            v1, v2 = _sub(p[k - 1], p[k]), _sub(p[(k + 1) % len(p)], p[k])
+            l1, l2 = _len(v1), _len(v2)
+            if l1 < 1e-12 or l2 < 1e-12:
+                min_angle = 0.0
+                continue
+            ang = math.degrees(math.acos(max(-1.0, min(1.0, _dot(v1, v2) / (l1 * l2)))))
+            min_angle, max_angle = min(min_angle, ang), max(max_angle, ang)
+    find = _components_of(faces, len(vertices))
+    parts = len(set(find(i) for i in used))
+    return {
+        "faces": len(faces), "quads": sum(1 for f in faces if len(f) == 4),
+        "vertices": len(used), "edges": len(edges),
+        "border_edges": border, "nonmanifold_edges": nonmanifold, "inconsistent_edges": flipped,
+        "euler": len(used) - len(edges) + len(faces), "pieces": parts,
+        "watertight": border == 0 and nonmanifold == 0,
+        "min_angle": min_angle, "max_angle": max_angle,
+    }
+

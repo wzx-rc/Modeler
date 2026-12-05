@@ -1,0 +1,327 @@
+# PLASMA · Lignes de force (v0.14)
+
+Nouveau en v0.14 :
+- **Palette réorganisée comme le workflow** : 1 Support, 2 Dessiner, 3 Construire, 4 Finir, en sections repliables. En haut, une carte « à faire » dit toujours la prochaine action. Le bouton conseillé est mis en avant (vert plein). Un bouton grisé dit dans son infobulle ce qu'il faut sélectionner. Les outils ont des icônes. Bord / Guide est un interrupteur à deux positions.
+- **Dessins PLASMA = nœuds à nous** (`plasmaDessin`), et plus des courbes Maya figées. Chaque dessin garde toutes ses données (points dessinés, courbe, segments, bevel, rôle, scan, plan net). Il se dessine lui-même dans la vue (ligne, points de segmentation, vert ou violet, surbrillance à la sélection). Il est sélectionnable dans la vue et l'Outliner, et sauvé avec la scène.
+- **Éditer le dessin sélectionné** : le dessin reste dynamique. Ses points, sa courbe et ses segments redeviennent éditables. W enregistre sur le même nœud (Ctrl+Z revient), Échap le laisse tel quel.
+- **Créer un chemin** : joint bout à bout les courbes sélectionnées (dessins PLASMA ouverts ou courbes Maya) en une seule ligne. Fermé, le chemin sert de contour (ou de forme intérieure) au remplissage.
+- **Remplir la sélection** : avec des dessins sélectionnés, le remplissage ne prend qu'eux.
+- **Convertir en courbes Maya** : courbes NURBS simples pour l'export, les dessins restent.
+
+v0.13.2 :
+- **textes du viewport lisibles** : le texte du Viewport 2.0 (MUIDrawManager) ne dessine que l'ASCII. Un accent ou un « · » y affichait des carrés puis tout l'alphabet de la police. Les textes de la vue sont maintenant sans accents (« Segment valide », « Echap »). La palette garde les accents.
+- **segmentation = Maj + bouton du milieu** (glisser horizontalement), comme les curseurs virtuels de Maya. Maj + clic gauche ne règle plus les segments, et le bouton du milieu seul ne fait rien. Ça marche aussi quand le curseur est hors du sol ou du scan.
+
+v0.13.1 : **correctif viewport** (merci pour le patch). Trois appels à la vue 3D ne suivaient pas l'API Python 2.0 de Maya : `M3dView.numberOf3dViews()` (l'outil refusait de s'activer), `viewToWorld(x, y, point, vecteur)` qui remplit ses deux sorties (aucun clic n'était lu), et `worldToView`, dont le 3e élément vaut vrai quand le point est visible (l'accroche aux points existants ne trouvait rien). Le faux Maya du test de fumée suit maintenant ces signatures de la doc, et vérifie qu'un point visible se reprojette sous le curseur.
+
+Outil Maya 2027 (Windows) pour dessiner des composants de lignes **sur le sol XZ, tous les points à Y = 0**.
+Consigne « peu mais bien » : cinq composants, et le soin est mis sur la qualité du geste.
+
+Nouveau en v0.13 : la **retopo hard surface**. Au lieu de suivre le scan rugueux, l'outil retrouve et reconstruit des faces plates et des arêtes droites.
+- **Plan de dessin** (début du workflow) : un clic sur une face plate du scan ajuste un plan net sur la zone, une grille le montre dans la vue, et tout le dessin se pose exactement sur ce plan.
+- **Redresser la sélection** (fin du workflow) : les faces presque coplanaires (à la tolérance près, 5 % par défaut) sont aplaties sur leur plan moyen, et les arêtes presque alignées sont redressées. Les arêtes vives entre deux plans restent vives.
+- Les **données du dessin** sont prises en compte : des traits posés sur un même plan (plan de dessin, ou sol sans scan) restent exactement coplanaires après le redressement.
+- Essai sur l'engrenage épais : `tests/essai_redressement.py`, rendu hors Maya `28-redressement-engrenage.png`.
+
+v0.12 : des **pièces en plusieurs parties raccordées**, et plus seulement des formes isolées. Des formes emboîtées (dents > moyeu > trou) se remplissent en **plusieurs parties soudées** par leur bord commun. Le bouton **Raccorder la sélection** relie ensuite le dessus et le dessous d'une pièce par des bandes de quads (flanc des dents, alésage) posées sur le scan : un seul maillage fermé. Essai sur un scan d'engrenage épais : `tests/essai_engrenage.py`.
+
+v0.11 : **installateur à glisser dans le viewport** (bouton d'étagère avec icône, mise à jour propre si déjà installé), clics lus par les rappels officiels du contexte Maya, activation vérifiée étape par étape avec l'erreur affichée dans la palette, et un bouton **Diagnostic**.
+
+v0.10 : les **segments des bevels sont toujours gardés** par le maillage (dans les deux modes), et quand le cercle a moins de segments que le contour, des **transitions 3 vers 1** raccordent les deux au lieu de refuser. Sur un scan, les lignes **enjambent les creux** (fentes, bruit) au lieu de les suivre.
+
+v0.9 : l'**axe de projection** sur le mesh source (dessus, face, côté...), pour dessiner sur un objet comme une perceuse, et un essai sur un scan de perceuse de test (`tests/essai_perceuse.py`, scan fourni en OBJ).
+
+v0.8 : le **mesh source** (scan). Sélectionne le scan, clique « Utiliser la sélection » : tous les composants se posent dessus, et lignes et quads sont **décalés** au-dessus le long de la normale (réglage « Décalage »).
+
+v0.7 : les **lignes guides** (touche **G**, violettes). Ce sont des lignes comme les autres, mais elles ne sont pas des bords : elles guident le remplissage. Fermée autour de la forme intérieure, une ligne guide impose une boucle d'arêtes. Ouverte, du contour à la forme intérieure, elle impose un rayon d'arêtes.
+
+v0.6 : le **bevel** du Rectangle (poignée sable au coin pour le rayon, Maj + glisser pour ses segments), pris en compte par le remplissage, et des engrenages troués dans le banc d'essai (22 formes).
+
+v0.5 : l'option **Respecter les segments** du remplissage, et un banc d'essai de 14 formes (`tests/banc_formes.py`).
+
+v0.4 : le composant **Rectangle** et le **remplissage en quads** entre un contour fermé et une forme fermée à l'intérieur (premier cas : rectangle ou carré + cercle).
+
+Nouveau en v0.3 : le **mode édition des courbes** suit ta capture de référence. Chaque courbe a un polygone de contrôle en pointillés (un seul point de contrôle pour un segment cintré), on saisit la courbe n'importe où pour la cintrer, et elle reste toujours lisse. Il est commun à Segment et Main levée (crayon, puis vectorisation propre, puis édition).
+
+> État : le code est écrit et les tests hors Maya passent. **Il n'a pas encore été lancé dans Maya.** Le premier essai sur ton PC sert à le valider (voir « Premier essai » plus bas).
+
+## Installation (et mise à jour)
+
+1. Décompresser tout le zip.
+2. Glisser **`INSTALLER_glisser_dans_maya.py`** depuis l'Explorateur Windows dans une vue 3D de Maya.
+
+C'est tout : le code est copié dans `Documents\maya\2027\prefs\scripts\plasma_dessin`, un bouton **PLASMA** (icône) apparaît sur l'étagère courante et la palette s'ouvre. Clic droit sur le bouton : Ouvrir la palette, Diagnostic, Arrêter l'outil.
+
+**Déjà installé ?** Même geste. L'installateur arrête l'outil, ferme la palette, décharge le plug-in d'aperçu, retire l'ancien code de la mémoire de Maya et du disque (y compris une ancienne copie posée à la main dans `Documents\maya\2027\scripts`), copie la nouvelle version et remplace le bouton au même endroit. Pas besoin de redémarrer Maya. La scène ouverte n'est pas touchée.
+
+À la main, si besoin : `import plasma_dessin; plasma_dessin.show()`.
+
+### Si l'outil ne réagit pas
+
+- La palette affiche maintenant l'erreur d'activation (« Activation impossible (étape) : ... ») au lieu de rester muette.
+- Bouton **Diagnostic** en bas de la palette (ou `plasma_dessin.diagnostic()`) : vérifie plug-in, outil Maya, vues 3D et nœud d'aperçu, puis copie le rapport dans le presse-papiers. Il suffit de le coller dans la conversation.
+- Le journal est dans `Documents\maya\plasma_dessin_journal.txt`.
+
+## Utilisation
+
+Clique un composant dans la palette : l'outil s'active dans toutes les vues 3D (curseur en croix, bandeau d'aide en haut à gauche de la vue).
+
+| Composant | Geste |
+|---|---|
+| **Segment** | Deux clics (départ, arrivée), ou cliquer-glisser. Ensuite : mode édition des courbes |
+| **Main levée** | Presser et dessiner au crayon. Au relâchement, le trait est vectorisé en courbe propre (peu de points de contrôle, toujours lisse). Ensuite : mode édition des courbes |
+| **Tracé** | Un clic par point. Clic sur le premier point pour fermer. W valide une ligne ouverte |
+| **Rectangle** | Deux coins opposés, ou cliquer-glisser (aligné sur X et Z). Les dimensions s'affichent pendant le geste. Ensuite, tirer la **poignée sable du coin** vers l'intérieur arrondit les 4 coins (bevel), et **Maj + bouton milieu** (glisser) règle ses segments (1 = chanfrein, jusqu'à 24) |
+| **Cercle** | Clic au centre puis clic au rayon, ou cliquer-glisser. Puis **Maj + bouton milieu**, glissé horizontalement, pour régler les segments |
+
+**Mode édition des courbes** (Segment et Main levée, avant W)
+
+| Geste | Effet |
+|---|---|
+| Survoler la ligne | Un point de saisie sable apparaît sous le curseur |
+| **Tirer la ligne**, n'importe où | La cintre : le point saisi suit exactement le curseur, les extrémités restent fixes |
+| Tirer un **point de contrôle** (sable, polygone en pointillés) | Déforme la courbe, qui reste lisse (spline quadratique) |
+| Tirer une **extrémité** | La déplace, avec accroche aux points existants |
+| **Maj + bouton milieu**, glissé horizontalement | Nombre de segments (1 à 64), points répartis à intervalles égaux, nombre affiché dans l'étiquette |
+| **Retour arrière** | Segment cintré : le redresse. Main levée : efface le trait pour le redessiner |
+
+Un segment reste droit (polygone caché) tant qu'on ne l'a pas cintré. Un segment cintré a un seul point de contrôle, une main levée en a autant que nécessaire (le moins possible pour coller au trait à 5 px près).
+
+| Touche / geste | Effet |
+|---|---|
+| **W** ou Entrée | Valide le composant (crée la courbe, annulable par Ctrl+Z) |
+| **Échap** | Annule le composant en cours |
+| **Retour arrière** | Retire le dernier point (ou rouvre un tracé fermé, redresse un segment, efface un trait main levée) |
+| Glisser un point déjà posé | L'ajuste avant validation. Glisser le centre du cercle le déplace entier |
+| **Ctrl** maintenu | Dessin libre, sans accroche |
+| Alt + souris | Caméra Maya, inchangée |
+
+**Retour visuel pendant le dessin**
+- Un fantôme en pointillés suit le curseur, avec la longueur (ou le rayon) affichée à côté.
+- Une croix fine indique l'accroche à la grille. Un anneau sable indique l'accroche sur un point existant.
+- Les points des composants déjà validés restent visibles en petit.
+- Sur le cercle, le point de départ (phase) est sable et fixe. Les autres points sont des anneaux verts qui se redistribuent quand on change la segmentation.
+- Pendant Maj + bouton milieu, le nombre de segments s'affiche en grand près du curseur. On compte 1 segment tous les 12 px, entre 3 et 64. Relâcher le bouton ou Maj garde la valeur sans valider.
+
+**Ligne guide** : **G** (ou le bouton « Ligne guide » de la palette) bascule entre ligne de bord (verte) et ligne guide (violette). Tous les composants peuvent être des guides : Segment, Main levée, Tracé, Rectangle, Cercle. Pendant la pose, une guide est en tirets violets ; validée, c'est une courbe violette plus fine, nommée `plasma_guide_…`, avec `"role": "guide"` dans `plasmaData`. G pendant un dessin change aussi le composant en cours.
+
+**Mesh source (scan)** : section « 1 Support » de la palette.
+- Sélectionne le mesh scan dans la scène, puis **Scan : prendre la sélection**. **Sol** revient au sol Y = 0.
+- La souris vise le scan (premier point touché, dans toutes les vues). Hors du scan, rien n'est posé.
+- **Projection** : l'axe dans lequel le dessin est posé sur le scan. Dessus (+Y) pour un terrain ou le dessus d'un objet ; Face (+Z), Arrière (-Z), Droite (+X), Gauche (-X), Dessous (-Y) pour les autres côtés. Le dessin se fait dans le plan de cet axe, chaque point est relevé sur le premier point du scan vu depuis ce côté. Dessine dans la vue Maya qui regarde dans cet axe (vue de face pour +Z, etc.). Changer d'axe est refusé pendant un dessin (W ou Échap d'abord).
+- Les accroches (grille, points existants) et le remplissage se calculent dans le plan de l'axe, puis sont relevés. Les composants faits dans un autre axe restent accrochables : leurs points 3D sont reprojetés.
+- Les quads ont leurs normales tournées vers l'observateur de l'axe.
+- **Décalage** (0,1 par défaut, unités de la scène) : lignes et quads sont posés à cette distance du scan, le long de sa normale, pour ne pas être pile dans le scan. Il s'applique aux prochaines validations et au prochain remplissage (pas aux courbes déjà créées).
+- Les courbes validées **épousent le scan** : chaque segment est redécoupé (pas de 1/200 de la taille du scan) puis relevé. Elles sont ensuite lissées sans jamais passer sous le scan : elles enjambent les creux (fentes, trous, bruit) et gardent les bosses. Les points dessinés restent dans `plasmaData["points"]`, avec `"surface": {"mesh", "offset"}`.
+- Les quads, eux, sont plats entre leurs sommets. Après Remplir, l'outil mesure l'écart entre chaque arête et le scan : si une bosse du scan dépasse au-dessus d'une arête, le message le dit (augmenter le décalage ou les segments). Des sommets hors du scan prennent la hauteur de leur voisin, et le message le signale aussi.
+- Performance : le scan n'est **ni sélectionné, ni modifié, ni parcouru** sommet par sommet. L'outil ne fait que des lancers de rayon (`MFnMesh.closestIntersection` avec la grille d'accélération de Maya), et met les hauteurs en cache.
+- Limite : la projection est plane. Une zone très inclinée par rapport à l'axe (bord d'un cylindre vu de côté) donne des quads étirés en 3D : dessine-la depuis un autre axe. Les parties cachées depuis l'axe ne sont pas atteignables.
+- Essai perceuse (scan de test, 15 000 sommets bruités, `plasma_tests/perceuse_scan_test.obj`) : carter de côté, poignée de côté, mandrin de face, dessus du carter. Aucun quad retourné, tous devant le scan. Le dessus du carter, très courbe, avec un cercle de 16 segments respecté, donne des quads trop grands : le scan dépasse de 3 arêtes et l'outil le signale. En densité libre, plus aucune.
+
+**Accroche** : grille (pas de 0,5 / 1 / 2 / 5 unités de scène) et points existants (rayon de 12 px à l'écran). Partir d'un point existant crée un composant **distinct**, qui garde une référence vers ce point (`refs` dans les données).
+
+## Remplissage en quads
+
+Dans la palette, section **3 Construire**, clique **Remplir en quads** une fois les composants validés.
+
+- Cas pris en charge pour l'instant : **un contour fermé extérieur** (rectangle, tracé fermé) **qui contient une forme fermée** (cercle, tracé fermé). Les composants ouverts sont ignorés.
+- **Respecter les segments : oui** (par défaut). Le cercle garde exactement ses points : sa segmentation (Maj + bouton milieu) décide du nombre de quads autour. Le contour reçoit le même nombre de points en gardant ses coins. Par exemple, un cercle de 20 segments donne 5 points par côté de carré. Deux cercles de segmentations différentes sont refusés dans ce mode.
+- **Respecter les segments : non**. L'algorithme ignore le nombre de points des cercles (et autres courbes segmentées) et les replace librement sur la courbe exacte. Il choisit lui-même la densité (quads à peu près carrés, multiple du nombre de coins) et oriente les points intérieurs face aux points extérieurs. Les coins des rectangles et tracés restent toujours gardés.
+- **Bevels** : tous leurs segments sont gardés exactement, dans les deux modes (chaque point du bevel est un sommet du maillage). En mode non, les côtés droits reçoivent en plus des points à la densité choisie par l'algorithme.
+- **Transitions 3 vers 1** (mode oui) : si le contour a plus de points que la forme intérieure (bevel très segmenté, dents, cercle 24 autour d'un cercle 12), les colonnes en trop se referment deux par deux près de la forme intérieure : 3 arêtes deviennent 1, avec 4 quads et 2 sommets ajoutés. Elles se placent là où le contour est le plus dense (les bevels). Il faut un écart de points pair (sinon, ajoute ou enlève 1 segment au cercle). Le cas inverse, forme intérieure plus segmentée que le contour, reste refusé, de même que les transitions avec des lignes guides.
+- Les sommets d'un **tracé** ou d'un **rectangle** sont toujours gardés : ce sont des points voulus.
+- Plusieurs variantes sont calculées (correspondance plus ou moins radiale, lissage plus ou moins fort) et la meilleure est gardée : aucun quad retourné, aucun point hors de la zone, angles les plus droits.
+- Les rayons partent du cercle vers le contour, presque radialement, sans torsion.
+- **Anneaux** : « Auto » choisit le nombre de rangées qui donne les quads les plus carrés. Tu peux aussi l'imposer.
+- Le résultat est un maillage de quads uniquement, sur Y = 0, normales vers le haut. Il est créé en une seule commande annulable (Ctrl+Z).
+- Les cas refusés sont expliqués : pas de contour, forme qui déborde, plusieurs formes intérieures, ou quads qui se croiseraient.
+- Engrenage troué : fonctionne dans les deux modes. En mode oui, un trou moins segmenté que les dents passe par des transitions (ex. 12 dents à 60 sommets, trou de 48 : 6 transitions). Les quads du bout des dents restent les plus déformés.
+- **Lignes guides** (violettes) : elles ne sont jamais des bords.
+  - **Fermée**, entre le contour et la forme intérieure (elle doit l'entourer) : elle devient une boucle d'arêtes. Le pont est coupé en bandes, chacune avec ses anneaux. Plusieurs guides fermées imbriquées sont acceptées.
+  - **Ouverte**, du contour à la forme intérieure : elle devient un rayon d'arêtes qui suit sa forme, droite ou courbe. Ses bouts doivent toucher les deux formes (accroche aux points, ou franchir la ligne). Entre deux guides, toutes les boucles reçoivent le même nombre de segments, donc les rayons tombent exactement sur les guides.
+  - En mode oui, le bout d'une guide va au sommet le plus proche du cercle, et la guide est recalée en douceur sur ce sommet. Deux formes respectées doivent avoir le même nombre de segments entre deux guides.
+  - Refus expliqués : guide qui ne touche pas une des formes, guides qui se croisent, guide fermée qui coupe une forme ou n'entoure pas la forme intérieure. Une guide hors du contour est ignorée.
+  - **Anneaux** imposé : le total est réparti entre les bandes, selon leur largeur.
+- **Plusieurs parties emboîtées** (v0.12) : chaque boucle qui contient directement une autre boucle forme une partie avec elle (ex. dents > moyeu > trou = couronne dentée + moyeu). Les parties sont remplies de l'extérieur vers l'intérieur, et le bord commun garde exactement les mêmes sommets des deux côtés : un seul maillage soudé, sans fente ni sommet en T. Deux formes côte à côte dans le même contour restent refusées.
+- **Avec un mesh source**, « Remplir » ne prend que les composants dessinés dans l'axe de projection courant. Le dessus (+Y) et le dessous (-Y) d'une pièce se superposent vus dans l'axe : on remplit l'un, puis l'autre.
+- **Raccorder l'épaisseur** (v0.12) : sélectionne les remplissages qui se font face (ex. dessus et dessous), puis clique. Les bords libres qui ont le même nombre de sommets et se font face sont reliés par des bandes de quads. Les bandes réutilisent exactement les sommets des bords, et leurs rangées intérieures se posent sur le scan (rayon court le long de la normale de la bande), avec le même décalage. Les remplissages d'origine sont remplacés par un seul maillage `plasma_assemblage_NN`, et Ctrl+Z annule le tout. Anneaux > 0 impose le nombre de quads dans la hauteur ; sinon, quads à peu près carrés, au moins 3 sur un scan (v0.13 : avec 2 rangées, le flanc penchait de 4 à 6° en suivant le scan). Le scan n'est jamais lu sommet par sommet : seuls les remplissages sélectionnés le sont, et un maillage de plus de 20 000 faces est refusé.
+- Essai engrenage épais (`tests/essai_engrenage.py`, rendu `27-engrenage-epais-assemblage.png`, hors Maya) : 12 dents, moyeu, alésage, chanfreins, scan bruité. Le résultat est un maillage fermé et étanche, uniquement des quads, d'un seul tenant, orienté de façon cohérente, avec Euler = 0 (anneau). Aucun sommet ni arête dans la matière. Distance au scan de 0,005 à 0,108 pour un décalage de 0,08. Les plus proches sont aux creux entre deux dents.
+- Limites connues : angle minimal de 20° sur la face, au flanc des dents (le contour des dents est relié directement au cercle du moyeu). Pour un raccord, les deux bords doivent avoir le même nombre de sommets.
+- Limite connue : un contour **concave** (en L par exemple) donne des quads valides mais étirés (angle minimal 12 à 14°). Il faudra découper la zone en plusieurs patchs.
+
+## Hard surface : plan de dessin et redressement (v0.13)
+
+Le workflow complet sur un scan de pièce mécanique :
+
+1. **1 Support** : sélectionner le scan, « Scan : prendre la sélection », choisir le côté (projection).
+2. **Plan de dessin** : « Plan net : poser d'un clic », puis un clic sur une face plate du scan (le dessus de l'engrenage par exemple).
+3. Dessiner les formes : elles se posent sur le plan, pas sur le scan.
+4. **Remplir**.
+5. Autre face : changer de projection (Dessous), reposer un plan de dessin, dessiner, Remplir.
+6. **Raccorder l'épaisseur**.
+7. **Redresser**.
+
+**Plan de dessin** (« Plan net » dans la section « 1 Support » de la palette)
+- Le clic lance un rayon sur le scan. Autour du point touché, une grille de 11 × 11 rayons (dans un disque de rayon « Zone », Auto = 4 % de la taille du scan) donne des points du scan. Un plan est ajusté par moindres carrés. Les points trop loin (plus de 2,5 fois l'écart médian : bosse, bord, rayure) sont écartés, puis le plan est réajusté.
+- Le message donne le nombre de points gardés, l'écart quadratique et l'inclinaison du plan sur l'axe de projection. Un plan incliné de plus de 70° sur l'axe est refusé : il faut changer de projection.
+- Une **grille bleue** de 12 lignes dans chaque sens montre le plan dans la vue (aperçu seulement, rien n'est écrit dans la scène).
+- Tant que le plan est posé, chaque point dessiné est **exactement sur le plan** (plus le décalage, le long de sa normale). Les courbes ne suivent plus le scan, et les quads non plus. Le contrôle de dépassement après Remplir se fait toujours contre le scan.
+- Échap annule un clic de pose en attente. **Retirer** enlève le plan : le dessin suit à nouveau le scan. Changer de mesh source ou de projection retire aussi le plan.
+- Le plan posé est gardé dans `plasmaData["surface"]["plane"]` des courbes validées.
+- Sans scan, le sol Y = 0 sert déjà de plan exact.
+
+**Redresser** (section « 4 Finir »)
+- Sélectionner un ou plusieurs maillages PLASMA (remplissage ou assemblage), régler la **Tolérance** (5 % par défaut), cliquer. Le scan est ignoré s'il est sélectionné. Un maillage de plus de 20 000 faces est refusé.
+- **Tolérance** : pour 5 %, deux faces voisines appartiennent au même plan si leurs normales diffèrent de moins de 5,7° (pente de 2 × 5 %), et si leurs sommets sont à moins de 5 % de la taille de la zone du plan moyen. Ainsi 2, 4 ou 100 faces à peu près plates deviennent un seul plan, et leurs sommets sont projetés sur le plan moyen (normale moyenne pondérée par l'aire).
+- Les faces du bord d'un plan sont acceptées plus largement (jusqu'à 17°) quand leurs autres sommets sont déjà sur une arête vive. Elles ne comptent pas dans la normale moyenne, pour ne pas la pencher.
+- **Arêtes droites** : une suite d'arêtes qui tourne de moins de 5,7° à chaque sommet, et qui s'écarte de moins de 5 % de sa longueur, est redressée sur sa droite moyenne (flanc vertical d'une dent, génératrice de l'alésage). Si elle longe un seul plan, elle reste dans ce plan.
+- **Arêtes vives** : un sommet sur 2 ou 3 plans est placé à leur intersection exacte. Le coin d'une boîte est donc un vrai coin, et l'arête entre le dessus et un flanc est une vraie droite. Les faces d'un cylindre (alésage) restent des colonnes plates séparées : rien n'est fusionné au-delà de la tolérance.
+- **Données du dessin** : chaque remplissage garde dans l'attribut `plasmaPlanes` quels sommets ont été dessinés sur un même plan (plan de dessin, sol sans scan). Le redressement les remet exactement sur un même plan, prioritaire sur ce qu'il détecte, même au-delà de la tolérance. Raccorder garde cette information pour les deux faces de l'assemblage. Sans plan exact (dessin qui suit le scan), le groupe n'est utilisé que s'il est plat à la tolérance près.
+- Les déplacements sont limités à 0,6 fois la longueur des arêtes voisines, pour ne jamais retourner un quad. Le message donne le nombre de plans, d'arêtes droites, de coins vifs et les déplacements.
+- Un seul pas d'annulation (commande `plasmaSetPoints` du plug-in) : Ctrl+Z remet les sommets d'origine, Ctrl+Y refait. La topologie ne change pas : même nombre de sommets, mêmes quads, maillage toujours étanche.
+- Essai engrenage épais (`tests/essai_redressement.py`, rendu hors Maya `28-redressement-engrenage.png`) :
+
+| | A. Suit le scan (v0.12) | B. + Redresser 5 % | C. Plan de dessin + Raccorder + Redresser |
+|---|---|---|---|
+| Écart de hauteur du dessus | 0,170 | 0,004 | 0,032 |
+| Pli sur les flancs des dents | 6,6° | 0,0° | 0,0° |
+| Arêtes verticales des flancs (écart à la droite) | 0,029 | 0,000 | 0,000 |
+| Pli dans l'alésage | 13,4° | 0,0° | 0,0° |
+| Étanche, rien dans la matière | oui | oui | oui |
+| Distance au scan (décalage 0,08) | 0,005 à 0,108 | 0,029 à 0,193 | 0,035 à 0,197 |
+
+- Limites connues :
+  - Le plan posé d'un clic hérite du bruit local du scan : sur l'engrenage, il penche de 0,14°, soit 0,032 d'écart de hauteur d'un bord à l'autre du dessus (contre 0,004 avec la moyenne sur tout le dessus en B). Agrandir la « Zone » le réduit.
+  - Redresser éloigne certains sommets du scan (jusqu'à 0,19 pour un décalage de 0,08) : c'est voulu, le plan moyen remplace la surface rugueuse.
+  - Les quads de transition près de l'alésage (remplissage 2D) gardent un angle presque plat (171 à 179°) : le redressement ne change pas la topologie.
+
+## Palette (v0.14)
+
+De haut en bas, dans l'ordre du travail :
+
+- **Carte « à faire »** : la prochaine action, selon l'outil et la sélection Maya. Par exemple « Créer un chemin avec les 4 courbes sélectionnées », « Remplir en quads entre les 2 formes fermées sélectionnées » ou « Redresser le maillage sélectionné ». Pendant un dessin, c'est l'aide du geste en cours. Dessous, en orange, le dernier message (résultat, refus expliqué). La pastille « Outil actif / inactif » en haut à droite active ou coupe l'outil.
+- **1 Support** (replié par défaut, résumé à droite : « Sol Y = 0 », « Scan · Dessus », « Plan net ») : scan (prendre la sélection, ou « Sol » pour revenir au sol), côté de projection, décalage, plan net d'un clic et sa zone.
+- **2 Dessiner** : les cinq outils avec icône, Ligne Bord / Guide (G), Segments, Accroche (grille, pas, points), **Éditer le dessin sélectionné**, Annuler / Valider (« Enregistrer » pendant une édition).
+- **3 Construire** (résumé : ce qui est sélectionné) : **Créer un chemin** (+ Fermer), **Remplir en quads** (« la sélection » si des dessins sont sélectionnés, sinon « tout »), Anneaux, Respecter les segments, **Raccorder l'épaisseur**.
+- **4 Finir** : **Redresser** (+ Tolérance), **Convertir en courbes Maya**.
+- **? Raccourcis** (replié).
+
+La section de l'étape conseillée a un bord vert. Les boutons qui attendent une sélection sont grisés tant qu'elle manque. La palette suit la sélection Maya en direct (scriptJob « sélection changée », retiré à la fermeture).
+
+## Créer un chemin (v0.14)
+
+- Sélectionne des courbes ouvertes : dessins PLASMA (segments, mains levées, tracés ouverts) et/ou courbes NURBS Maya. Puis **Créer un chemin**.
+- Les morceaux dont les bouts se touchent sont mis bout à bout, dans le bon sens, quel que soit l'ordre de sélection. La tolérance est de 0,5 % de la taille de l'ensemble : les bouts accrochés (identiques) se joignent, et des courbes Maya presque jointives aussi.
+- Si la chaîne revient sur son départ, le chemin est **fermé** : il sert de contour ou de forme intérieure à Remplir. Sinon il reste ouvert, et le message donne l'écart entre ses bouts. La case **Fermer** le ferme par un segment droit.
+- Les points de chaque morceau sont gardés (leur segmentation devient celle du chemin), et la jonction n'est comptée qu'une fois. Au remplissage, tous les points d'un chemin sont gardés, comme pour un tracé.
+- Les dessins PLASMA joints sont **remplacés** par le chemin. Les **courbes Maya ne sont jamais modifiées** : le chemin est créé à côté. Ctrl+Z annule tout.
+- Courbe Maya de degré 1 : ses CV. Degré 3 ou plus : 4 points par travée (au moins 8).
+- Les formes déjà fermées de la sélection sont laissées telles quelles. Des morceaux loin les uns des autres donnent plusieurs chemins.
+- Un chemin s'édite comme un tracé (points déplaçables) et reste un chemin.
+
+## Éditer un dessin (v0.14)
+
+- Sélectionne **un** dessin PLASMA (dans la vue ou l'Outliner), puis **Éditer le dessin sélectionné**. L'outil s'active, le dessin reprend sa forme d'édition et son nœud se cache pendant ce temps (l'aperçu le remplace) :
+  - segment, main levée : extrémités, polygone de contrôle, segments ;
+  - cercle : centre, rayon, phase, segments ;
+  - rectangle : coins, bevel et ses segments ;
+  - tracé et chemin : chaque point, fermé ou non.
+- Le rôle (bord / guide) et le support d'origine sont repris. Le plan net d'origine est reposé tout seul. L'accroche ignore les points du dessin édité (pas d'accroche sur lui-même).
+- **W** (ou « Enregistrer ») réécrit le même nœud (même nom, même identifiant), en un pas d'annulation. **Échap** laisse le dessin tel quel. L'outil et le rôle d'avant sont remis ensuite.
+- Refus expliqués : dessin posé sur un scan alors qu'aucun scan n'est pris (et l'inverse), dessin fait dans une autre projection, autre dessin en cours.
+- Une ancienne courbe PLASMA (v0.13 et avant) s'édite aussi : à l'enregistrement, elle est remplacée par un nœud PLASMA.
+
+## Résultat dans la scène
+
+Chaque validation crée un **nœud PLASMA** sous le groupe `PLASMA_lignes`, en un seul pas d'annulation : un transform `plasma_<type>_NN` (verrouillé, les données sont en coordonnées monde) et sa forme `plasmaDessin` (plug-in `plasma_dessin_noeuds`).
+- L'attribut `plasmaData` de la forme garde tout en JSON : type, points dessinés, fermeture, centre, rayon, phase, coins, bevel, segments, polygone de contrôle, références de départ, rôle, et avec un scan `surface` (scan, décalage, axe, points 3D, plan net). La clé `draw3d` est la ligne affichée (elle épouse le scan).
+- Le nœud se dessine dans le Viewport 2.0. Bord : ligne verte de 2 px. Guide : violette en tirets. Points de segmentation affichés (sommets du futur maillage). Sélectionné : ligne claire plus épaisse.
+- **Plug-in des dessins** : chargé avec l'outil et marqué en **chargement automatique** au démarrage de Maya (installateur et outil), pour que les scènes avec des dessins s'ouvrent bien. Il n'est jamais déchargé de force quand la scène contient des dessins. Son code ne contient que l'enveloppe du nœud : l'aspect vient du paquet, donc une mise à jour de PLASMA s'applique sans le décharger.
+- Sur un PC sans PLASMA, une scène avec des dessins s'ouvre avec des nœuds « inconnus » : Maya garde leurs données, ils réapparaissent quand PLASMA est installé. Pour donner la scène à quelqu'un sans PLASMA : **Convertir en courbes Maya** (groupe `PLASMA_courbes`), ou supprimer les dessins.
+- Les **anciennes courbes PLASMA** (v0.13 et avant, courbe NURBS avec `plasmaData`) sont toujours lues : accroche, remplissage, chemin, édition.
+- Les remplissages et assemblages ont un attribut texte `plasmaPlanes` (v0.13) : les groupes de sommets dessinés sur un même plan, lus par Redresser.
+
+L'aperçu n'écrit rien dans la scène. Il passe par un nœud temporaire du Viewport 2.0, jamais sauvegardé, qui est supprimé quand on quitte l'outil. Choisir un autre outil Maya (Q, W hors vue, etc.), ouvrir une scène ou fermer la palette désactive l'outil. Un composant en cours n'est pas perdu : il réapparaît quand on réactive l'outil.
+
+## Choix faits pour cette étape (à rediscuter)
+
+- **Cinq composants**. Arc et Bevel viendront après validation du geste.
+- Main levée : tolérance de vectorisation de 5 px à l'écran, et un léger lissage enlève le tremblement de la main. Le nombre de segments de départ dépend de la longueur du trait (1 pour 40 px), puis se règle avec Maj + bouton milieu.
+- Un trait main levée qui revient sur son départ n'est pas encore fermé automatiquement.
+- **Pas de mode « Reprendre un point »** séparé : l'accroche aux points existants est toujours active (et se coupe avec Ctrl ou la case à cocher). L'anneau sable montre clairement quand on part d'un point existant.
+- **Changer de composant pendant un dessin est refusé**, avec un message : il faut d'abord W ou Échap, pour que rien ne soit perdu en silence.
+- **Redistribution des points instantanée**, sans animation de 190 ms, pour qu'il n'y ait aucune latence dans Maya. Une animation pourra être ajoutée si le geste manque de lisibilité.
+- Le dernier nombre de segments choisi devient la valeur par défaut du cercle suivant.
+
+## Organisation du code
+
+```
+plasma_dessin/
+  core/geometry.py      géométrie pure (rayon/sol, grille, cercle, segmentation)
+  core/spline.py        courbe à polygone de contrôle, vectorisation du crayon, répartition régulière
+  core/fill.py          remplissage en quads entre deux boucles fermées, guidé par les lignes guides
+  core/surface.py       mesh source : relevé vertical, décalage le long de la normale, lignes qui épousent le scan
+  core/assembly.py      parties emboîtées soudées, raccords 3D entre bords (épaisseur), contrôle d'étanchéité
+  core/straighten.py    redressement hard surface : plans presque plats, arêtes presque droites, coins vifs
+  core/texte.py         textes du viewport en ASCII (MUIDrawManager ne dessine pas les accents)
+  core/chemin.py        chemin : courbes ouvertes jointes bout à bout (fermé = contour)
+  maya_tool/plasma_dessin_noeuds.py   plug-in du nœud de dessin plasmaDessin (enveloppe seulement)
+  maya_tool/dessin_vue.py              aspect des nœuds de dessin dans la vue (rechargé avec le paquet)
+  maya_tool/surface.py  mesh source dans Maya : lancers de rayon accélérés (closestIntersection)
+  core/session.py       machine d'états du dessin, sans Maya, entièrement testée
+  maya_tool/controller.py   clics via le contexte Maya, survol par suivi du curseur, rayon → sol, cycle de vie
+  maya_tool/diagnostic.py   vérification de l'installation, rapport copié dans le presse-papiers
+  maya_tool/plasma_dessin_preview.py   plug-in d'aperçu Viewport 2.0 (MUIDrawManager)
+  maya_tool/scene.py    création des courbes (annulable), lecture des points d'accroche
+  maya_tool/palette.py  palette ancrable PySide6
+tests/test_core.py, test_fill.py, test_surface.py, test_assembly.py, test_straighten.py, test_texte.py,
+  test_chemin.py, test_dessin_vue.py    131 tests du noyau (Python seul)
+tests/banc_formes.py                banc d'essai du remplissage sur 22 formes, dans les deux modes
+tests/banc_guides.py                banc des lignes guides : sans guide / guides oui / guides non
+tests/scan_perceuse.py              scan de test type perceuse (procédural, bruité), export OBJ
+tests/essai_perceuse.py             essai du mesh source sur ce scan, mesures 3D et planche
+tests/charger_obj.py                charge un vrai scan OBJ pour rejouer les essais hors Maya
+tests/smoke_couche_maya_hors_maya.py  fumée de la couche Maya avec faux modules + PySide6
+tests/installateur_hors_maya.py       installateur : 1re installation puis mise à jour, faux Maya
+tests/scan_engrenage.py              scan de test engrenage épais (OBJ exportable)
+tests/essai_engrenage.py             essai complet dessus + dessous + raccords, rendu hors Maya
+tests/essai_redressement.py          essai du plan de dessin et du redressement sur l'engrenage, rendu hors Maya
+tests/faux_maya.py                   faux Maya (cmds, API 2.0) partagé par la fumée et les essais
+tests/essai_ui_hors_maya.py          essai de bout en bout v0.14 (nœuds, chemin, édition, palette), rendu avant / après
+```
+
+Lancer les tests (depuis ce dossier) : `python -m unittest discover -s tests`
+
+## Premier essai dans Maya : points à vérifier
+
+Ce sont les endroits que je n'ai pas pu exécuter. Si l'un d'eux casse, envoie-moi le message du Script Editor.
+
+0. Glisser l'installateur : bouton PLASMA sur l'étagère, palette ouverte. Le glisser une 2e fois : toujours un seul bouton, palette rouverte.
+1. La palette s'ouvre et s'ancre. Clic sur Rectangle : le bouton du haut passe à « Outil actif » (sinon, le message rouge et le Diagnostic disent pourquoi).
+2. Le plug-in d'aperçu se charge (`plasma_dessin_preview`), le bandeau d'aide apparaît dans la vue, lisible, sans carrés ni alphabet (v0.13.2).
+3. Le fantôme suit le curseur **sans clic** (vue perspective et vue de dessus).
+4. Le point posé tombe exactement sous le curseur. Sur écran 4K avec mise à l'échelle Windows, vérifie aussi qu'il n'y a pas de décalage.
+5. **W** valide et n'active pas l'outil Déplacer. Échap et Retour arrière fonctionnent.
+6. Alt + souris tourne toujours la caméra.
+7. Ctrl+Z retire la dernière courbe validée, et l'accroche ne vise plus ses points.
+8. Q (sélection) désactive proprement l'outil, sans aperçu résiduel. Le relancer reprend le dessin en cours.
+9. Main levée : le trait brut suit la main sans retard, et la courbe propre apparaît au relâchement.
+10. Tirer la ligne d'un segment, un point de contrôle, Maj + bouton milieu : tout reste fluide.
+11. Rectangle + cercle, puis Remplir : le maillage apparaît, Ctrl+Z l'enlève, Ctrl+Y le remet.
+12. Enregistrer puis rouvrir : les dessins `PLASMA_lignes` (nœuds plasmaDessin) sont dans le fichier et réapparaissent tels quels, sans le nœud d'aperçu.
+13. G dans la vue bascule en ligne guide (bandeau violet) sans déclencher le « répéter la dernière commande » de Maya.
+14. Une guide validée est violette dans la vue, et Remplir annonce « 1 ligne guide ».
+15. Mesh source sur un vrai scan : la souris colle au scan sans latence, même high poly. Vérifier aussi que les lignes validées l'épousent et que les quads flottent au-dessus.
+16. Mesh source : supprimer le scan ou ouvrir une scène repasse proprement au sol Y = 0.
+17. Importer `perceuse_scan_test.obj`, le prendre comme mesh source, Projection Face (+Z), dessiner dans la vue de face : les lignes collent au flanc du carter.
+18. Engrenage : importer `engrenage_scan_test.obj`, le prendre comme mesh source. Projection Dessus : Tracé des dents, cercle moyeu (60), cercle alésage (30), Remplir : « 2 parties soudées ». Projection Dessous : mêmes formes (accroche sur les points du dessus), Remplir. Sélectionner les deux remplissages, Raccorder : « maillage fermé, étanche ».
+19. Plan de dessin : « Plan net : poser d'un clic », clic sur le dessus de l'engrenage. La grille bleue apparaît sur le dessus, sans décalage visible avec le scan. Le message donne une inclinaison de moins de 1°.
+20. Dessiner sur ce plan : les points tombent sous le curseur, sur la grille. Retirer le plan : le dessin suit à nouveau le scan.
+21. Redresser : sélectionner l'assemblage, Redresser. Le dessus devient plat et les flancs droits. Ctrl+Z remet le maillage d'avant, Ctrl+Y le redresse à nouveau.
+22. Enregistrer puis rouvrir la scène avec un assemblage, puis Redresser : le message compte toujours « 2 plans du dessin » (attribut `plasmaPlanes` gardé).
+23. Palette v0.14 : la carte « à faire » change quand on sélectionne (2 dessins fermés : « Remplir... », 1 maillage : « Redresser... »), sans cliquer ailleurs. Les boutons grisés disent quoi sélectionner.
+24. Dessins PLASMA : un segment validé s'affiche en vert avec ses points. Clic dessus dans la vue (outil Sélection, Q) : il se sélectionne et s'éclaircit. Il apparaît aussi dans l'Outliner sous `PLASMA_lignes`.
+25. Éditer : sélectionner un cercle, « Éditer le dessin sélectionné », Maj + bouton milieu pour changer les segments, W. Le même nœud est mis à jour ; Ctrl+Z remet l'ancien cercle.
+26. Chemin : 4 segments bout à bout (accroche aux points), les sélectionner, « Créer un chemin » : un seul chemin fermé remplace les 4. Puis un cercle dedans, sélectionner les deux, « Remplir la sélection ».
+27. Chemin depuis une courbe Maya (CV Curve Tool) : la courbe Maya reste intacte, un chemin PLASMA est créé à côté.
+28. Fermer Maya, le rouvrir, ouvrir la scène avec des dessins : ils s'affichent sans rien faire (plug-in en chargement automatique). Glisser l'installateur avec des dessins dans la scène : ils restent affichés.

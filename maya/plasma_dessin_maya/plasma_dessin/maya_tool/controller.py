@@ -1,0 +1,919 @@
+"""Contexte interactif Maya : capte souris et clavier dans les vues 3D,
+les traduit pour la session, rafraîchit l'aperçu et gère le cycle de vie
+(activation, changement d'outil, nouvelle scène).
+
+Entrée souris (v0.11) :
+  * clics et glisser : rappels du contexte Maya (draggerContext), en
+    coordonnées du viewport. C'est la voie officielle de Maya : elle ne dépend
+    pas de la structure des widgets Qt du viewport ;
+  * survol (fantôme, accroche avant le clic) : suivi du curseur par une
+    minuterie Qt, sans filtre sur les widgets du viewport ;
+  * clavier (W, Échap, G...) : filtre d'application Qt, seulement quand le
+    curseur est au-dessus d'une vue 3D.
+"""
+import json
+import os
+import traceback
+
+import maya.api.OpenMaya as om
+import maya.api.OpenMayaUI as omui
+from maya import cmds
+
+from ..core import assembly, chemin, fill
+from ..core import straighten as st
+from ..core import geometry as geo
+from ..core.session import BACK, CANCEL, GUIDE, VALIDATE, Pointer, Session
+from ..core import surface as surf_core
+from ..core.surface import fit_plane, mouse_ground
+from . import surface as msurf
+from .qt import QtCore, QtGui, QtWidgets, wrapInstance
+from .scene import MayaScene, ensure_nodes_plugin
+
+CTX = "plasmaDessinCtx"
+PLUGIN = "plasma_dessin_preview"
+PLUGIN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), PLUGIN + ".py")
+PREVIEW_NODE = "plasmaDessinPreview"
+
+Q = QtCore.QEvent
+KEY_ACTIONS = {
+    QtCore.Qt.Key_W: VALIDATE,
+    QtCore.Qt.Key_Return: VALIDATE,
+    QtCore.Qt.Key_Enter: VALIDATE,
+    QtCore.Qt.Key_Escape: CANCEL,
+    QtCore.Qt.Key_Backspace: BACK,
+    QtCore.Qt.Key_G: GUIDE,
+}
+_controller = None
+
+
+def get():
+    global _controller
+    if _controller is None:
+        _controller = Controller()
+    return _controller
+
+
+def current_overlay():
+    """Appelé par le plug-in d'aperçu à chaque rafraîchissement."""
+    c = _controller
+    if c is None or not c.active:
+        return None
+    c._check_source()
+    ov = c.session.overlay()
+    ov.active = True
+    lifter = c.scene.lifter
+    if lifter.active:
+        ov.lift = lifter.to3d
+        ov.drape = lifter.drape
+        ov.tool_label += "  ·  sur %s, %s" % (lifter.name.split("|")[-1], lifter.frame.label)
+        if lifter.plane is not None:
+            ov.tool_label += ", plan de dessin"
+            ov.plane_grid = c._grid
+    if c.picking_plane:
+        ov.hint = "Clique sur une face plate du scan : le plan de dessin s'y ajuste (Échap : annuler)"
+    return ov
+
+
+def log_path():
+    try:
+        return os.path.join(cmds.internalVar(userAppDir=True), "plasma_dessin_journal.txt")
+    except Exception:  # noqa: BLE001
+        return os.path.join(os.path.expanduser("~"), "plasma_dessin_journal.txt")
+
+
+def log(text):
+    """Écrit dans le Script Editor et dans le journal (dossier maya de l'utilisateur)."""
+    import time
+    print("[PLASMA] " + text)
+    try:
+        with open(log_path(), "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _has(mods, flag):
+    return bool(mods & flag)
+
+
+def _view_ray(view, x, y):
+    """API 2.0 : viewToWorld renseigne ses deux arguments de sortie."""
+    origin, direction = om.MPoint(), om.MVector()
+    view.viewToWorld(int(x), int(y), origin, direction)
+    return origin, direction
+
+
+class _Filter(QtCore.QObject):
+    def __init__(self, handler):
+        QtCore.QObject.__init__(self)
+        self._handler = handler
+
+    def eventFilter(self, obj, event):
+        try:
+            return self._handler(obj, event)
+        except Exception:
+            traceback.print_exc()
+            return False
+
+
+class Controller:
+    def __init__(self):
+        self.scene = MayaScene()
+        self.session = Session(self.scene, on_change=self._on_change)
+        self.active = False
+        self.views = []       # [(M3dView, widget racine)] des vues 3D
+        self.left_down = False
+        self.middle_down = False   # Maj + bouton milieu : segments
+        self.listeners = []
+        self._jobs = []
+        self._app_filter = _Filter(self._app_event)
+        self._hover_timer = None
+        self._last_cursor = None
+        self._hover_view = None
+        self.last_error = ""
+        self.picking_plane = False   # prochain clic : poser le plan de dessin
+        self.plane_zone = 0.0        # rayon d'ajustement du plan (0 = auto)
+        self._grid = []
+
+    # ---------------------------------------------------------- écouteurs UI
+    def add_listener(self, fn):
+        if fn not in self.listeners:
+            self.listeners.append(fn)
+
+    def remove_listener(self, fn):
+        if fn in self.listeners:
+            self.listeners.remove(fn)
+
+    def _on_change(self):
+        self._refresh_views()
+        for fn in list(self.listeners):
+            try:
+                fn()
+            except Exception:
+                traceback.print_exc()
+
+    # ---------------------------------------------------------- cycle de vie
+    def activate(self, kind=None):
+        """Active l'outil. Chaque étape est vérifiée : en cas d'échec, l'outil
+        reste inactif, l'erreur s'affiche dans la palette et le détail est
+        écrit dans le Script Editor et dans le journal (voir diagnostic())."""
+        accepted = True
+        if kind is not None:
+            accepted = self.session.set_tool(kind)
+        if self.active:
+            return accepted
+        steps = [
+            ("chargement du plug-in d'aperçu", self._load_plugin),
+            ("création du contexte d'outil", self._ensure_context),
+            ("lecture de la scène", self._read_scene),
+            ("création du nœud d'aperçu", self._ensure_preview_node),
+            ("repérage des vues 3D", self._collect_views),
+            ("activation du contexte", self._set_context),
+        ]
+        for label, fn in steps:
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001 - l'erreur est montrée à l'artiste
+                self._fail(label, exc)
+                return False
+        self.active = True
+        self.last_error = ""
+        self._start_input()
+        for event, fn in (("ToolChanged", self._on_tool_changed),
+                          ("NewSceneOpened", self._deferred_deactivate),
+                          ("SceneOpened", self._deferred_deactivate),
+                          ("Undo", self._on_undo_redo),
+                          ("Redo", self._on_undo_redo)):
+            try:
+                self._jobs.append(cmds.scriptJob(event=[event, fn]))
+            except Exception as exc:  # noqa: BLE001 - non bloquant
+                log("scriptJob %s indisponible : %s" % (event, exc))
+        self.session.message = ("Dessin en cours repris" if self.session.pending is not None
+                                else "Outil actif : clique dans une vue 3D")
+        self._on_change()
+        return accepted
+
+    def _fail(self, label, exc):
+        detail = traceback.format_exc()
+        self.last_error = "Activation impossible (%s) : %s" % (label, exc)
+        log(self.last_error + "\n" + detail)
+        try:
+            self._stop_input()
+            self._delete_preview_node()
+        except Exception:  # noqa: BLE001
+            pass
+        self.session.message = self.last_error + "  ·  détail : bouton Diagnostic"
+        self._on_change()
+
+    def _load_plugin(self):
+        if cmds.pluginInfo(PLUGIN, q=True, loaded=True):
+            # Plug-in d'une ancienne installation encore chargé : on prend celui-ci.
+            try:
+                path = cmds.pluginInfo(PLUGIN, q=True, path=True) or ""
+                if os.path.normcase(os.path.abspath(path)) != os.path.normcase(PLUGIN_PATH):
+                    self._delete_preview_node()
+                    cmds.unloadPlugin(PLUGIN, force=True)
+                    log("ancien plug-in déchargé : %s" % path)
+            except Exception as exc:  # noqa: BLE001 - on garde l'ancien plutôt que rien
+                log("ancien plug-in conservé : %s" % exc)
+        if not cmds.pluginInfo(PLUGIN, q=True, loaded=True):
+            cmds.loadPlugin(PLUGIN_PATH, quiet=True)
+        if not cmds.pluginInfo(PLUGIN, q=True, loaded=True):
+            raise RuntimeError("le plug-in %s ne s'est pas chargé" % PLUGIN_PATH)
+        ensure_nodes_plugin()
+
+    def _ensure_context(self):
+        if not cmds.draggerContext(CTX, exists=True):
+            cmds.draggerContext(CTX)
+        # Toujours ré-associer les rappels (après un rechargement du code).
+        cmds.draggerContext(CTX, e=True, space="screen", pressCommand=self._ctx_press,
+                            dragCommand=self._ctx_drag, releaseCommand=self._ctx_release)
+        for flags in ({"cursor": "crossHair"}, {"undoMode": "step"},
+                      {"helpString": "PLASMA : dessin des lignes de force"}):
+            try:  # confort seulement : une option refusée ne bloque pas l'outil
+                cmds.draggerContext(CTX, e=True, **flags)
+            except Exception as exc:  # noqa: BLE001
+                log("option de contexte %s refusée : %s" % (flags, exc))
+
+    def _read_scene(self):
+        self.scene.invalidate()
+        self.session.unit = self.scene.unit_label()
+
+    def _set_context(self):
+        cmds.setToolTo(CTX)
+        if cmds.currentCtx() != CTX:
+            raise RuntimeError("Maya a refusé l'outil (outil courant : %s)" % cmds.currentCtx())
+
+    def deactivate(self, *_):
+        if not self.active:
+            return
+        self.active = False
+        self.left_down = False
+        self.middle_down = False
+        self.session.gesture = None
+        self.session.hover = None
+        for job in self._jobs:
+            if cmds.scriptJob(exists=job):
+                cmds.scriptJob(kill=job, force=True)
+        self._jobs = []
+        self._stop_input()
+        self._delete_preview_node()
+        if cmds.currentCtx() == CTX:
+            cmds.setToolTo("selectSuperContext")
+        # Le composant en cours n'est pas perdu : il réapparaît à la réactivation.
+        self._on_change()
+
+    # Les scriptJobs ne doivent pas se tuer eux-mêmes : on diffère.
+    def _deferred_deactivate(self):
+        # Nouvelle scène : le mesh source n'existe plus, on l'oublie.
+        self.scene.lifter.set_surface(None)
+        cmds.evalDeferred(self.deactivate)
+
+    def _on_tool_changed(self):
+        cmds.evalDeferred(self._check_tool)
+
+    def _check_tool(self):
+        if self.active and cmds.currentCtx() != CTX:
+            self.deactivate()
+
+    def _on_undo_redo(self):
+        self.scene.invalidate()
+        self._on_change()
+
+    # ---------------------------------------------------------- nœud d'aperçu
+    def _without_undo(self, fn):
+        state = cmds.undoInfo(q=True, state=True)
+        cmds.undoInfo(stateWithoutFlush=False)
+        try:
+            return fn()
+        finally:
+            cmds.undoInfo(stateWithoutFlush=state)
+
+    def _ensure_preview_node(self):
+        def make():
+            if cmds.objExists(PREVIEW_NODE):
+                return
+            shape = cmds.createNode("plasmaDessinPreview", name=PREVIEW_NODE + "Shape", skipSelect=True)
+            xform = cmds.listRelatives(shape, parent=True)[0]
+            xform = cmds.rename(xform, PREVIEW_NODE)
+            cmds.setAttr(xform + ".hiddenInOutliner", True)
+            sel = om.MSelectionList()
+            sel.add(xform)
+            sel.add(cmds.listRelatives(xform, shapes=True, fullPath=True)[0])
+            for i in range(sel.length()):
+                om.MFnDependencyNode(sel.getDependNode(i)).setDoNotWrite(True)
+        self._without_undo(make)
+
+    def _delete_preview_node(self):
+        def kill():
+            if cmds.objExists(PREVIEW_NODE):
+                cmds.delete(PREVIEW_NODE)
+        self._without_undo(kill)
+
+    # ---------------------------------------------------------- vues
+    def _collect_views(self):
+        self.views = []
+        for i in range(omui.M3dView.numberOf3dViews()):
+            view = omui.M3dView.get3dView(i)
+            root = None
+            try:
+                root = wrapInstance(int(view.widget()), QtWidgets.QWidget)
+            except Exception:  # noqa: BLE001 - vue sans widget accessible : clics seulement
+                pass
+            self.views.append((view, root))
+
+    def _start_input(self):
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self._app_filter)
+        if self._hover_timer is None:
+            self._hover_timer = QtCore.QTimer()
+            self._hover_timer.setInterval(16)
+            self._hover_timer.timeout.connect(self._poll_hover)
+        self._last_cursor = None
+        self._hover_timer.start()
+
+    def _stop_input(self):
+        if self._hover_timer is not None:
+            self._hover_timer.stop()
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self._app_filter)
+        self.views = []
+        self._hover_view = None
+
+    def _refresh_views(self):
+        for i in range(omui.M3dView.numberOf3dViews()):
+            try:
+                omui.M3dView.get3dView(i).scheduleRefresh()
+            except Exception:
+                pass
+
+    # ---------------------------------------------------------- pointeur
+    def _root_of(self, view):
+        for v, root in self.views:
+            try:
+                if root is not None and int(v.widget()) == int(view.widget()):
+                    return root
+            except Exception:  # noqa: BLE001
+                continue
+        try:
+            return wrapInstance(int(view.widget()), QtWidgets.QWidget)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _make_pointer(self, view, root, px, py):
+        """Pointeur depuis des coordonnées du viewport (pixels, origine en bas à gauche)."""
+        port_h = view.portHeight()
+        ratio = view.portWidth() / float(max(1, root.width())) if root is not None else 1.0
+        origin, direction = _view_ray(view, px, py)
+        cam = om.MFnCamera(view.getCamera())
+        ortho = cam.isOrtho()
+        lifter = self.scene.lifter
+        world = mouse_ground(
+            lifter, (origin.x, origin.y, origin.z), (direction.x, direction.y, direction.z),
+            lambda o, d: geo.ray_plane_y0(o, d, max_distance=None if ortho else cam.farClippingPlane,
+                                          allow_behind=ortho))
+
+        def project(p):
+            r = view.worldToView(om.MPoint(*lifter.to3d(p)))
+            if len(r) > 2 and not r[2]:
+                return None
+            return (r[0] / ratio, (port_h - r[1]) / ratio)
+
+        mods = QtWidgets.QApplication.queryKeyboardModifiers()
+        return Pointer((px / ratio, (port_h - py) / ratio), world, project,
+                       shift=_has(mods, QtCore.Qt.ShiftModifier),
+                       ctrl=_has(mods, QtCore.Qt.ControlModifier))
+
+    # ---------------------------------------------------------- rappels du contexte Maya
+    def _ctx_pointer(self, which):
+        view = omui.M3dView.active3dView()
+        x, y = cmds.draggerContext(CTX, q=True, **{which: True})[:2]
+        ptr = self._make_pointer(view, self._root_of(view), x, y)
+        ptr.middle = self.middle_down
+        return ptr
+
+    def _ctx_button(self):
+        try:
+            return int(cmds.draggerContext(CTX, q=True, button=True) or 1)
+        except Exception:  # noqa: BLE001
+            return 1
+
+    def _ctx_press(self, *_):
+        if not self.active:
+            return
+        button = self._ctx_button()
+        if button == 2:
+            # Bouton du milieu : Maj + glisser règle les segments (Alt + milieu,
+            # la caméra, est gardé par Maya et n'arrive pas ici).
+            try:
+                self.middle_down = True
+                self.left_down = False
+                self.session.on_press(self._ctx_pointer("anchorPoint"))
+            except Exception:  # noqa: BLE001
+                log(traceback.format_exc())
+            return
+        if button != 1:
+            return
+        self.middle_down = False
+        if self.picking_plane:
+            try:
+                self._pick_plane()
+            except Exception as exc:  # noqa: BLE001
+                log(traceback.format_exc())
+                self.session._warn("Plan de dessin impossible : %s" % exc)
+            return
+        try:
+            self.left_down = True
+            self.session.on_press(self._ctx_pointer("anchorPoint"))
+        except Exception:  # noqa: BLE001
+            log(traceback.format_exc())
+
+    # ---------------------------------------------------------- plan de dessin
+    def start_plane_pick(self):
+        """Le prochain clic dans une vue pose le plan de dessin sur le scan."""
+        if self.scene.lifter.scan is None:
+            self.session._warn("Plan de dessin : choisis d'abord le mesh source (scan)")
+            return False
+        if self.session.pending is not None:
+            self.session._warn("Dessin en cours : W ou Échap avant de poser un plan")
+            return False
+        if not self.active and not self.activate():
+            return False
+        self.picking_plane = True
+        self.session._warn("Clique sur une face plate du scan, dans la vue %s" % self.scene.lifter.frame.label)
+        return True
+
+    def _pick_plane(self):
+        lifter = self.scene.lifter
+        scan = lifter.scan
+        view = omui.M3dView.active3dView()
+        x, y = cmds.draggerContext(CTX, q=True, anchorPoint=True)[:2]
+        origin, direction = _view_ray(view, x, y)
+        hit = scan.ray((origin.x, origin.y, origin.z), (direction.x, direction.y, direction.z))
+        if hit is None:
+            self.session._warn("Le clic ne touche pas le scan : clique sur une face plate")
+            return None
+        frame = lifter.frame
+        radius = self.plane_zone or getattr(scan, "size", 10.0) * 0.04
+        plane, info = fit_plane(scan, frame, frame.to2d(hit), radius)
+        self.picking_plane = False
+        if plane is None:
+            self.session._warn("Pas assez de scan autour du clic pour ajuster un plan : agrandis la zone")
+            return None
+        if info["tilt"] > 70:
+            self.session._warn("Ce plan est presque parallèle à l'axe de projection (%.0f°) : change de "
+                               "projection pour dessiner dessus" % info["tilt"])
+            return None
+        lifter.set_plane(plane)
+        self.scene.invalidate()
+        self._grid = plane.grid(half=max(4.0 * radius, plane.size * 0.15), lines=12)
+        self.session._warn("Plan de dessin posé (%d points du scan, écart %.3g, incliné de %.1f° sur l'axe) : "
+                           "le dessin se pose sur ce plan net" % (info["kept"], info["rms"], info["tilt"]))
+        log("plan de dessin : %s · %s" % (plane.to_dict(), info))
+        return plane
+
+    def clear_plane(self):
+        self.picking_plane = False
+        self.scene.lifter.set_plane(None)
+        self._grid = []
+        self.scene.invalidate()
+        self.session._warn("Plus de plan de dessin : le dessin suit à nouveau le scan" if self.scene.lifter.active
+                           else "Plus de plan de dessin")
+
+    # ---------------------------------------------------------- redressement
+    def straighten_selected(self, tolerance_pct=5.0):
+        """Redresse les maillages sélectionnés : faces presque coplanaires
+        aplaties, arêtes presque alignées redressées (Ctrl+Z annule)."""
+        lifter = self.scene.lifter
+        nodes = [n for n in (cmds.ls(selection=True, long=True, transforms=True) or [])
+                 if cmds.listRelatives(n, shapes=True, type="mesh", fullPath=True, noIntermediate=True)]
+        if lifter.scan is not None:
+            src = cmds.ls(lifter.name, long=True) or []
+            nodes = [n for n in nodes if n not in src]
+        if not nodes:
+            self.session._warn("Sélectionne le ou les maillages à redresser (remplissage ou assemblage)")
+            return None
+        if not cmds.pluginInfo(PLUGIN, q=True, loaded=True):
+            cmds.loadPlugin(PLUGIN_PATH, quiet=True)
+        tol = max(0.1, float(tolerance_pct)) / 100.0
+        done = []
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA : redresser")
+        try:
+            for node in nodes:
+                try:
+                    verts, faces = self.scene.read_mesh(node)
+                except ValueError as exc:
+                    self.session._warn(str(exc))
+                    continue
+                groups = self.scene.read_planes(node, len(verts))
+                new, info = st.straighten(verts, faces, tol, groups=groups)
+                cmds.plasmaSetPoints(json.dumps({"mesh": node, "points": [list(p) for p in new]}))
+                done.append(info)
+                log("redressement %s : %s" % (node, info))
+        finally:
+            cmds.undoInfo(closeChunk=True)
+        if not done:
+            return None
+        planes = sum(i["planes"] for i in done)
+        drawn = sum(i["drawn_planes"] for i in done)
+        self.session._warn("Redressé à %g %% : %d plans (dont %d du dessin), %d arêtes droites, %d coins vifs, "
+                           "déplacement moyen %.3g, max %.3g. Ctrl+Z pour annuler"
+                           % (tolerance_pct, planes, drawn, sum(i["lines"] for i in done),
+                              sum(i["corners"] for i in done), max(i["mean_move"] for i in done),
+                              max(i["max_move"] for i in done)))
+        return done
+
+    def _ctx_drag(self, *_):
+        if not self.active or not (self.left_down or self.middle_down):
+            return
+        try:
+            self.session.on_move(self._ctx_pointer("dragPoint"))
+        except Exception:  # noqa: BLE001
+            log(traceback.format_exc())
+
+    def _ctx_release(self, *_):
+        if not self.active or not (self.left_down or self.middle_down):
+            return
+        try:
+            self.session.on_release(self._ctx_pointer("dragPoint"))
+        except Exception:  # noqa: BLE001
+            log(traceback.format_exc())
+        finally:
+            self.left_down = False
+            self.middle_down = False
+
+    # ---------------------------------------------------------- survol
+    def _view_under(self, gpos):
+        """(vue, widget racine, position locale) sous le point écran gpos, ou None."""
+        hit = QtWidgets.QApplication.widgetAt(gpos)
+        for view, root in self.views:
+            if root is None or not root.isVisible():
+                continue
+            local = root.mapFromGlobal(gpos)
+            if not root.rect().contains(local):
+                continue
+            if hit is not None and hit is not root and not root.isAncestorOf(hit):
+                continue  # une fenêtre (la palette...) est au-dessus de la vue
+            return view, root, local
+        return None
+
+    def _cursor_over_view(self):
+        return self._view_under(QtGui.QCursor.pos()) is not None
+
+    def _poll_hover(self):
+        if not self.active:
+            return
+        try:
+            if QtWidgets.QApplication.mouseButtons() != QtCore.Qt.NoButton:
+                return  # pendant un clic, le contexte Maya pilote
+            gpos = QtGui.QCursor.pos()
+            key = (gpos.x(), gpos.y())
+            if key == self._last_cursor:
+                return
+            self._last_cursor = key
+            self._hover(self._view_under(gpos))
+        except Exception:  # noqa: BLE001
+            log(traceback.format_exc())
+
+    def _hover(self, found):
+        if found is None:
+            if self._hover_view is not None:
+                self._hover_view = None
+                self.session.on_leave()
+            return
+        view, root, local = found
+        self._hover_view = view
+        ratio = view.portWidth() / float(max(1, root.width()))
+        self.session.on_move(self._make_pointer(view, root, local.x() * ratio,
+                                                view.portHeight() - local.y() * ratio))
+
+    def _app_event(self, obj, event):
+        t = event.type()
+        if t not in (Q.ShortcutOverride, Q.KeyPress, Q.KeyRelease):
+            return False
+        if not self.active:
+            return False
+        key = event.key()
+        if key == QtCore.Qt.Key_Shift:
+            if t != Q.ShortcutOverride:
+                self.session.set_shift(t == Q.KeyPress)
+            return False
+        action = KEY_ACTIONS.get(key)
+        if action is None or not self._cursor_over_view():
+            return False
+        mods = event.modifiers()
+        if _has(mods, QtCore.Qt.ControlModifier) or _has(mods, QtCore.Qt.AltModifier) \
+                or _has(mods, QtCore.Qt.MetaModifier):
+            return False
+        if t == Q.ShortcutOverride:
+            event.accept()  # W n'active pas l'outil Déplacer de Maya
+            return True
+        if t == Q.KeyPress and not event.isAutoRepeat():
+            if self.picking_plane and action == CANCEL:
+                self.picking_plane = False
+                self.session._warn("Pose du plan de dessin annulée")
+                return True
+            self.session.on_key(action)
+        return True
+
+    # ---------------------------------------------------------- remplissage
+    def fill_quads(self, rings=0, respect_segments=True):
+        """Remplit en quads entre les composants validés (Ctrl+Z annule)."""
+        if not cmds.pluginInfo(PLUGIN, q=True, loaded=True):
+            cmds.loadPlugin(PLUGIN_PATH, quiet=True)
+        comps = self.scene.components()
+        lifter = self.scene.lifter
+        try:
+            chosen = set(self.scene.selection()["drawings"])
+        except Exception:  # noqa: BLE001
+            chosen = set()
+        if chosen:
+            # Des dessins sont sélectionnés : on ne remplit qu'entre eux.
+            comps = [c for c in comps if c["id"] in chosen]
+        if lifter.active:
+            # Seule la face de l'axe courant : le dessus et le dessous d'une pièce
+            # se superposent vus dans l'axe, ils se remplissent séparément.
+            comps = [c for c in comps if c.get("axis", "+Y") == lifter.frame.name]
+        try:
+            res = assembly.fill_regions(comps, rings=rings, respect_segments=respect_segments)
+        except fill.FillError as exc:
+            self.session._warn(str(exc))
+            return None
+        missing = lifter.missing(res.vertices)
+        faces = fill.faces_y_up(res)  # normales vers +Y vu de dessus
+        if lifter.active and lifter.frame.uv_cross_w() > 0:
+            faces = [tuple(reversed(f)) for f in faces]  # normales vers l'observateur de l'axe
+        # Données du dessin : les sommets de cette face viennent de formes tracées
+        # ensemble ; exacts sur un plan de dessin (ou le sol), à vérifier sur un scan.
+        exact = lifter.plane is not None or not lifter.active
+        planes = {"vertices": len(res.vertices),
+                  "groups": [{"start": 0, "end": len(res.vertices), "exact": exact}]}
+        name = self.scene.create_mesh(res.vertices, faces, planes=planes)
+        q = res.info
+        parts = q.get("regions", 1)
+        if missing:
+            self.session._warn("%d quads créés, mais %d sommets sont hors du mesh source : ils prennent "
+                               "la hauteur de leur voisin. Ctrl+Z pour annuler" % (q["quads"], missing))
+            return name
+        if lifter.active:
+            # Contrôle toujours fait contre le scan, même dessiné sur un plan net.
+            scan_lf = lifter if lifter.plane is None else surf_core.Lifter(
+                lifter.scan, lifter.offset, lifter.name, lifter.frame)
+            gap, crossed = surf_core.clearance(scan_lf, res.vertices, lifter.lift_all(res.vertices),
+                                               surf_core.mesh_edges(res.faces))
+            if crossed:
+                self.session._warn("%d quads créés sur le scan, mais le scan dépasse de %.3g au-dessus de "
+                                   "%d arêtes (bosses entre deux sommets) : augmente le décalage ou les "
+                                   "segments. Ctrl+Z pour annuler" % (q["quads"], -gap, crossed))
+                return name
+        guides = len(q.get("guides") or [])
+        guide_txt = (", %d ligne%s guide%s" % (guides, "s" * (guides > 1), "s" * (guides > 1))) if guides else ""
+        if parts > 1:
+            self.session._warn("%d quads créés en %d parties soudées%s, angle min %d° : Ctrl+Z pour annuler"
+                               % (q["quads"], parts, guide_txt, round(q["min_angle"])))
+            return name
+        self.session._warn("%d quads créés (%d points x %d anneaux%s, angle min %d°) : Ctrl+Z pour annuler"
+                           % (q["quads"], res.loop_points, res.rings, guide_txt, round(q["min_angle"])))
+        return name
+
+    # ---------------------------------------------------------- raccord (épaisseur)
+    def connect_selected(self, segments=0):
+        """Raccorde les remplissages sélectionnés (ex. dessus et dessous d'un
+        engrenage) par des bandes de quads entre leurs bords qui se font face :
+        flanc des dents, alésage... Un seul maillage en sort ; les remplissages
+        d'origine sont remplacés (Ctrl+Z annule le tout)."""
+        lifter = self.scene.lifter
+        nodes = []
+        for node in cmds.ls(selection=True, long=True, transforms=True) or []:
+            if cmds.listRelatives(node, shapes=True, type="mesh", fullPath=True, noIntermediate=True):
+                nodes.append(node)
+        if lifter.scan is not None:
+            src = cmds.ls(lifter.name, long=True) or []
+            if any(n in src for n in nodes):
+                self.session._warn("Le scan est sélectionné : sélectionne seulement les remplissages "
+                                   "(plasma_quads_...) à raccorder")
+                return None
+        if not nodes:
+            self.session._warn("Sélectionne les remplissages à raccorder (ex. dessus et dessous), "
+                               "puis « Raccorder »")
+            return None
+        if not cmds.pluginInfo(PLUGIN, q=True, loaded=True):
+            cmds.loadPlugin(PLUGIN_PATH, quiet=True)
+        verts, faces, groups = [], [], []
+        try:
+            for node in nodes:
+                v, f = self.scene.read_mesh(node)
+                k = len(verts)
+                groups += [([i + k for i in idx], exact) for idx, exact in self.scene.read_planes(node, len(v))]
+                verts += v
+                faces += [tuple(i + k for i in face) for face in f]
+        except ValueError as exc:
+            self.session._warn(str(exc))
+            return None
+        verts, faces, remap = assembly.weld(verts, faces, with_map=True)
+        groups = [(sorted(set(remap[i] for i in idx)), exact) for idx, exact in groups]
+        try:
+            verts, faces, info = assembly.connect_loops(
+                verts, faces, segments=segments,
+                surface=lifter.scan, offset=lifter.offset)  # les bandes se posent sur le scan
+        except fill.FillError as exc:
+            self.session._warn(str(exc))
+            return None
+        rep = assembly.mesh_report(verts, faces)
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA : raccorder")
+        try:
+            planes = {"vertices": len(verts),
+                      "groups": [{"verts": idx, "exact": exact} for idx, exact in groups]} if groups else None
+            name = self.scene.create_mesh3d(verts, faces, planes=planes)
+            cmds.delete(nodes)
+        finally:
+            cmds.undoInfo(closeChunk=True)
+        bands = info["bands"]
+        state = ("maillage fermé, étanche" if rep["watertight"]
+                 else "%d arêtes de bord encore libres" % rep["border_edges"])
+        extra = ""
+        if info["missing"]:
+            extra += ", %d sommets de raccord hors du scan" % info["missing"]
+        if rep["inconsistent_edges"]:
+            extra += ", %d arêtes d'orientation opposée" % rep["inconsistent_edges"]
+        self.session._warn("%d raccord%s (%s) : %d quads au total, %s%s. Ctrl+Z pour annuler"
+                           % (len(bands), "s" * (len(bands) > 1),
+                              ", ".join("%d x %d" % (b["points"], b["segments"]) for b in bands),
+                              rep["quads"], state, extra))
+        log("raccord : %s · %s" % (info, rep))
+        return name
+
+    # ---------------------------------------------------------- mesh source
+    def set_source(self, node=None):
+        """Mesh source (scan) : la sélection courante si node est None.
+
+        Seuls des lancers de rayon sont faits sur ce mesh (grille d'accélération
+        de Maya) : il n'est ni modifié, ni parcouru sommet par sommet."""
+        node = node or msurf.mesh_from_selection()
+        if not node:
+            self.session._warn("Sélectionne d'abord le mesh scan dans la scène, puis « Utiliser la sélection »")
+            return None
+        try:
+            surf = msurf.MayaMeshSurface(node)
+        except Exception as exc:  # noqa: BLE001 - message clair plutôt qu'une trace
+            self.session._warn("Mesh source refusé : %s" % exc)
+            return None
+        self.scene.lifter.set_plane(None)
+        self._grid = []
+        self.scene.lifter.set_surface(surf, node)
+        self.scene.invalidate()
+        self.session._warn("Mesh source : %s. Le dessin se pose dessus, décalé de %g"
+                           % (node.split("|")[-1], self.scene.lifter.offset))
+        return node
+
+    def clear_source(self):
+        self._grid = []
+        self.picking_plane = False
+        self.scene.lifter.set_surface(None)
+        self.scene.invalidate()
+        self.session._warn("Plus de mesh source : dessin sur le sol Y = 0")
+
+    def set_projection(self, name):
+        """Axe de projection sur le mesh source (dessus, côté, face...)."""
+        if self.session.pending is not None:
+            self.session._warn("Dessin en cours : W ou Échap avant de changer d'axe de projection")
+            return False
+        if self.scene.lifter.plane is not None:
+            self.scene.lifter.set_plane(None)  # plan posé pour l'ancien axe
+            self._grid = []
+        self.scene.lifter.set_frame(name)
+        self.scene.invalidate()
+        self.session._warn("Projection : %s. Dessine dans une vue qui regarde dans cet axe"
+                           % self.scene.lifter.frame.label)
+        return True
+
+    def set_offset(self, value):
+        self.scene.lifter.set_offset(value)
+        self._on_change()
+
+    def _check_source(self):
+        surf = self.scene.lifter.scan
+        exists = getattr(surf, "exists", None)
+        if exists is not None and not exists():
+            self._grid = []
+            self.scene.lifter.set_surface(None)
+            self.session.message = "Le mesh source a été supprimé : retour au sol Y = 0"
+
+    # ---------------------------------------------------------- palette
+    # ---------------------------------------------------------- dessins : éditer, chemin, courbes
+    def selection_info(self):
+        try:
+            return self.scene.selection()
+        except Exception:  # noqa: BLE001 - la palette reste utilisable
+            log(traceback.format_exc())
+            return {"drawings": [], "open": 0, "closed": 0, "guides": 0, "meshes": [], "curves": [], "scans": [],
+                    "other": 0}
+
+    def edit_selected(self):
+        """Reprend le dessin PLASMA sélectionné : ses points, sa courbe, ses
+        segments redeviennent éditables. W enregistre, Échap le laisse tel quel."""
+        sel = self.selection_info()
+        if len(sel["drawings"]) != 1:
+            self.session._warn("Sélectionne un seul dessin PLASMA (vert ou violet) à éditer")
+            return False
+        comp_id = sel["drawings"][0]
+        found = self.scene.find(comp_id)
+        if found is None:
+            self.session._warn("Ce dessin n'existe plus")
+            return False
+        data = found[2]
+        surf = data.get("surface") or {}
+        lifter = self.scene.lifter
+        if surf and not lifter.active:
+            self.session._warn("Ce dessin est posé sur « %s » : reprends ce scan comme mesh source pour "
+                               "l'éditer" % (surf.get("mesh") or "un scan").split("|")[-1])
+            return False
+        if not surf and lifter.active:
+            self.session._warn("Ce dessin est sur le sol Y = 0 : retire le mesh source pour l'éditer")
+            return False
+        if surf and surf.get("axis", "+Y") != lifter.frame.name:
+            self.session._warn("Ce dessin a été fait en projection %s : choisis cette projection pour l'éditer"
+                               % surf.get("axis"))
+            return False
+        if not self.active and not self.activate():
+            return False
+        if lifter.active:
+            # Même support qu'à la création : plan de dessin d'origine, ou le scan.
+            plane = surf_core.PlaneSurface.from_dict(surf["plane"]) if surf.get("plane") else None
+            lifter.set_plane(plane)
+            self._grid = plane.grid(half=plane.size * 0.15, lines=12) if plane is not None else []
+            self.scene.invalidate()
+        if not self.session.edit(comp_id, data):
+            return False
+        cmds.select(clear=True)
+        return True
+
+    def make_path_selected(self, close=False):
+        """« Créer un chemin » : les courbes sélectionnées (dessins PLASMA ouverts
+        ou courbes Maya) sont jointes bout à bout. Fermé, le chemin sert de
+        contour au remplissage. Les dessins PLASMA joints sont remplacés par le
+        chemin ; les courbes Maya restent intactes. Ctrl+Z annule."""
+        if self.session.pending is not None:
+            self.session._warn("Dessin en cours : W ou Échap avant de créer un chemin")
+            return None
+        sel = self.selection_info()
+        pieces, roles = [], {}
+        comps = {c["id"]: c for c in self.scene.components()}
+        for cid in sel["drawings"]:
+            c = comps.get(cid)
+            if c is None:
+                continue
+            pieces.append({"id": cid, "points": c["points"], "closed": c["closed"]})
+            roles[cid] = (c.get("data") or {}).get("role") == "guide"
+        for node in sel["curves"]:
+            try:
+                pts, closed = self.scene.read_maya_curve(node)
+            except Exception:  # noqa: BLE001
+                log(traceback.format_exc())
+                continue
+            pieces.append({"id": "maya:" + node, "points": pts, "closed": closed})
+        if not pieces:
+            self.session._warn("Sélectionne des courbes (dessins PLASMA ou courbes Maya) à joindre, "
+                               "puis « Créer un chemin »")
+            return None
+        paths, info = chemin.join(pieces, close=close)
+        if not paths:
+            self.session._warn(chemin.describe(paths, info))
+            return None
+        made = []
+        used = [i for p in paths for i in p["ids"] if not str(i).startswith("maya:")]
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA : créer un chemin")
+        try:
+            for pth in paths:
+                guide = bool(pth["ids"]) and all(roles.get(i, False) for i in pth["ids"])
+                data = {"type": "path", "points": [list(q) for q in pth["points"]],
+                        "closed": pth["closed"], "refs": {}, "segments": len(pth["points"]),
+                        "sources": len(pth["ids"])}
+                if guide:
+                    data["role"] = "guide"
+                made.append(self.scene.create(data))
+            self.scene.delete(used)
+        finally:
+            cmds.undoInfo(closeChunk=True)
+        self.scene.invalidate()
+        self.session._warn(chemin.describe(paths, info) + " · Ctrl+Z pour annuler")
+        return made
+
+    def bake_selected(self):
+        """Convertit les dessins sélectionnés (ou tous) en courbes Maya simples."""
+        sel = self.selection_info()
+        ids = sel["drawings"] or None
+        made = self.scene.bake(ids)
+        if not made:
+            self.session._warn("Aucun dessin PLASMA à convertir")
+            return []
+        self.session._warn("%d courbe%s Maya créée%s dans PLASMA_courbes (les dessins PLASMA restent). "
+                           "Ctrl+Z pour annuler" % (len(made), "s" * (len(made) > 1), "s" * (len(made) > 1)))
+        return made
+
+    def select_tool(self, kind):
+        if not self.active:
+            return self.activate(kind)
+        return self.session.set_tool(kind)

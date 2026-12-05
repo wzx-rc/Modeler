@@ -1,0 +1,305 @@
+"""PLASMA · Lignes de force : installateur.
+
+Glisser ce fichier dans une vue 3D de Maya (depuis l'Explorateur Windows).
+
+Ce qu'il fait :
+  * première installation : copie le dossier plasma_dessin dans le dossier de
+    scripts Maya de l'utilisateur, ajoute un bouton PLASMA (avec icône) sur
+    l'étagère courante et ouvre la palette ;
+  * déjà installé : mise à jour propre. L'outil est arrêté, la palette fermée,
+    le plug-in d'aperçu déchargé, l'ancien code retiré de la mémoire de Maya et
+    du disque, puis la nouvelle version est copiée. L'ancien bouton d'étagère
+    est remplacé au même endroit. Pas besoin de redémarrer Maya.
+
+La scène ouverte n'est pas modifiée (seul le nœud d'aperçu temporaire de
+l'outil, jamais sauvegardé, est retiré s'il existe).
+"""
+import os
+import shutil
+import stat
+import sys
+import time
+
+PACKAGE = "plasma_dessin"
+PLUGIN = "plasma_dessin_preview"
+NODES_PLUGIN = "plasma_dessin_noeuds"   # nœud de dessin plasmaDessin (sauvé avec les scènes)
+NODE_TYPE = "plasmaDessin"
+CTX = "plasmaDessinCtx"
+PREVIEW_NODE = "plasmaDessinPreview"
+WORKSPACE = "plasmaDessinPaletteWorkspaceControl"
+DOC_TAG = "plasma_dessin"
+SHELF_COMMAND = "import plasma_dessin\nplasma_dessin.show()"
+
+
+def _here():
+    try:
+        return os.path.dirname(os.path.abspath(__file__))
+    except NameError:  # certains glisser-déposer n'ont pas __file__
+        import inspect
+        return os.path.dirname(os.path.abspath(inspect.getsourcefile(_here)))
+
+
+def _log(lines, text):
+    lines.append(text)
+    print("[PLASMA installateur] " + text)
+
+
+def _is_ours(folder):
+    init = os.path.join(folder, "__init__.py")
+    if not os.path.isfile(init):
+        return False
+    try:
+        with open(init, encoding="utf-8", errors="replace") as f:
+            head = f.read(2000)
+    except OSError:
+        return False
+    return "PLASMA" in head and os.path.isdir(os.path.join(folder, "maya_tool"))
+
+
+def _version_of(folder):
+    try:
+        with open(os.path.join(folder, "__init__.py"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("__version__"):
+                    return line.split("=")[1].strip().strip("\"'")
+    except OSError:
+        pass
+    return "?"
+
+
+def _rmtree(path):
+    def unlock(func, p, _exc):
+        os.chmod(p, stat.S_IWRITE)  # fichiers en lecture seule sous Windows
+        func(p)
+    try:
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=unlock)
+        else:
+            shutil.rmtree(path, onerror=unlock)
+    except OSError:
+        # Fichier bloqué : on écarte le dossier plutôt que d'échouer.
+        trash = "%s_ancien_%d" % (path, int(time.time()))
+        os.rename(path, trash)
+        shutil.rmtree(trash, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- arrêt propre
+def _stop_running(cmds, lines):
+    mod = sys.modules.get(PACKAGE)
+    if mod is not None:
+        try:
+            mod.stop()
+            _log(lines, "outil arrêté")
+        except Exception as exc:  # noqa: BLE001 - on continue le nettoyage
+            _log(lines, "arrêt de l'outil : %s" % exc)
+    try:
+        if cmds.workspaceControl(WORKSPACE, exists=True):
+            cmds.workspaceControl(WORKSPACE, e=True, close=True)
+            cmds.deleteUI(WORKSPACE, control=True)
+            _log(lines, "palette fermée")
+    except Exception as exc:  # noqa: BLE001
+        _log(lines, "fermeture de la palette : %s" % exc)
+    try:
+        if cmds.currentCtx() == CTX:
+            cmds.setToolTo("selectSuperContext")
+        if cmds.contextInfo(CTX, exists=True):
+            cmds.deleteUI(CTX, toolContext=True)
+    except Exception as exc:  # noqa: BLE001
+        _log(lines, "contexte d'outil : %s" % exc)
+    try:
+        if cmds.objExists(PREVIEW_NODE):
+            state = cmds.undoInfo(q=True, state=True)
+            cmds.undoInfo(stateWithoutFlush=False)
+            try:
+                cmds.delete(PREVIEW_NODE)
+            finally:
+                cmds.undoInfo(stateWithoutFlush=state)
+    except Exception as exc:  # noqa: BLE001
+        _log(lines, "nœud d'aperçu : %s" % exc)
+    try:
+        if cmds.pluginInfo(PLUGIN, q=True, loaded=True):
+            cmds.unloadPlugin(PLUGIN, force=True)
+            _log(lines, "plug-in d'aperçu déchargé")
+    except Exception as exc:  # noqa: BLE001
+        _log(lines, "déchargement du plug-in : %s" % exc)
+    # Plug-in des dessins : jamais déchargé de force si la scène contient des
+    # dessins PLASMA (ils deviendraient inconnus). Son enveloppe ne change pas ;
+    # l'aspect des dessins vient du paquet, qui est bien mis à jour.
+    try:
+        if cmds.pluginInfo(NODES_PLUGIN, q=True, loaded=True):
+            drawings = cmds.ls(type=NODE_TYPE) or []
+            if drawings:
+                _log(lines, "plug-in des dessins gardé chargé (%d dessins dans la scène)" % len(drawings))
+            else:
+                cmds.unloadPlugin(NODES_PLUGIN)
+                _log(lines, "plug-in des dessins déchargé")
+    except Exception as exc:  # noqa: BLE001
+        _log(lines, "plug-in des dessins : %s" % exc)
+    gone = [n for n in list(sys.modules) if n == PACKAGE or n.startswith(PACKAGE + ".") or n == PLUGIN
+            or n == NODES_PLUGIN]
+    for n in gone:
+        del sys.modules[n]
+    if gone:
+        _log(lines, "ancien code retiré de la mémoire (%d modules)" % len(gone))
+
+
+# ---------------------------------------------------------------- fichiers
+def _candidate_dirs(cmds):
+    app = cmds.internalVar(userAppDir=True)
+    ver = cmds.about(version=True).split()[0]
+    dirs = [cmds.internalVar(userScriptDir=True),
+            os.path.join(app, ver, "scripts"),
+            os.path.join(app, "scripts")]
+    return [os.path.normpath(d) for d in dirs]
+
+
+def _install_files(cmds, src, lines):
+    target_root = _candidate_dirs(cmds)[0]
+    target = os.path.join(target_root, PACKAGE)
+    src_norm = os.path.normcase(os.path.normpath(src))
+    # Copies installées dans les dossiers Maya de l'utilisateur : retirées.
+    for d in _candidate_dirs(cmds):
+        old = os.path.join(d, PACKAGE)
+        if os.path.normcase(old) == src_norm or not _is_ours(old):
+            continue
+        _log(lines, "ancienne version %s retirée : %s" % (_version_of(old), old))
+        _rmtree(old)
+    # Autres copies visibles par Python (dossier ajouté à la main) : on ne
+    # touche pas aux fichiers, mais elles ne masquent plus la nouvelle version.
+    maya_dirs = set(os.path.normcase(d) for d in _candidate_dirs(cmds))
+    for p in list(sys.path):
+        if not p:
+            continue
+        pn = os.path.normcase(os.path.normpath(p))
+        if pn in maya_dirs or os.path.normcase(os.path.join(pn, PACKAGE)) == src_norm:
+            continue
+        if _is_ours(os.path.join(p, PACKAGE)):
+            sys.path.remove(p)
+            _log(lines, "ATTENTION : autre copie ignorée pour cette session : %s. "
+                        "Supprime-la (ou retire ce chemin de userSetup.py) pour éviter un conflit "
+                        "au prochain démarrage." % os.path.join(p, PACKAGE))
+    if os.path.normcase(os.path.normpath(target)) == src_norm:
+        _log(lines, "le zip a été décompressé dans le dossier de scripts : rien à copier")
+    else:
+        if os.path.isdir(target):
+            if _is_ours(target):
+                _rmtree(target)  # copie partielle
+            else:  # dossier homonyme qui n'est pas PLASMA : mis de côté, pas supprimé
+                backup = "%s_sauvegarde_%d" % (target, int(time.time()))
+                os.rename(target, backup)
+                _log(lines, "dossier homonyme mis de côté : %s" % backup)
+        if not os.path.isdir(target_root):
+            os.makedirs(target_root)
+        shutil.copytree(src, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    if target_root not in sys.path:
+        sys.path.insert(0, target_root)
+    _log(lines, "version %s copiée dans %s" % (_version_of(target), target))
+    return target
+
+
+# ---------------------------------------------------------------- étagère
+def _shelf_button(cmds, mel, target, lines):
+    try:
+        top = mel.eval("$plasmaTmp = $gShelfTopLevel")
+    except Exception:  # noqa: BLE001
+        top = None
+    if not top or not cmds.tabLayout(top, exists=True):
+        _log(lines, "étagère introuvable : pas de bouton (la palette s'ouvre quand même)")
+        return None
+    shelves = cmds.tabLayout(top, q=True, childArray=True) or []
+    home = None
+    removed = 0
+    for shelf in shelves:
+        for b in cmds.shelfLayout(shelf, q=True, childArray=True) or []:
+            try:
+                if cmds.objectTypeUI(b) != "shelfButton":
+                    continue
+                tag = cmds.shelfButton(b, q=True, docTag=True) or ""
+                cmd = cmds.shelfButton(b, q=True, command=True) or ""
+            except Exception:  # noqa: BLE001
+                continue
+            if tag == DOC_TAG or (PACKAGE in cmd and "show()" in cmd):
+                home = home or shelf
+                cmds.deleteUI(b)
+                removed += 1
+    shelf = home or cmds.tabLayout(top, q=True, selectTab=True)
+    icons = os.path.join(target, "icons")
+    icon = os.path.join(icons, "plasma_dessin.png").replace("\\", "/")
+    cmds.shelfButton(
+        parent=shelf, label="PLASMA", docTag=DOC_TAG, image=icon, image1=icon,
+        annotation="PLASMA · Lignes de force : ouvrir la palette",
+        command=SHELF_COMMAND, sourceType="python",
+        menuItem=[("Ouvrir la palette", SHELF_COMMAND),
+                  ("Diagnostic", "import plasma_dessin\nplasma_dessin.diagnostic()"),
+                  ("Arrêter l'outil", "import plasma_dessin\nplasma_dessin.stop()")],
+        menuItemPython=[0, 1, 2])
+    try:
+        mel.eval("saveAllShelves $gShelfTopLevel")
+    except Exception as exc:  # noqa: BLE001
+        _log(lines, "sauvegarde des étagères : %s" % exc)
+    _log(lines, "bouton PLASMA %s sur l'étagère « %s »" % ("remplacé" if removed else "ajouté", shelf))
+    return shelf
+
+
+# ---------------------------------------------------------------- entrée
+def install():
+    from maya import cmds, mel
+
+    lines = []
+    src = os.path.join(_here(), PACKAGE)
+    if not _is_ours(src):
+        msg = ("Dossier %s introuvable à côté de l'installateur. Décompresse tout le zip, "
+               "puis glisse INSTALLER_glisser_dans_maya.py depuis le dossier décompressé." % PACKAGE)
+        cmds.confirmDialog(title="PLASMA", message=msg, button=["OK"])
+        raise RuntimeError(msg)
+    new_version = _version_of(src)
+    _log(lines, "installation de PLASMA %s depuis %s" % (new_version, src))
+    _stop_running(cmds, lines)
+    target = _install_files(cmds, src, lines)
+    shelf = _shelf_button(cmds, mel, target, lines)
+
+    import plasma_dessin  # la copie qui vient d'être installée
+    if os.path.normcase(os.path.dirname(os.path.abspath(plasma_dessin.__file__))) != os.path.normcase(target):
+        _log(lines, "ATTENTION : Python charge %s au lieu de %s" % (plasma_dessin.__file__, target))
+    # Plug-in des dessins : chargé et marqué en chargement automatique, pour que
+    # les scènes qui contiennent des dessins PLASMA s'ouvrent toujours bien.
+    nodes_path = os.path.join(target, "maya_tool", NODES_PLUGIN + ".py")
+    try:
+        if not cmds.pluginInfo(NODES_PLUGIN, q=True, loaded=True):
+            cmds.loadPlugin(nodes_path, quiet=True)
+        cmds.pluginInfo(nodes_path, edit=True, autoload=True)
+        _log(lines, "plug-in des dessins chargé, chargement automatique au démarrage de Maya")
+    except Exception as exc:  # noqa: BLE001
+        _log(lines, "plug-in des dessins : %s" % exc)
+    _write_log(cmds, lines)
+    plasma_dessin.show()
+    text = "PLASMA %s installé%s" % (new_version, (" · bouton sur l'étagère %s" % shelf) if shelf else "")
+    try:
+        cmds.inViewMessage(amg="<hl>%s</hl>" % text, pos="topCenter", fade=True, fadeStayTime=4000)
+    except Exception:  # noqa: BLE001
+        pass
+    print("[PLASMA installateur] " + text)
+    return target
+
+
+def _write_log(cmds, lines):
+    try:
+        path = os.path.join(cmds.internalVar(userAppDir=True), "plasma_dessin_journal.txt")
+        with open(path, "a", encoding="utf-8") as f:
+            for t in lines:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "installateur : " + t + "\n")
+    except OSError:
+        pass
+
+
+def onMayaDroppedPythonFile(*_args):
+    """Appelé par Maya quand ce fichier est glissé dans une vue."""
+    install()
+
+
+if __name__ == "__main__":
+    import importlib.util
+    if importlib.util.find_spec("maya") is not None:
+        install()
+    else:
+        print("Glisse ce fichier dans une vue 3D de Maya.")

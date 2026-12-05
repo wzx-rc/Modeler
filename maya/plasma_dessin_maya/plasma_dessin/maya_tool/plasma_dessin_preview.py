@@ -1,0 +1,428 @@
+"""Plug-in Maya (API 2.0) : aperçu du dessin dans le Viewport 2.0, et commande
+annulable `plasmaQuadFill` qui crée le maillage du remplissage en quads.
+
+Un localisateur temporaire, jamais sauvegardé, dessine l'état de la session
+par MUIDrawManager : lignes en cours, fantôme, poignées, cible d'accroche et
+textes d'aide. Rien n'est écrit dans la scène pendant le dessin.
+"""
+import json
+import math
+
+import maya.api.OpenMaya as om
+import maya.api.OpenMayaRender as omr
+import maya.api.OpenMayaUI as omui
+
+
+def maya_useNewAPI():
+    pass
+
+
+NODE_NAME = "plasmaDessinPreview"
+NODE_ID = om.MTypeId(0x0007F3A1)  # plage réservée aux plug-ins locaux
+DB_CLASS = "drawdb/geometry/plasmaDessinPreview"
+REGISTRANT = "plasmaDessinPreviewOverride"
+
+ACCENT = om.MColor((0.39, 0.89, 0.69, 1.0))
+ACCENT_DIM = om.MColor((0.39, 0.89, 0.69, 0.45))
+SAND = om.MColor((0.95, 0.75, 0.45, 1.0))
+WHITE = om.MColor((0.95, 0.96, 0.97, 1.0))
+GREY = om.MColor((0.62, 0.66, 0.70, 0.9))
+DARK = om.MColor((0.08, 0.10, 0.12, 1.0))
+WARN = om.MColor((1.0, 0.62, 0.35, 1.0))
+GUIDE = om.MColor((0.67, 0.55, 1.0, 1.0))      # lignes guides internes
+GUIDE_DIM = om.MColor((0.67, 0.55, 1.0, 0.45))
+PLANE_GRID = om.MColor((0.45, 0.75, 1.0, 0.35))  # grille du plan de dessin
+UP = om.MVector(0.0, 1.0, 0.0)
+
+
+def _t(text):
+    """Texte pour MUIDrawManager, qui ne sait dessiner que l'ASCII (un accent
+    fait apparaître des carrés puis tout l'alphabet de la police)."""
+    try:
+        from plasma_dessin.core.texte import ascii_text
+        return ascii_text(text)
+    except Exception:
+        return str(text).encode("ascii", "replace").decode("ascii")
+
+
+def _overlay():
+    try:
+        from plasma_dessin.maya_tool import controller
+        return controller.current_overlay()
+    except Exception:
+        return None
+
+
+class PreviewNode(omui.MPxLocatorNode):
+    def __init__(self):
+        omui.MPxLocatorNode.__init__(self)
+
+    @staticmethod
+    def creator():
+        return PreviewNode()
+
+    @staticmethod
+    def initialize():
+        pass
+
+    def isBounded(self):
+        return False
+
+    def excludeAsLocator(self):
+        # Reste visible même si l'affichage des localisateurs est coupé.
+        return False
+
+
+class PreviewData(om.MUserData):
+    def __init__(self):
+        try:
+            om.MUserData.__init__(self, False)
+        except TypeError:
+            om.MUserData.__init__(self)
+        self.overlay = None
+
+
+class PreviewOverride(omr.MPxDrawOverride):
+    def __init__(self, obj):
+        omr.MPxDrawOverride.__init__(self, obj, None, True)
+
+    @staticmethod
+    def creator(obj):
+        return PreviewOverride(obj)
+
+    def supportedDrawAPIs(self):
+        return omr.MRenderer.kAllDevices
+
+    def isBounded(self, objPath, cameraPath):
+        return False
+
+    def boundingBox(self, objPath, cameraPath):
+        return om.MBoundingBox()
+
+    def hasUIDrawables(self):
+        return True
+
+    def prepareForDraw(self, objPath, cameraPath, frameContext, oldData):
+        data = oldData if isinstance(oldData, PreviewData) else PreviewData()
+        data.overlay = _overlay()
+        return data
+
+    def addUIDrawables(self, objPath, dm, frameContext, data):
+        ov = getattr(data, "overlay", None)
+        if ov is None or not ov.active:
+            return
+        vx, vy, vw, vh = frameContext.getViewportDimensions()
+        guide = getattr(ov, "guide", False)
+        accent, accent_dim = (GUIDE, GUIDE_DIM) if guide else (ACCENT, ACCENT_DIM)
+        vpm = frameContext.getMatrix(omr.MFrameContext.kViewProjMtx)
+
+        lift = getattr(ov, "lift", None)  # mesh source : (x, z) -> (x, y, z) relevé
+
+        def w3(p):
+            if lift is not None:
+                return om.MPoint(*lift(p))
+            return om.MPoint(p[0], 0.0, p[1])
+
+        def px(p):
+            q = w3(p) * vpm
+            if q.w <= 1e-9:
+                return None
+            return om.MPoint(vx + (q.x / q.w + 1.0) * 0.5 * vw,
+                             vy + (q.y / q.w + 1.0) * 0.5 * vh)
+
+        drape = getattr(ov, "drape", None)
+
+        def strip(points, closed):
+            if drape is not None and len(points) >= 2:  # la ligne épouse le scan
+                pts3 = drape(points, closed)
+                arr = om.MPointArray([om.MPoint(*q) for q in pts3])
+                if closed:
+                    arr.append(om.MPoint(*pts3[0]))
+                dm.lineStrip(arr, False)
+                return
+            arr = om.MPointArray([w3(p) for p in points])
+            if closed and points:
+                arr.append(w3(points[0]))
+            dm.lineStrip(arr, False)
+
+        try:
+            dm.beginDrawable(omr.MUIDrawManager.kNonSelectable)
+        except Exception:
+            dm.beginDrawable()
+        xray = hasattr(dm, "beginDrawInXray")
+        if xray:
+            dm.beginDrawInXray()
+
+        # Plan de dessin (hard surface) : grille fine sur le plan.
+        grid = getattr(ov, "plane_grid", None)
+        if grid:
+            dm.setLineStyle(omr.MUIDrawManager.kSolid)
+            dm.setLineWidth(1.0)
+            dm.setColor(PLANE_GRID)
+            for a, b in grid:
+                dm.line(om.MPoint(*a), om.MPoint(*b))
+
+        # Points des composants validés : cibles possibles de reprise.
+        dm.setColor(ACCENT_DIM)
+        for p in ov.scene_points:
+            s = px(p)
+            if s is not None:
+                dm.circle2d(s, 2.5, True)
+
+        # Références idéales en pointillés.
+        dm.setLineStyle(omr.MUIDrawManager.kDashed)
+        dm.setLineWidth(1.0)
+        dm.setColor(GREY)
+        for circ in (ov.reference_circle, ov.ghost_circle):
+            if circ is not None and circ[1] > 1e-9:
+                if lift is None:
+                    dm.circle(w3(circ[0]), UP, circ[1], False)
+                else:  # posé sur le scan : cercle relevé point par point
+                    c, r = circ
+                    strip([(c[0] + r * math.cos(2 * math.pi * k / 64), c[1] + r * math.sin(2 * math.pi * k / 64))
+                           for k in range(64)], True)
+        dm.setColor(accent)
+        dm.setLineWidth(1.5)
+        for a, b in ov.ghost_lines:
+            strip([a, b], False)
+        # Poignées de tangente des courbes, en pointillés sable.
+        dm.setColor(SAND)
+        dm.setLineWidth(1.0)
+        for a, b in ov.control_lines:
+            dm.line(w3(a), w3(b))
+
+        # Composant en cours.
+        dm.setLineStyle(omr.MUIDrawManager.kSolid)
+        if len(ov.raw_stroke) >= 2:  # crayon : le trait brut suit la main
+            dm.setColor(WHITE)
+            dm.setLineWidth(1.5)
+            strip(ov.raw_stroke, False)
+        if len(ov.smooth_curve) >= 2:  # courbe idéale fine sous la ligne segmentée
+            dm.setColor(accent_dim)
+            dm.setLineWidth(1.0)
+            strip(ov.smooth_curve, False)
+        dm.setLineWidth(2.5)
+        dm.setColor(accent)
+        if len(ov.pending_line) >= 2:
+            if guide:  # ligne guide : violette et en tirets, pour ne pas la confondre avec un bord
+                dm.setLineStyle(omr.MUIDrawManager.kDashed)
+            strip(ov.pending_line, ov.pending_closed)
+            dm.setLineStyle(omr.MUIDrawManager.kSolid)
+
+        # Centre du cercle.
+        if ov.center is not None:
+            s = px(ov.center)
+            if s is not None:
+                dm.setColor(GREY)
+                dm.setLineWidth(1.0)
+                dm.line2d(om.MPoint(s.x - 6, s.y), om.MPoint(s.x + 6, s.y))
+                dm.line2d(om.MPoint(s.x, s.y - 6), om.MPoint(s.x, s.y + 6))
+
+        # Poignées : mobiles en anneau vert, fixes en sable plein, saisie en grand.
+        dm.setLineWidth(1.5)
+        for p, role in ov.handles:
+            s = px(p)
+            if s is None:
+                continue
+            if role == "fixed":
+                dm.setColor(SAND)
+                dm.circle2d(s, 5.0, True)
+            elif role == "mobile":
+                dm.setColor(DARK)
+                dm.circle2d(s, 3.5, True)
+                dm.setColor(accent)
+                dm.circle2d(s, 3.5, False)
+            elif role == "anchor":
+                dm.setColor(accent)
+                dm.rect2d(s, om.MVector(0, 1, 0), 4.0, 4.0, True)
+            elif role == "grip":  # point saisi sur la courbe
+                dm.setColor(SAND)
+                dm.circle2d(s, 4.0, True)
+            elif role == "tangent":
+                dm.setColor(SAND)
+                dm.circle2d(s, 3.0, True)
+            elif role == "hot":
+                dm.setColor(SAND)
+                dm.circle2d(s, 8.0, False)
+                dm.circle2d(s, 4.0, True)
+            else:
+                dm.setColor(accent)
+                dm.circle2d(s, 4.0, True)
+
+        # Étiquettes du nombre de segments (pavé sombre, chiffre clair).
+        dm.setFontSize(omr.MUIDrawManager.kDefaultFontSize)
+        for p, text in ov.badges:
+            s = px(p)
+            if s is None:
+                continue
+            c = om.MPoint(s.x, s.y)
+            half_w = 5.0 + 3.5 * len(text)
+            dm.setColor(DARK)
+            dm.rect2d(c, om.MVector(0, 1, 0), half_w, 9.0, True)
+            dm.setColor(WHITE)
+            dm.text2d(om.MPoint(c.x, c.y - 6), _t(text), omr.MUIDrawManager.kCenter)
+
+        # Curseur : croix fine sur la grille, anneau sable sur un point existant.
+        c = ov.cursor
+        cs = px(c.pos) if c is not None else None
+        if cs is not None:
+            if c.kind in ("point", "pending"):
+                dm.setColor(SAND)
+                dm.setLineWidth(2.0)
+                dm.circle2d(cs, 9.0, False)
+            else:
+                dm.setColor(WHITE)
+                dm.setLineWidth(1.0)
+                r = 5.0 if c.kind == "grid" else 3.0
+                dm.line2d(om.MPoint(cs.x - r, cs.y), om.MPoint(cs.x + r, cs.y))
+                dm.line2d(om.MPoint(cs.x, cs.y - r), om.MPoint(cs.x, cs.y + r))
+            if ov.cursor_label:
+                dm.setFontSize(16 if ov.segment_gesture else omr.MUIDrawManager.kDefaultFontSize)
+                dm.setColor(SAND if ov.segment_gesture else WHITE)
+                dm.text2d(om.MPoint(cs.x + 16, cs.y + 10), _t(ov.cursor_label))
+
+        # Bandeau d'aide en haut à gauche de chaque vue.
+        dm.setFontSize(omr.MUIDrawManager.kDefaultFontSize)
+        top = vy + vh - 28
+        dm.setColor(accent)
+        dm.text2d(om.MPoint(vx + 14, top), _t("PLASMA  -  " + ov.tool_label))
+        dm.setColor(WHITE)
+        dm.text2d(om.MPoint(vx + 14, top - 18), _t(ov.hint))
+        if ov.message:
+            dm.setColor(WARN)
+            dm.text2d(om.MPoint(vx + 14, top - 36), _t(ov.message))
+        dm.setColor(GREY)
+        dm.text2d(om.MPoint(vx + 14, vy + 14), _t(ov.keys))
+
+        if xray:
+            dm.endDrawInXray()
+        dm.endDrawable()
+
+
+class QuadFillCmd(om.MPxCommand):
+    """plasmaQuadFill '<json>' : crée un maillage de quads sur Y = 0.
+
+    json = {"name": str, "vertices": [[x, z] ou [x, y, z], ...], "faces": [[i, j, k, l], ...]}
+    Deux coordonnées : sommet sur Y = 0. Trois : sommet relevé sur un mesh source.
+    Annulable : Ctrl+Z supprime le maillage, Ctrl+Y le recrée.
+    """
+    NAME = "plasmaQuadFill"
+
+    def __init__(self):
+        om.MPxCommand.__init__(self)
+        self._data = None
+        self._handle = None
+
+    @staticmethod
+    def creator():
+        return QuadFillCmd()
+
+    @staticmethod
+    def new_syntax():
+        syntax = om.MSyntax()
+        syntax.addArg(om.MSyntax.kString)
+        return syntax
+
+    def isUndoable(self):
+        return True
+
+    def doIt(self, args):
+        db = om.MArgDatabase(self.syntax(), args)
+        self._data = json.loads(db.commandArgumentString(0))
+        self.redoIt()
+
+    def redoIt(self):
+        d = self._data
+        points = om.MPointArray([om.MPoint(v[0], v[1], v[2]) if len(v) == 3 else om.MPoint(v[0], 0.0, v[1])
+                                 for v in d["vertices"]])
+        counts = [len(f) for f in d["faces"]]
+        connects = [i for f in d["faces"] for i in f]
+        xform = om.MFnMesh().create(points, counts, connects)
+        fn = om.MFnDagNode(xform)
+        fn.setName(d.get("name", "plasma_quads_01"))
+        path = fn.fullPathName()
+        mod = om.MDGModifier()
+        mod.commandToExecute('sets -e -forceElement initialShadingGroup "%s"' % path)
+        mod.doIt()
+        planes = d.get("planes")
+        if planes:
+            # Données du dessin pour le redressement : sommets issus d'une même face.
+            tattr = om.MFnTypedAttribute()
+            attr = tattr.create("plasmaPlanes", "plpl", om.MFnData.kString)
+            dep = om.MFnDependencyNode(xform)
+            dep.addAttribute(attr)
+            dep.findPlug("plasmaPlanes", False).setString(json.dumps(planes))
+        self._handle = om.MObjectHandle(xform)
+        self.clearResult()
+        self.setResult(path)
+
+    def undoIt(self):
+        if self._handle is not None and self._handle.isValid():
+            mod = om.MDagModifier()
+            mod.deleteNode(self._handle.object())
+            mod.doIt()
+        self._handle = None
+
+
+class SetPointsCmd(om.MPxCommand):
+    """plasmaSetPoints '<json>' : nouvelles positions des sommets d'un maillage
+    (redressement). json = {"mesh": nom, "points": [[x, y, z], ...]} en espace
+    monde. Annulable : Ctrl+Z remet les anciennes positions."""
+    NAME = "plasmaSetPoints"
+
+    def __init__(self):
+        om.MPxCommand.__init__(self)
+        self._path = None
+        self._old = None
+        self._new = None
+
+    @staticmethod
+    def creator():
+        return SetPointsCmd()
+
+    @staticmethod
+    def new_syntax():
+        syntax = om.MSyntax()
+        syntax.addArg(om.MSyntax.kString)
+        return syntax
+
+    def isUndoable(self):
+        return True
+
+    def doIt(self, args):
+        db = om.MArgDatabase(self.syntax(), args)
+        d = json.loads(db.commandArgumentString(0))
+        sel = om.MSelectionList()
+        sel.add(d["mesh"])
+        path = sel.getDagPath(0)
+        path.extendToShape()
+        self._path = path
+        fn = om.MFnMesh(path)
+        self._old = fn.getPoints(om.MSpace.kWorld)
+        if len(d["points"]) != len(self._old):
+            raise RuntimeError("plasmaSetPoints : %d points pour %d sommets" % (len(d["points"]), len(self._old)))
+        self._new = om.MPointArray([om.MPoint(*p) for p in d["points"]])
+        self.redoIt()
+
+    def redoIt(self):
+        om.MFnMesh(self._path).setPoints(self._new, om.MSpace.kWorld)
+
+    def undoIt(self):
+        om.MFnMesh(self._path).setPoints(self._old, om.MSpace.kWorld)
+
+
+def initializePlugin(obj):
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.14.0", "Any")
+    plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
+    plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
+    plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,
+                        om.MPxNode.kLocatorNode, DB_CLASS)
+    omr.MDrawRegistry.registerDrawOverrideCreator(DB_CLASS, REGISTRANT, PreviewOverride.creator)
+
+
+def uninitializePlugin(obj):
+    plugin = om.MFnPlugin(obj)
+    plugin.deregisterCommand(QuadFillCmd.NAME)
+    plugin.deregisterCommand(SetPointsCmd.NAME)
+    omr.MDrawRegistry.deregisterDrawOverrideCreator(DB_CLASS, REGISTRANT)
+    plugin.deregisterNode(NODE_ID)

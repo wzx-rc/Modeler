@@ -1,0 +1,321 @@
+"""Test de fumée de la couche Maya SANS Maya : faux modules maya + vrai PySide6 hors écran.
+Lancer : QT_QPA_PLATFORM=offscreen python tests/smoke_couche_maya_hors_maya.py .  (depuis plasma_dessin_maya)"""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from faux_maya import (QtCore, QtGui, QtWidgets, H, View, ctx_state, created, cmds,  # noqa: E402
+                       plugin_state, view_widget, child, mock, ls)
+import plasma_dessin
+pal = plasma_dessin.show()
+from plasma_dessin.maya_tool import controller as ctl
+c = ctl.get()
+c._cursor_over_view = lambda: True
+assert not c.active
+pal.tool_buttons["segment"].click()
+assert c.active, "tool should activate from palette"
+assert ctl.current_overlay() is not None
+assert set(ctx_state["cb"]) == {"pressCommand", "dragCommand", "releaseCommand"}, ctx_state["cb"]
+# bouton droit : ignoré (menus de Maya). Bouton du milieu sans Maj : rien.
+ctx_state["button"] = 3; ctx_state["anchorPoint"] = [20, H - 20, 0]
+ctx_state["cb"]["pressCommand"](); assert not c.left_down and not c.middle_down
+ctx_state["button"] = 2
+ctx_state["cb"]["pressCommand"](); assert not c.left_down and c.middle_down and c.session.gesture is None
+ctx_state["cb"]["releaseCommand"](); assert not c.middle_down
+ctx_state["button"] = 1
+# Rayon et reprojection (doc API 2.0) : un point visible doit se reprojeter sous le curseur,
+# sinon l'accroche aux points existants (rayon de 12 px à l'écran) ne trouve jamais rien.
+ptr = c._make_pointer(View(), view_widget, 200, H - 100)
+assert ptr.world is not None and abs(ptr.world[0] - 10) < 1e-6 and abs(ptr.world[1] - 5) < 1e-6, ptr.world
+back = ptr.project(ptr.world)
+assert back is not None, "point visible considéré comme coupé par worldToView"
+assert abs(back[0] - 200) < 1 and abs(back[1] - 100) < 1, back
+
+mods_now = [QtCore.Qt.NoModifier]
+QtWidgets.QApplication.queryKeyboardModifiers = staticmethod(lambda: mods_now[0])
+def mouse(w, typ, x, y, btn=QtCore.Qt.LeftButton, mods=QtCore.Qt.NoModifier):
+    """Simule Maya : clic / glisser / relâche passent par les rappels du contexte,
+    le survol par le suivi du curseur. Alt : Maya garde la souris pour la caméra."""
+    mods_now[0] = mods
+    if mods & QtCore.Qt.AltModifier:
+        return
+    cb = ctx_state["cb"]
+    pt = [x, H - y, 0]
+    if typ == QtCore.QEvent.MouseButtonPress:
+        ctx_state["anchorPoint"] = ctx_state["dragPoint"] = pt
+        ctx_state["button"] = 2 if btn == QtCore.Qt.MiddleButton else 1
+        cb["pressCommand"]()
+    elif typ == QtCore.QEvent.MouseMove and btn != QtCore.Qt.NoButton:
+        ctx_state["dragPoint"] = pt; cb["dragCommand"]()
+    elif typ == QtCore.QEvent.MouseMove:
+        c._hover((View(), view_widget, QtCore.QPoint(int(x), int(y))))
+    else:
+        ctx_state["dragPoint"] = pt; cb["releaseCommand"]()
+    mods_now[0] = QtCore.Qt.NoModifier
+def key(k, mods=QtCore.Qt.NoModifier):
+    for t in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease):
+        QtWidgets.QApplication.sendEvent(child, QtGui.QKeyEvent(t, k, mods))
+
+M, P, R = QtCore.QEvent.MouseMove, QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonRelease
+s = c.session
+mouse(child, M, 20, 20, QtCore.Qt.NoButton)
+assert s.hover is not None and s.hover.pos == (1.0, 1.0), s.hover
+mouse(child, P, 20, 20); mouse(child, M, 60, 20); mouse(child, M, 100, 60); mouse(child, R, 100, 60)
+assert s.pending.points == [(1.0, 1.0), (5.0, 3.0)], s.pending.points
+assert pal.validate.isEnabled()
+key(QtCore.Qt.Key_W)
+assert s.pending is None and created == ["plasma_segment_01"], (s.pending, created)
+# Alt+drag goes to Maya (camera), not consumed
+consumed_before = s.pending
+mouse(child, P, 50, 50, mods=QtCore.Qt.AltModifier)
+assert s.pending is None
+# circle + shift drag
+pal.tool_buttons["circle"].click()
+assert s.tool == "circle"
+mouse(child, P, 200, 200); mouse(child, M, 230, 200); mouse(child, M, 260, 200); mouse(child, R, 260, 200)
+assert len(s.pending.points) == 2
+SH = QtCore.Qt.ShiftModifier
+MB = QtCore.Qt.MiddleButton
+# Maj + clic gauche : plus de réglage des segments (c'est Maj + bouton milieu).
+seg0 = s.pending.segments
+mouse(child, P, 300, 300, mods=SH); mouse(child, M, 348, 300, mods=SH); mouse(child, R, 348, 300, mods=SH)
+assert s.pending.segments == seg0, s.pending.segments
+key(QtCore.Qt.Key_Escape); assert s.pending is None
+mouse(child, P, 200, 200); mouse(child, M, 230, 200); mouse(child, M, 260, 200); mouse(child, R, 260, 200)
+mouse(child, P, 300, 300, btn=MB, mods=SH)
+mouse(child, M, 348, 300, btn=MB, mods=SH); mouse(child, R, 348, 300, btn=MB, mods=SH)
+assert s.pending.segments == 20, s.pending.segments
+assert not c.middle_down and not c.left_down
+assert pal.segments.value() == 20
+# switching tools while drawing refused
+pal.tool_buttons["segment"].click()
+assert s.tool == "circle" and "Échap" in pal.message.text(), pal.message.text()
+key(QtCore.Qt.Key_Escape)
+assert s.pending is None
+# freehand: pencil stroke -> vectorized -> edit -> W
+import math
+pal.tool_buttons["freehand"].click()
+assert s.tool == "freehand"
+pts = [(100 + 200 * math.cos(math.pi * i / 60) * -1 + 200, 300 - 150 * math.sin(math.pi * i / 60)) for i in range(61)]
+mouse(child, P, *pts[0])
+for q in pts[1:]:
+    mouse(child, M, *q)
+mouse(child, R, *pts[-1])
+assert s.pending is not None and s.pending.ctrl, s.message
+assert len(s.pending.ctrl) - 2 <= 4, len(s.pending.ctrl)
+ov = ctl.current_overlay()
+assert ov.badges and ov.control_lines
+mouse(child, P, 300, 50, btn=MB, mods=SH); mouse(child, M, 336, 50, btn=MB, mods=SH); mouse(child, R, 336, 50, btn=MB, mods=SH)
+n = s.pending.segments
+assert pal.segments.value() == n
+key(QtCore.Qt.Key_W)
+assert s.pending is None and created[-1].startswith("plasma_freehand"), created
+# rectangle + circle -> fill in quads via the palette button
+import json as _json
+recorded = []
+_orig_create = c.scene.create
+def _rec(data):
+    recorded.append(data); return _orig_create(data)
+c.scene.create = _rec
+c.session.scene = c.scene
+c.scene.components = lambda: [dict(d, id=str(i)) for i, d in enumerate(recorded)]
+pal.tool_buttons["rect"].click()
+mouse(child, P, 100, 60); mouse(child, M, 200, 160); mouse(child, M, 300, 260); mouse(child, R, 300, 260)
+key(QtCore.Qt.Key_W)
+pal.tool_buttons["circle"].click()
+mouse(child, P, 200, 160); mouse(child, M, 230, 160); mouse(child, M, 250, 160); mouse(child, R, 250, 160)
+pal.segments.setValue(20)
+key(QtCore.Qt.Key_W)
+assert [d["type"] for d in recorded] == ["rect", "circle"], recorded
+pal.fill_btn.click()
+call = cmds.plasmaQuadFill.call_args
+assert call, s.message
+payload = _json.loads(call[0][0])
+assert len(payload["faces"]) % 20 == 0 and all(len(f) == 4 for f in payload["faces"]), len(payload["faces"])
+assert "quads créés" in pal.message.text(), pal.message.text()
+pal.respect.setChecked(False); pal.fill_btn.click()
+payload2 = _json.loads(cmds.plasmaQuadFill.call_args[0][0])
+assert len(payload2["faces"]) > 0 and "quads créés" in pal.message.text()
+# G -> guide line; segment from the right edge to the circle, then fill follows it
+key(QtCore.Qt.Key_G)
+assert s.guide and pal.guide.isChecked() and ctl.current_overlay().guide
+pal.tool_buttons["segment"].click()
+mouse(child, P, 300, 160); mouse(child, R, 300, 160)
+mouse(child, M, 250, 160, QtCore.Qt.NoButton); mouse(child, P, 250, 160); mouse(child, R, 250, 160)
+key(QtCore.Qt.Key_W)
+assert recorded[-1].get("role") == "guide" and created[-1].startswith("plasma_guide_segment"), created
+pal.guide.click()
+assert not s.guide
+pal.respect.setChecked(True); pal.fill_btn.click()
+assert "1 ligne guide" in pal.message.text(), pal.message.text()
+# Mesh source (scan): select, offset, draw on it, fill lifted above it
+from plasma_dessin.maya_tool import surface as msurf
+from plasma_dessin.core.surface import heightfield
+scan = heightfield(lambda x, z: 0.5 * x + 1.0, -5, 30, -5, 30, 7, 7)
+msurf.mesh_from_selection = lambda: "|scan"
+msurf.MayaMeshSurface = lambda node: scan
+pal.source_btn.click()
+assert c.scene.lifter.active and "scan" in pal.source.text(), pal.source.text()
+pal.offset.setValue(0.5)
+assert abs(c.scene.lifter.offset - 0.5) < 1e-12
+assert ctl.current_overlay().lift is not None and "sur scan" in ctl.current_overlay().tool_label
+mouse(child, M, 100, 100, QtCore.Qt.NoButton)
+assert s.hover is not None and abs(s.hover.pos[0] - 5.0) < 1e-6 and abs(s.hover.pos[1] - 5.0) < 1e-6, s.hover
+pal.tool_buttons["segment"].click()
+mouse(child, P, 100, 100); mouse(child, R, 100, 100)
+mouse(child, M, 200, 100, QtCore.Qt.NoButton); mouse(child, P, 200, 100); mouse(child, R, 200, 100)
+key(QtCore.Qt.Key_W)
+def last_data():
+    """Données écrites sur le dernier nœud de dessin PLASMA (attribut plasmaData)."""
+    for call in reversed(cmds.setAttr.call_args_list):
+        if call[0] and str(call[0][0]).endswith(".plasmaData"):
+            return _json.loads(call[0][1])
+    raise AssertionError("aucun plasmaData écrit")
+pts3 = last_data()["draw3d"]
+import math as _m
+nrm = (-0.5 / _m.sqrt(1.25), 1 / _m.sqrt(1.25))
+assert len(pts3) > len(recorded[-1]["points"])  # la courbe épouse le scan (redécoupée)
+for x, y, z in pts3:
+    x0 = x - nrm[0] * 0.5
+    assert abs(y - (0.5 * x0 + 1.0 + nrm[1] * 0.5)) < 1e-9, (x, y, z)
+a0 = recorded[-1]["points"][0]
+assert abs(pts3[0][0] - (a0[0] + nrm[0] * 0.5)) < 1e-9 and abs(pts3[0][2] - a0[1]) < 1e-9
+pal.fill_btn.click()
+payload3 = _json.loads(cmds.plasmaQuadFill.call_args[0][0])
+assert all(len(v) == 3 for v in payload3["vertices"]) and any(v[1] > 1 for v in payload3["vertices"])
+# projection axis: combo switches frame; refused while drawing
+assert pal.projection.isEnabled()
+pal.projection.setCurrentIndex(pal.projection.findData("+Z"))
+assert c.scene.lifter.frame.name == "+Z" and "Face" in pal.source.text(), pal.source.text()
+pal.tool_buttons["trace"].click()
+mouse(child, P, 100, 100); mouse(child, R, 100, 100)
+pal.projection.setCurrentIndex(pal.projection.findData("+X"))
+assert c.scene.lifter.frame.name == "+Z" and pal.projection.currentData() == "+Z"
+key(QtCore.Qt.Key_Escape)
+pal.projection.setCurrentIndex(pal.projection.findData("+Y"))
+assert c.scene.lifter.frame.name == "+Y"
+pal.source_clear.click()
+assert not c.scene.lifter.active and "Y = 0" in pal.source.text()
+# W outside of active tool not intercepted
+c.deactivate()
+assert not c.active and ctl.current_overlay() is None
+s.on_key = mock.MagicMock()
+key(QtCore.Qt.Key_W)
+assert not s.on_key.called
+del s.on_key
+# survol réel : la vue est repérée sous le curseur, pas quand la palette la couvre
+c.activate()
+pal.window().move(0, 0); QtWidgets.QApplication.processEvents()
+assert c._view_under(view_widget.mapToGlobal(QtCore.QPoint(30, 30))) is None
+pal.window().move(1200, 0); QtWidgets.QApplication.processEvents()
+found = c._view_under(view_widget.mapToGlobal(QtCore.QPoint(30, 30)))
+assert found is not None and found[1] is view_widget and found[2] == QtCore.QPoint(30, 30), found
+assert c._view_under(view_widget.mapToGlobal(QtCore.QPoint(900, 30))) is None
+c.deactivate()
+# échec d'activation : l'outil reste inactif, l'erreur est dans la palette
+cmds.setToolTo.side_effect = lambda *a: None
+cmds.currentCtx.return_value = "selectSuperContext"
+pal.tool_buttons["rect"].click()
+assert not c.active and "Activation impossible" in pal.message.text(), pal.message.text()
+assert not pal.tool_buttons["rect"].isChecked() and pal.power.text() == "Outil inactif" and not pal.power.isChecked()
+assert "selectSuperContext" in c.last_error, c.last_error
+cmds.currentCtx.return_value = "plasmaDessinCtx"
+# plug-in d'une ancienne installation : déchargé puis rechargé depuis la bonne copie
+plugin_state.update(loaded=True, path="/ancien/plasma_dessin_preview.py")
+cmds.unloadPlugin.side_effect = lambda *a, **k: plugin_state.update(loaded=False)
+c._load_plugin()
+assert plugin_state["path"] == ctl.PLUGIN_PATH, plugin_state
+# diagnostic : rapport complet sans exception
+cmds.allNodeTypes.return_value = ["transform", "plasmaDessinPreview"]
+cmds.exists.return_value = True
+cmds.about.return_value = "2027"
+rep = plasma_dessin.diagnostic()
+assert "PLASMA · diagnostic" in rep and "[OK]     chargement" in rep, rep
+assert "vue 0" in rep and "Diagnostic" in pal.message.text(), pal.message.text()
+print(rep.split("-- journal")[0])
+# Remplissage en plusieurs parties (dents > moyeu > trou) puis raccord de l'épaisseur
+import json
+from plasma_dessin.core import geometry as geo, fill as fillmod
+sys.path.insert(0, os.path.join(sys.argv[1], "tests"))
+from banc_formes import gear_pts
+def circ(i, r, n):
+    return {"id": i, "type": "circle", "closed": True, "points": geo.circle_points((0, 0), r, 0.0, n),
+            "data": {"center": [0, 0], "radius": r, "phase": 0.0, "segments": n}, "axis": "+Y"}
+nested = [{"id": "g", "type": "trace", "closed": True, "points": gear_pts(12, 5.2, 6.6), "data": {}, "axis": "+Y"},
+          circ("m", 3.4, 60), circ("t", 2.2, 30)]
+c.scene.components = lambda: nested
+cmds.plasmaQuadFill.reset_mock()
+c.fill_quads()
+assert "2 parties soudées" in pal.message.text(), pal.message.text()
+payload = json.loads(cmds.plasmaQuadFill.call_args[0][0])
+assert len(payload["faces"]) > 300
+res = __import__("plasma_dessin.core.assembly", fromlist=["x"]).fill_regions(nested)
+top = ([(x, 1.0, z) for x, z in res.vertices], fillmod.faces_y_up(res))
+bot = ([(x, 0.0, z) for x, z in res.vertices], [tuple(reversed(f)) for f in fillmod.faces_y_up(res)])
+meshes = {"|plasma_quads_01": top, "|plasma_quads_02": bot}
+c.scene.read_mesh = lambda node: meshes[node]
+def ls_sel(*a, **k):
+    if k.get("selection"): return list(meshes)
+    return ls(*a, **k)
+cmds.ls.side_effect = ls_sel
+cmds.delete.reset_mock(); cmds.plasmaQuadFill.reset_mock()
+c.connect_selected()
+assert "étanche" in pal.message.text() and "2 raccords" in pal.message.text(), pal.message.text()
+cmds.delete.assert_called_with(list(meshes))
+payload = json.loads(cmds.plasmaQuadFill.call_args[0][0])
+assert payload["name"].startswith("plasma_assemblage") and len(payload["vertices"][0]) == 3
+print("assemblage :", pal.message.text())
+cmds.ls.side_effect = ls
+# Plan de dessin : clic sur un « scan » en pente douce, grille, dessin sur le plan, remplissage
+from plasma_dessin.core.surface import heightfield
+scan = heightfield(lambda x, z: 1.0 + 0.05 * x + 0.003 * math.sin(9 * z), 0, 30, 0, 20, 30, 20)
+c.scene.lifter.set_surface(scan, "|scan")
+assert c.start_plane_pick() and c.active and c.picking_plane
+ctx_state["anchorPoint"] = [200, H - 200, 0]
+ctx_state["cb"]["pressCommand"]()
+assert not c.picking_plane and c.scene.lifter.plane is not None, pal.message.text()
+assert "Plan de dessin posé" in pal.message.text() and "Plan net" in pal.plane_label.text()
+ov = ctl.current_overlay()
+assert len(ov.plane_grid) == 50 and "plan de dessin" in ov.tool_label
+n = c.scene.lifter.plane.n
+assert abs(math.degrees(math.atan2(-n[0], n[1])) - math.degrees(math.atan(0.05))) < 0.3, n
+cmds.plasmaQuadFill.reset_mock()
+c.scene.components = lambda: nested
+c.fill_quads()
+payload = json.loads(cmds.plasmaQuadFill.call_args[0][0])
+assert payload["planes"]["groups"][0]["exact"] is True, payload["planes"]
+ds = [sum(a * b for a, b in zip(v, n)) for v in payload["vertices"]]
+assert max(ds) - min(ds) < 1e-9, (min(ds), max(ds))  # tous exactement sur le plan de dessin
+# Échap annule une pose de plan en cours
+c.start_plane_pick(); key(QtCore.Qt.Key_Escape)
+assert not c.picking_plane and "annulée" in pal.message.text()
+pal.plane_clear.click()
+assert c.scene.lifter.plane is None and not ctl.current_overlay().plane_grid
+# Redresser la sélection : un remplissage bruité devient plat
+import random
+rnd = random.Random(2)
+noisy = ([(x * 0.5, rnd.uniform(-0.03, 0.03), z * 0.5) for z in range(5) for x in range(5)],
+         [(z * 5 + x, z * 5 + x + 1, (z + 1) * 5 + x + 1, (z + 1) * 5 + x) for z in range(4) for x in range(4)])
+c.scene.read_mesh = lambda node: noisy
+c.scene.read_planes = lambda node, n: [(list(range(n)), False)]
+cmds.ls.side_effect = lambda *a, **k: ["|plasma_quads_09"] if k.get("selection") else ls(*a, **k)
+cmds.objectType.side_effect = lambda n, **k: "transform" if str(n).startswith("|plasma_quads") else "mesh"
+assert not pal.straighten_btn.isEnabled()   # rien de sélectionné : bouton grisé, l'infobulle dit quoi faire
+assert "Sélectionne" in pal.straighten_btn.toolTip()
+pal.refresh_selection()                      # comme le scriptJob « sélection changée »
+assert pal.straighten_btn.isEnabled()
+was = c.active; c.active = False             # outil coupé : la carte « à faire » propose l'étape 4
+assert pal.next_step()[0] == "4", pal.next_step()
+c.active = was
+assert "1 maillage" in pal.sec_build.summary.text(), pal.sec_build.summary.text()
+cmds.plasmaSetPoints.reset_mock()
+pal.straighten_btn.click()
+sent = json.loads(cmds.plasmaSetPoints.call_args[0][0])
+assert sent["mesh"] == "|plasma_quads_09" and len(sent["points"]) == 25
+P = sent["points"]
+d1 = [P[24][i] - P[0][i] for i in range(3)]; d2 = [P[20][i] - P[4][i] for i in range(3)]
+nn = (d1[1] * d2[2] - d1[2] * d2[1], d1[2] * d2[0] - d1[0] * d2[2], d1[0] * d2[1] - d1[1] * d2[0])
+ds = [sum(a * b for a, b in zip(q, nn)) / math.sqrt(sum(x * x for x in nn)) for q in P]
+assert max(ds) - min(ds) < 1e-6, (min(ds), max(ds))  # plaque bruitée devenue plane
+assert "Redressé à 5 %" in pal.message.text(), pal.message.text()
+print("redressement :", pal.message.text())
+cmds.ls.side_effect = ls
+print("SMOKE OK; refreshes:", View.refreshed)

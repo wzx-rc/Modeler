@@ -1,0 +1,395 @@
+"""Essai de bout en bout de la v0.14, SANS Maya : nœuds de dessin PLASMA,
+« Créer un chemin », « Éditer », « Remplir la sélection », « Convertir en
+courbes Maya », et la nouvelle palette (carte « à faire », boutons selon la
+sélection). La scène Maya est simulée par un petit magasin de nœuds en
+mémoire ; les signatures suivent la doc de cmds et de l'API 2.0.
+
+Lancer : QT_QPA_PLATFORM=offscreen python tests/essai_ui_hors_maya.py [dossier_des_rendus]
+Le rendu de la palette (avant / après) est un RENDU HORS MAYA.
+"""
+import importlib.util
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from faux_maya import QtCore, QtGui, QtWidgets, cmds, created  # noqa: E402
+
+# ------------------------------------------------------------------ magasin de nœuds
+NODES = {}        # nom long -> {"type", "parent", "attrs", "uuid"}
+SELECTION = []
+_count = [0]
+
+
+def _long(name):
+    if name in NODES:
+        return name
+    for n in NODES:
+        if n.endswith("|" + name):
+            return n
+    for n, d in NODES.items():
+        if d["uuid"] == name:
+            return n
+    return None
+
+
+def create_node(typ, name=None, parent=None, **k):
+    if typ == "plasmaDessinPreview" and parent is None:
+        xf = create_node("transform", name="transform_apercu")
+        return create_node(typ, name=name, parent=xf)
+    _count[0] += 1
+    name = name or "%s%d" % (typ, _count[0])
+    par = _long(parent) if parent else None
+    long = (par or "") + "|" + name
+    NODES[long] = {"type": typ, "parent": par, "attrs": {}, "uuid": "UUID-%04d" % _count[0]}
+    if typ == "transform":
+        created.append(name)
+    return name
+
+
+def group(*a, **k):
+    return create_node("transform", name=k.get("name"))
+
+
+def obj_exists(name):
+    return _long(name) is not None
+
+
+def set_attr(plug, *values, **k):
+    node, attr = plug.rsplit(".", 1)
+    n = _long(node)
+    if n is None or "lock" in k:
+        return
+    NODES[n]["attrs"][attr] = values[0] if len(values) == 1 else values
+
+
+def get_attr(plug, **k):
+    node, attr = plug.rsplit(".", 1)
+    return NODES[_long(node)]["attrs"].get(attr)
+
+
+def children(n):
+    return [c for c, d in NODES.items() if d["parent"] == n]
+
+
+def ls(*a, **k):
+    if k.get("selection"):
+        out = list(SELECTION)
+        if k.get("transforms"):
+            out = [n for n in out if NODES[n]["type"] == "transform"]
+        return out
+    if k.get("type"):
+        return [n for n, d in NODES.items() if d["type"] == k["type"]]
+    if a and isinstance(a[0], str) and a[0].startswith("*."):
+        attr = a[0][2:]
+        return [n for n, d in NODES.items() if attr in d["attrs"]]
+    if a and isinstance(a[0], str) and a[0].endswith("_*"):
+        return []
+    if a:
+        n = _long(a[0])
+        if n is None:
+            return []
+        return [NODES[n]["uuid"]] if k.get("uuid") else [n]
+    return []
+
+
+def list_relatives(node, **k):
+    n = _long(node)
+    if n is None:
+        return []
+    if k.get("parent"):
+        return [NODES[n]["parent"]] if NODES[n]["parent"] else []
+    kids = [c for c in children(n) if NODES[c]["type"] != "transform"]
+    if k.get("type"):
+        kids = [c for c in kids if NODES[c]["type"] == k["type"]]
+    return kids
+
+
+def object_type(node, **k):
+    return NODES[_long(node)]["type"]
+
+
+def delete(nodes, **k):
+    for node in ([nodes] if isinstance(nodes, str) else nodes):
+        n = _long(node)
+        if n is None:
+            continue
+        for c in children(n):
+            delete(c)
+        NODES.pop(n, None)
+        if n in SELECTION:
+            SELECTION.remove(n)
+
+
+def select(*nodes, **k):
+    SELECTION.clear()
+    if k.get("clear"):
+        return
+    for node in (nodes[0] if nodes and isinstance(nodes[0], list) else nodes):
+        SELECTION.append(_long(node))
+
+
+def rename(old, new, **k):
+    n = _long(old)
+    par = NODES[n]["parent"]
+    target = (par or "") + "|" + new
+    for key in [key for key in list(NODES) if key == n or key.startswith(n + "|")]:
+        NODES[target + key[len(n):]] = NODES.pop(key)
+    for d in NODES.values():
+        if d["parent"] and (d["parent"] == n or d["parent"].startswith(n + "|")):
+            d["parent"] = target + d["parent"][len(n):]
+    return new
+
+
+def curve(**k):
+    name = create_node("transform", name=k["name"])
+    shape = create_node("nurbsCurve", name=k["name"] + "Shape", parent=name)
+    NODES[_long(shape)]["attrs"]["_points"] = k["point"]
+    return name
+
+
+def parent(child, grp, **k):
+    n, g = _long(child), _long(grp)
+    new = g + "|" + n.split("|")[-1]
+    for c in [c for c in NODES if c == n or c.startswith(n + "|")]:
+        d = NODES.pop(c)
+        if d["parent"] == NODES.get(n, {}).get("parent", d["parent"]) and c == n:
+            d["parent"] = g
+        NODES[new + c[len(n):]] = d
+    for d in NODES.values():
+        if d["parent"] == n:
+            d["parent"] = new
+    return [new]
+
+
+for fn, impl in (("createNode", create_node), ("group", group), ("objExists", obj_exists),
+                 ("setAttr", set_attr), ("getAttr", get_attr), ("ls", ls), ("listRelatives", list_relatives),
+                 ("objectType", object_type), ("delete", delete), ("select", select), ("curve", curve),
+                 ("parent", parent), ("rename", rename)):
+    getattr(cmds, fn).side_effect = impl
+cmds.objExists.return_value = None
+cmds.attributeQuery.return_value = False
+
+
+# Courbe Maya (pas PLASMA) : un arc de degré 3 sur le sol, lu par l'API 2.0 simulée.
+class FakeCurveFn:
+    kOpen, kClosed, kPeriodic = 1, 2, 3
+
+    def __init__(self, path):
+        self.pts = path.points
+        self.degree = 3
+        self.form = 1
+        self.numSpans = 4
+        self.knotDomain = (0.0, 1.0)
+
+    def getPointAtParam(self, t, space):
+        import math
+        ang = math.pi * t                     # demi-cercle de rayon 3 autour de (8, 0)
+        return types_ns(x=8 + 3 * math.cos(ang), y=0.0, z=3 * math.sin(ang))
+
+
+def types_ns(**k):
+    import types
+    return types.SimpleNamespace(**k)
+
+
+class FakeSel:
+    def add(self, node):
+        self.node = node
+
+    def getDagPath(self, i):
+        return types_ns(extendToShape=lambda: None, points=None)
+
+
+# ------------------------------------------------------------------ le paquet
+import plasma_dessin  # noqa: E402
+from plasma_dessin.maya_tool import controller as ctl  # noqa: E402
+from plasma_dessin.maya_tool import scene as scene_mod  # noqa: E402
+from plasma_dessin.maya_tool import dessin_vue  # noqa: E402
+
+# API 2.0 simulée pour la lecture des courbes Maya, dans le module scène seulement.
+scene_mod.om = types_ns(**dict(vars(scene_mod.om), MSelectionList=FakeSel, MFnNurbsCurve=FakeCurveFn))
+OUT = sys.argv[1] if len(sys.argv) > 1 else None
+shots = {}
+
+
+def shot(pal, key):
+    QtWidgets.QApplication.processEvents()
+    pal.resize(340, 860)
+    QtWidgets.QApplication.processEvents()
+    shots[key] = pal.grab()
+
+
+# Palette d'avant (v0.13.2), pour la comparaison.
+old_path = os.environ.get("PLASMA_PALETTE_AVANT")
+if old_path and os.path.exists(old_path):
+    spec = importlib.util.spec_from_file_location("plasma_dessin.maya_tool.palette_avant", old_path)
+    old = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = old
+    spec.loader.exec_module(old)
+    old_pal = old.Palette()
+    old_pal.resize(340, 860)
+    old_pal.show()
+    shot(old_pal, "avant")
+    old_pal.close()
+    c0 = ctl.get()
+    c0.listeners = [f for f in c0.listeners if getattr(f, "__self__", None) is not old_pal]
+
+pal = plasma_dessin.show()
+c = ctl.get()
+s = c.session
+c._cursor_over_view = lambda: True
+shot(pal, "repos")
+assert pal.next_step()[0] == "2" and not pal.path_btn.isEnabled()
+assert "Sélectionne" in pal.path_btn.toolTip()
+
+# 0. Un maillage qui n'est pas à PLASMA (un scan) sélectionné : la carte propose de le prendre comme support.
+scan_t = create_node("transform", name="scan_brut")
+create_node("mesh", name="scan_brutShape", parent=scan_t)
+select([scan_t])
+pal.refresh_selection()
+step, todo, advised = pal.next_step()
+assert step == "1" and advised == "source" and "scan" in todo, (step, todo)
+assert pal.sec_support.header.isChecked() and pal.source_btn.property("next") == "true"
+assert not pal.straighten_btn.isEnabled()       # pas un remplissage PLASMA : rien à redresser
+delete(scan_t)
+select([])
+pal.refresh_selection()
+assert pal.sec_support.header.isChecked()      # reste ouverte tant que l'artiste ne la replie pas
+pal.sec_support.set_open(False)
+
+# 1. Quatre segments bout à bout (accroche aux points) -> 4 nœuds PLASMA.
+assert c.activate("segment")
+for a, b in (((0, 0), (6, 0)), ((6, 0), (6, 4)), ((6, 4), (0, 4)), ((0, 4), (0, 0))):
+    s.pending = None
+    from plasma_dessin.core.session import Pending
+    from plasma_dessin.core import spline as sp
+    s.pending = Pending("segment", [a, b], segments=2, ctrl=sp.straight(a, b))
+    assert s.on_key("validate")
+segs = ls(type="plasmaDessin")
+assert len(segs) == 4, segs
+d0 = json.loads(get_attr(segs[0] + ".plasmaData"))
+assert d0["type"] == "segment" and d0["draw3d"][0] == [0, 0.0, 0] and len(d0["points"]) == 3, d0
+assert all(NODES[n]["parent"].startswith("|PLASMA_lignes|plasma_segment_") for n in segs)
+pr = dessin_vue.prepare(get_attr(segs[0] + ".plasmaData"))
+assert pr["line"][0] == (0, 0.0, 0) and len(pr["dots"]) == 3 and not pr["guide"]
+lo, hi = dessin_vue.bounds(get_attr(segs[0] + ".plasmaData"))
+assert lo[0] < 0 < 6 < hi[0]
+assert dessin_vue.style(pr, "lead")["width"] > dessin_vue.style(pr, "dormant")["width"]
+c.deactivate()
+
+# 2. Sélection des 4 segments : la palette propose « Créer un chemin ».
+select([NODES[n]["parent"] for n in segs])
+pal.refresh_selection()
+step, todo, advised = pal.next_step()
+assert step == "3" and "4 courbes" in todo and advised == "path", (step, todo)
+assert pal.path_btn.property("next") == "true" and pal.fill_btn.property("next") == "false"
+assert pal.path_btn.isEnabled() and pal.sec_build.summary.text() == "4 dessins", pal.sec_build.summary.text()
+shot(pal, "selection")
+pal.path_btn.click()
+paths = ls(type="plasmaDessin")
+assert len(paths) == 1, paths            # les 4 segments sont remplacés par le chemin
+dp = json.loads(get_attr(paths[0] + ".plasmaData"))
+assert dp["type"] == "path" and dp["closed"] and len(dp["points"]) == 8, dp
+assert "Chemin fermé : 4 courbes, 8 points" in s.message, s.message
+
+# 3. Un cercle dedans, puis Remplir la sélection (chemin + cercle).
+c.activate("circle")
+from plasma_dessin.core.session import Pending as P2
+s.pending = P2("circle", [(3, 2), (4, 2)], segments=8)
+s.on_key("validate")
+c.deactivate()
+select([NODES[n]["parent"] for n in ls(type="plasmaDessin")])
+pal.refresh_selection()
+assert pal.next_step()[0] == "3" and "2 formes fermées" in pal.next_step()[1], pal.next_step()
+assert pal.fill_btn.text() == "Remplir la sélection en quads"
+pal.fill_btn.click()
+fill = json.loads(cmds.plasmaQuadFill.call_args[0][0])
+assert all(len(f) == 4 for f in fill["faces"]) and len(fill["faces"]) >= 8, s.message
+corners = {(0, 0), (6, 0), (6, 4), (0, 4)}
+verts2 = {(round(v[0], 9), round(v[2], 9)) for v in fill["vertices"]}  # sol : (x, 0, z)
+assert corners <= verts2, "les coins du chemin sont gardés"
+
+# 4. Éditer le cercle : 8 -> 12 segments, W réécrit le même nœud.
+circle = [n for n in ls(type="plasmaDessin") if json.loads(get_attr(n + ".plasmaData"))["type"] == "circle"][0]
+uuid_before = NODES[NODES[circle]["parent"]]["uuid"]
+select([NODES[circle]["parent"]])
+pal.refresh_selection()
+assert pal.edit_btn.isEnabled()
+pal.edit_btn.click()
+assert c.active and s.editing == uuid_before and s.pending.kind == "circle"
+assert dessin_vue.is_edited(uuid_before)       # le nœud se cache, l'aperçu le remplace
+pal.segments.setValue(12)
+assert pal.validate.text().startswith("Enregistrer")
+shot(pal, "edition")
+pal.validate.click()
+dc = json.loads(get_attr(circle + ".plasmaData"))
+assert dc["segments"] == 12 and len(dc["points"]) == 12 and dc["radius"] == 1.0, dc
+assert NODES[NODES[circle]["parent"]]["uuid"] == uuid_before and not dessin_vue.is_edited(uuid_before)
+assert "Cercle modifié" in s.message, s.message
+c.deactivate()
+
+# 5. Une courbe Maya (degré 3) + Créer un chemin : chemin ouvert, la courbe Maya reste.
+curve(degree=3, point=[[5, 0, 0], [8, 0, 3], [11, 0, 0]], knot=[0, 0, 0, 1, 1, 1], name="arc_maya")
+select(["arc_maya"])
+pal.refresh_selection()
+assert "1 courbe Maya" in pal.sec_build.summary.text() and pal.path_btn.isEnabled()
+pal.path_btn.click()
+assert obj_exists("arc_maya")
+arcs = [n for n in ls(type="plasmaDessin") if json.loads(get_attr(n + ".plasmaData"))["type"] == "path"
+        and not json.loads(get_attr(n + ".plasmaData"))["closed"]]
+assert len(arcs) == 1 and len(json.loads(get_attr(arcs[0] + ".plasmaData"))["points"]) == 17
+assert "ouvert" in s.message and "Fermer" in s.message, s.message
+
+# 6. Convertir en courbes Maya (tous les dessins) : les nœuds restent.
+select([])
+pal.refresh_selection()
+pal.bake_btn.click()
+baked = [n for n in NODES if n.startswith("|PLASMA_courbes|") and NODES[n]["type"] == "transform"]
+assert len(baked) == 3 and len(ls(type="plasmaDessin")) == 3, (baked, s.message)
+
+# 7. Ancienne courbe PLASMA (v0.13) toujours lue, et remplacée par un nœud à l'édition.
+legacy = curve(degree=1, point=[[0, 0, 10], [4, 0, 10]], knot=[0, 1], name="plasma_segment_ancien")
+set_attr(legacy + ".plasmaData", json.dumps({"type": "segment", "points": [[0, 10], [4, 10]], "closed": False,
+                                              "control_polygon": [[0, 10], [2, 10], [4, 10]], "segments": 1}))
+comps = {cc["name"]: cc for cc in c.scene.components()}
+assert "|" + legacy in comps and comps["|" + legacy]["points"] == [(0, 10), (4, 10)]
+select([legacy])
+pal.refresh_selection()
+pal.edit_btn.click()
+assert s.pending is not None and s.pending.kind == "segment"
+s.on_key("validate")
+assert len(ls(type="plasmaDessin")) == 4, (ls(type="plasmaDessin"), s.message, [n for n in NODES if "ancien" in n])
+assert not [n for n in NODES if "ancien" in n and NODES[n]["type"] == "nurbsCurve"]
+c.deactivate()
+
+print("ESSAI UI OK : nœuds, chemin, remplissage de la sélection, édition, courbes Maya, ancienne courbe")
+
+# ------------------------------------------------------------------ planche (rendu hors Maya)
+if OUT:
+    keys = [k for k in ("avant", "repos", "selection", "edition") if k in shots]
+    titles = {"avant": "Avant (v0.13.2)", "repos": "v0.14 : au repos",
+              "selection": "v0.14 : 4 courbes sélectionnées", "edition": "v0.14 : édition d'un cercle"}
+    w, h = 340, 860
+    W, H = 20 + len(keys) * (w + 20), h + 90
+    img = QtGui.QImage(W, H, QtGui.QImage.Format_ARGB32)
+    img.fill(QtGui.QColor(14, 17, 21))
+    g = QtGui.QPainter(img)
+    g.setRenderHint(QtGui.QPainter.Antialiasing)
+    f = g.font()
+    f.setPointSize(13)
+    g.setFont(f)
+    g.setPen(QtGui.QColor(235, 235, 235))
+    g.drawText(20, 30, "Palette PLASMA, avant / après · RENDU HORS MAYA (Qt hors écran, faux Maya)")
+    f.setPointSize(10)
+    g.setFont(f)
+    for i, k in enumerate(keys):
+        x = 20 + i * (w + 20)
+        g.setPen(QtGui.QColor(160, 170, 180))
+        g.drawText(x, 62, titles[k])
+        g.drawPixmap(x, 72, shots[k].scaled(w, h, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
+    g.end()
+    path = os.path.join(OUT, "29-palette-avant-apres.png")
+    img.save(path)
+    print(path)
