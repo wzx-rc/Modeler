@@ -1,0 +1,776 @@
+[
+ {
+  "name": "Étoile 5 + cercle 20",
+  "algo_m": {
+   "quads": 40,
+   "min": 23.4,
+   "max": 137.2,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "1 secteur par branche, coupé aux creux, 4 x 3",
+  "ia_m": {
+   "quads": 60,
+   "min": 23.4,
+   "max": 151.5,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Étoile 5 creuse + cercle 20",
+  "algo_m": {
+   "quads": 40,
+   "min": 14.4,
+   "max": 145.2,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "1 secteur par branche, coupé aux creux, 4 x 3",
+  "ia_m": {
+   "quads": 60,
+   "min": 14.4,
+   "max": 161.9,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Étoile 5 bevel 3 + cercle 24",
+  "algo_m": {
+   "quads": 122,
+   "min": 21.1,
+   "max": 170.5,
+   "irreguliers": 22,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "1 secteur par branche (8 segments contre 4 ou 6 du trou, transitions 3 -> 1)",
+  "ia_m": {
+   "quads": 96,
+   "min": 9.3,
+   "max": 171.9,
+   "irreguliers": 32,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Étoile 8 fine + cercle 32",
+  "algo_m": {
+   "quads": 96,
+   "min": 21.6,
+   "max": 145.5,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "1 secteur par branche, coupé aux creux, 4 x 3",
+  "ia_m": {
+   "quads": 96,
+   "min": 21.6,
+   "max": 153.3,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Étoile 5 + étoile 5 intérieure",
+  "algo_m": {
+   "quads": 200,
+   "min": 23.4,
+   "max": 156.6,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "creux relié au creux, pointe à la pointe, 4 x 3",
+  "ia_m": {
+   "quads": 60,
+   "min": 23.4,
+   "max": 156.6,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Étoile 6 + hexagone",
+  "algo_m": {
+   "quads": 144,
+   "min": 30.6,
+   "max": 139.2,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "creux de l'étoile reliés aux coins de l'hexagone, 4 x 3",
+  "ia_m": {
+   "quads": 72,
+   "min": 30.6,
+   "max": 142.6,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Croix bevel 3 + carré",
+  "algo_m": {
+   "quads": 336,
+   "min": 20.3,
+   "max": 158.4,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "carré central percé + 4 branches (cœur, bandes, coins arrondis à 3 patchs)",
+  "ia_m": {
+   "quads": 316,
+   "min": 38.7,
+   "max": 160.5,
+   "irreguliers": 8,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 30,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Rectangle bevel 8 + cercle 32",
+  "algo_m": {
+   "quads": 290,
+   "min": 23.1,
+   "max": 159.5,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "coins arrondis à 3 patchs, bandes, cœur percé (10 + 6 = 16 par demi-cercle)",
+  "ia_m": {
+   "quads": 352,
+   "min": 47.1,
+   "max": 133.0,
+   "irreguliers": 8,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 12,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Bevel fort + cercle décentré",
+  "algo_m": {
+   "quads": 168,
+   "min": 11.9,
+   "max": 173.3,
+   "irreguliers": 6,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "coupé en deux à x = 0 : moitié gauche arrondie sans trou, moitié droite = anneau du trou",
+  "ia_m": {
+   "quads": 143,
+   "min": 40.6,
+   "max": 136.9,
+   "irreguliers": 6,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 30,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Grand S + petit cercle",
+  "algo_err": "refus : No clean fill found (219 flipped quads, 224 points outside): shape too irregular for this algorithm",
+  "note": "la bande suivie de bout en bout (4 quads de large), le trou dans un bloc carré",
+  "ia_m": {
+   "quads": 202,
+   "min": 36.9,
+   "max": 146.0,
+   "irreguliers": 7,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 4,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Grand S + S intérieur",
+  "algo_m": {
+   "quads": 610,
+   "min": 4.1,
+   "max": 186.4,
+   "irreguliers": 0,
+   "non_convexes": 2,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "deux bandes parallèles le long du S + 2 bouts en U (3 transitions chacun)",
+  "ia_m": {
+   "quads": 186,
+   "min": 39.6,
+   "max": 160.5,
+   "irreguliers": 20,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 4,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "U profond + cercle",
+  "algo_err": "refus : No clean fill found (10 flipped quads, 12 points outside): shape too irregular for this algorithm",
+  "note": "5 blocs en grille (le trou dans le bloc du fond), 3 / 6 / 3 x 2 / 7",
+  "ia_m": {
+   "quads": 86,
+   "min": 32.0,
+   "max": 146.1,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 4,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Bande 20:1 + fente",
+  "algo_m": {
+   "quads": 780,
+   "min": 14.9,
+   "max": 167.2,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "anneau de 4 secteurs, coins du cadre reliés au milieu des arrondis de la fente",
+  "ia_m": {
+   "quads": 100,
+   "min": 17.0,
+   "max": 159.6,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Contour en dents de scie + rectangle",
+  "algo_m": {
+   "quads": 72,
+   "min": 22.0,
+   "max": 174.1,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "anneau de 4 secteurs : chaque dent descend sur le rectangle, 8 / 4 x 3",
+  "ia_m": {
+   "quads": 72,
+   "min": 22.4,
+   "max": 175.1,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 4,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Classic Curve 6 points + cercle",
+  "algo_m": {
+   "quads": 96,
+   "min": 68.5,
+   "max": 106.6,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "6 secteurs, un par point de contrôle",
+  "ia_m": {
+   "quads": 72,
+   "min": 64.6,
+   "max": 114.5,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Classic Linear 7 points + cercle",
+  "algo_m": {
+   "quads": 60,
+   "min": 36.0,
+   "max": 151.2,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "7 secteurs, un par coin",
+  "ia_m": {
+   "quads": 60,
+   "min": 33.0,
+   "max": 121.1,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 4,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Classic Curve + cercle contre le bord",
+  "algo_m": {
+   "quads": 60,
+   "min": 41.5,
+   "max": 135.7,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "6 secteurs, un par point de contrôle",
+  "ia_m": {
+   "quads": 60,
+   "min": 39.7,
+   "max": 134.8,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 4,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "3 niveaux : carré > cercle > carré",
+  "algo_m": {
+   "quads": 120,
+   "min": 45.0,
+   "max": 135.0,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "deux anneaux de 4 secteurs, coins reliés à 45°, 6 x 3",
+  "ia_m": {
+   "quads": 144,
+   "min": 45.0,
+   "max": 135.0,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Étoile seule",
+  "algo_m": {
+   "quads": 132,
+   "min": 22.0,
+   "max": 167.4,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "pentagone central (5 quads) + 1 patch par branche, la pointe au milieu",
+  "ia_m": {
+   "quads": 80,
+   "min": 23.4,
+   "max": 151.1,
+   "irreguliers": 6,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Rectangle seul",
+  "algo_m": {
+   "quads": 47,
+   "min": 38.0,
+   "max": 139.0,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "une grille 14 x 8",
+  "ia_m": {
+   "quads": 112,
+   "min": 90.0,
+   "max": 90.0,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Carré tourné seul",
+  "algo_m": {
+   "quads": 80,
+   "min": 45.0,
+   "max": 124.6,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "une grille 8 x 8 dans les axes du carré",
+  "ia_m": {
+   "quads": 64,
+   "min": 90.0,
+   "max": 90.0,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Cercle 24 seul",
+  "algo_m": {
+   "quads": 108,
+   "min": 77.2,
+   "max": 121.8,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "cœur 6 x 6 aligné à 45° + anneau de 2",
+  "ia_m": {
+   "quads": 84,
+   "min": 76.2,
+   "max": 125.1,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 4,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Rectangle bevel 4 seul",
+  "algo_m": {
+   "quads": 144,
+   "min": 30.3,
+   "max": 153.8,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "coins arrondis à 3 patchs (sommet à 3 arêtes au milieu de l'arc), bandes, grille",
+  "ia_m": {
+   "quads": 188,
+   "min": 70.2,
+   "max": 120.9,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 4,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Croix bevel seule",
+  "algo_m": {
+   "quads": 528,
+   "min": 18.4,
+   "max": 161.3,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "carré central + 4 branches (cœur, bandes, coins arrondis à 3 patchs)",
+  "ia_m": {
+   "quads": 325,
+   "min": 36.8,
+   "max": 165.5,
+   "irreguliers": 8,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 80,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Classic Curve seul",
+  "algo_m": {
+   "quads": 64,
+   "min": 66.5,
+   "max": 128.9,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "cœur dans les axes de la forme + anneau de 2",
+  "ia_m": {
+   "quads": 140,
+   "min": 65.7,
+   "max": 131.2,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 12,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "L seul",
+  "algo_m": {
+   "quads": 74,
+   "min": 3.5,
+   "max": 176.5,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "3 blocs en grille 6 x 5",
+  "ia_m": {
+   "quads": 90,
+   "min": 90.0,
+   "max": 90.0,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Étoile 8 fine seule",
+  "algo_m": {
+   "quads": 161,
+   "min": 18.0,
+   "max": 188.3,
+   "irreguliers": 4,
+   "non_convexes": 4,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "octogone central (cœur 8 x 8) + 1 patch par branche",
+  "ia_m": {
+   "quads": 224,
+   "min": 21.6,
+   "max": 153.4,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Hexagone seul",
+  "algo_m": {
+   "quads": 45,
+   "min": 59.8,
+   "max": 124.6,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "3 losanges 6 x 6 depuis le centre",
+  "ia_m": {
+   "quads": 108,
+   "min": 60.0,
+   "max": 120.0,
+   "irreguliers": 1,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Triangle seul",
+  "algo_m": {
+   "quads": 74,
+   "min": 29.7,
+   "max": 155.1,
+   "irreguliers": 4,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0
+  },
+  "note": "3 quads depuis le centre et le milieu des côtés, 5 x 5 chacun",
+  "ia_m": {
+   "quads": 75,
+   "min": 60.0,
+   "max": 120.0,
+   "irreguliers": 1,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Grand S seul",
+  "algo_err": "refus : No clean fill found for this single shape (290 flipped quads, 414 points outside): shape too irregular for this algorithm",
+  "note": "une seule bande qui suit le S, 47 x 4",
+  "ia_m": {
+   "quads": 188,
+   "min": 85.4,
+   "max": 94.7,
+   "irreguliers": 0,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 0,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ },
+ {
+  "name": "Rectangle + 2 cercles",
+  "algo_err": "refus : Several shapes directly inside the same outline: this fill handles only one per outline for now",
+  "note": "grille 5 x 3 blocs, un trou dans chaque bloc du milieu",
+  "ia_m": {
+   "quads": 144,
+   "min": 64.2,
+   "max": 105.8,
+   "irreguliers": 8,
+   "non_convexes": 0,
+   "aretes_x3": 0,
+   "autres": 0,
+   "lissage": 12,
+   "bord_manquant": 0,
+   "bord_hors": 0,
+   "degeneres": 0
+  }
+ }
+]
