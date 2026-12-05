@@ -1280,8 +1280,9 @@ class Controller:
             return name
         if q.get("blocks"):
             holes = q.get("holes", 0)
-            self.session._warn("%d quads created (grid of %d blocks%s, min angle %d deg): Ctrl+Z to undo"
-                               % (q["quads"], q.get("cells", 0),
+            cells = q.get("cells", 0)
+            self.session._warn("%d quads created (grid of %d block%s%s, min angle %d deg): Ctrl+Z to undo"
+                               % (q["quads"], cells, "s" * (cells > 1),
                                   (", %d hole%s" % (holes, "s" * (holes > 1))) if holes else "",
                                   round(q["min_angle"])))
             return name
