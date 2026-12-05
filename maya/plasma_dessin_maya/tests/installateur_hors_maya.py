@@ -63,7 +63,14 @@ cmds.objectTypeUI.return_value = "shelfButton"
 cmds.deleteUI.side_effect = deleteUI
 cmds.workspaceControl.return_value = False
 cmds.pluginInfo.side_effect = lambda *a, **k: loaded["plugin"]
-cmds.unloadPlugin.side_effect = lambda *a, **k: (loaded.update(plugin=False), events.append(("unload",)))
+in_use = {"preview": False}
+def unloadPlugin(*a, **k):
+    assert not k.get("force"), "0.20.6 : plus de déchargement forcé"
+    if in_use["preview"] and a and a[0] == "plasma_dessin_preview":
+        raise RuntimeError("Plug-in still in use")
+    loaded.update(plugin=False)
+    events.append(("unload",))
+cmds.unloadPlugin.side_effect = unloadPlugin
 cmds.currentCtx.return_value = "selectSuperContext"
 cmds.contextInfo.return_value = False
 cmds.objExists.return_value = False
@@ -121,6 +128,15 @@ assert not os.path.exists(os.path.join(target, "fichier_perime.py")), "mise à j
 assert ("unload",) in events
 journal = open(os.path.join(app_dir, "plasma_dessin_journal.txt"), encoding="utf-8").read()
 assert "installateur" in journal and "PLASMA button replaced" in journal, journal
+
+# 2b : des Fill de la séance sont dans l'historique d'annulation : le plug-in
+# de l'aperçu reste chargé (pas de « forced to unload »), l'installation passe.
+events.clear(); loaded["plugin"] = True; in_use["preview"] = True
+drop()
+in_use["preview"] = False
+journal = open(os.path.join(app_dir, "plasma_dessin_journal.txt"), encoding="utf-8").read()
+assert "preview plug-in kept loaded" in journal, journal
+assert ("palette", "Palette") in events, events
 
 # 3e cas : première installation (aucun bouton PLASMA nulle part). Aucune étagère
 # existante n'est modifiée : PLASMA crée sa propre étagère et y pose son bouton.

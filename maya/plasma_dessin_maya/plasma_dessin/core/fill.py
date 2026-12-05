@@ -984,7 +984,8 @@ def fill_single(comp, rings=0, respect_segments=True, density=None):
         fixed = set(range(len(outer_pts)))
         for iters in (0, 15, 60):
             pts = _relax(verts, faces, fixed, iters) if iters else verts
-            cand = FillResult(pts, faces, n, res.rings + min(a, b) // 2,
+            # rings = rangées du pont seulement (le réglage Rings) ; le cœur a x b à part.
+            cand = FillResult(pts, faces, n, res.rings,
                               {"corners": len(corners), "core": [a, b], "core_scale": scale, "smooth": iters,
                                "single": True})
             q = quality(cand)

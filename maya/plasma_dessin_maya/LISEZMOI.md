@@ -1,4 +1,14 @@
-# PLASMA · Force Lines (v0.20.5)
+# PLASMA · Force Lines (v0.20.6)
+
+Fait en v0.20.6 (Romain, 5 déc 2026 21 h 24 : « Est-ce qu'il sera possible de faire évoluer l'algorithme ? Ou qu'il soit aidé par IA ? » ; comparaison Algo contre IA sur 31 formes, `tests/banc_algo_vs_ia.py`) :
+- **Fill par blocs en grille** (découpage de l'IA porté en règle, `core/blocks.py`) : un contour à angles droits (rectangle, carré tourné, L, U, T...) est coupé en grille par des droites qui passent par ses sommets ; chaque trou a sa cellule, remplie en 4 secteurs du trou vers les coins ; les autres cellules sont des grilles régulières. **Plusieurs trous** dans un même contour sont acceptés (avant : refus). Rectangle et L : quads à 90°. Un cercle en « Keep segments » fixe les segments de sa colonne et de sa rangée.
+- Restent au Fill habituel : contours arrondis (bevel), étoiles, Classic, formes emboîtées, lignes guides. Le grand S reste refusé.
+- Limite : deux trous côte à côte à des hauteurs différentes partagent une rangée de cellules, le plus petit est en haut ou en bas de sa cellule (quads en éventail).
+- **Rings** : le message d'une forme seule comptait aussi le cœur (Rings à 2 affichait « 5 rings ») ; il dit maintenant « 2 rings around a 6x6 core ».
+- **Installation** : le plug-in de l'aperçu n'est plus déchargé de force. Si des Fill de la séance sont encore dans l'historique d'annulation, il reste chargé (son nouveau dessin dans la vue arrive au prochain démarrage de Maya) ; plus d'avertissement « forced to unload ».
+
+
+# Avant : v0.20.5
 
 Fait en v0.20.5 (Romain, 5 déc 2026 21 h 22 : « Une forme seule, sans trou » en premier) :
 - **Fill d'une forme seule** (étoile, rectangle, cercle, contour Classic, croix...) : un cœur de a x b quads est posé au centre, dans les axes de la forme (le plus long côté droit, sinon l'axe principal ; face au 1er point pour un cercle), le contour est relié à son bord par des anneaux, puis l'intérieur est relâché. Plusieurs formes seules sélectionnées : chacune la sienne, dans un seul maillage ; une forme seule à côté d'un contour troué aussi.

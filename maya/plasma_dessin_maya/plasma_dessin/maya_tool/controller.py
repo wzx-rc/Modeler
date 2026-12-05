@@ -450,7 +450,7 @@ class Controller:
                 path = cmds.pluginInfo(PLUGIN, q=True, path=True) or ""
                 if os.path.normcase(os.path.abspath(path)) != os.path.normcase(PLUGIN_PATH):
                     self._delete_preview_node()
-                    cmds.unloadPlugin(PLUGIN, force=True)
+                    cmds.unloadPlugin(PLUGIN)   # sans force : refusé s'il sert encore à l'annulation
                     log("old plug-in unloaded: %s" % path)
             except Exception as exc:  # noqa: BLE001 - on garde l'ancien plutôt que rien
                 log("old plug-in kept: %s" % exc)
@@ -1277,6 +1277,18 @@ class Controller:
         if parts > 1:
             self.session._warn("%d quads created in %d welded parts%s, min angle %d deg: Ctrl+Z to undo"
                                % (q["quads"], parts, guide_txt, round(q["min_angle"])))
+            return name
+        if q.get("blocks"):
+            holes = q.get("holes", 0)
+            self.session._warn("%d quads created (grid of %d blocks%s, min angle %d deg): Ctrl+Z to undo"
+                               % (q["quads"], q.get("cells", 0),
+                                  (", %d hole%s" % (holes, "s" * (holes > 1))) if holes else "",
+                                  round(q["min_angle"])))
+            return name
+        if q.get("single") and q.get("core"):
+            self.session._warn("%d quads created (%d points, %d rings around a %dx%d core, min angle %d deg): "
+                               "Ctrl+Z to undo" % (q["quads"], res.loop_points, res.rings, q["core"][0],
+                                                   q["core"][1], round(q["min_angle"])))
             return name
         self.session._warn("%d quads created (%d points x %d rings%s, min angle %d deg): Ctrl+Z to undo"
                            % (q["quads"], res.loop_points, res.rings, guide_txt, round(q["min_angle"])))

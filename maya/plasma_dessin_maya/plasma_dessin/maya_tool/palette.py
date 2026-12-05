@@ -1134,6 +1134,8 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.fill_btn.setToolTip(
             fill_what + ".\nQuads inside a closed shape alone, or between a closed outline and a closed\n"
             "shape inside it (e.g. rectangle + circle). Nested shapes: several welded parts.\n"
+            "Right-angle outline (rectangle, L, U...): a grid of blocks, one block per hole\n"
+            "(several holes allowed).\n"
             "Guides steer the edges.\n"
             "The mesh stays linked to its container: when you change a drawing (Edit, Bevel\n"
             "point) it is rebuilt by itself; select the container and Fill to update it.")

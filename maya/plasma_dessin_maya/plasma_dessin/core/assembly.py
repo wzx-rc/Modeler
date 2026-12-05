@@ -135,6 +135,11 @@ def fill_regions(components, rings=0, respect_segments=True, density=None):
 
     Une seule partie : résultat identique à fill_components. Les formes seules
     (v0.20.5) sont remplies entières, à côté des parties."""
+    # v0.20.6 : contour à angles droits (et ses trous) -> grille de blocs.
+    from .blocks import fill_blocks
+    blk = fill_blocks(components, rings=rings, respect_segments=respect_segments, density=density)
+    if blk is not None:
+        return blk
     parts = regions(components)
     caps = alone(components)
     if caps and (parts or len(caps) > 1):

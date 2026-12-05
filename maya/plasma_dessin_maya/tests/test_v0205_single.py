@@ -41,7 +41,8 @@ class SingleShapeTests(unittest.TestCase):
                         ("circle", circle("c", (0, 0), 5.5, 24)),
                         ("hexagon", poly("h", geo.circle_points((0, 0), 6, 0.0, 6)))):
             res = assembly.fill_regions([c])
-            self.assertTrue(res.info.get("single"), name)
+            # v0.20.6 : un rectangle passe par la grille de blocs.
+            self.assertTrue(res.info.get("blocks") if name == "rect" else res.info.get("single"), name)
             self.assertTrue(clean(res, c["points"]), name)
             # The outline is kept: every drawn corner is a vertex of the mesh.
             if c["type"] != "circle":

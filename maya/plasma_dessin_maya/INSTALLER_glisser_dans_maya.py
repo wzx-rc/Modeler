@@ -117,10 +117,20 @@ def _stop_running(cmds, lines):
                 cmds.undoInfo(stateWithoutFlush=state)
     except Exception as exc:  # noqa: BLE001
         _log(lines, "preview node: %s" % exc)
+    kept = False
     try:
         if cmds.pluginInfo(PLUGIN, q=True, loaded=True):
-            cmds.unloadPlugin(PLUGIN, force=True)
-            _log(lines, "preview plug-in unloaded")
+            # Sans force (0.20.6) : les Fill de la séance restent dans l'historique
+            # d'annulation (commandes du plug-in). Le forcer affichait « forced to
+            # unload even though it still has services in use » et un Ctrl+Z sur
+            # ces Fill aurait appelé un plug-in déchargé. On le garde alors chargé.
+            try:
+                cmds.unloadPlugin(PLUGIN)
+                _log(lines, "preview plug-in unloaded")
+            except RuntimeError:
+                kept = True
+                _log(lines, "preview plug-in kept loaded: Fills of this session are still in the undo "
+                     "history. Its new viewport drawing comes at the next Maya start")
     except Exception as exc:  # noqa: BLE001
         _log(lines, "unloading the plug-in: %s" % exc)
     # Plug-in des dessins : jamais déchargé de force si la scène contient des
@@ -136,8 +146,8 @@ def _stop_running(cmds, lines):
                 _log(lines, "drawings plug-in unloaded")
     except Exception as exc:  # noqa: BLE001
         _log(lines, "drawings plug-in: %s" % exc)
-    gone = [n for n in list(sys.modules) if n == PACKAGE or n.startswith(PACKAGE + ".") or n == PLUGIN
-            or n == NODES_PLUGIN]
+    gone = [n for n in list(sys.modules) if n == PACKAGE or n.startswith(PACKAGE + ".")
+            or (n == PLUGIN and not kept) or n == NODES_PLUGIN]
     for n in gone:
         del sys.modules[n]
     if gone:

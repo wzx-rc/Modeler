@@ -192,8 +192,9 @@ pal.fill_btn.click()
 call = cmds.plasmaQuadFill.call_args
 assert call, s.message
 payload = _json.loads(call[0][0])
-assert len(payload["faces"]) % 20 == 0 and all(len(f) == 4 for f in payload["faces"]), len(payload["faces"])
-assert "quads created" in pal.message.text(), pal.message.text()
+# v0.20.6 : rectangle + cercle = grille de blocs, le cercle dans le bloc du milieu
+assert len(payload["faces"]) > 20 and all(len(f) == 4 for f in payload["faces"]), len(payload["faces"])
+assert "quads created" in pal.message.text() and "blocks" in pal.message.text(), pal.message.text()
 assert _conts == {"K0": ["0", "1"]}, _conts      # v0.19.3: Fill grouped the loose drawings
 n_fill = cmds.plasmaQuadFill.call_count
 pal.respect.setChecked(False); pal.fill_btn.click()

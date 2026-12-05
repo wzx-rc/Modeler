@@ -4,7 +4,7 @@ Utilisation dans Maya :
     import plasma_dessin
     plasma_dessin.show()
 """
-__version__ = "0.20.5"
+__version__ = "0.20.6"
 
 
 def show():
@@ -38,7 +38,7 @@ def reload():
     plugin = "plasma_dessin_preview"
     if cmds.pluginInfo(plugin, q=True, loaded=True):
         try:
-            cmds.unloadPlugin(plugin, force=True)
+            cmds.unloadPlugin(plugin)   # sans force : gardé s'il sert encore à l'annulation
         except RuntimeError:
             pass
     return sys.modules[__name__].show()
