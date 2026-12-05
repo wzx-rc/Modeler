@@ -72,6 +72,7 @@ def _unit(v):
 def run(out_dir=None, scan=None, quit_after=True):
     import plasma_dessin
     from . import controller as ctl
+    from . import scene as scene_mod
     from ..core import surface as S
     from ..core.session import (CANCEL, CIRCLE, FREEHAND, RECT, SEGMENT, VALIDATE, Pointer)
 
@@ -233,6 +234,39 @@ def run(out_dir=None, scan=None, quit_after=True):
                 except Exception:  # noqa: BLE001
                     pass
 
+    def outliner_shot(name, select, extra=None, size=(360, 460)):
+        """An Outliner window (DAG only) with the PLASMA group unfolded, the
+        nodes `select` selected, grabbed as an image."""
+        win = cmds.window(title="Outliner", widthHeight=size)
+        form = cmds.formLayout()
+        # A bare outlinerEditor lists nothing (0.19.5b capture: empty frame):
+        # it needs the world list as its main connection.
+        ed = cmds.outlinerEditor(mainListConnection="worldList", selectionConnection="modelList",
+                                 showShapes=False, showDagOnly=True)
+        cmds.formLayout(form, e=True, attachForm=[(ed, k, 0) for k in ("top", "left", "bottom", "right")])
+        cmds.showWindow(win)
+        # showSelected left PLASMA_lines folded (0.19.5c): select the group,
+        # unfold its whole subtree, then select what the shot is about.
+        group = cmds.ls(scene_mod.group_name(), long=True)
+        for flag, nodes_ in (("expandAllSelectedItems", group), ("expandAllItems", None)):
+            try:
+                if nodes_:
+                    cmds.select(nodes_, replace=True)
+                cmds.outlinerEditor(ed, e=True, **{flag: True})
+                break
+            except Exception:  # noqa: BLE001 - flag missing in this Maya
+                pass
+        cmds.select([n for n in select if cmds.objExists(n)], replace=True)
+        cmds.outlinerEditor(ed, e=True, showSelected=True)
+        cmds.refresh(force=True)
+        _settle(400)
+        try:
+            bench._grab(_window_widget(win), name)
+            REPORT["captures"][name] = dict({"fichier": name + ".png"}, **(extra or {}))
+        finally:
+            cmds.deleteUI(win, window=True)
+            cmds.select(clear=True)
+
     def step(name, fn):
         try:
             fn()
@@ -367,35 +401,8 @@ def run(out_dir=None, scan=None, quit_after=True):
         cmds.select(clear=True)
         look(drawn3d(prim_ids), name="06_container_fill")
         # The Outliner, the container open on its drawings.
-        win = cmds.window(title="Outliner", widthHeight=(340, 380))
-        form = cmds.formLayout()
-        # A bare outlinerEditor lists nothing (0.19.5b capture: empty frame):
-        # it needs the world list as its main connection.
-        ed = cmds.outlinerEditor(mainListConnection="worldList", selectionConnection="modelList",
-                                 showShapes=False)
-        cmds.formLayout(form, e=True, attachForm=[(ed, k, 0) for k in ("top", "left", "bottom", "right")])
-        cmds.showWindow(win)
-        cmds.select(nodes, replace=True)
-        cmds.outlinerEditor(ed, e=True, showSelected=True)
-        # showSelected left PLASMA_lines folded (0.19.5c): open the selected
-        # drawings' parents explicitly.
-        for flag in ("expandAllSelectedItems", "expandAllItems"):
-            try:
-                cmds.outlinerEditor(ed, e=True, **{flag: True})
-                break
-            except Exception:  # noqa: BLE001 - flag missing in this Maya
-                pass
-        cmds.refresh(force=True)
-        _settle(400)
-        try:
-            widget = _window_widget(win)
-            bench._grab(widget, "06b_outliner_container")
-            REPORT["captures"]["06b_outliner_container"] = {
-                "fichier": "06b_outliner_container.png", "container": c.scene.container_name(cont),
-                "dessins": [n.split("|")[-1] for n in nodes]}
-        finally:
-            cmds.deleteUI(win, window=True)
-            cmds.select(clear=True)
+        outliner_shot("06b_outliner_container", nodes, {
+            "container": c.scene.container_name(cont), "dessins": [n.split("|")[-1] for n in nodes]})
         bench._grab(pal, "06c_palette")
         REPORT["captures"]["06c_palette"] = {"fichier": "06c_palette.png", "message": s.message}
     step("container", container)
