@@ -260,9 +260,18 @@ def run(out_dir=None, scan=None, quit_after=True, only=None):
         cmds.select([n for n in select if cmds.objExists(n)], replace=True)
         cmds.outlinerEditor(ed, e=True, showSelected=True)
         cmds.refresh(force=True)
-        _settle(400)
+        _settle(200)
+        widget = _window_widget(win)
         try:
-            bench._grab(_window_widget(win), name)
+            # Last resort if the flags left the group folded: the Qt tree view.
+            from .qt import QtWidgets
+            for tv in widget.findChildren(QtWidgets.QTreeView):
+                tv.expandAll()
+        except Exception:  # noqa: BLE001
+            pass
+        _settle(200)
+        try:
+            bench._grab(widget, name)
             REPORT["captures"][name] = dict({"fichier": name + ".png"}, **(extra or {}))
         finally:
             cmds.deleteUI(win, window=True)
@@ -548,6 +557,22 @@ def run(out_dir=None, scan=None, quit_after=True, only=None):
         if cmds.objExists(cube):
             cmds.delete(cube)
     step("classic", classic)
+
+    # ------------------------------------------------------------ 8. Outliner (v0.20.1)
+    def outliner_all():
+        """Every drawing of the run shown again, the Outliner unfolded on
+        PLASMA_lines: drawings, Path Container with its drawings, fill meshes."""
+        show(ids(), True)
+        nodes = [comp["name"] for comp in c.scene.components()]
+        conts = [n for n in (cmds.ls("plasma_container_*", type="transform", long=True) or [])]
+        meshes = cmds.ls("plasma_quads_*", type="transform", long=True) or []
+        picked = [n for n in nodes if n.split("|")[-1].startswith("plasma_classic")] + conts
+        outliner_shot("08_outliner", picked, {
+            "dessins": [n.split("|")[-1] for n in nodes],
+            "containers": [n.split("|")[-1] for n in conts],
+            "maillages": [n.split("|")[-1] for n in meshes],
+            "chemins": nodes + conts + meshes}, size=(380, 640))
+    step("outliner", outliner_all)
 
     REPORT["termine"] = True
     _save(out_dir)
