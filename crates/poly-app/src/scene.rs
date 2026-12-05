@@ -147,6 +147,9 @@ pub struct Eval {
     pub bevel_of: HashMap<u32, usize>,
     /// Each bevel's width made (clamped), by its place in the list.
     pub made_at: HashMap<usize, (f64, bool)>,
+    /// Each face a boolean's tool brought whose tool made it by a bevel
+    /// (a shared bevel): that tool object and its bevel's place.
+    pub shared_bevel: HashMap<u32, (u32, usize)>,
     pub ms: f64,
 }
 
@@ -217,6 +220,7 @@ impl Scene {
         let mut seam_used = HashMap::new();
         let mut bevel_of: HashMap<u32, usize> = HashMap::new();
         let mut made_at: HashMap<usize, (f64, bool)> = HashMap::new();
+        let mut shared_bevel: HashMap<u32, (u32, usize)> = HashMap::new();
         // the last boolean's result before its snap
         let mut unsnapped: Option<Mesh> = None;
         // the bevels in the history's order among the booleans
@@ -314,6 +318,12 @@ impl Scene {
                     for id in &r.from_tool {
                         tool_faces.insert(*id, b.tool);
                     }
+                    for &(new, old) in &r.tool_id {
+                        let src = t.bevel_of.get(&old).map(|&k| (b.tool, k)).or_else(|| t.shared_bevel.get(&old).copied());
+                        if let Some(src) = src {
+                            shared_bevel.insert(new, src);
+                        }
+                    }
                     unsnapped = None;
                     if b.snap > 0.0 {
                         let raw = r.mesh.clone();
@@ -332,7 +342,8 @@ impl Scene {
         let origin: HashMap<u32, u32> = m.faces.iter().map(|f| (f.id, tool_faces.get(&f.id).copied().unwrap_or(o.id))).collect();
         let ids: HashSet<u32> = m.faces.iter().map(|f| f.id).collect();
         bevel_of.retain(|id, _| ids.contains(id));
-        Eval { mesh: m, error, bevel_made, left_sharp, origin, seam_used, bevel_of, made_at, ms: t0.elapsed().as_secs_f64() * 1000.0 }
+        shared_bevel.retain(|id, _| ids.contains(id) && !bevel_of.contains_key(id));
+        Eval { mesh: m, error, bevel_made, left_sharp, origin, seam_used, bevel_of, made_at, shared_bevel, ms: t0.elapsed().as_secs_f64() * 1000.0 }
     }
 
     /// The object's evaluated mesh made its base: modifiers applied, its

@@ -533,10 +533,10 @@ fn select_edges(ui: &mut egui::Ui, st: &mut AppState) {
             st.sel_edges.clear();
         }
     });
-    let mut a = st.hard_angle as f32;
-    let (c, _) = widgets::slider_row(ui, "Hard past", &mut a, 1.0..=89.0, 1.0, "°");
+    let mut a = st.hard_angle;
+    let (c, _) = pslider(ui, "Hard past", &mut a, Scale::Int(1.0, 89.0, 3.0), "°");
     if c {
-        st.hard_angle = a.round() as f64;
+        st.hard_angle = a.round().clamp(1.0, 89.0);
     }
     ui.label(egui::RichText::new(format!("{} edges picked", st.sel_edges.len())).font(regular(12.0)).color(TEXT2()));
 }
@@ -706,14 +706,14 @@ fn bool_controls(ui: &mut egui::Ui, st: &mut AppState, obj: u32, k: usize, name:
         }
     });
     if b.snap > 0.0 {
-        let mut f = (b.snap * 100.0) as f32;
-        let (c, started) = widgets::slider_row(ui, "Snap", &mut f, 1.0..=50.0, 1.0, "%");
+        let mut f = b.snap * 100.0;
+        let (c, started) = pslider(ui, "Snap", &mut f, Scale::Int(1.0, 50.0, 4.0), "%");
         if started {
             st.checkpoint("Boolean snap");
         }
         if c {
             if let Some(x) = st.scene.get_mut(obj) {
-                x.bools[k].snap = f as f64 / 100.0;
+                x.bools[k].snap = f / 100.0;
             }
             st.changed();
         }
@@ -731,10 +731,11 @@ fn bevel_controls(ui: &mut egui::Ui, st: &mut AppState, obj: u32, k: usize) {
             remove_bevel(st, obj, k);
         }
     });
-    let mut w = bv.opt.width as f32;
-    let mut s = bv.opt.segments as f32;
-    let (cw, gw) = widgets::slider_row(ui, "Width", &mut w, 0.01..=20.0, 0.05, "mm");
-    let (cs, gs) = widgets::slider_row(ui, "Segments", &mut s, 1.0..=12.0, 1.0, "");
+    let mut w = bv.opt.width;
+    let mut s = bv.opt.segments as f64;
+    let ws = width_scale(st, obj, w);
+    let (cw, gw) = pslider(ui, "Width", &mut w, ws, "mm");
+    let (cs, gs) = pslider(ui, "Segments", &mut s, Scale::Int(1.0, 12.0, 16.0), "");
     if gw || gs {
         st.checkpoint("Bevel");
     }
@@ -780,7 +781,7 @@ fn bevel_controls(ui: &mut egui::Ui, st: &mut AppState, obj: u32, k: usize) {
         }
     });
     if cw || cs {
-        st.set_bevel_at(obj, k, w as f64, s.round().max(1.0) as usize, bv.opt.chamfer);
+        st.set_bevel_at(obj, k, w, s.round().max(1.0) as usize, bv.opt.chamfer);
     }
     if let Some((made, clamped)) = st.evals.get(&obj).and_then(|e| e.made_at.get(&k).copied()) {
         if clamped && bv.opt.stop {
@@ -792,27 +793,32 @@ fn bevel_controls(ui: &mut egui::Ui, st: &mut AppState, obj: u32, k: usize) {
 }
 
 /// What the pop-up shows: a bevel face picked (Face mode) gives the bevels
-/// that made the picked faces; a boolean's tool selected (Object mode) gives
-/// that boolean and the bevels that take its seam.
-pub fn popup_subject(st: &AppState) -> Option<(u32, Option<usize>, Vec<usize>)> {
+/// that made the picked faces, the object's own or a boolean tool's whose
+/// bevelled faces the boolean brought (a shared bevel); a boolean's tool
+/// selected (Object mode) gives that boolean and the bevels on its seam.
+/// (the base and its boolean's place, the bevels as (object, place))
+pub fn popup_subject(st: &AppState) -> Option<(Option<(u32, usize)>, Vec<(u32, usize)>)> {
     match st.mode {
         Mode::Face => {
             let obj = st.active?;
             let e = st.evals.get(&obj)?;
-            let mut ks: Vec<usize> = st.sel_faces.iter().filter_map(|f| e.bevel_of.get(f).copied()).collect();
+            let mut ks: Vec<(u32, usize)> = st.sel_faces.iter().filter_map(|f| e.bevel_of.get(f).map(|&k| (obj, k)).or_else(|| e.shared_bevel.get(f).copied())).collect();
             ks.sort_unstable();
             ks.dedup();
-            let n = st.scene.get(obj)?.bevels.len();
-            ks.retain(|&k| k < n);
-            (!ks.is_empty()).then_some((obj, None, ks))
+            ks.retain(|&(o, k)| st.scene.get(o).is_some_and(|o| k < o.bevels.len()));
+            (!ks.is_empty()).then_some((None, ks))
         }
         Mode::Object if st.sel_objs.len() == 1 => {
             let tool = st.sel_objs[0];
             let base = st.scene.get(tool)?.tool_of?;
             let o = st.scene.get(base)?;
             let k = o.bools.iter().position(|b| b.tool == tool)?;
-            let ks = o.bevels.iter().enumerate().filter(|(_, b)| b.seam == Some(tool)).map(|(i, _)| i).collect();
-            Some((base, Some(k), ks))
+            let mut ks: Vec<(u32, usize)> = o.bevels.iter().enumerate().filter(|(_, b)| b.seam == Some(tool)).map(|(i, _)| (base, i)).collect();
+            // the tool's own bevels: they come into the part with it
+            if let Some(t) = st.scene.get(tool) {
+                ks.extend((0..t.bevels.len()).map(|i| (tool, i)));
+            }
+            Some((Some((base, k)), ks))
         }
         _ => None,
     }
@@ -825,27 +831,178 @@ fn modifier_popup(ctx: &egui::Context, st: &mut AppState) {
     if st.press.as_ref().is_some_and(|p| p.gesture == Gesture::Marking) {
         return;
     }
-    let Some((obj, bool_k, bevels)) = popup_subject(st) else { return };
-    let oname = st.scene.get(obj).map(|o| o.name.clone()).unwrap_or_default();
+    let Some((bool_of, bevels)) = popup_subject(st) else { return };
+    let name = |st: &AppState, id: u32| st.scene.get(id).map(|o| o.name.clone()).unwrap_or_default();
     egui::Area::new(egui::Id::new("poly-modpop")).order(egui::Order::Foreground).fade_in(false).anchor(Align2::RIGHT_TOP, vec2(-12.0, TOP + 56.0)).show(ctx, |ui| {
         widgets::island().show(ui, |ui| {
             ui.set_width(LEFT_W);
-            if let Some(k) = bool_k {
-                let tname = st.scene.get(obj).and_then(|o| o.bools.get(k)).and_then(|b| st.scene.get(b.tool)).map(|t| t.name.clone()).unwrap_or_default();
-                widgets::section(ui, &format!("{tname} · boolean {} of {oname}", k + 1));
-                bool_controls(ui, st, obj, k, false);
-            } else {
-                widgets::section(ui, &format!("{oname} · bevel history"));
+            if let Some((base, k)) = bool_of {
+                let tname = st.scene.get(base).and_then(|o| o.bools.get(k)).map(|b| name(st, b.tool)).unwrap_or_default();
+                widgets::section(ui, &format!("{tname} · boolean {} of {}", k + 1, name(st, base)));
+                bool_controls(ui, st, base, k, false);
+            } else if let Some(&(o, _)) = bevels.first() {
+                widgets::section(ui, &format!("{} · bevel history", name(st, o)));
             }
-            for &k in &bevels {
+            // a header each time the bevels change object
+            let mut last = bool_of.map(|b| b.0).or(bevels.first().map(|b| b.0));
+            for &(o, k) in &bevels {
+                if last != Some(o) {
+                    ui.add_space(4.0);
+                    widgets::section(ui, &format!("{} · its own bevel", name(st, o)));
+                    last = Some(o);
+                }
                 ui.add_space(4.0);
-                bevel_controls(ui, st, obj, k);
+                bevel_controls(ui, st, o, k);
             }
-            if let Some(err) = st.evals.get(&obj).and_then(|e| e.error.clone()) {
+            let errs: Vec<String> = bevels.iter().map(|b| b.0).chain(bool_of.map(|b| b.0)).filter_map(|o| st.evals.get(&o).and_then(|e| e.error.clone())).collect();
+            for err in errs {
                 ui.label(egui::RichText::new(err).font(regular(12.0)).color(theme::ERROR));
             }
         });
     });
+}
+
+/// How a slider's track maps its value: Width over ratios (a log scale:
+/// 0.05 to 0.1 takes as long as 1 to 2), or a count by whole steps.
+#[derive(Clone, Copy)]
+enum Scale {
+    Log(f64, f64),
+    /// a count, and how many points of drag a step takes
+    Int(f64, f64, f32),
+}
+
+impl Scale {
+    fn range(self) -> (f64, f64) {
+        match self {
+            Scale::Log(a, b) | Scale::Int(a, b, _) => (a, b),
+        }
+    }
+    fn to_t(self, v: f64) -> f64 {
+        let (a, b) = self.range();
+        match self {
+            Scale::Log(..) => ((v.max(a) / a).ln() / (b / a).ln()).clamp(0.0, 1.0),
+            _ => ((v - a) / (b - a)).clamp(0.0, 1.0),
+        }
+    }
+    /// How much of the track's range a drag across its whole width goes:
+    /// a width four times bigger (or smaller), a count by its own pace.
+    fn gain(self, w: f32) -> f64 {
+        let (a, b) = self.range();
+        match self {
+            Scale::Log(..) => 4f64.ln() / (b / a).ln(),
+            Scale::Int(_, _, px) => (w / px) as f64 / (b - a).max(1.0),
+        }
+    }
+    fn of_t(self, t: f64) -> f64 {
+        let (a, b) = self.range();
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Scale::Log(..) => a * (b / a).powf(t),
+            Scale::Int(..) => (a + t * (b - a)).round(),
+        }
+    }
+}
+
+/// Forme Poly's slider (Romain, 5 Dec.: "très mal calibré dans l'amplitude
+/// et trop sensible"): label, track, value. The track moves the value by
+/// how far the pointer goes from where it was pressed, never jumping to
+/// the press, its whole width the whole range (Shift: ten times finer); the
+/// value is dragged left / right (a width by ratios: about 1 % a point)
+/// or typed. Returns (changed, gesture started).
+fn pslider(ui: &mut egui::Ui, label: &str, v: &mut f64, sc: Scale, suffix: &str) -> (bool, bool) {
+    let mut out = (false, false);
+    let id = ui.make_persistent_id(("pslider", label));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().button_padding = vec2(4.0, 1.0);
+        ui.spacing_mut().interact_size = vec2(40.0, 20.0);
+        ui.set_height(24.0);
+        let (lr, _) = ui.allocate_exact_size(vec2(62.0, 22.0), Sense::hover());
+        ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, label, regular(12.5), LABEL());
+        let vw = 66.0;
+        let w = (ui.available_width() - vw - 12.0).max(40.0);
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::drag());
+        // where it was drawn last (the capture harness drags it)
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("pslider-track", label)), r));
+        let t = sc.to_t(*v);
+        if resp.drag_started() {
+            ui.data_mut(|d| d.insert_temp(id, (t, resp.interact_pointer_pos().map(|p| p.x).unwrap_or(r.center().x))));
+            out.1 = true;
+        }
+        if resp.dragged() {
+            let (t0, x0) = ui.data(|d| d.get_temp::<(f64, f32)>(id)).unwrap_or((t, r.center().x));
+            let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
+            // Shift pressed or let go mid-drag: start again from here
+            let x = resp.interact_pointer_pos().map(|p| p.x).unwrap_or(x0);
+            let prev_fine: f64 = ui.data(|d| d.get_temp(id.with("fine"))).unwrap_or(fine);
+            let (t0, x0) = if prev_fine != fine { ui.data_mut(|d| d.insert_temp(id, (t, x))); (t, x) } else { (t0, x0) };
+            ui.data_mut(|d| d.insert_temp(id.with("fine"), fine));
+            let nt = t0 + (x - x0) as f64 / w as f64 * fine * sc.gain(w);
+            let nv = sc.of_t(nt);
+            let nv = if let Scale::Log(..) = sc { round_sig(nv) } else { nv };
+            if (nv - *v).abs() > 1e-12 {
+                *v = nv;
+                out.0 = true;
+            }
+        }
+        let p = ui.painter();
+        let y = r.center().y;
+        let x = r.left() + 5.0 + (r.width() - 10.0) * sc.to_t(*v) as f32;
+        p.line_segment([pos2(r.left() + 5.0, y), pos2(r.right() - 5.0, y)], Stroke::new(2.0, DIVIDER()));
+        p.line_segment([pos2(r.left() + 5.0, y), pos2(x, y)], Stroke::new(2.0, TEXT2()));
+        if let Scale::Int(a, b, _) = sc {
+            let n = (b - a).round() as usize;
+            if n <= 16 {
+                for i in 0..=n {
+                    let tx = r.left() + 5.0 + (r.width() - 10.0) * i as f32 / n as f32;
+                    p.line_segment([pos2(tx, y + 4.0), pos2(tx, y + 6.0)], Stroke::new(1.0, DIVIDER()));
+                }
+            }
+        }
+        let hot = resp.hovered() || resp.dragged();
+        p.rect_filled(Rect::from_center_size(pos2(x, y), vec2(6.0, 14.0)), 3.0, if hot { TEXT_STRONG() } else { TEXT() });
+        if hot {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        // the value: dragged slowly, or typed
+        let (a, b) = sc.range();
+        let mut dv = *v;
+        let speed = match sc {
+            Scale::Log(..) => (dv * 0.01).max(0.0005),
+            Scale::Int(..) => 0.05,
+        };
+        let dec = match sc {
+            Scale::Int(..) => 0..=0,
+            _ => 0..=3,
+        };
+        let sfx = if suffix.is_empty() { String::new() } else { format!(" {suffix}") };
+        let r2 = ui.add_sized(vec2(vw, 20.0), egui::DragValue::new(&mut dv).speed(speed).range(a..=f64::MAX.min(b * 100.0)).max_decimals(*dec.end()).min_decimals(*dec.start()).suffix(sfx));
+        if r2.drag_started() || r2.gained_focus() {
+            out.1 = true;
+        }
+        if r2.changed() {
+            *v = if let Scale::Int(..) = sc { dv.round() } else { dv };
+            out.0 = true;
+        }
+    });
+    out
+}
+
+/// A value kept to 3 significant figures (a width dragged on a log track).
+fn round_sig(v: f64) -> f64 {
+    if v <= 0.0 {
+        return v;
+    }
+    let m = 10f64.powi(2 - v.log10().floor() as i32);
+    (v * m).round() / m
+}
+
+/// The width a bevel's slider reaches on `obj`: a quarter of its size,
+/// 1 to 50 mm, and never under the width it has.
+fn width_scale(st: &AppState, obj: u32, w: f64) -> Scale {
+    let size = st.evals.get(&obj).and_then(|e| e.mesh.bounds()).map(|(l, h)| (h - l).length()).unwrap_or(40.0);
+    let max = (size * 0.25).clamp(1.0, 50.0).max(w * 1.5);
+    Scale::Log(0.01, max)
 }
 
 fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {

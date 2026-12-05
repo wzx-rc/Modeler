@@ -30,6 +30,8 @@ pub enum Op {
 pub struct BoolOut {
     pub mesh: Mesh,
     pub from_tool: Vec<u32>,
+    /// Each tool face kept: (its id in the result, its id in the tool).
+    pub tool_id: Vec<(u32, u32)>,
 }
 
 /// A mesh made a Manifold, each face's index (plus `base`) as property 3.
@@ -330,7 +332,9 @@ pub fn boolean(a: &Mesh, b: &Mesh, op: Op) -> Result<BoolOut, String> {
     let mut tool = b.clone();
     let mut next = a.next_id.max(1);
     let mut ids = Vec::new();
+    let mut old: HashMap<u32, u32> = HashMap::default();
     for f in &mut tool.faces {
+        old.insert(next, f.id);
         f.id = next;
         ids.push(next);
         next += 1;
@@ -339,7 +343,8 @@ pub fn boolean(a: &Mesh, b: &Mesh, op: Op) -> Result<BoolOut, String> {
     let mut out = boolean_keep(a, &tool, op)?;
     out.next_id = out.next_id.max(next);
     let from_tool: Vec<u32> = out.faces.iter().filter(|f| ids.contains(&f.id)).map(|f| f.id).collect();
-    Ok(BoolOut { mesh: out, from_tool })
+    let tool_id = from_tool.iter().map(|&n| (n, old[&n])).collect();
+    Ok(BoolOut { mesh: out, from_tool, tool_id })
 }
 
 /// Edges between two faces with the same id that lie on one plane are

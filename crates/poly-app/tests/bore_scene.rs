@@ -485,29 +485,42 @@ fn notch_floor_mitred() {
 }
 
 /// Romain, 5 déc. 6 h: a face of a bevel picked shows that bevel's
-/// controls; a boolean's tool picked shows that boolean and the bevels on
-/// its seam; a bevel taken away no longer shows.
+/// controls; a boolean's tool picked shows that boolean, the bevels on its
+/// seam and its own; a bevel taken away no longer shows. 9 h 41: a face the
+/// Sub cylinder's own bevel brought into the part (a shared bevel) shows
+/// the cylinder's bevel.
 #[test]
 fn popup_finds_the_bevel_and_the_boolean() {
     use poly_app::state::{AppState, Mode};
     let sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore3-4dec.fpoly")).unwrap()).unwrap();
     let mut st = AppState::new(sc);
     st.refresh();
-    let e = st.evals.get(&9).unwrap();
+    let e = st.evals.get(&9).unwrap().clone();
     for k in 0..3 {
         let f = e.bevel_of.iter().find(|(_, &b)| b == k).map(|(f, _)| *f);
         let Some(f) = f else { continue };
         st.active = Some(9);
         st.mode = Mode::Face;
         st.sel_faces = vec![f];
-        let (obj, b, ks) = poly_app::ui::popup_subject(&st).expect("a bevel face gives its bevel");
-        assert_eq!((obj, b, ks), (9, None, vec![k]));
+        let (b, ks) = poly_app::ui::popup_subject(&st).expect("a bevel face gives its bevel");
+        assert_eq!((b, ks), (None, vec![(9, k)]));
     }
+    // the cylinder (11) cuts with its own bevel: those faces in the part
+    let shared: Vec<u32> = e.shared_bevel.iter().filter(|(_, s)| **s == (11, 0)).map(|(f, _)| *f).collect();
+    println!("{} faces of the cylinder's bevel in the part", shared.len());
+    assert!(!shared.is_empty(), "the Sub's own bevel shows in the part");
+    st.sel_faces = vec![shared[0]];
+    let (b, ks) = poly_app::ui::popup_subject(&st).expect("a shared bevel face");
+    assert_eq!((b, ks), (None, vec![(11, 0)]));
     st.mode = Mode::Object;
     st.sel_faces.clear();
+    st.sel_objs = vec![11];
+    let (b, ks) = poly_app::ui::popup_subject(&st).expect("a tool gives its boolean");
+    assert_eq!(b, Some((9, 0)));
+    assert!(ks.contains(&(11, 0)), "and its own bevel");
     st.sel_objs = vec![12];
-    let (obj, b, _) = poly_app::ui::popup_subject(&st).expect("a tool gives its boolean");
-    assert_eq!((obj, b), (9, Some(1)));
+    let (b, _) = poly_app::ui::popup_subject(&st).expect("a tool gives its boolean");
+    assert_eq!(b, Some((9, 1)));
     // the last bevel taken away: its faces no longer name it
     st.scene.get_mut(9).unwrap().bevels.pop();
     st.changed();
@@ -515,6 +528,6 @@ fn popup_finds_the_bevel_and_the_boolean() {
     st.mode = Mode::Face;
     st.active = Some(9);
     st.sel_faces = st.evals[&9].bevel_of.keys().copied().collect();
-    let (_, _, ks) = poly_app::ui::popup_subject(&st).unwrap();
-    assert!(ks.iter().all(|&k| k < 2));
+    let (_, ks) = poly_app::ui::popup_subject(&st).unwrap();
+    assert!(ks.iter().all(|&(o, k)| o == 9 && k < 2));
 }

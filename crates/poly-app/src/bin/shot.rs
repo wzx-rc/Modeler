@@ -898,6 +898,61 @@ fn scenario_basics(h: &mut H) {
     assert_eq!(h.st.scene.objects.len(), 1);
 }
 
+/// Romain, 5 déc. 9 h 41: the pop-up on a face of the Sub cylinder's own
+/// bevel (shared into the part), then its sliders dragged by the pointer:
+/// a press that does not move changes nothing, 40 points along the width
+/// track go by a ratio (not mm), Shift is ten times finer, the segments go
+/// a step per 1/11 of the track, Ctrl + Z puts it back.
+#[allow(deprecated)]
+fn scenario_sliders(h: &mut H) {
+    let sc: Scene = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/bore3-4dec.fpoly")).unwrap()).unwrap();
+    h.reset(sc);
+    h.st.camera.target = glam::Vec3::new(10.78, 5.95, -1.08);
+    h.st.camera.dist = 40.0;
+    h.steps(2);
+    let shared = h.st.evals.get(&9).and_then(|e| e.shared_bevel.iter().find(|(_, s)| **s == (11, 0)).map(|(f, _)| *f));
+    h.st.active = Some(9);
+    h.st.sel_objs = vec![9];
+    h.st.mode = Mode::Face;
+    h.st.sel_faces = shared.into_iter().collect();
+    h.steps(3);
+    h.shot("sliders-shared", "a face of the cylinder's own bevel picked: the cylinder's bevel in the pop-up");
+    let width = |h: &H| h.st.scene.get(11).and_then(|o| o.bevels.first()).map(|b| (b.opt.width, b.opt.segments)).unwrap();
+    let track = |h: &H, l: &str| h.ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(("pslider-track", l.to_string())))).expect("track drawn");
+    let w0 = width(h);
+    let r = track(h, "Width");
+    h.say(format!("width track {:.0} pt long, at {:?}; width {:.3}, segments {}", r.width(), r.center(), w0.0, w0.1));
+    // a press that does not move
+    let at = r.center();
+    h.drag(PointerButton::Primary, at, at, 1, true);
+    h.say(format!("pressed, not moved: {:.3}", width(h).0));
+    assert_eq!(width(h).0, w0.0);
+    h.drag(PointerButton::Primary, at, at + egui::vec2(40.0, 0.0), 8, true);
+    let w1 = width(h).0;
+    h.say(format!("40 pt right: {:.3} ({:.2}×)", w1, w1 / w0.0));
+    h.hold(Modifiers::SHIFT);
+    h.drag(PointerButton::Primary, at, at - egui::vec2(40.0, 0.0), 8, true);
+    h.hold(Modifiers::NONE);
+    let w2 = width(h).0;
+    h.say(format!("40 pt left with Shift: {:.3} ({:.2}×)", w2, w2 / w1));
+    h.drag(PointerButton::Primary, at, at - egui::vec2(r.width(), 0.0), 12, true);
+    let w4 = width(h).0;
+    h.say(format!("the whole track left: {:.3} ({:.2}×)", w4, w4 / w2));
+    h.shot("sliders-width", "the width dragged");
+    let r = track(h, "Segments");
+    let at = r.center();
+    h.drag(PointerButton::Primary, at, at + egui::vec2(16.0 * 2.0 + 2.0, 0.0), 8, true);
+    h.say(format!("segments track 2 steps right: {}", width(h).1));
+    h.shot("sliders-segments", "two more segments");
+    h.hold(Modifiers::CTRL);
+    h.key_as(egui::Key::Z, egui::Key::W);
+    h.key_as(egui::Key::Z, egui::Key::W);
+    h.key_as(egui::Key::Z, egui::Key::W);
+    h.hold(Modifiers::NONE);
+    let w3 = width(h);
+    h.say(format!("three Ctrl + Z: {:.3}, {}", w3.0, w3.1));
+}
+
 /// FORME_DOC: a saved scene (.fpoly) as it opens, then close on the point
 /// FORME_AT = "x,y,z" (FORME_DIST mm away, FORME_YAW / FORME_PITCH).
 fn scenario_doc(h: &mut H) {
@@ -1181,7 +1236,7 @@ fn main() {
     let out = args.get(1).cloned().unwrap_or("shots/poly".into());
     let only = args.get(2).cloned().unwrap_or_default();
     let mut h = H::new(&out);
-    let all: [(&str, fn(&mut H)); 13] = [("doc", scenario_doc), ("rim", scenario_rim), ("tools", scenario_tools), ("basics", scenario_basics), ("cubes", scenario_cubes), ("meet", scenario_meet), ("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
+    let all: [(&str, fn(&mut H)); 14] = [("doc", scenario_doc), ("sliders", scenario_sliders), ("rim", scenario_rim), ("tools", scenario_tools), ("basics", scenario_basics), ("cubes", scenario_cubes), ("meet", scenario_meet), ("select", scenario_select), ("round", scenario_round), ("booleans", scenario_booleans), ("faces", scenario_faces), ("cut", scenario_cut), ("bevel", scenario_bevel), ("stress", scenario_stress)];
     for (name, f) in all {
         if name.starts_with(&only) {
             eprintln!("== {name}");
