@@ -1,5 +1,7 @@
 """Banc d'essai DANS Maya (avec interface) : fluidité du dessin sur un scan, et
-essai de bout en bout des fonctions de la v0.15. Rien n'est sauvegardé : à
+essai de bout en bout de chaque outil (v0.15 à v0.18 : dessin à la main, fits
+Circle / Arc / Bevel de plasma_retopo et leurs réglages, plan net, Bevel point,
+scan déplacé, redresser, annuler), chronométré. Rien n'est sauvegardé : à
 lancer dans un Maya de test, sur une copie ou une scène qu'on ne sauve pas.
 
     import plasma_dessin.maya_tool.bench as b
@@ -294,6 +296,119 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
         return {"points_d_accroche": len(c.scene.snap_points()), "survol_et_image": _stats(ts)}
     _step("survol", hover)
 
+    def P(fx, fy):
+        return W * fx, H * fy
+
+    def drag(a, b, steps=12):
+        def g():
+            move(*a)
+            press(*a)
+            for k in range(1, steps + 1):
+                move(a[0] + (b[0] - a[0]) * k / steps, a[1] + (b[1] - a[1]) * k / steps)
+            release(*b)
+        return g
+
+    # ------------------------------------------------------------ chaque outil à la main, chronométré
+    def tools():
+        out = {}
+
+        def timed(name, kind, gestures):
+            if s.pending is not None:
+                s.on_key(S.CANCEL)
+            c.select_tool(kind)
+            t, t0 = [], time.perf_counter()
+            for g in gestures:
+                g0 = time.perf_counter()
+                g()
+                t.append(time.perf_counter() - g0)
+            cmds.refresh(force=True)
+            v0 = time.perf_counter()
+            ok = s.on_key(S.VALIDATE) if s.pending is not None else False
+            out[name] = {"valide": bool(ok), "message": s.message, "geste": _stats(t),
+                         "validation_ms": round(1000 * (time.perf_counter() - v0), 1),
+                         "total_s": round(time.perf_counter() - t0, 3)}
+        fit_was = s.settings.scan_fit
+        s.set_scan_fit(False)
+        n0 = len(c.scene.components())
+        timed("segment", S.SEGMENT, [lambda: click(*P(.30, .30)), lambda: click(*P(.40, .34))])
+        timed("polyligne", S.TRACE, [lambda p=p: click(*P(*p))
+                                     for p in ((.30, .45), (.40, .45), (.40, .55), (.30, .55), (.30, .45))])
+        timed("rectangle", S.RECT, [drag(P(.50, .30), P(.60, .40))])
+        s.set_circle_from("center")
+        timed("cercle_centre", S.CIRCLE, [drag(P(.70, .35), P(.74, .35))])
+        s.set_circle_from("edge")
+        timed("cercle_bord", S.CIRCLE, [lambda: click(*P(.66, .55)), lambda: click(*P(.72, .55))])
+        s.set_circle_from("center")
+        timed("arc_main", S.ARC, [lambda p=p: click(*P(*p)) for p in ((.30, .65), (.40, .65), (.35, .70))])
+        timed("bevel_main", S.BEVEL, [lambda p=p: click(*P(*p)) for p in ((.50, .62), (.60, .62), (.60, .72))])
+        s.set_scan_fit(fit_was)
+        cmds.refresh(force=True)
+        _shot("outils_a_la_main")
+        out["dessins_ajoutes"] = len(c.scene.components()) - n0
+        return out
+    _step("outils_a_la_main", tools)
+
+    # ------------------------------------------------------------ fits de plasma_retopo sur le scan
+    def fits():
+        out, rows = {}, []
+        s.set_scan_fit(True)
+        grid = [(fx, fy) for fy in (0.35, 0.5, 0.65) for fx in (0.35, 0.5, 0.65)]
+        for kind in (S.CIRCLE, S.ARC):
+            if s.pending is not None:
+                s.on_key(S.CANCEL)
+            c.select_tool(kind)
+            for fx, fy in grid:
+                if s.pending is not None:
+                    s.on_key(S.CANCEL)
+                t0 = time.perf_counter()
+                click(*P(fx, fy))
+                dt = time.perf_counter() - t0
+                ctx = s._fit_live()
+                rows.append({"outil": kind, "px": [fx, fy], "ms": round(1000 * dt), "ok": s.pending is not None,
+                             "faces": ctx["res"]["faces"] if ctx else None,
+                             "calcul_ms": round(ctx["res"]["ms"]) if ctx else None, "message": s.message})
+                if ctx is not None and ("capture_" + kind) not in out:
+                    cmds.refresh(force=True)
+                    _shot("fit_" + kind)
+                    out["capture_" + kind] = rows[-1]["px"]
+                    times = {}
+                    for key, val in (("angle", 30.0), ("tolerance", 0.05), ("phase", 45.0),
+                                     ("angle", 18.0), ("tolerance", 0.0), ("phase", 0.0)):
+                        t1 = time.perf_counter()
+                        s.set_fit_option(key, val)
+                        times["%s=%g" % (key, val)] = round(1000 * (time.perf_counter() - t1))
+                    out["reglages_ms_" + kind] = times
+                    if kind == S.CIRCLE:
+                        out["cercle_valide"] = bool(s.on_key(S.VALIDATE))
+            if s.pending is not None:
+                s.on_key(S.CANCEL)
+        if s.pending is not None:
+            s.on_key(S.CANCEL)
+        c.select_tool(S.BEVEL)
+        for a, b in (((.45, .5), (.55, .5)), ((.5, .42), (.5, .58)), ((.40, .40), (.60, .60))):
+            if s.pending is not None:
+                s.on_key(S.CANCEL)
+            t0 = time.perf_counter()
+            click(*P(*a))
+            side_a = s.message
+            click(*P(*b))
+            rows.append({"outil": "bevel", "px": [a, b], "ms": round(1000 * (time.perf_counter() - t0)),
+                         "ok": s.pending is not None, "cote_a": side_a, "message": s.message})
+            if s.pending is not None and "capture_bevel" not in out:
+                cmds.refresh(force=True)
+                _shot("fit_bevel")
+                out["capture_bevel"] = [a, b]
+        if s.pending is not None:
+            s.on_key(S.CANCEL)
+        s.fit_a = None
+        out["essais"] = rows
+        ok = [r for r in rows if r["ok"]]
+        out["reussis"] = "%d / %d" % (len(ok), len(rows))
+        if ok:
+            out["clic_ms"] = _stats([r["ms"] / 1000.0 for r in ok])
+        return out
+    _step("fits_scan", fits)
+
     # ------------------------------------------------------------ plan net
     def plane():
         if not c.set_plane_mode(True) and not c.picking_plane:
@@ -376,6 +491,65 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
                 "types": sorted(cc["type"] for cc in c.scene.components())}
     _step("arc_bevel", arc_bevel)
 
+    # ------------------------------------------------------------ scan déplacé (sans Freeze)
+    def moved_scan():
+        fr = lifter.frame
+        w = fr.w()
+        bb = cmds.exactWorldBoundingBox(scan)
+        center = [(bb[i] + bb[i + 3]) * 0.5 for i in range(3)]
+        reach = 2.0 * max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
+
+        def shoot(shift):
+            o = [center[i] + shift[i] + w[i] * reach for i in range(3)]
+            return surf.ray(tuple(o), (-w[0], -w[1], -w[2]))
+        before = shoot((0, 0, 0))
+        cmds.move(5.0, 0.0, 0.0, scan, relative=True, worldSpace=True)
+        ctl.current_overlay()          # the controller sees the move (bounds, lifted lines)
+        moved = shoot((5.0, 0.0, 0.0))
+        cmds.move(-5.0, 0.0, 0.0, scan, relative=True, worldSpace=True)
+        ctl.current_overlay()
+        back = shoot((0, 0, 0))
+        gap = None
+        if before is not None and moved is not None:
+            gap = [round(moved[i] - before[i], 4) for i in range(3)]
+        return {"avant": before, "deplace_de_5_en_x": moved, "ecart": gap, "revenu": back,
+                "ok": gap is not None and abs(gap[0] - 5.0) < 1e-3 and abs(gap[1]) < 1e-3 and abs(gap[2]) < 1e-3}
+    _step("scan_deplace", moved_scan)
+
+    # ------------------------------------------------------------ redresser le remplissage
+    def straighten():
+        meshes = cmds.ls("plasma_quads_*", type="transform", long=True) or []
+        if not meshes:
+            raise RuntimeError("pas de remplissage à redresser")
+        cmds.select(meshes[-1])
+        t0 = time.perf_counter()
+        done = c.straighten_selected(5.0)
+        dt = time.perf_counter() - t0
+        cmds.select(clear=True)
+        return {"maillage": meshes[-1], "fait": bool(done), "s": round(dt, 3), "message": s.message}
+    _step("redresser", straighten)
+
+    # ------------------------------------------------------------ annuler / refaire
+    def undo_redo():
+        if s.pending is not None:
+            s.on_key(S.CANCEL)
+        c.select_tool(S.SEGMENT)
+        n0 = len(c.scene.components())
+        click(*P(.80, .80))
+        click(*P(.86, .84))
+        s.on_key(S.VALIDATE)
+        n1 = len(c.scene.components())
+        c.scene.invalidate()
+        cmds.undo()
+        c.scene.invalidate()
+        n2 = len(c.scene.components())
+        cmds.redo()
+        c.scene.invalidate()
+        n3 = len(c.scene.components())
+        return {"avant": n0, "apres_W": n1, "apres_ctrl_z": n2, "apres_refaire": n3,
+                "ok": n1 == n0 + 1 and n2 == n0 and n3 == n1}
+    _step("annuler_refaire", undo_redo)
+
     # ------------------------------------------------------------ icônes de l'Outliner
     def icons():
         out = {}
@@ -401,6 +575,8 @@ def run(scan=None, out_dir=None, moves=240, quit_after=False):
     def finish():
         _grab(pal, "palette_fin")
         tips = [w.text() for w in pal.findChildren(QtWidgets.QAbstractButton) if not w.toolTip()]
+        tips += ["slider %d" % i for i, w in enumerate(pal.findChildren(QtWidgets.QAbstractSlider))
+                 if not isinstance(w, QtWidgets.QScrollBar) and not w.toolTip()]
         return {"boutons_sans_infobulle": tips, "journal": ctl.log_path(), "fluidite": perf.snapshot()}
     _step("fin", finish)
     c.deactivate()

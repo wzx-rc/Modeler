@@ -424,6 +424,7 @@ class Overlay:
     drape: Optional[Callable] = None  # mesh source : polyligne (x, z) -> ligne 3D qui épouse le scan
     plane_grid: List[Tuple[Tuple[float, float, float], Tuple[float, float, float]]] = field(default_factory=list)
     plane_quad: List[Tuple[float, float, float]] = field(default_factory=list)  # 4 coins du plan net
+    plane_cells: list = field(default_factory=list)  # grid lines of the flat plane (3D segments)
     fit_region: list = field(default_factory=list)  # 3D border of the scan region a fit captured
     mode: str = ""   # « DESSIN LIBRE » ou « PLAN NET : ON », affiché en grand dans la vue
 

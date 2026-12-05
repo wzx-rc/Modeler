@@ -30,6 +30,7 @@ _PALETTE = [None]
 PANEL, STRIP, CTRL, FIELD = "#2b2b2b", "#232323", "#3a3a3a", "#1f1f1f"
 LINE, LINE_SOFT, TEXT, LABEL, MUTED, DIM = "#555555", "#3d3d3d", "#e4e4e4", "#b4b4b4", "#a8a8a8", "#7a7a7a"
 GREEN, VIOLET, SAND, ORANGE, DARK = "#63e2b0", "#b79cff", "#e2c078", "#ffb27a", "#10241d"
+BLUE = "#8fdcff"   # flat plane: same light blue as the plane drawn in the view
 LABEL_W = 58        # label column, right aligned
 ROW_H = 20
 
@@ -82,6 +83,7 @@ QPushButton[role="seg"]:checked { background: #2f3a36; border: 1px solid %(GREEN
 QPushButton[role="seg"][tone="violet"]:checked { background: #2f2a3a; border-color: %(VIOLET)s;
                                                  color: %(VIOLET)s; }
 QPushButton[role="seg"][tone="white"]:checked { background: #f0f2f4; border-color: #ffffff; color: #1b1f24; }
+QPushButton[role="seg"][tone="blue"]:checked { background: #27445f; border: 1px solid %(BLUE)s; color: %(BLUE)s; }
 QPushButton[role="seg"][next="true"] { background: %(CTRL)s; border: 1px solid %(GREEN)s; color: %(GREEN)s;
                                        font-weight: 700; }
 QPushButton[role="seg"]:disabled { background: #2f2f2f; border-color: %(LINE_SOFT)s; color: #6e6e6e; }
@@ -117,7 +119,8 @@ QMenu::item:disabled { color: %(LABEL)s; }
 QMenu::item:selected { background: #2f3a36; color: %(GREEN)s; }
 QMenu::separator { height: 1px; background: %(LINE_SOFT)s; margin: 3px 6px; }
 """ % dict(PANEL=PANEL, STRIP=STRIP, CTRL=CTRL, FIELD=FIELD, LINE=LINE, LINE_SOFT=LINE_SOFT, TEXT=TEXT,
-           LABEL=LABEL, MUTED=MUTED, DIM=DIM, GREEN=GREEN, VIOLET=VIOLET, SAND=SAND, ORANGE=ORANGE, DARK=DARK)
+           LABEL=LABEL, MUTED=MUTED, DIM=DIM, GREEN=GREEN, VIOLET=VIOLET, SAND=SAND, ORANGE=ORANGE, DARK=DARK,
+           BLUE=BLUE)
 
 SHORTCUTS = (
     ("W  /  Enter", "apply (the tool stays on)"),
@@ -500,8 +503,8 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             ("Scan", "green", "Lines follow the relief of the scan.\n"
                               "Select the scan mesh first: it is never modified.\n"
                               "With another mesh selected: it becomes the scan."),
-            ("Flat plane", "white", "Lines lie on a flat plane fitted on a flat face of the scan\n"
-                                    "(white rectangle in the view). The first time: click a flat face.\n"
+            ("Flat plane", "blue", "Lines lie on a flat plane fitted on a flat face of the scan\n"
+                                    "(blue plane with a grid in the view). The first time: click a flat face.\n"
                                     "The plane is kept: Scan then Flat plane brings it back."),
         ), self)
         self.sup_ground.clicked.connect(self._support_ground)
@@ -549,6 +552,20 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.plane_row = _row("Pick radius", self.plane_zone, stretch=True)
         self.plane_row.layout().addWidget(self.replane)
         c.addWidget(self.plane_row)
+        self.plane_grid = Check("Grid")
+        self.plane_grid.setChecked(self.ctrl.plane_cells_on)
+        self.plane_grid.setToolTip("Shows the grid of the flat plane in the view (display only: drawing\n"
+                                   "does not snap to it; Snap > Grid does).")
+        self.plane_grid.toggled.connect(lambda on: self.ctrl.set_plane_grid(on=on))
+        self.plane_cells = Spin()
+        self.plane_cells.setRange(1, 40)
+        self.plane_cells.setValue(self.ctrl.plane_cells)
+        self.plane_cells.setFixedWidth(34)
+        self.plane_cells.setToolTip("Cells of the flat plane's grid along each side")
+        self.plane_cells.valueChanged.connect(lambda n: self.ctrl.set_plane_grid(cells=n))
+        self.plane_grid_row = _row("Plane", self.plane_grid, 6, _label("Cells", "label"), self.plane_cells,
+                                   stretch=True)
+        c.addWidget(self.plane_grid_row)
         lay.addWidget(self.sec_support)
 
         # ---------------------------------------------------------- Draw
@@ -958,13 +975,15 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.sup_plane.setEnabled(lifter.scan is not None)
         self.sup_plane.setToolTip(
             "Lines lie on a flat plane fitted on a flat face of the scan\n"
-            "(white rectangle in the view). The first time: click a flat face.\n"
+            "(blue plane with a grid in the view). The first time: click a flat face.\n"
             "The plane is kept: Scan then Flat plane brings it back."
             + ("" if lifter.scan is not None else
                "\n\nPick a scan first. On the ground Y = 0, drawings are already flat."))
         self.side_row.setVisible(lifter.active)
         self.offset_row.setVisible(lifter.active)
         self.plane_row.setVisible(lifter.scan is not None and plane_on)
+        self.plane_grid_row.setVisible(lifter.scan is not None and plane_on)
+        self.plane_cells.setEnabled(self.plane_grid.isChecked())
         self.projection.setEnabled(lifter.active)
         self.offset.setEnabled(lifter.active)
         self.offset_row.setEnabled(lifter.active)

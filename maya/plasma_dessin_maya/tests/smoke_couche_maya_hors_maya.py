@@ -281,6 +281,18 @@ assert not c.picking_plane and c.scene.lifter.plane is not None, pal.message.tex
 assert "Flat plane placed" in pal.message.text() and "Flat plane" in pal.plane_label.text()
 ov = ctl.current_overlay()
 assert len(ov.plane_grid) == 4 and len(ov.plane_quad) == 4 and "flat plane" in ov.tool_label
+# v0.18.2: blue plane with its grid (10 cells per side: 9 + 9 inner lines), Plane > Grid / Cells
+assert len(ov.plane_cells) == 18, len(ov.plane_cells)
+pal.refresh()
+assert pal.plane_grid_row.isVisibleTo(pal) and pal.plane_grid.isChecked() and pal.plane_cells.value() == 10
+pal.plane_cells.setValue(4)
+assert len(ctl.current_overlay().plane_cells) == 6
+pal.plane_grid.click()
+assert not ctl.current_overlay().plane_cells and len(ctl.current_overlay().plane_grid) == 4
+pal.plane_grid.click()
+pal.plane_cells.setValue(10)
+assert len(ctl.current_overlay().plane_cells) == 18
+assert pal.sup_plane.property("tone") == "blue"
 assert ov.mode.startswith("FLAT PLANE") and pal.sup_plane.isChecked() and not pal.sup_scan.isChecked()
 assert pal.sec_support.summary.text().startswith("Flat plane") and pal.plane_row.isVisibleTo(pal)
 # le rectangle du plan net est bien dans le plan (décalé du décalage), côtés égaux

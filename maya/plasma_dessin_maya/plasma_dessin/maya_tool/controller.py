@@ -55,6 +55,22 @@ def get():
     return _controller
 
 
+def plane_cells(quad, n):
+    """Grid lines inside the flat plane's rectangle (corners q0 q1 q2 q3):
+    n cells along each side, the border itself left out."""
+    q0, q1, q2, q3 = quad
+    out = []
+    for k in range(1, int(n)):
+        t = k / float(n)
+        a = tuple(q0[i] + (q1[i] - q0[i]) * t for i in range(3))
+        b = tuple(q3[i] + (q2[i] - q3[i]) * t for i in range(3))
+        out.append((a, b))
+        a = tuple(q0[i] + (q3[i] - q0[i]) * t for i in range(3))
+        b = tuple(q1[i] + (q2[i] - q1[i]) * t for i in range(3))
+        out.append((a, b))
+    return out
+
+
 def current_overlay():
     """Appelé par le plug-in d'aperçu à chaque rafraîchissement."""
     c = _controller
@@ -76,6 +92,7 @@ def current_overlay():
             ov.tool_label += ", flat plane"
             ov.plane_grid = c._grid
             ov.plane_quad = c._quad
+            ov.plane_cells = c._cells
             ov.mode = "FLAT PLANE: ON"
         else:
             ov.mode = "FREE DRAW (follows the scan)"
@@ -165,6 +182,9 @@ class Controller:
         self.plane_zone = 0.0        # rayon d'ajustement du plan (0 = auto)
         self._grid = []              # bord du plan net affiché (4 segments 3D)
         self._quad = []              # ses 4 coins
+        self._cells = []             # its grid lines (3D segments), drawn inside the border
+        self.plane_cells_on = True   # Flat plane > Grid
+        self.plane_cells = 10        # cells along each side
         self._last_plane = None      # (plan, demi-côté, scan) : remis par l'interrupteur Plan net
         # Fluidité : pendant un mouvement de souris, seule la vue du geste est
         # redessinée et la palette est rafraîchie à part, au plus 15 fois par seconde.
@@ -611,11 +631,12 @@ class Controller:
         return plane
 
     def _show_plane(self, plane, half=None):
-        """Plan net affiché dans la vue : un rectangle blanc léger, bord blanc,
-        aligné sur la vue de dessin et posé là où le dessin se pose."""
+        """Plan net affiché dans la vue : un plan bleu translucide, sa grille fine
+        et un bord cyan lumineux, aligné sur la vue de dessin et posé là où le
+        dessin se pose."""
         lifter = self.scene.lifter
         if plane is None:
-            self._grid, self._quad = [], []
+            self._grid, self._quad, self._cells = [], [], []
             return
         half = half or plane.size * 0.15
         along = [0.0, 0.0, 0.0]
@@ -623,7 +644,18 @@ class Controller:
         q = plane.quad(half=half, along=tuple(along), lift=lifter.offset)
         self._quad = q
         self._grid = [(q[k], q[(k + 1) % 4]) for k in range(4)]
+        self._cells = plane_cells(q, self.plane_cells) if self.plane_cells_on else []
         self._last_plane = (plane, half, lifter.scan)
+
+    def set_plane_grid(self, on=None, cells=None):
+        """Flat plane > Grid: grid shown or not, and its cells along each side."""
+        if on is not None:
+            self.plane_cells_on = bool(on)
+        if cells is not None:
+            self.plane_cells = max(1, int(cells))
+        if self.scene.lifter.plane is not None and self._last_plane is not None:
+            self._show_plane(self._last_plane[0], self._last_plane[1])
+        self._on_change()
 
     @property
     def plane_mode(self):
@@ -639,7 +671,7 @@ class Controller:
             self.picking_plane = False
             if lifter.plane is not None:
                 lifter.set_plane(None)
-                self._grid, self._quad = [], []
+                self._grid, self._quad, self._cells = [], [], []
                 self.scene.invalidate()
             self.session._warn("Free draw: drawings follow the scan" if lifter.active
                                else "Free draw on the ground Y = 0")
@@ -666,7 +698,7 @@ class Controller:
     def clear_plane(self):
         self.picking_plane = False
         self.scene.lifter.set_plane(None)
-        self._grid, self._quad = [], []
+        self._grid, self._quad, self._cells = [], [], []
         self.scene.invalidate()
         self.session._warn("No flat plane: drawings follow the scan again" if self.scene.lifter.active
                            else "No flat plane")
@@ -1028,7 +1060,7 @@ class Controller:
             self.session._warn("Source mesh refused: %s" % exc)
             return None
         self.scene.lifter.set_plane(None)
-        self._grid, self._quad = [], []
+        self._grid, self._quad, self._cells = [], [], []
         self._last_plane = None
         self.scene.lifter.set_surface(surf, node)
         self.scene.invalidate()
@@ -1037,7 +1069,7 @@ class Controller:
         return node
 
     def clear_source(self):
-        self._grid, self._quad = [], []
+        self._grid, self._quad, self._cells = [], [], []
         self._last_plane = None
         self.picking_plane = False
         self.scene.lifter.set_surface(None)
@@ -1051,7 +1083,7 @@ class Controller:
             return False
         if self.scene.lifter.plane is not None:
             self.scene.lifter.set_plane(None)  # plan posé pour l'ancien axe
-            self._grid, self._quad = [], []
+            self._grid, self._quad, self._cells = [], [], []
         self.scene.lifter.set_frame(name)
         self.scene.invalidate()
         self.session._warn("Projection: %s. Draw in a view looking along this axis"
@@ -1066,7 +1098,7 @@ class Controller:
         surf = self.scene.lifter.scan
         exists = getattr(surf, "exists", None)
         if exists is not None and not exists():
-            self._grid, self._quad = [], []
+            self._grid, self._quad, self._cells = [], [], []
             self._last_plane = None
             self.scene.lifter.set_surface(None)
             self.session.message = "The source mesh was deleted: back to the ground Y = 0"

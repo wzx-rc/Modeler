@@ -1,4 +1,13 @@
-# PLASMA · Force Lines (v0.18.1)
+# PLASMA · Force Lines (v0.18.2)
+
+Nouveau en v0.18.2 (Romain, 5 déc 2026, 12 h 27, avec une image de référence : « plus comme ça visuellement le plan ; ensuite fais des tests des outils pour optimisation, debug ») :
+- **Plan net comme la référence** : bleu clair translucide, une grille fine régulière sur toute sa surface, un bord cyan lumineux (halo large et doux, puis le trait net). Le plan et sa grille sont dessinés avec la profondeur de la scène (on voit où le scan passe devant), le bord reste toujours visible. Le bandeau « FLAT PLANE: ON » en haut de la vue est du même bleu (il était resté vert foncé depuis le passage en anglais : le mode n'était plus reconnu). Le bouton *Flat plane* de la palette est bleu quand il est choisi.
+- **Ligne Plane** sous Pick radius (avec Flat plane) : case *Grid* (grille affichée ou non) et *Cells* (cases par côté, 10 par défaut). Affichage seulement : le dessin ne s'accroche pas à cette grille (c'est Snap > Grid).
+- **Banc dans Maya étendu à tous les outils** (`plasma_dessin.maya_tool.bench.run(out_dir=...)`) : chaque outil à la main chronométré (Segment, Polyline, Rectangle, Circle par le centre et par le bord, Arc, Bevel), fits Circle / Arc / Bevel de plasma_retopo sur une grille de clics du scan (réussis, faces, temps) et le temps de chaque réglage Angle / Tolerance / Phase, scan déplacé sans Freeze, Redresser, Ctrl+Z / refaire, infobulles des curseurs.
+- Un scan déplacé est vu par l'outil même quand un clic a déjà lu sa nouvelle place (les lignes sont alors relevées à nouveau).
+
+
+# Avant : v0.18.1
 
 Corrigé en v0.18.1 (vu en montrant le plan net dans le Maya de Romain, 5 déc 2026 vers 12 h 30) :
 - **Un scan déplacé par son transform (sans Freeze Transformations) est touché là où on le voit.** Le rayon de la souris est maintenant lancé dans l'espace du scan, puis le point touché revient en espace monde. Avant, un clic en plein sur un scan déplacé pouvait répondre « The click misses the scan ». Si le scan bouge pendant que PLASMA est ouvert, ses bornes et ses normales sont relues et les lignes sont relevées à sa nouvelle place.

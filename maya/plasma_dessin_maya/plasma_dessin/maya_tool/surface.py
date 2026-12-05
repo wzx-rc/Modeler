@@ -33,6 +33,7 @@ class MayaMeshSurface:
         self.far = 1e7
         self._normals = {}   # face -> normale monde
         self._m = None
+        self._moved = False
         self._sync()
 
     def exists(self):
@@ -45,6 +46,7 @@ class MayaMeshSurface:
         if self._m is not None and m.isEquivalent(self._m, 1e-10):
             return False
         moved = self._m is not None
+        self._moved = self._moved or moved
         self._m, self._mi = m, self._path.inclusiveMatrixInverse()
         bb = cmds.exactWorldBoundingBox(self.node)
         self.lo, self.hi = bb[:3], bb[3:]
@@ -55,11 +57,14 @@ class MayaMeshSurface:
         return moved
 
     def moved(self):
-        """Called once per redraw: the scan was moved, rotated or scaled."""
+        """Called once per redraw: the scan was moved, rotated or scaled since the
+        last call (also when a click already read the new place)."""
         try:
-            return self._sync()
+            self._sync()
         except Exception:  # noqa: BLE001 - deleted: exists() says so
             return False
+        moved, self._moved = self._moved, False
+        return moved
 
     def _hit(self, origin, direction, max_param):
         """(point touché, indice de la face) ou None.

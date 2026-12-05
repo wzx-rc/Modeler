@@ -31,9 +31,13 @@ DARK = om.MColor((0.08, 0.10, 0.12, 1.0))
 WARN = om.MColor((1.0, 0.62, 0.35, 1.0))
 GUIDE = om.MColor((0.67, 0.55, 1.0, 1.0))      # lignes guides internes
 GUIDE_DIM = om.MColor((0.67, 0.55, 1.0, 0.45))
-PLANE_FILL = om.MColor((1.0, 1.0, 1.0, 0.10))    # plan net : blanc, opacité basse
-PLANE_EDGE = om.MColor((1.0, 1.0, 1.0, 0.55))    # son bord : blanc léger
-MODE_PLANE = om.MColor((1.0, 1.0, 1.0, 1.0))
+# Flat plane: light blue, translucent, a fine grid and a glowing cyan border.
+PLANE_FILL = om.MColor((0.22, 0.58, 1.0, 0.22))
+PLANE_CELL = om.MColor((0.50, 0.84, 1.0, 0.42))
+PLANE_GLOW = om.MColor((0.30, 0.78, 1.0, 0.18))   # wide halo under the border
+PLANE_HALO = om.MColor((0.45, 0.86, 1.0, 0.40))
+PLANE_EDGE = om.MColor((0.62, 0.93, 1.0, 1.0))
+MODE_PLANE = om.MColor((0.55, 0.88, 1.0, 0.92))   # "FLAT PLANE" banner, same blue as the plane
 MODE_FREE = om.MColor((0.39, 0.89, 0.69, 1.0))
 FIT_REGION = om.MColor((0.95, 0.75, 0.45, 0.8))   # scan region a fit captured (sand)
 UP = om.MVector(0.0, 1.0, 0.0)
@@ -172,7 +176,7 @@ class PreviewOverride(omr.MPxDrawOverride):
             except Exception:
                 dm.beginDrawable()
 
-        # Plan net : un rectangle blanc léger avec un bord blanc. Dessiné avec la
+        # Plan net : bleu clair translucide et sa grille fine, dessinés avec la
         # profondeur de la scène : on voit où le scan passe devant ou derrière.
         quad = getattr(ov, "plane_quad", None)
         if quad and len(quad) == 4:
@@ -182,6 +186,16 @@ class PreviewOverride(omr.MPxDrawOverride):
                 dm.setColor(PLANE_FILL)
                 dm.mesh(omr.MUIDrawManager.kTriangles,
                         om.MPointArray([pts[0], pts[1], pts[2], pts[0], pts[2], pts[3]]))
+                cells = getattr(ov, "plane_cells", None)
+                if cells:
+                    dm.setLineStyle(omr.MUIDrawManager.kSolid)
+                    dm.setLineWidth(1.0)
+                    dm.setColor(PLANE_CELL)
+                    arr = om.MPointArray()
+                    for a, b in cells:
+                        arr.append(om.MPoint(*a))
+                        arr.append(om.MPoint(*b))
+                    dm.mesh(omr.MUIDrawManager.kLines, arr)
             except Exception:
                 pass
             dm.endDrawable()
@@ -191,14 +205,16 @@ class PreviewOverride(omr.MPxDrawOverride):
         if xray:
             dm.beginDrawInXray()
 
-        # Bord du plan net, toujours visible.
+        # Bord du plan net, toujours visible : un halo large et doux, puis le
+        # trait cyan net par-dessus (bord lumineux).
         grid = getattr(ov, "plane_grid", None)
         if grid:
             dm.setLineStyle(omr.MUIDrawManager.kSolid)
-            dm.setLineWidth(1.5)
-            dm.setColor(PLANE_EDGE)
-            for a, b in grid:
-                dm.line(om.MPoint(*a), om.MPoint(*b))
+            for width, color in ((7.0, PLANE_GLOW), (3.5, PLANE_HALO), (1.6, PLANE_EDGE)):
+                dm.setLineWidth(width)
+                dm.setColor(color)
+                for a, b in grid:
+                    dm.line(om.MPoint(*a), om.MPoint(*b))
 
         # Scan region captured by a fit (Circle / Arc / Bevel), like the face
         # selection plasma_retopo makes: its border, always visible.
@@ -357,11 +373,11 @@ class PreviewOverride(omr.MPxDrawOverride):
         # Mode de dessin, en grand en haut au centre : libre (suit le scan) ou plan net.
         mode = getattr(ov, "mode", "")
         if mode:
-            plane_on = mode.startswith("PLAN")
+            plane_on = mode.startswith("FLAT PLANE") or mode.startswith("PLAN")
             dm.setFontSize(18)
             c = om.MPoint(vx + vw * 0.5, top - 2)
             half_w = 12.0 + 5.6 * len(mode)
-            dm.setColor(om.MColor((1.0, 1.0, 1.0, 0.92)) if plane_on else om.MColor((0.08, 0.10, 0.12, 0.85)))
+            dm.setColor(MODE_PLANE if plane_on else om.MColor((0.08, 0.10, 0.12, 0.85)))
             dm.rect2d(om.MPoint(c.x, c.y + 6), om.MVector(0, 1, 0), half_w, 13.0, True)
             dm.setColor(DARK if plane_on else MODE_FREE)
             dm.text2d(c, _t(mode), omr.MUIDrawManager.kCenter)
@@ -492,7 +508,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.18.1", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.18.2", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,
