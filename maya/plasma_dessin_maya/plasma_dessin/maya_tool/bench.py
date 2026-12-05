@@ -63,6 +63,20 @@ def _biggest_mesh():
     return best
 
 
+def _light(path, width=1600):
+    """Copie JPG allégée (largeur 1600 au plus) à côté du PNG, pour l'envoyer."""
+    try:
+        from .qt import QtCore, QtGui
+        img = QtGui.QImage(path)
+        if img.isNull():
+            return
+        if img.width() > width:
+            img = img.scaledToWidth(width, QtCore.Qt.SmoothTransformation)
+        img.convertToFormat(QtGui.QImage.Format_RGB888).save(os.path.splitext(path)[0] + ".jpg", "JPG", 88)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _shot(view_name):
     """Capture de la vue 3D active (image de la vue, sans l'interface)."""
     if not _OUT[0]:
@@ -73,6 +87,7 @@ def _shot(view_name):
         img = om.MImage()
         omui.M3dView.active3dView().readColorBuffer(img, True)
         img.writeToFile(path, "png")
+        _light(path)
         return path
     except Exception:  # noqa: BLE001
         REPORT["erreurs"]["capture " + view_name] = traceback.format_exc()
@@ -87,6 +102,7 @@ def _grab(widget, name):
         from .qt import QtWidgets
         QtWidgets.QApplication.processEvents()
         widget.grab().save(path)
+        _light(path)
         return path
     except Exception:  # noqa: BLE001
         REPORT["erreurs"]["capture " + name] = traceback.format_exc()
