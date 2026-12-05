@@ -30,6 +30,22 @@ pub fn run(ctx: &egui::Context, st: &mut AppState) {
     }
 }
 
+/// Inside the main app's Poly tab (`crate::fpoly::host`): only what is
+/// Poly's own (the view's gestures on the Poly objects, their keys, the
+/// gizmo, the cut and the vertices drawn over the view, the marking menu).
+/// The frame (islands, outliner, help, toast, navigation) is the app's,
+/// common to every tab (`crate::scope`).
+pub fn run_embedded(ctx: &egui::Context, st: &mut AppState) {
+    st.now = ctx.input(|i| i.time);
+    st.refresh();
+    let screen = ctx.content_rect();
+    st.screen = [screen.width(), screen.height()];
+    viewport(ctx, st, screen);
+    keys(ctx, st);
+    overlay(ctx, st, screen);
+    st.refresh();
+}
+
 fn v2(p: Pos2) -> Vec2 {
     Vec2::new(p.x, p.y)
 }
@@ -194,7 +210,11 @@ fn moved(st: &mut AppState, pr: Press, delta: Vec2, mods: egui::Modifiers) {
             }
             _ => st.camera.zoom(((delta.x + delta.y) * 0.004).exp()),
         },
-        Gesture::Gizmo => st.update_gizmo(p, pr.ctrl),
+        Gesture::Gizmo => {
+            // embedded: the app's Snap on snaps without Ctrl, Ctrl frees it
+            let snap = if st.embedded { st.snap_default != pr.ctrl } else { pr.ctrl };
+            st.update_gizmo(p, snap)
+        }
         Gesture::Extrude => st.update_shift_extrude(p, pr.ctrl),
         Gesture::Mid => st.update_mid_edit(p, mods.shift),
         Gesture::Place => st.place_move(p, mods.ctrl || mods.command),
@@ -246,6 +266,24 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
             _ => key,
         };
         let ctrl = m.ctrl || m.command;
+        // embedded: the app's number row (1 Object, 2 Vertex, 3 Edge,
+        // 4 Face, ² Object; Ctrl + 1 Isolate, Ctrl + 2 to 4 convert), as in
+        // every tab; the Function keys are the same in both
+        let k = if st.embedded {
+            if ctrl && k == Key::Num1 {
+                st.toggle_isolate();
+                continue;
+            }
+            match k {
+                Key::Num1 | Key::Backtick => Key::F8,
+                Key::Num2 => Key::F9,
+                Key::Num3 => Key::F10,
+                Key::Num4 => Key::F11,
+                o => o,
+            }
+        } else {
+            k
+        };
         crate::fpoly::journal::note(format!("key {k:?}{}{}{}", if ctrl { " ctrl" } else { "" }, if m.shift { " shift" } else { "" }, if m.alt { " alt" } else { "" }));
         match (k, ctrl, m.shift) {
             (Key::Num1, false, _) | (Key::F9, false, _) => st.set_mode(Mode::Vertex),
@@ -306,7 +344,7 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
     }
 }
 
-fn set_tool(st: &mut AppState, t: Tool) {
+pub fn set_tool(st: &mut AppState, t: Tool) {
     // Q W E R also end the operation still open (a bevel's middle drag)
     st.commit();
     st.place_cancel();
@@ -510,7 +548,7 @@ fn left_panel(ctx: &egui::Context, st: &mut AppState) {
 }
 
 /// Edge mode: the selection tools for what the booleans made.
-fn select_edges(ui: &mut egui::Ui, st: &mut AppState) {
+pub fn select_edges(ui: &mut egui::Ui, st: &mut AppState) {
     ui.add_space(4.0);
     widgets::section(ui, "Select edges");
     let shift = ui.input(|i| i.modifiers.shift);
@@ -614,7 +652,7 @@ fn outliner(ui: &mut egui::Ui, st: &mut AppState) {
 
 /// The object's live modifiers: its booleans (on / off, the operation),
 /// its bevel (width, segments, chamfer), Apply.
-fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
+pub fn modifiers(ui: &mut egui::Ui, st: &mut AppState, obj: u32) {
     let Some(o) = st.scene.get(obj).cloned() else { return };
     if o.bools.is_empty() && o.bevels.is_empty() {
         return;
@@ -831,34 +869,71 @@ fn modifier_popup(ctx: &egui::Context, st: &mut AppState) {
         return;
     }
     let Some((bool_of, bevels)) = popup_subject(st) else { return };
-    let name = |st: &AppState, id: u32| st.scene.get(id).map(|o| o.name.clone()).unwrap_or_default();
     egui::Area::new(egui::Id::new("poly-modpop")).order(egui::Order::Foreground).fade_in(false).anchor(Align2::RIGHT_TOP, vec2(-12.0, st.top + 56.0)).show(ctx, |ui| {
         widgets::island().show(ui, |ui| {
             ui.set_width(LEFT_W);
-            if let Some((base, k)) = bool_of {
-                let tname = st.scene.get(base).and_then(|o| o.bools.get(k)).map(|b| name(st, b.tool)).unwrap_or_default();
-                widgets::section(ui, &format!("{tname} · boolean {} of {}", k + 1, name(st, base)));
-                bool_controls(ui, st, base, k, false);
-            } else if let Some(&(o, _)) = bevels.first() {
-                widgets::section(ui, &format!("{} · bevel history", name(st, o)));
-            }
-            // a header each time the bevels change object
-            let mut last = bool_of.map(|b| b.0).or(bevels.first().map(|b| b.0));
-            for &(o, k) in &bevels {
-                if last != Some(o) {
-                    ui.add_space(4.0);
-                    widgets::section(ui, &format!("{} · its own bevel", name(st, o)));
-                    last = Some(o);
-                }
-                ui.add_space(4.0);
-                bevel_controls(ui, st, o, k);
-            }
-            let errs: Vec<String> = bevels.iter().map(|b| b.0).chain(bool_of.map(|b| b.0)).filter_map(|o| st.evals.get(&o).and_then(|e| e.error.clone())).collect();
-            for err in errs {
-                ui.label(egui::RichText::new(err).font(regular(12.0)).color(theme::ERROR));
-            }
+            popup_body(ui, st, bool_of, &bevels);
         });
     });
+}
+
+/// The pop-up's controls: the boolean whose tool is picked, the bevels the
+/// picked faces come from.
+fn popup_body(ui: &mut egui::Ui, st: &mut AppState, bool_of: Option<(u32, usize)>, bevels: &[(u32, usize)]) {
+    let name = |st: &AppState, id: u32| st.scene.get(id).map(|o| o.name.clone()).unwrap_or_default();
+    if let Some((base, k)) = bool_of {
+        let tname = st.scene.get(base).and_then(|o| o.bools.get(k)).map(|b| name(st, b.tool)).unwrap_or_default();
+        widgets::section(ui, &format!("{tname} · boolean {} of {}", k + 1, name(st, base)));
+        bool_controls(ui, st, base, k, false);
+    } else if let Some(&(o, _)) = bevels.first() {
+        widgets::section(ui, &format!("{} · bevel history", name(st, o)));
+    }
+    // a header each time the bevels change object
+    let mut last = bool_of.map(|b| b.0).or(bevels.first().map(|b| b.0));
+    for &(o, k) in bevels {
+        if last != Some(o) {
+            ui.add_space(4.0);
+            widgets::section(ui, &format!("{} · its own bevel", name(st, o)));
+            last = Some(o);
+        }
+        ui.add_space(4.0);
+        bevel_controls(ui, st, o, k);
+    }
+    let errs: Vec<String> = bevels.iter().map(|b| b.0).chain(bool_of.map(|b| b.0)).filter_map(|o| st.evals.get(&o).and_then(|e| e.error.clone())).collect();
+    for err in errs {
+        ui.label(egui::RichText::new(err).font(regular(12.0)).color(theme::ERROR));
+    }
+}
+
+/// Embedded: what the app's docked operation window shows in the Poly tab
+/// (Poly's own cards): the history of a picked bevel face or boolean tool,
+/// else the object's modifiers, else in Edge mode the edges' selection.
+pub fn dock_kind(st: &AppState) -> Option<&'static str> {
+    if st.press.as_ref().is_some_and(|p| p.gesture == Gesture::Marking) || st.tool == Tool::Cut || matches!(st.tool, Tool::Create(_)) {
+        return None;
+    }
+    if popup_subject(st).is_some() {
+        return Some("Poly modifiers");
+    }
+    if st.mode == Mode::Object && st.sel_objs.len() == 1 && st.scene.get(st.sel_objs[0]).is_some_and(|o| !o.bools.is_empty() || !o.bevels.is_empty()) {
+        return Some("Poly modifiers");
+    }
+    if st.mode == Mode::Edge {
+        return Some("Poly edges");
+    }
+    None
+}
+
+/// The card `dock_kind` names.
+pub fn dock_card(ui: &mut egui::Ui, st: &mut AppState) {
+    if let Some((bool_of, bevels)) = popup_subject(st) {
+        popup_body(ui, st, bool_of, &bevels);
+    } else if st.mode == Mode::Object && st.sel_objs.len() == 1 {
+        let obj = st.sel_objs[0];
+        modifiers(ui, st, obj);
+    } else if st.mode == Mode::Edge {
+        select_edges(ui, st);
+    }
 }
 
 /// How a slider's track maps its value: Width over ratios (a log scale:
@@ -1004,7 +1079,10 @@ fn width_scale(st: &AppState, obj: u32, w: f64) -> Scale {
     Scale::Log(0.01, max)
 }
 
-fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
+/// The help's title and lines (key, what it does) for the tool and mode.
+/// Embedded, the mode keys are the app's (1 Object, 2 Vertex, 3 Edge,
+/// 4 Face).
+pub fn help_lines(st: &AppState) -> (&'static str, Vec<(&'static str, &'static str)>) {
     let lines: &[(&str, &str)] = match (st.tool, st.mode) {
         (Tool::Create(_), _) => &[("Move", "it follows the pointer: on a face (its middle catches), else the ground"), ("Click", "put there"), ("Ctrl", "no catch"), ("Esc / right click", "cancel")],
         (Tool::Cut, _) => &[("Click", "a point on an edge (a corner catches), joined to the one before"), ("Shift", "steps of 25 %"), ("Ctrl + click", "an edge loop (shown first)"), ("First point", "closes the chain"), ("Backspace", "the last point back"), ("Enter / Esc / Q / W", "done")],
@@ -1013,6 +1091,27 @@ fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
         (_, Mode::Edge) => &[("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("Del", "delete edge: its faces made one"), ("B", "bevel"), ("Middle drag", "its width"), ("Shift + middle drag", "its segments"), ("C", "round / chamfer")],
         (_, Mode::Vertex) => &[("Click", "the point nearest the pointer, even from the middle of a face"), ("W E R", "move, rotate, scale"), ("B", "bevel the edges between them"), ("M", "merge to their middle"), ("Del", "delete: the faces round made one"), ("4", "Object mode")],
     };
+    let title = match (st.tool, st.mode) {
+        (Tool::Create(k), _) => k.name(),
+        (Tool::Cut, _) => "Multi-Cut",
+        (_, Mode::Object) => "Object",
+        (_, Mode::Vertex) => "Vertex",
+        (_, Mode::Edge) => "Edge",
+        (_, Mode::Face) => "Face",
+    };
+    let lines = lines
+        .iter()
+        .map(|&(k, w)| match (st.embedded, k) {
+            (true, "1 2 3") => ("2 3 4", w),
+            (true, "4") => ("1", w),
+            _ => (k, w),
+        })
+        .collect();
+    (title, lines)
+}
+
+fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
+    let (title, lines) = help_lines(st);
     egui::Area::new(egui::Id::new("poly-help")).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(screen.max - vec2(12.0, 12.0)).show(ctx, |ui| {
         widgets::island().show(ui, |ui| {
             if !st.help {
@@ -1022,20 +1121,12 @@ fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 return;
             }
             ui.horizontal(|ui| {
-                let title = match (st.tool, st.mode) {
-                    (Tool::Create(k), _) => k.name(),
-                    (Tool::Cut, _) => "Multi-Cut",
-                    (_, Mode::Object) => "Object",
-                    (_, Mode::Vertex) => "Vertex",
-                    (_, Mode::Edge) => "Edge",
-                    (_, Mode::Face) => "Face",
-                };
                 ui.label(egui::RichText::new(title).font(semibold(13.0)).color(TEXT_STRONG()));
                 if ui.add(egui::Button::new("–").frame(false)).clicked() {
                     st.help = false;
                 }
             });
-            for (k, what) in lines {
+            for (k, what) in &lines {
                 ui.horizontal(|ui| {
                     widgets::chip_label(ui, k, theme::RAISED(), TEXT());
                     ui.label(egui::RichText::new(*what).font(regular(12.0)).color(TEXT2()));
@@ -1172,7 +1263,8 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
     // the readout by the pointer
     if let Some(t) = &st.readout {
         if matches!(st.press.as_ref().map(|p| p.gesture), Some(Gesture::Mid | Gesture::Gizmo | Gesture::Extrude)) || st.last.is_some() {
-            let at = if st.press.is_some() { p2(st.pointer) + vec2(18.0, 18.0) } else { pos2(screen.center().x, screen.max.y - 74.0) };
+            let bottom = st.view_rect.map(|v| pos2((v[0] + v[2]) * 0.5, v[3] - 60.0)).unwrap_or(pos2(screen.center().x, screen.max.y - 74.0));
+            let at = if st.press.is_some() { p2(st.pointer) + vec2(18.0, 18.0) } else { bottom };
             let g = painter.layout_no_wrap(t.clone(), medium(13.0), TEXT_STRONG());
             let r = Rect::from_min_size(at, g.size() + vec2(16.0, 10.0));
             let r = if st.press.is_some() { r } else { r.translate(vec2(-r.width() / 2.0, 0.0)) };
@@ -1180,8 +1272,8 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             painter.galley(r.min + vec2(8.0, 5.0), g, TEXT_STRONG());
         }
     }
-    // the toast
-    if let Some(t) = &st.toast {
+    // the toast (embedded: the app's, `host` hands it over)
+    if let Some(t) = st.toast.as_ref().filter(|_| !st.embedded) {
         let g = painter.layout_no_wrap(t.text.clone(), medium(13.0), if t.error { theme::ERROR } else { TEXT_STRONG() });
         let r = Rect::from_center_size(pos2(screen.center().x, screen.max.y - 36.0), g.size() + vec2(24.0, 14.0));
         painter.rect(r, 9.0, PANEL(), Stroke::new(1.0, if t.error { theme::ERROR } else { PANEL_BORDER() }), StrokeKind::Inside);
@@ -1194,7 +1286,11 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
         st.evals.iter().filter(|(id, _)| st.scene.get(**id).map(|o| o.tool_of.is_none()).unwrap_or(false)).map(|(_, e)| e.mesh.faces.len()).sum::<usize>(),
         st.eval_ms
     );
-    painter.text(pos2(screen.min.x + 14.0, screen.max.y - 14.0), Align2::LEFT_BOTTOM, info, regular(11.5), LABEL());
+    let at = st.view_rect.map(|v| pos2(v[0] + 14.0, v[3] - 10.0)).unwrap_or(pos2(screen.min.x + 14.0, screen.max.y - 14.0));
+    painter.text(at, Align2::LEFT_BOTTOM, info, regular(11.5), LABEL());
+    if st.embedded {
+        crate::scope::mark(ctx, Rect::from_min_size(at - vec2(0.0, 16.0), vec2(260.0, 16.0)), "Poly status");
+    }
     let _ = DIVIDER;
     let marking_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("poly-marking")));
     marking_menu(&marking_painter, st);

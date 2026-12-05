@@ -40,6 +40,23 @@ pub struct Host {
     /// What was picked when a step was undone (by its place in the redo
     /// list), given back by Ctrl + Y.
     pub picked_after: HashMap<usize, Picked>,
+    /// The app's selection as last seen (`frame`): changed since by the
+    /// app (the outliner, a tab), it is given to the editor.
+    pub main_sel: Vec<FeatureId>,
+    /// The editor's picked objects as last seen: changed since by the
+    /// editor (a click in the view), they are the app's selection.
+    pub ed_sel: Vec<u32>,
+}
+
+/// The app's component mode as the editor's.
+pub fn mode_of(m: crate::state::SelMode) -> crate::fpoly::state::Mode {
+    use crate::fpoly::state::Mode;
+    match m {
+        crate::state::SelMode::Object => Mode::Object,
+        crate::state::SelMode::Vertex => Mode::Vertex,
+        crate::state::SelMode::Edge => Mode::Edge,
+        crate::state::SelMode::Face => Mode::Face,
+    }
 }
 
 pub fn is_ngon(f: &Feature) -> bool {
@@ -385,33 +402,63 @@ pub fn refresh_results(st: &mut AppState) {
 
 /// The Poly tab's frame: the main app's tabs on top, Forme Poly's editor
 /// (its view, keys, islands) under them, on the document's objects.
+/// The Poly tab's frame: the app's common frame (`crate::ui::show`: the
+/// tabs, the top bar, the rail, the navigation, the outliner, the history,
+/// the materials, the help, the docked operation window, the keys every
+/// tab shares) with Forme Poly's own parts in it: the view's gestures and
+/// keys on the Poly objects, its gizmo and cut drawn over the view, its
+/// tools in the rail, its modifiers in the operation window
+/// (`crate::scope` says which is which).
 pub fn frame(ctx: &egui::Context, st: &mut AppState) {
-    use crate::workspace::Workspace;
     sync_in(st);
-    let screen = ctx.content_rect();
-    // the tabs and their keys (F1 to F4, Ctrl + Tab)
-    crate::ui::tabs(ctx, st, screen);
-    let (keys, ctrl, shift) = ctx.input(|i| ([egui::Key::F1, egui::Key::F2, egui::Key::F3, egui::Key::F4].map(|k| i.key_pressed(k)), i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
-    let tab = ctx.input(|i| i.key_pressed(egui::Key::Tab));
-    let mut to = keys.iter().position(|&k| k).map(|i| Workspace::from_index(i as u8));
-    if ctrl && tab {
-        let n = Workspace::ALL.len() as u8;
-        to = Some(Workspace::from_index((Workspace::Poly.index() + if shift { n - 1 } else { 1 }) % n));
+    // the selection made in the app (the outliner) given to the editor
+    if st.selection != st.fpoly_host.main_sel {
+        let ids: Vec<u32> = st.selection.iter().copied().filter(|id| st.doc.feature(*id).is_some_and(is_ngon)).collect();
+        let p = editor(st);
+        if p.sel_objs != ids {
+            p.sel_objs = ids.clone();
+            p.active = ids.first().copied();
+            p.sel_faces.clear();
+            p.sel_edges.clear();
+            p.sel_verts.clear();
+        }
+        st.fpoly_host.ed_sel = ids;
     }
-    if let Some(w) = to.filter(|w| *w != Workspace::Poly) {
-        st.set_workspace(w);
-    }
-    if st.workspace != Workspace::Poly {
-        return;
-    }
-    let (camera, light, principal) = (st.camera, st.settings.light, st.principal());
+    let (camera, light, principal, view_rect, snap) = (st.camera, st.settings.light, st.principal(), st.view_rect, st.settings.snap);
     let p = editor(st);
     p.camera = camera;
     p.principal = Some(principal);
+    p.view_rect = Some(view_rect);
+    p.snap_default = snap;
     p.light = light;
     p.top = crate::ui::TOP;
-    crate::fpoly::ui::run(ctx, p);
-    st.camera = st.fpoly.as_ref().unwrap().camera;
-    st.screen = st.fpoly.as_ref().unwrap().screen;
-    sync_out(st);
+    crate::fpoly::ui::run_embedded(ctx, p);
+    let p = st.fpoly.as_mut().unwrap();
+    st.camera = p.camera;
+    st.screen = p.screen;
+    // what the common frame shows of the editor: its mode, its X-ray, its
+    // picked objects (as the app's selection), its message
+    st.sel_mode = match p.mode {
+        crate::fpoly::state::Mode::Object => crate::state::SelMode::Object,
+        crate::fpoly::state::Mode::Vertex => crate::state::SelMode::Vertex,
+        crate::fpoly::state::Mode::Edge => crate::state::SelMode::Edge,
+        crate::fpoly::state::Mode::Face => crate::state::SelMode::Face,
+    };
+    st.xray = p.xray;
+    let toast = p.toast.take();
+    if p.sel_objs != st.fpoly_host.ed_sel {
+        st.fpoly_host.ed_sel = p.sel_objs.clone();
+        st.selection = p.sel_objs.clone();
+    }
+    if let Some(t) = toast {
+        st.toast(&t.text, t.error);
+    }
+    st.fpoly_host.main_sel = st.selection.clone();
+    crate::ui::show(ctx, st);
+    if st.workspace == crate::workspace::Workspace::Poly {
+        if let Some(p) = st.fpoly.as_mut() {
+            p.xray = st.xray;
+        }
+        sync_out(st);
+    }
 }

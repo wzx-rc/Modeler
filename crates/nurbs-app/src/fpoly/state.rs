@@ -262,6 +262,12 @@ pub struct AppState {
     /// Embedded: the main app's view centre, so the view does not jump
     /// from one tab to the next.
     pub principal: Option<[f32; 2]>,
+    /// Embedded: the main app's view between its islands (left, top,
+    /// right, bottom), where the readout and the status line go.
+    pub view_rect: Option<[f32; 4]>,
+    /// Embedded: the app's Snap (the top bar's magnet) on: the gizmo snaps
+    /// without Ctrl and Ctrl frees it, as in the other tabs.
+    pub snap_default: bool,
 }
 
 impl AppState {
@@ -310,6 +316,8 @@ impl AppState {
             host_undo: None,
             top: 12.0,
             principal: None,
+            view_rect: None,
+            snap_default: false,
         };
         st.refresh();
         st

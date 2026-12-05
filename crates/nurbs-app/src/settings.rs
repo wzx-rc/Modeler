@@ -66,11 +66,16 @@ pub struct Settings {
     /// a scale step as a mesh's.
     #[serde(default)]
     pub scale_legacy: bool,
+    /// Each element of the interface tagged with what it belongs to:
+    /// Common or one tab's own (`scope.rs`; Romain 5 Dec.: "Ça facilitera
+    /// l'identification").
+    #[serde(default)]
+    pub show_scopes: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { light: false, grid: true, origin: true, snap: true, step: 1.0, points: true, show_tree: true, help: true, sub_fixed: false, tab_anim: true, nav: cfg!(target_os = "ios"), mirror_bar: false, mirror_plane: true, select_through: true, ui_scale: 1.0, move_normal: false, history_off: cfg!(target_os = "ios"), scale_legacy: false }
+        Settings { light: false, grid: true, origin: true, snap: true, step: 1.0, points: true, show_tree: true, help: true, sub_fixed: false, tab_anim: true, nav: cfg!(target_os = "ios"), mirror_bar: false, mirror_plane: true, select_through: true, ui_scale: 1.0, move_normal: false, history_off: cfg!(target_os = "ios"), scale_legacy: false, show_scopes: false }
     }
 }
 

@@ -183,6 +183,56 @@ pub fn prim_key(k: PrimKind) -> &'static str {
     }
 }
 
+/// The Poly tab's Forme Poly editor, when the tab shows it
+/// (`fpoly::host::frame`): the common frame's controls act on it.
+fn poly_ed(st: &mut AppState) -> Option<&mut crate::fpoly::AppState> {
+    if st.fpoly_editor().is_some() {
+        st.fpoly.as_deref_mut()
+    } else {
+        None
+    }
+}
+
+/// A part of an island drawn by `f`, marked as the element `name`
+/// (`crate::scope`).
+fn marked<R>(ui: &mut Ui, name: &'static str, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let r = ui.scope(f);
+    crate::scope::mark(ui.ctx(), r.response.rect, name);
+    r.inner
+}
+
+/// The islands marked by their area (`crate::scope`).
+fn mark_areas(ctx: &egui::Context) {
+    for (id, order, name) in [
+        ("isl-tabs", Order::Middle, "Tabs"),
+        ("isl-doc", Order::Middle, "Document"),
+        ("xform-values", Order::Foreground, "Transform values"),
+        ("rail", Order::Middle, "Rail"),
+        ("library", Order::Middle, "Quads · Remesh · Library"),
+        ("materials", Order::Middle, "Materials"),
+        ("history", Order::Middle, "History"),
+        ("dev-legend", Order::Middle, "Scan"),
+        ("help-box", Order::Middle, "Help"),
+        ("toast", Order::Tooltip, "Toast"),
+        ("isl-mirror", Order::Foreground, "Mirror"),
+        ("ctx-bar", Order::Middle, "Selection bar"),
+        ("group-bar", Order::Middle, "Group bar"),
+        ("align-pop", Order::Foreground, "Align"),
+        ("op-pop", Order::Foreground, "Operation window"),
+        ("props", Order::Middle, "Outliner"),
+        ("components", Order::Middle, "Outliner"),
+        ("settings-pop", Order::Foreground, "Files · Settings"),
+        ("files", Order::Tooltip, "Files · Settings"),
+        ("nav", Order::Middle, "Navigation"),
+    ] {
+        let id = Id::new(id);
+        let seen = ctx.memory(|m| m.areas().is_visible(&egui::LayerId::new(order, id)));
+        if let Some(r) = ctx.memory(|m| m.area_rect(id)).filter(|_| seen) {
+            crate::scope::mark(ctx, r, name);
+        }
+    }
+}
+
 pub fn show(ctx: &egui::Context, st: &mut AppState) {
     let screen = ctx.content_rect();
     let left = if st.panel_visible { 2.0 * EDGE + LEFT_W } else { EDGE };
@@ -211,6 +261,8 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
     if st.tool != Tool::Select {
         st.last_tool = Some(st.tool);
     }
+    mark_areas(ctx);
+    crate::scope::paint(ctx, st.settings.show_scopes);
 }
 
 // ------------------------------------------------------------- top bar
@@ -239,11 +291,18 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     st.files_open = !st.files_open;
                 }
                 island_sep(ui);
+                // the Poly tab: through its editor, which gives back what was picked
                 if icon_btn(ui, Icon::Undo, false, "Undo (Ctrl+Z)", 28.0).clicked() {
-                    st.undo();
+                    match poly_ed(st) {
+                        Some(p) => p.undo(),
+                        None => st.undo(),
+                    }
                 }
                 if icon_btn(ui, Icon::Redo, false, "Redo (Ctrl+Y)", 28.0).clicked() {
-                    st.redo();
+                    match poly_ed(st) {
+                        Some(p) => p.redo(),
+                        None => st.redo(),
+                    }
                 }
             });
         });
@@ -265,11 +324,16 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if st.workspace != Workspace::Sculpt && st.workspace != Workspace::Sdf {
-                    mode_pill(ui, st);
+                    marked(ui, "Component modes", |ui| mode_pill(ui, st));
                 }
                 gizmo_buttons(ui, st);
                 island_sep(ui);
-                let tool = match st.tool {
+                let poly_tool = st.fpoly_editor().map(|p| match p.tool {
+                    crate::fpoly::state::Tool::Create(k) => k.name().to_uppercase(),
+                    crate::fpoly::state::Tool::Cut => "MULTI-CUT".into(),
+                    _ => format!("POLY · {}", st.sel_mode.label().to_uppercase()),
+                });
+                let tool = if let Some(t) = poly_tool { t } else { match st.tool {
                     Tool::Create(k) => k.label().to_uppercase(),
                     Tool::Curve(k) => format!("CURVE · {}", k.label().to_uppercase()),
                     Tool::Push(k) => k.label().to_uppercase(),
@@ -290,29 +354,43 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     Tool::Sculpt => st.sculpt.brush.label().to_uppercase(),
                     Tool::PolyLoop => "INSERT EDGE LOOP".into(),
                     Tool::PolyCut => "CUT".into(),
-                };
+                } };
                 let g = ui.painter().layout_no_wrap(tool, mono(11.5), TEXT());
                 let (r, _) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 28.0), Sense::hover());
                 ui.painter().galley(pos2(r.min.x + 10.0, r.center().y - g.size().y * 0.5), g, TEXT());
-                // tab_anim: the tab's own controls come in
+                crate::scope::mark(ui.ctx(), r, "Tool");
+                // tab_anim: the tab's own controls come in (Forme Poly has
+                // none here: its tools are in the rail)
+                let shell = st.fpoly_editor().is_some();
                 crate::tab_anim::enter(ui, vec2(0.0, -6.0), |ui| match st.workspace {
-                    Workspace::Sculpt => sculpt_controls(ui, st),
-                    Workspace::Poly => poly_controls(ui, st),
-                    Workspace::Sdf => sdf_controls(ui, st),
-                    Workspace::Forme => forme_controls(ui, st),
+                    Workspace::Sculpt => marked(ui, "Sculpt controls", |ui| sculpt_controls(ui, st)),
+                    Workspace::Poly if shell => {}
+                    Workspace::Poly => marked(ui, "Linked surface", |ui| poly_controls(ui, st)),
+                    Workspace::Sdf => marked(ui, "SDF controls", |ui| sdf_controls(ui, st)),
+                    Workspace::Forme => marked(ui, "Forme controls", |ui| forme_controls(ui, st)),
                 });
                 island_sep(ui);
-                if icon_btn(ui, Icon::Magnet, st.settings.snap, &format!("Snap to {} mm", fmt_mm(st.settings.step as f32)), 28.0).clicked() {
-                    st.settings.snap = !st.settings.snap;
-                    st.save_settings();
-                }
-                if icon_btn(ui, Icon::Grid, st.settings.grid, "Ground grid", 28.0).clicked() {
-                    st.settings.grid = !st.settings.grid;
-                    st.save_settings();
-                }
-                let tip = if st.isolate.is_some() { "Isolate on: click to show everything again (Ctrl + I)" } else { "Isolate: show the selection alone (Ctrl + I)" };
-                if icon_btn(ui, Icon::Isolate, st.isolate.is_some(), tip, 28.0).clicked() {
-                    st.toggle_isolate();
+                marked(ui, "Snap · Grid · Isolate", |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if icon_btn(ui, Icon::Magnet, st.settings.snap, &format!("Snap to {} mm", fmt_mm(st.settings.step as f32)), 28.0).clicked() {
+                        st.settings.snap = !st.settings.snap;
+                        st.save_settings();
+                    }
+                    if icon_btn(ui, Icon::Grid, st.settings.grid, "Ground grid", 28.0).clicked() {
+                        st.settings.grid = !st.settings.grid;
+                        st.save_settings();
+                    }
+                    let iso = st.fpoly_editor().map(|p| p.isolate.is_some()).unwrap_or(st.isolate.is_some());
+                    let tip = if iso { "Isolate on: click to show everything again (Ctrl + I)" } else { "Isolate: show the selection alone (Ctrl + I)" };
+                    if icon_btn(ui, Icon::Isolate, iso, tip, 28.0).clicked() {
+                        match poly_ed(st) {
+                            Some(p) => p.toggle_isolate(),
+                            None => st.toggle_isolate(),
+                        }
+                    }
+                });
+                if st.workspace != Workspace::Forme {
+                    return;
                 }
                 // the Mirror bar under it (lit while the scene's Mirror is on)
                 let on = st.scene_mirror_on();
@@ -322,6 +400,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     // a dot: the scene is mirrored
                     ui.painter().circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 3.0, AXIS_X);
                 }
+                crate::scope::mark(ui.ctx(), r.rect, "Mirror");
                 if r.clicked() {
                     st.settings.mirror_bar = !st.settings.mirror_bar;
                     st.save_settings();
@@ -330,7 +409,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
         });
     });
     ctx.data_mut(|d| d.insert_temp(Id::new("isl-modes-w"), modes.response.rect.width()));
-    if st.settings.mirror_bar {
+    if st.settings.mirror_bar && st.workspace == Workspace::Forme {
         mirror_bar(ctx, st, pos2(cx, screen.min.y + TOP + ISLAND_H + 6.0));
     }
 
@@ -348,18 +427,25 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 }
                 island_sep(ui);
                 if icon_btn(ui, Icon::Frame, false, "Frame the whole part (F with nothing selected)", 28.0).clicked() {
-                    st.frame_all();
+                    match poly_ed(st) {
+                        Some(p) => p.frame_all(),
+                        None => st.frame_all(),
+                    }
                 }
                 if icon_btn(ui, Icon::Xray, st.xray, "X-ray (Alt + X): the part see-through, the scan behind it shown", 28.0).clicked() {
                     st.xray = !st.xray;
                 }
-                if icon_btn(ui, Icon::Quads, st.quads, "Quads view, face by face: each B-rep face cut into quad patches, fillets in orange", 28.0).clicked() {
+                let forme = st.workspace == Workspace::Forme;
+                let views = ui.min_rect();
+                crate::scope::mark(ui.ctx(), views, "Views");
+                let own = ui.cursor().min;
+                if forme && icon_btn(ui, Icon::Quads, st.quads, "Quads view, face by face: each B-rep face cut into quad patches, fillets in orange", 28.0).clicked() {
                     st.set_quads_view(!st.quads);
                 }
-                if icon_btn(ui, Icon::Remesh, st.remesh_on, "Remesh view (QuadRemesher style): the whole part remeshed in quads that follow its edges and fillets, made in the background", 28.0).clicked() {
+                if forme && icon_btn(ui, Icon::Remesh, st.remesh_on, "Remesh view (QuadRemesher style): the whole part remeshed in quads that follow its edges and fillets, made in the background", 28.0).clicked() {
                     st.set_remesh_view(!st.remesh_on);
                 }
-                if st.remesh_on {
+                if forme && st.remesh_on {
                     // QuadRemesher's Target Quad Count: a click goes to the next
                     const TARGETS: [usize; 6] = [500, 1000, 1500, 3000, 6000, 12000];
                     let t = st.remesh_target;
@@ -378,12 +464,15 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                         st.set_remesh_target(TARGETS[(i + TARGETS.len() - 1) % TARGETS.len()]);
                     }
                 }
-                if (st.quads || st.remesh_on) && icon_btn(ui, Icon::Export, false, if st.remesh_on { "Export the remesh as .obj (Documents/Forme NURBS, <name>-remesh.obj)" } else { "Export the quads as .obj (Documents/Forme NURBS)" }, 28.0).clicked() {
+                if forme && (st.quads || st.remesh_on) && icon_btn(ui, Icon::Export, false, if st.remesh_on { "Export the remesh as .obj (Documents/Forme NURBS, <name>-remesh.obj)" } else { "Export the quads as .obj (Documents/Forme NURBS)" }, 28.0).clicked() {
                     st.export_obj();
                 }
                 // the Library (its island left of the rail)
-                if icon_btn(ui, Icon::Library, st.library.open || st.tool == Tool::Place, "Library: samples (a bolt, a rivet, a vent…) placed with clicks on the faces; the selection saved as a new one", 28.0).clicked() {
+                if forme && icon_btn(ui, Icon::Library, st.library.open || st.tool == Tool::Place, "Library: samples (a bolt, a rivet, a vent…) placed with clicks on the faces; the selection saved as a new one", 28.0).clicked() {
                     st.toggle_library();
+                }
+                if forme {
+                    crate::scope::mark(ui.ctx(), Rect::from_min_max(own, pos2(ui.cursor().min.x, own.y + 28.0)), "Quads · Remesh · Library");
                 }
                 // the Settings window (Romain 23 nov.: the light theme and
                 // the interface's size in it)
@@ -405,6 +494,16 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
 fn gizmo_buttons(ui: &mut Ui, st: &mut AppState) {
     ui.spacing_mut().item_spacing.x = 2.0;
     let pop = ui.ctx().data(|d| d.get_temp::<(u8, Rect)>(Id::new("xform-pop")));
+    // the Poly tab: the editor's Select / Move / Rotate / Scale
+    let poly_tool = |g: GizmoMode| match g {
+        GizmoMode::Select => crate::fpoly::state::Tool::Select,
+        GizmoMode::Move => crate::fpoly::state::Tool::Move,
+        GizmoMode::Rotate => crate::fpoly::state::Tool::Rotate,
+        _ => crate::fpoly::state::Tool::Scale,
+    };
+    let shown = st.fpoly_editor().map(|p| p.tool);
+    let start = ui.cursor().min;
+    let mut qwer_end = start;
     for (i, (g, icon, key, tip)) in [
         (GizmoMode::Select, Icon::Select, "Q", "Select (Q): no gizmo, clicks and rectangles only"),
         (GizmoMode::Move, Icon::Move, "W", "Move (W): arrows and squares move what is picked, dots resize a shape · right click or hold: its values"),
@@ -416,13 +515,33 @@ fn gizmo_buttons(ui: &mut Ui, st: &mut AppState) {
     .into_iter()
     .enumerate()
     {
+        // T and Y are the Forme tab's (`crate::scope`)
+        let forme_only = matches!(g, GizmoMode::Transform | GizmoMode::Universal);
+        if forme_only && st.workspace != Workspace::Forme {
+            continue;
+        }
+        if g == GizmoMode::Transform {
+            crate::scope::mark(ui.ctx(), Rect::from_min_max(start, pos2(qwer_end.x, start.y + 30.0)), "Q W E R");
+            qwer_end = ui.cursor().min;
+        }
         let open_here = pop.is_some_and(|(k, _)| k as usize == i);
-        let r = icon_btn(ui, icon, st.gizmo == g || open_here, tip, 30.0);
+        let lit = match shown {
+            Some(t) => t == poly_tool(g),
+            None => st.gizmo == g,
+        };
+        let r = icon_btn(ui, icon, lit || open_here, tip, 30.0);
+        if !forme_only {
+            qwer_end = pos2(r.rect.max.x, start.y);
+        }
         ui.ctx().data_mut(|d| d.insert_temp(Id::new(("gizmo-btn", i)), r.rect));
         key_hint(ui, &r, key);
-        if i == 0 || g == GizmoMode::Transform || g == GizmoMode::Universal {
+        let set = |st: &mut AppState| match poly_ed(st) {
+            Some(p) => crate::fpoly::ui::set_tool(p, poly_tool(g)),
+            None => st.set_gizmo(g),
+        };
+        if i == 0 || forme_only {
             if r.clicked() {
-                st.set_gizmo(g);
+                set(st);
             }
             continue;
         }
@@ -438,11 +557,16 @@ fn gizmo_buttons(ui: &mut Ui, st: &mut AppState) {
                 ui.ctx().data_mut(|d| d.insert_temp(Id::new("xform-pop"), (i as u8, r.rect)));
             }
         } else if held && !open_here {
-            st.set_gizmo(g);
+            set(st);
             ui.ctx().data_mut(|d| d.insert_temp(Id::new("xform-pop"), (i as u8, r.rect)));
         } else if r.clicked() {
-            st.set_gizmo(g);
+            set(st);
         }
+    }
+    if st.workspace == Workspace::Forme {
+        crate::scope::mark(ui.ctx(), Rect::from_min_max(qwer_end, pos2(ui.cursor().min.x, start.y + 30.0)), "T Y");
+    } else {
+        crate::scope::mark(ui.ctx(), Rect::from_min_max(start, pos2(ui.cursor().min.x, start.y + 30.0)), "Q W E R");
     }
     ui.spacing_mut().item_spacing.x = 6.0;
 }
@@ -776,7 +900,23 @@ fn mode_pill(ui: &mut Ui, st: &mut AppState) {
         if resp.on_hover_text(tip).clicked() {
             // Ctrl + click (Maya's Convert Selection): what is picked
             // becomes this mode's components (faces → their edges…)
-            if ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
+            let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            if let Some(p) = poly_ed(st) {
+                // the Poly tab: the editor's modes
+                let pm = crate::fpoly::host::mode_of(m);
+                if ctrl {
+                    p.convert_to(pm);
+                } else {
+                    p.set_mode(pm);
+                    if pm == crate::fpoly::state::Mode::Object {
+                        p.end_cut();
+                        if p.tool == crate::fpoly::state::Tool::Cut {
+                            p.tool = crate::fpoly::state::Tool::Select;
+                        }
+                    }
+                }
+                st.sel_mode = m;
+            } else if ctrl {
                 st.convert_selection(m);
             } else {
                 st.set_sel_mode(m);
@@ -918,6 +1058,67 @@ fn sculpt_rail(ui: &mut Ui, st: &mut AppState) {
 
 /// The Poly tab's tools: new meshes, the face and edge operations, the
 /// mesh's own (Subdivide, Smooth preview, Send to Sculpt).
+/// The Poly tab's own tools (Forme Poly's), under the common SELECTION
+/// card: the primitives (a click arms one, placed on a face or the ground;
+/// dragged onto the view; a double-click puts it at the world's centre),
+/// the live booleans, the modelling tools.
+fn fpoly_rail(ui: &mut Ui, st: &mut AppState) {
+    use crate::fpoly::state::{Last, Prim as PPrim, Tool as PTool};
+    use forme_poly::Op as POp;
+    let Some(p) = poly_ed(st) else { return };
+    section_small(ui, "CREATE");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let w = ((CARDS_W - 12.0 - 3.0 * 4.0) / 4.0).floor();
+        for (k, icon) in [(PPrim::Cube, Icon::Cube), (PPrim::Cylinder, Icon::Cylinder), (PPrim::Sphere, Icon::Sphere), (PPrim::Plane, Icon::PolyPlane)] {
+            let r = icon_btn(ui, icon, p.tool == PTool::Create(k), &format!("{}: click, then place it on a face or the ground · drag it onto the view · double-click: at the world's centre", k.name()), w);
+            if r.double_clicked() {
+                p.create_at_origin(k);
+            } else if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+                p.arm_create(k);
+                p.chip_drag = true;
+            }
+        }
+    });
+    section_small(ui, "BOOLEANS · LIVE");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let w = ((CARDS_W - 12.0 - 2.0 * 4.0) / 3.0).floor();
+        for (op, icon, tip) in [(POp::Union, Icon::BoolUnion, "Union (Ctrl + U): the first object picked with the others"), (POp::Sub, Icon::BoolSubtract, "Sub (Ctrl + Shift + S): the others cut out of the first, the cutters stay movable"), (POp::Intersect, Icon::BoolIntersect, "Intersect: what they share")] {
+            if icon_btn(ui, icon, false, tip, w).clicked() {
+                p.boolean(op);
+            }
+        }
+    });
+    divider(ui);
+    let bev = matches!(p.last, Some(Last::Bevel { .. }));
+    if card(ui, Some(Icon::PolyBevel), "BEVEL", "EDGES · B", bev, EDGE_SEL, "Bevel (B): the picked edges (a face's border, the edges between picked points); middle drag: its width, Shift + middle drag: its segments, C: round / chamfer").clicked() {
+        p.bevel();
+    }
+    if card(ui, Some(Icon::Inset), "INSET", "FACES · I", matches!(p.last, Some(Last::Inset { .. })), FACE_SEL, "Inset (I): the picked faces inset together; middle drag: how much").clicked() {
+        p.inset();
+    }
+    if card(ui, Some(Icon::Extrude), "EXTRUDE", "FACES · CTRL+E", matches!(p.last, Some(Last::Extrude { .. })), FACE_SEL, "Extrude (Ctrl + E, or Shift + drag a face): out adds, in cuts; middle drag: how far").clicked() {
+        p.extrude();
+    }
+    if card(ui, Some(Icon::PolyCut), "MULTI-CUT", "EDGES · K", p.tool == PTool::Cut, EDGE_SEL, "Multi-Cut (K or S): clicks on edges join across the faces; Ctrl + click: an edge loop; Enter, Esc, Q or W end it").clicked() {
+        p.place_cancel();
+        p.start_cut();
+    }
+    if card(ui, Some(Icon::EdgeLoop), "BRIDGE", "2 FACES · CTRL+B", false, FACE_SEL, "Bridge (Ctrl + B in Face mode): two picked faces joined by a tube of faces").clicked() {
+        p.bridge();
+    }
+    if card(ui, Some(Icon::ModeVertex), "MERGE", "VERTICES · M", false, TEXT2(), "Merge (M): the picked vertices made one, at their middle").clicked() {
+        p.merge();
+    }
+    if card(ui, Some(Icon::ModeFace), "FILL HOLE", "BORDER", false, FACE_SEL, "Fill Hole: the open border by the picked edges (or faces, vertices) closed by one face").clicked() {
+        p.fill_hole();
+    }
+    if card(ui, Some(Icon::Mirror), "MIRROR", "OBJECT · ALT+M", false, TEXT2(), "Mirror (Alt + M): the picked object made symmetric across its X").clicked() {
+        p.mirror();
+    }
+}
+
 fn poly_rail(ui: &mut Ui, st: &mut AppState) {
     use crate::poly::{PolyShape, PullKind};
     section_small(ui, "CREATE");
@@ -1220,16 +1421,28 @@ fn rail(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 SelMode::Object => (Icon::Select, TEXT2()),
             };
             let sub = format!("{} · {}", m.label().to_uppercase(), m.key());
+            let select = st.fpoly_editor().map(|p| !matches!(p.tool, crate::fpoly::state::Tool::Cut | crate::fpoly::state::Tool::Create(_))).unwrap_or(select);
             if card(ui, Some(icon), "SELECTION", &sub, select, color, "Select (Esc): what a click picks is set by the modes at the top (1 or F8 object, 2 or F9 vertex, 3 or F10 edge, 4 or F11 face)").clicked() {
-                st.select_tool();
+                match poly_ed(st) {
+                    Some(p) => {
+                        p.place_cancel();
+                        p.end_cut();
+                        if matches!(p.tool, crate::fpoly::state::Tool::Cut | crate::fpoly::state::Tool::Create(_)) {
+                            p.tool = crate::fpoly::state::Tool::Select;
+                        }
+                    }
+                    None => st.select_tool(),
+                }
             }
             divider(ui);
             // tab_anim: the tab's own cards come in from the right
+            let shell = st.fpoly_editor().is_some();
             crate::tab_anim::enter(ui, vec2(14.0, 0.0), |ui| match st.workspace {
-                Workspace::Sculpt => sculpt_rail(ui, st),
-                Workspace::Poly => poly_rail(ui, st),
-                Workspace::Sdf => sdf_rail(ui, st),
-                Workspace::Forme => {
+                Workspace::Sculpt => marked(ui, "Sculpt tools", |ui| sculpt_rail(ui, st)),
+                Workspace::Poly if shell => marked(ui, "Poly tools", |ui| fpoly_rail(ui, st)),
+                Workspace::Poly => marked(ui, "Linked surface", |ui| poly_rail(ui, st)),
+                Workspace::Sdf => marked(ui, "SDF tools", |ui| sdf_rail(ui, st)),
+                Workspace::Forme => marked(ui, "Forme tools", |ui| {
                     let mode = st.mode;
                     let m = mode.label().to_uppercase();
                     for k in PRIMS {
@@ -1325,7 +1538,7 @@ fn rail(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                             st.arm_knife(t);
                         }
                     }
-                }
+                }),
             });
             // (Duplicate, Ctrl + D, is in the selection's bar: its card made
             // room for the Cable's; the Library is in the top bar)
@@ -1390,7 +1603,8 @@ pub fn paint_sample(p: &egui::Painter, r: Rect, s: &crate::library::Sample, lit:
 /// samples as pictures (a click arms the place tool, a right click on a
 /// saved one deletes it), and the selection saved as a new sample.
 fn library_island(ctx: &egui::Context, st: &mut AppState) {
-    if !st.library.open {
+    // the Library places NURBS samples: the Forme tab's
+    if !st.library.open || st.workspace != Workspace::Forme {
         return;
     }
     let Some(rail) = ctx.memory(|m| m.area_rect(Id::new("rail"))) else { return };
@@ -2227,8 +2441,13 @@ fn deviation_legend(ctx: &egui::Context, st: &mut AppState) {
 }
 
 fn help_box(ctx: &egui::Context, st: &mut AppState) {
-    let text = crate::viewport::hint(st);
-    let color = match st.tool {
+    // the Poly tab: the box is the app's, its lines Forme Poly's
+    let poly = st.fpoly_editor().map(crate::fpoly::ui::help_lines);
+    let text = match &poly {
+        Some((_, lines)) => lines.iter().map(|(k, w)| format!("{k}: {w}")).collect::<Vec<_>>().join(" · "),
+        None => crate::viewport::hint(st),
+    };
+    let color = if poly.is_some() { accent() } else { match st.tool {
         Tool::Create(_) => op_color(st.mode),
         Tool::Curve(_) => PATH,
         Tool::Push(_) => FACE_SEL,
@@ -2243,6 +2462,10 @@ fn help_box(ctx: &egui::Context, st: &mut AppState) {
         Tool::Select if st.sel_mode == SelMode::Face => FACE_SEL,
         Tool::Select => st.single().map(feature_color).unwrap_or(TEXT2()),
         Tool::Sculpt | Tool::PolyLoop | Tool::PolyCut => accent(),
+    } };
+    let title = match &poly {
+        Some((t, _)) => format!("Poly · {t}"),
+        None => help_title(st),
     };
     let vr = st.view_rect;
     let at = pos2(vr[2] - 12.0, vr[3] - 4.0);
@@ -2267,7 +2490,7 @@ fn help_box(ctx: &egui::Context, st: &mut AppState) {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 3.5, color);
-                ui.label(egui::RichText::new(help_title(st)).font(semibold(12.0)).color(TEXT()));
+                ui.label(egui::RichText::new(&title).font(semibold(12.0)).color(TEXT()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (r, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
                     let c = if resp.hovered() { TEXT() } else { TEXT2() };
@@ -3100,6 +3323,11 @@ fn op_window(ctx: &egui::Context, st: &mut AppState) {
     if st.marking.is_open() {
         return;
     }
+    // the Poly tab: the docked window holds Forme Poly's own cards
+    if st.fpoly_editor().is_some() {
+        poly_dock(ctx, st);
+        return;
+    }
     let key = Id::new("op-pop-subject");
     let shown = op_pop(st).and_then(|k| op_anchor(st, k).map(|a| (k, a)));
     let Some((k, anchor)) = shown else {
@@ -3191,6 +3419,25 @@ fn op_window(ctx: &egui::Context, st: &mut AppState) {
         });
     });
     set_op_style(ctx, false);
+}
+
+/// The Poly tab's cards in the docked operation window (the common
+/// container): a picked bevel face's or boolean tool's history, the
+/// object's modifiers, the edges' selection.
+fn poly_dock(ctx: &egui::Context, st: &mut AppState) {
+    let Some(name) = st.fpoly_editor().and_then(crate::fpoly::ui::dock_kind) else { return };
+    if st.align.is_some() || ctx.data(|d| d.get_temp::<(u8, Rect)>(Id::new("xform-pop")).is_some()) {
+        return;
+    }
+    let at = dock_at(ctx, st, "op-pop", OP_W);
+    let Some(p) = poly_ed(st) else { return };
+    let area = egui::Area::new(Id::new("op-pop")).order(Order::Foreground).fade_in(false).fixed_pos(at).show(ctx, |ui| {
+        op_island().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
+            ui.set_width(260.0);
+            crate::fpoly::ui::dock_card(ui, p);
+        });
+    });
+    crate::scope::mark(ctx, area.response.rect.shrink(4.0), name);
 }
 
 /// A step made after a Mirror: on both sides (the kernel makes its image
@@ -4970,6 +5217,11 @@ fn settings_window(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 st.settings.tab_anim = !st.settings.tab_anim;
                 st.save_settings();
             }
+            // each element tagged Common or its tab's own (`scope.rs`)
+            if toggle_row(ui, "Show interface scopes", st.settings.show_scopes) {
+                st.settings.show_scopes = !st.settings.show_scopes;
+                st.save_settings();
+            }
             section(ui, "History");
             if toggle_row(ui, "Keep the history", !st.settings.history_off) {
                 st.settings.history_off = !st.settings.history_off;
@@ -6319,6 +6571,27 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
     use egui::Key;
     let (ctrl, shift) = ctx.input(|i| (i.modifiers.ctrl || i.modifiers.mac_cmd, i.modifiers.shift));
     let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
+    // the Poly tab: the keys every tab shares (the tabs, Ctrl + S) here;
+    // the modes, Q W E R, F, Ctrl + Z and the tab's own keys are read by
+    // Forme Poly's editor with the same layout (`fpoly::ui::keys`)
+    if st.fpoly_editor().is_some() {
+        for (k, w) in [(Key::F1, Workspace::Forme), (Key::F2, Workspace::Sculpt), (Key::F3, Workspace::Poly), (Key::F4, Workspace::Sdf)] {
+            if pressed(k) {
+                st.set_workspace(w);
+                return;
+            }
+        }
+        if ctrl && pressed(Key::Tab) {
+            let n = Workspace::ALL.len() as u8;
+            let i = (st.workspace.index() + if shift { n - 1 } else { 1 }) % n;
+            st.set_workspace(Workspace::from_index(i));
+            return;
+        }
+        if ctrl && pressed(Key::S) && !shift {
+            st.files_open = true;
+        }
+        return;
+    }
     // Align (3ds Max's Alt + A); its window: Enter OK, Esc Cancel
     if ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) && pressed(Key::A) {
         st.begin_align();

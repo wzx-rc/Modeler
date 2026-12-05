@@ -13157,11 +13157,20 @@ fn fpoly_tab(h: &mut Harness) {
     h.st.camera.dist = 200.0;
     h.st.camera.yaw = 0.55;
     h.st.camera.pitch = 0.42;
+    // the navigation sphere on (a common element: in every tab)
+    h.st.settings.nav = true;
     h.key(Key::F3);
     h.steps(3);
     let converted = h.st.doc.feature(old).map(host::is_ngon).unwrap_or(false);
     eprintln!("fpoly: the old Poly cube converted: {converted}");
     h.shot("fpoly/01-poly-tab");
+    // the common frame's mode keys (1 Object, 2 Vertex, 3 Edge, 4 Face)
+    for (k, want) in [(Key::Num2, Mode::Vertex), (Key::Num3, Mode::Edge), (Key::Num4, Mode::Face), (Key::Num1, Mode::Object)] {
+        h.key(k);
+        h.steps(1);
+        let m = h.st.fpoly.as_ref().unwrap().mode;
+        eprintln!("fpoly: key {k:?} → {m:?} (app {:?}){}", h.st.sel_mode, if m == want { "" } else { "  !! wrong" });
+    }
     // a cube and a cylinder through it, Sub, live
     let p = h.st.fpoly.as_mut().unwrap();
     p.create_at_origin(Prim::Cube);
@@ -13208,7 +13217,7 @@ fn fpoly_tab(h: &mut Harness) {
     h.steps(2);
     eprintln!("fpoly: after Ctrl + Y, bevels {}", bevels(h));
     // the old cube moved by its gizmo's X arrow, at the pointer (W, Object mode)
-    h.key(Key::Num4);
+    h.key(Key::Num1);
     let p = h.st.fpoly.as_mut().unwrap();
     p.sel_objs = vec![old];
     p.active = Some(old);
@@ -13224,7 +13233,7 @@ fn fpoly_tab(h: &mut Harness) {
     eprintln!("fpoly: the old cube dragged on its X arrow: {:.2} mm in the document, {} undo step(s) ({:?})", x1 - x0, h.st.undo_labels().len() - n_undo, h.st.undo_labels().last());
     h.shot("fpoly/04b-moved");
     // a bevel face picked: its pop-up
-    h.key(Key::Num3);
+    h.key(Key::Num4);
     let p = h.st.fpoly.as_mut().unwrap();
     p.active = Some(cube);
     let m = p.mesh_of(cube).unwrap().clone();
@@ -13238,10 +13247,19 @@ fn fpoly_tab(h: &mut Harness) {
         eprintln!("fpoly: a bevel face clicked: pop-up {:?}", nurbs_app::fpoly::ui::popup_subject(h.st.fpoly.as_ref().unwrap()).map(|x| x.1));
         h.shot("fpoly/04c-popup");
     }
+    // every element tagged Common or Poly (Settings › Display)
+    h.st.settings.show_scopes = true;
+    h.steps(2);
+    h.shot("fpoly/04d-scopes");
+    h.st.settings.show_scopes = false;
     // the Forme tab: the objects drawn with the part, the tool hidden
     h.key(Key::F1);
     h.settle();
     h.shot("fpoly/05-forme-tab");
+    h.st.settings.show_scopes = true;
+    h.steps(2);
+    h.shot("fpoly/05b-forme-scopes");
+    h.st.settings.show_scopes = false;
     // the tool moved there: the result made again
     let n0 = h.st.doc.feature(cube).and_then(|f| f.mesh.as_ref()).map(|m| m.verts.len()).unwrap_or(0);
     h.st.edit("Move", |d| d.feature_mut(cyl).unwrap().origin.z += 6.0);

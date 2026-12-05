@@ -51,6 +51,7 @@ pub mod linked;
 pub mod tab_anim;
 pub mod sdf;
 pub mod common;
+pub mod scope;
 
 pub use state::AppState;
 
@@ -90,10 +91,12 @@ pub fn run(ctx: &egui::Context, st: &mut AppState) {
     // which edit its Poly layer
     let linked = st.selection.len() == 1 && st.doc.feature(st.selection[0]).is_some_and(|f| linked::patch_of(f).is_some());
     if st.workspace == workspace::Workspace::Poly && !linked {
+        // the common frame with Forme Poly's own parts in it
         fpoly::host::frame(ctx, st);
-        if st.workspace == workspace::Workspace::Poly {
-            return;
+        if st.cam_anim.is_some() {
+            ctx.request_repaint();
         }
+        return;
     }
     fpoly::host::refresh_results(st);
     viewport::show(ctx, st);
