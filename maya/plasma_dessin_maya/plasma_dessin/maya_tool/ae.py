@@ -13,7 +13,7 @@ from maya import cmds, mel
 ICONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icons")
 DATA_ATTR = "plasmaData"
 NAMES = {"segment": "Segment", "freehand": "Freehand", "trace": "Polyline", "rect": "Rectangle",
-         "circle": "Circle", "arc": "Arc", "bevel": "Bevel", "path": "Path"}
+         "circle": "Circle", "arc": "Arc", "bevel": "Bevel", "path": "Path", "classic": "Classic curve"}
 
 _MEL = r'''
 global proc AEplasmaDessinTemplate(string $nodeName)

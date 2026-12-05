@@ -26,7 +26,7 @@ COLOR = (0.27, 0.77, 0.55)  # vert des lignes de bord (v0.19 : un peu plus fonc�
 GUIDE_COLOR = (0.67, 0.55, 1.0)  # violet : lignes guides internes
 LABELS = dict(LABELS, path="Path")
 ICONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icons")
-ICON_KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path")
+ICON_KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "classic")
 
 
 def _icons_on_path():
@@ -530,6 +530,19 @@ class MayaScene:
         """Données complétées : surface (scan, plan, axe, points 3D) et ligne
         affichée `draw3d` (qui épouse le scan si le dessin y est posé)."""
         data = {k: v for k, v in data.items() if k not in ("surface", "draw3d")}
+        if data.get("type") == "classic" and data.get("curve3d"):
+            # Classic tool (v0.20): the line is already on the support, glued
+            # point by point in 3D (camera rays): kept as it is, never draped.
+            draw = [tuple(q) for q in data.pop("curve3d")]
+            pts3 = [tuple(q) for q in data.pop("points3d", None) or []] or draw
+            if self.lifter.active:
+                surf = {"mesh": self.lifter.name, "offset": self.lifter.offset, "axis": self.lifter.frame.name,
+                        "points3d": [list(q) for q in pts3]}
+                if self.lifter.plane is not None:
+                    surf["plane"] = self.lifter.plane.to_dict()
+                data["surface"] = surf
+            data["draw3d"] = [list(q) for q in draw]
+            return data
         pts2 = [tuple(p) for p in data["points"]]
         if self.lifter.active:
             prim = self.primitive(data["type"], pts2, data)

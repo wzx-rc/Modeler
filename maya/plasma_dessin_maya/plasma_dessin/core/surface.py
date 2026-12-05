@@ -178,6 +178,11 @@ class TriangleSurface:
         hit = self._ray_hit(origin, direction)
         return None if hit is None else hit[0]
 
+    def ray_hit(self, origin, direction):
+        """(point, normal of the face) of the first hit, or None (Classic tool)."""
+        hit = self._ray_hit(origin, direction)
+        return None if hit is None else (hit[0], self.normals[hit[1]])
+
     def _ray_hit(self, origin, direction):
         """Premier triangle touché (Möller-Trumbore, sans accélération : tests)."""
         best = None

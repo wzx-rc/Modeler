@@ -23,7 +23,8 @@ from maya import cmds
 from ..core import assembly, chemin, fill
 from ..core import straighten as st
 from ..core import geometry as geo
-from ..core.session import BACK, CANCEL, GUIDE, VALIDATE, LifterFitter, Pointer, Session
+from ..core.session import (BACK, CANCEL, CLASSIC, DELETE, ENTER, GUIDE, REDO, UNDO, VALIDATE,
+                            LifterFitter, Pointer, Session)
 from ..core import surface as surf_core
 from ..core.surface import fit_plane, mouse_ground
 from . import surface as msurf
@@ -39,8 +40,8 @@ PREVIEW_NODE = "plasmaDessinPreview"
 Q = QtCore.QEvent
 KEY_ACTIONS = {
     QtCore.Qt.Key_W: VALIDATE,
-    QtCore.Qt.Key_Return: VALIDATE,
-    QtCore.Qt.Key_Enter: VALIDATE,
+    QtCore.Qt.Key_Return: ENTER,
+    QtCore.Qt.Key_Enter: ENTER,
     QtCore.Qt.Key_Escape: CANCEL,
     QtCore.Qt.Key_Backspace: BACK,
     QtCore.Qt.Key_G: GUIDE,
@@ -698,8 +699,13 @@ class Controller:
                     pass
             return out
 
+        def project3(q):
+            # Classic tool: its points are 3D (on the scan, under the mouse ray).
+            r = view.worldToView(om.MPoint(*q))
+            return None if (len(r) > 2 and not r[2]) else (r[0] / ratio, (port_h - r[1]) / ratio)
+
         mods = QtWidgets.QApplication.queryKeyboardModifiers()
-        return Pointer((px / ratio, (port_h - py) / ratio), world, project,
+        return Pointer((px / ratio, (port_h - py) / ratio), world, project, project3=project3,
                        shift=_has(mods, QtCore.Qt.ShiftModifier),
                        ctrl=_has(mods, QtCore.Qt.ControlModifier),
                        ray=((origin.x, origin.y, origin.z), (direction.x, direction.y, direction.z)))
@@ -1017,12 +1023,14 @@ class Controller:
             if t != Q.ShortcutOverride:
                 self.session.set_shift(t == Q.KeyPress)
             return False
+        if self.session.tool == CLASSIC and self._classic_key_event(t, event, key):
+            return True
         action = KEY_ACTIONS.get(key)
         if action is None or _typing_widget():
             return False
         # W / Enter validate wherever the cursor is (over the palette too): the
         # other keys only act over a 3D view.
-        if action != VALIDATE and not self._cursor_over_view():
+        if action not in (VALIDATE, ENTER) and not self._cursor_over_view():
             return False
         mods = event.modifiers()
         if _has(mods, QtCore.Qt.ControlModifier) or _has(mods, QtCore.Qt.AltModifier) \
@@ -1036,8 +1044,33 @@ class Controller:
                 self.picking_plane = False
                 self.session._warn("Flat plane placing cancelled")
                 return True
-            if action == VALIDATE:
+            if action in (VALIDATE, ENTER):
                 self._validate_key_at = time.time()
+            self.session.on_key(action)
+        return True
+
+    def _classic_key_event(self, t, event, key):
+        """Classic tool (v0.20), like SplitIt V2: Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo
+        and redo the contour point by point while it has steps (then Maya's own
+        undo takes over), Delete removes the selected point (over a 3D view)."""
+        if _typing_widget():
+            return False
+        mods = event.modifiers()
+        ed = self.session.classic
+        ctrl = _has(mods, QtCore.Qt.ControlModifier)
+        if ctrl and not _has(mods, QtCore.Qt.AltModifier) and key in (QtCore.Qt.Key_Z, QtCore.Qt.Key_Y):
+            redo = key == QtCore.Qt.Key_Y or _has(mods, QtCore.Qt.ShiftModifier)
+            if not (ed.can_redo() if redo else ed.can_undo()):
+                return False
+            action = REDO if redo else UNDO
+        elif key == QtCore.Qt.Key_Delete and not ctrl and not ed.empty() and self._cursor_over_view():
+            action = DELETE
+        else:
+            return False
+        if t == Q.ShortcutOverride:
+            event.accept()   # Maya's own undo / delete hotkeys do not run
+            return True
+        if t == Q.KeyPress:
             self.session.on_key(action)
         return True
 

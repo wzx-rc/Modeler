@@ -16,8 +16,9 @@ from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
 
 from .. import __version__ as VERSION
 from ..core.surface import AXES
-from ..core.session import (ARC, BEVEL, CANCEL, CIRCLE, FILLET, FREEHAND, LABELS, RECT, SEGMENT, TRACE,
-                            VALIDATE)
+from ..core.session import (ARC, BEVEL, CANCEL, CIRCLE, CLASSIC, FILLET, FREEHAND, LABELS, RECT, SEGMENT,
+                            TRACE, VALIDATE)
+from ..core import classic as classic_core
 from . import controller as ctl
 from . import icones
 from .qt import QtCore, QtGui, QtWidgets
@@ -576,6 +577,11 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.tool_group = QtWidgets.QButtonGroup(self)
         self.tool_buttons = {}
         tips = {
+            CLASSIC: "Classic (like SplitIt V2): a click puts a point exactly under the cursor,\n"
+                     "the curve goes through the points and stays on the scan. No detection.\n"
+                     "Drag a point: move it  ·  Ctrl+click: insert  ·  Shift+click: sharp corner\n"
+                     "Click the first point or Enter: close  ·  Delete: remove a point\n"
+                     "Ctrl+Z: undo point by point  ·  W: validate",
             SEGMENT: "Segment: two clicks, or click-drag. Then pull the line to bend it",
             FREEHAND: "Freehand: draw like a pencil, the stroke becomes a clean, editable curve",
             TRACE: "Polyline: one click per point. Click the first point to close",
@@ -594,7 +600,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                     "Each corner gets its own radius. Releasing saves; the linked mesh is rebuilt.\n"
                     "Dragging the same corner again changes its radius (back onto the corner: sharp).",
         }
-        for kind in (SEGMENT, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL, FILLET):
+        for kind in (CLASSIC, SEGMENT, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL, FILLET):
             b = QtWidgets.QToolButton()
             b.setProperty("role", "tool")
             b.setProperty("kind", kind)
@@ -630,6 +636,15 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.circle_edge.clicked.connect(lambda: self.session.set_circle_from("edge"))
         self.from_row = _row("From", (frm, 1))
         c.addWidget(self.from_row)
+        cmode, (self.classic_curve, self.classic_linear) = _segmented((
+            ("Curve", "green", "Classic: a smooth curve through the points (Catmull-Rom, like SplitIt's Curve).\n"
+                               "Shift+click on a point makes it a sharp corner."),
+            ("Linear", "green", "Classic: straight lines between the points, laid on the scan"),
+        ), self)
+        self.classic_curve.clicked.connect(lambda: self.session.set_classic_mode(classic_core.SMOOTH))
+        self.classic_linear.clicked.connect(lambda: self.session.set_classic_mode(classic_core.LINEAR))
+        self.classic_row = _row("Mode", (cmode, 1))
+        c.addWidget(self.classic_row)
         self.fit = Check("Fit Circle, Arc, Bevel on the scan")
         self.fit.setToolTip("On, with a scan: one click takes the shape from the scan, like plasma_retopo.\n"
                             "Circle: click the flat top or the side of a round shape (boss, hole).\n"
@@ -703,7 +718,8 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.points = Check("Points")
         self.points.setToolTip("Snaps to the points of validated drawings (hold Ctrl: no snapping)")
         self.points.toggled.connect(self._points_changed)
-        c.addWidget(_row("Snap", self.grid, self.step, 4, self.points, stretch=True))
+        self.snap_row = _row("Snap", self.grid, self.step, 4, self.points, stretch=True)
+        c.addWidget(self.snap_row)
         lay.addWidget(self.sec_draw)
 
         # ---------------------------------------------------------- Selection
@@ -1040,6 +1056,12 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 spin.blockSignals(False)
                 row._from_spin(value)
         self.from_row.setVisible(tool == CIRCLE)
+        classic = tool == CLASSIC
+        self.classic_row.setVisible(classic)
+        mode = s.classic.c.mode if (classic and not s.classic.empty()) else s.settings.classic_mode
+        (self.classic_linear if mode == classic_core.LINEAR else self.classic_curve).setChecked(True)
+        self.seg_row.setVisible(not classic)
+        self.snap_row.setVisible(not classic)
         self.from_row.setEnabled(not fit_on and not (p is not None and p.kind == CIRCLE and len(p.points) == 2))
         edge = s.settings.circle_from == "edge"
         (self.circle_edge if edge else self.circle_center).setChecked(True)
@@ -1058,15 +1080,19 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         what = ("Editing · " if s.editing is not None else "") + LABELS.get(shown, "")
         if shown == CIRCLE and not fit_on and s.editing is None:
             what += " · from its edge" if edge else " · from its center"
+        if shown == CLASSIC:
+            what += " · Linear" if mode == classic_core.LINEAR else " · Curve"
         self.sec_draw.set_summary((what + (" · guide" if s.guide else "")) if active else "")
 
         # Bottom bar: Cancel / Apply while drawing, Edit when one drawing is selected.
-        one = len(sel["drawings"]) == 1 and p is None
+        busy = s.classic_busy()
+        one = len(sel["drawings"]) == 1 and p is None and not busy
         self.edit_btn.setVisible(one)
         self.cancel.setVisible(not one)
         self.validate.setVisible(not one)
-        self.cancel.setEnabled(p is not None)
-        self.validate.setEnabled(p is not None and p.check(s.settings.min_length)[0])
+        self.cancel.setEnabled(p is not None or busy)
+        self.validate.setEnabled((p is not None and p.check(s.settings.min_length)[0])
+                                 or (busy and s.classic.c.valid()))
         self.validate.setText("Save (W)" if s.editing is not None else "Apply (W)")
         self._enable(self.edit_btn, one,
                      "Its points, curve and segments become editable again.\n"

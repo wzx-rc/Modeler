@@ -73,6 +73,30 @@ assert s.pending is None and created == ["plasma_segment_01"], (s.pending, creat
 consumed_before = s.pending
 mouse(child, P, 50, 50, mods=QtCore.Qt.AltModifier)
 assert s.pending is None
+# v0.20 Classic (SplitIt V2 feel), on the ground here: a click = a point under the
+# cursor, Ctrl+Z / Ctrl+Shift+Z / Delete through the key filter, Enter closes, W saves.
+pal.tool_buttons["classic"].click()
+assert s.tool == "classic" and not pal.classic_row.isHidden() and pal.seg_row.isHidden() and pal.snap_row.isHidden()
+for x, y in ((40, 40), (140, 40), (140, 140)):
+    mouse(child, M, x, y, QtCore.Qt.NoButton); mouse(child, P, x, y); mouse(child, R, x, y)
+assert s.classic.c.points == [(2.0, 0.0, 2.0), (7.0, 0.0, 2.0), (7.0, 0.0, 7.0)], s.classic.c.points
+ov = ctl.current_overlay()
+assert ov.classic and len(ov.classic["handles"]) == 3 and len(ov.classic["curve"]) > 3
+CT = QtCore.Qt.ControlModifier
+key(QtCore.Qt.Key_Z, CT); assert len(s.classic.c.points) == 2
+key(QtCore.Qt.Key_Z, CT | QtCore.Qt.ShiftModifier); assert len(s.classic.c.points) == 3
+key(QtCore.Qt.Key_Delete); assert len(s.classic.c.points) == 2
+key(QtCore.Qt.Key_Z, CT); assert len(s.classic.c.points) == 3
+key(QtCore.Qt.Key_Y, CT); assert len(s.classic.c.points) == 2
+key(QtCore.Qt.Key_Z, CT); assert len(s.classic.c.points) == 3
+assert pal.validate.isEnabled() and pal.cancel.isEnabled()
+key(QtCore.Qt.Key_Return); assert s.classic.c.closed and not created[-1].startswith("plasma_classic")
+key(QtCore.Qt.Key_W)
+assert s.classic.empty() and created[-1].startswith("plasma_classic"), created
+key(QtCore.Qt.Key_Z, CT)     # nothing left in the contour: the key goes to Maya, not to the tool
+assert s.classic.empty()
+pal.tool_buttons["segment"].click()
+assert s.tool == "segment"
 # circle + shift drag
 pal.tool_buttons["circle"].click()
 assert s.tool == "circle"

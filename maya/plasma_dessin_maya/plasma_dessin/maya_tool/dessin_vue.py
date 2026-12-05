@@ -45,6 +45,13 @@ def _prepare(text):
     surf = d.get("surface") or {}
     dots = surf.get("points3d") or [[p[0], 0.0, p[1]] for p in d.get("points", [])]
     line = d.get("draw3d") or dots
+    cd = d.get("classic") if d.get("type") == "classic" else None
+    if isinstance(cd, dict) and cd.get("points"):
+        # Classic (v0.20): the dots are the clicked points, on the line.
+        off = float(surf.get("offset") or 0.0)
+        nrm = cd.get("normals") or []
+        dots = [[p[k] + (nrm[i][k] * off if i < len(nrm) else 0.0) for k in range(3)]
+                for i, p in enumerate(cd["points"])]
     return {
         "line": [tuple(p) for p in line],
         "dots": [tuple(p) for p in dots],

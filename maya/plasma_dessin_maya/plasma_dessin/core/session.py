@@ -30,6 +30,7 @@ from typing import Callable, List, Optional, Tuple
 from . import spline as sp
 from . import geometry as geo
 from . import fit as fitmod
+from . import classic as cl
 
 SEGMENT = "segment"
 FREEHAND = "freehand"
@@ -41,8 +42,10 @@ BEVEL = "bevel"   # angle arrondi : départ, coin, arrivée + rayon
 KINDS = (SEGMENT, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL)
 PATH = "path"   # chemin : courbes jointes bout à bout (pas un outil de dessin)
 FILLET = "fillet"  # outil « Bevel point » : arrondit un coin d'un dessin déjà validé
+CLASSIC = "classic"  # v0.20: points placed like SplitIt V2 (core.classic)
 LABELS = {SEGMENT: "Segment", FREEHAND: "Freehand", TRACE: "Polyline", RECT: "Rectangle",
-          CIRCLE: "Circle", ARC: "Arc", BEVEL: "Bevel", PATH: "Path", FILLET: "Bevel point"}
+          CIRCLE: "Circle", ARC: "Arc", BEVEL: "Bevel", PATH: "Path", FILLET: "Bevel point",
+          CLASSIC: "Classic"}
 
 
 def rect_corners(a, b):
@@ -54,6 +57,12 @@ VALIDATE = "validate"
 CANCEL = "cancel"
 BACK = "back"
 GUIDE = "guide"   # bascule ligne de bord / ligne guide
+ENTER = "enter"   # Enter: validates, like W (Classic: closes the loop first)
+DELETE = "delete"  # Delete (Classic only: removes the selected point)
+UNDO = "undo"     # Ctrl+Z while a Classic contour has steps to undo
+REDO = "redo"     # Ctrl+Shift+Z / Ctrl+Y
+CLASSIC_KEYS = ("W validate   Enter close the loop   Esc clear (Ctrl+Z brings it back)   "
+                "Delete / Backspace: remove the point   Ctrl+Z: undo a point   G: guide line")
 
 KEYS_HELP = ("W validate   Esc cancel   Backspace: previous step   G: guide line   "
              "Shift + middle drag: segments   Ctrl: no snapping")
@@ -85,6 +94,7 @@ class Settings:
     fit_phase: float = 0.0                 # turns the fitted circle / arc (deg)
     circle_from: str = "center"            # Circle by hand: "center" (center, radius) or "edge" (across)
     min_length: float = 1e-4
+    classic_mode: str = "smooth"           # Classic tool: "smooth" (Curve) or "linear"
 
 
 @dataclass
@@ -102,6 +112,7 @@ class Pointer:
     ctrl: bool = False
     middle: bool = False  # bouton du milieu (Maj + milieu = segments)
     ray: Optional[tuple] = None   # (origin, direction) of the mouse ray in 3D, when known
+    project3: Optional[Callable] = None   # (x, y, z) -> (sx, sy) in pixels, or None (Classic)
 
 
 @dataclass
@@ -466,6 +477,7 @@ class Overlay:
     plane_cells: list = field(default_factory=list)  # grid lines of the flat plane (3D segments)
     fit_region: list = field(default_factory=list)  # 3D border of the scan region a fit captured
     mode: str = ""   # « DESSIN LIBRE » ou « PLAN NET : ON », affiché en grand dans la vue
+    classic: Optional[dict] = None   # Classic tool: curve (3D), closed, handles
 
 
 def _badge_anchor(p):
@@ -593,6 +605,10 @@ class Session:
         self.fitter = None
         self.fit_a = None     # Bevel: first flat side captured (core.fit.fit_side)
         self.fit_ctx = None   # last fit: rays and result, refitted when its options change
+        # Classic tool (v0.20): its contour, and the support it is drawn on (the
+        # Maya layer points `access.lifter` at the scene's lifter).
+        self.classic = cl.Editor(self.settings.classic_mode)
+        self.access = cl.Access(getattr(scene, "lifter", None))
 
     # ------------------------------------------------------------ utilitaires
     def _changed(self):
@@ -626,6 +642,11 @@ class Session:
     # ------------------------------------------------------------ édition d'un dessin validé
     def edit(self, comp_id, data):
         """Reprend un dessin validé pour le modifier : W le réécrit, Échap le laisse."""
+        if data.get("type") == CLASSIC:
+            return self._classic_edit(comp_id, data)
+        if self.tool == CLASSIC and not self.classic.empty():
+            self._warn("Classic contour in progress: W to validate or Esc to clear it before editing")
+            return False
         if self.pending is not None:
             self._warn("%s in progress: W to validate or Esc to cancel before editing"
                        % LABELS[self.pending.kind])
@@ -898,6 +919,12 @@ class Session:
         if kind not in LABELS or kind == PATH:
             raise ValueError(kind)
         note = ""
+        if self.tool == CLASSIC and kind != CLASSIC and not self.classic.empty():
+            if self.classic.c.valid() and self._classic_validate():
+                note = "Classic curve validated. "
+            else:
+                self._classic_reset()
+                note = "Unfinished classic curve dropped. "
         if self.pending is not None and self.pending.kind != kind:
             # v0.19 (Romain): another tool validates the drawing in progress, as W
             # would; an unfinished one (a single point...) is dropped.
@@ -975,6 +1002,10 @@ class Session:
 
     # ------------------------------------------------------------ souris
     def on_leave(self):
+        if self.tool == CLASSIC and self.classic.gesture is None and self.classic.hover >= 0:
+            self.classic.hover = -1
+            self._changed()
+            return
         if self.gesture is None:
             self.hover = None
             self._changed()
@@ -982,6 +1013,8 @@ class Session:
     def on_press(self, ev):
         self.message = ""
         self.gesture = None
+        if self.tool == CLASSIC:
+            return self._classic_press(ev)
         s = self.settings
         p = self.pending
         if ev.middle:
@@ -1080,6 +1113,8 @@ class Session:
         return True
 
     def on_move(self, ev):
+        if self.tool == CLASSIC:
+            return self._classic_move(ev)
         s = self.settings
         g = self.gesture
         p = self.pending
@@ -1340,6 +1375,8 @@ class Session:
         self.message = "Stroke vectorized: %d control point%s" % (n, "s" if n > 1 else "")
 
     def on_release(self, ev):
+        if self.tool == CLASSIC:
+            return self._classic_release(ev)
         g = self.gesture
         self.gesture = None
         p = self.pending
@@ -1380,6 +1417,12 @@ class Session:
 
     # ------------------------------------------------------------ clavier
     def on_key(self, action):
+        if self.tool == CLASSIC and action != GUIDE:
+            return self._classic_key(action)
+        if action == ENTER:
+            action = VALIDATE
+        if action in (DELETE, UNDO, REDO):
+            return False
         self.gesture = None
         p = self.pending
         if action == VALIDATE:
@@ -1503,6 +1546,220 @@ class Session:
             })
         return data
 
+    # ------------------------------------------------------------ Classic (v0.20)
+    def _p3(self, ev):
+        """3D -> screen for the Classic handles (the Maya layer gives it)."""
+        f = getattr(ev, "project3", None)
+        if f is not None:
+            return f
+        lf = self.access.lifter
+        if lf is not None and lf.surface is not None:
+            return lambda q: ev.project(lf.frame.to2d(q))
+        return lambda q: ev.project((q[0], q[2]))
+
+    def classic_busy(self):
+        return self.tool == CLASSIC and not self.classic.empty()
+
+    def set_classic_mode(self, mode):
+        """Curve (smooth, through the points) or Linear (straight chords)."""
+        if mode not in (cl.SMOOTH, cl.LINEAR):
+            raise ValueError(mode)
+        self.settings.classic_mode = mode
+        self.classic.set_mode(mode)
+        self._changed()
+
+    def _classic_reset(self):
+        self.classic.load([], [], [], False, self.settings.classic_mode)
+
+    def _classic_press(self, ev):
+        if ev.middle:
+            return
+        ed = self.classic
+        proj = self._p3(ev)
+        r = ed.press(ev, self.access, proj)
+        if r == "closed_new":
+            # After a closed loop, a click beside it validates it and starts the next one.
+            if not self._classic_validate():
+                return
+            self.message = "Classic curve validated, next one started"
+            r = ed.press(ev, self.access, proj)
+        if r == "miss":
+            self.message = ("Classic: click on the scan" if self.access.surface is not None
+                            else "Classic: click on the ground")
+        elif r == "sharp":
+            i = ed.c.selected
+            self.message = "Sharp corner" if i in ed.c.sharp else "Smooth point"
+        self._changed()
+
+    def _classic_move(self, ev):
+        if ev.shift != self.shift_held:
+            self.shift_held = ev.shift
+        ed = self.classic
+        if ed.gesture is not None:
+            if ed.drag(ev, self.access):
+                self._changed()
+        elif ed.hover_at(ev.screen, self._p3(ev)):
+            self._changed()
+
+    def _classic_release(self, ev):
+        r = self.classic.release(ev)
+        if r == "closed":
+            self.message = "Loop closed: W to validate, or click beside it for the next curve"
+        self._changed()
+
+    def _classic_key(self, action):
+        ed = self.classic
+        c = ed.c
+        if action in (VALIDATE, ENTER):
+            if action == ENTER and not c.closed and len(c.points) >= 3:
+                ed.close()
+                self.message = "Loop closed: W to validate, or click beside it for the next curve"
+                self._changed()
+                return True
+            if ed.empty():
+                self._warn("Nothing to validate: click on the %s to place points"
+                           % ("scan" if self.access.surface is not None else "ground"))
+                return False
+            if not c.valid():
+                self._warn("Classic: place at least 2 points (3 for a loop)")
+                return False
+            return self._classic_validate()
+        if action == CANCEL:
+            if ed.cancel_gesture():
+                self._changed()
+                return True
+            if self.editing is not None:
+                self._classic_reset()
+                self._end_edit()
+                self.message = "Editing dropped: the drawing stays as it was"
+                self._changed()
+                return True
+            if ed.clear():
+                self.message = "Classic contour cleared (Ctrl+Z brings it back)"
+                self._changed()
+                return True
+            return False
+        if action in (BACK, DELETE):
+            if ed.gesture is None and ed.remove_point():
+                self.message = "Point removed (Ctrl+Z brings it back)"
+                self._changed()
+                return True
+            return False
+        if action == UNDO:
+            ok = ed.undo_step()
+            if ok:
+                self.message = "Undo"
+                self._changed()
+            return ok
+        if action == REDO:
+            ok = ed.redo_step()
+            if ok:
+                self.message = "Redo"
+                self._changed()
+            return ok
+        return False
+
+    def export_classic(self):
+        """Data of the Classic contour as a drawing: the 2D points of the current
+        frame (fill, snapping), the 3D line shown, and the contour itself
+        (points, normals, sharp corners, mode) to edit it again."""
+        ed = self.classic
+        acc = self.access
+        lf = acc.lifter
+        pts3 = ed.drawing_points(acc)
+        curve3 = ed.polyline(acc)
+        if lf is not None and lf.surface is not None:
+            to2 = lf.frame.to2d
+        else:
+            def to2(q):
+                return (q[0], q[2])
+        data = {
+            "type": CLASSIC,
+            "points": [[float(x) for x in to2(q)] for q in pts3],
+            "closed": ed.c.closed,
+            "refs": {},
+            "classic": {"points": [list(map(float, q)) for q in ed.c.points],
+                        "normals": [list(map(float, n)) for n in ed.c.normals],
+                        "sharp": sorted(ed.c.sharp), "mode": ed.c.mode},
+            "curve3d": [list(map(float, q)) for q in curve3],
+            "points3d": [list(map(float, q)) for q in pts3],
+        }
+        if self.guide:
+            data["role"] = "guide"
+        return data
+
+    def _classic_validate(self):
+        ed = self.classic
+        if not ed.c.valid():
+            return False
+        data = self.export_classic()
+        if self.editing is not None:
+            self.scene.update(self.editing, data)
+            self._classic_reset()
+            self._end_edit()
+            self.message = "Classic curve modified (Ctrl+Z to undo)%s" % self._update_note()
+            self._changed()
+            return True
+        self.scene.create(data)
+        self._classic_reset()
+        self.message = "Classic curve validated"
+        self._changed()
+        return True
+
+    def _classic_edit(self, comp_id, data):
+        if self.pending is not None:
+            self._warn("%s in progress: W to validate or Esc to cancel before editing"
+                       % LABELS[self.pending.kind])
+            return False
+        if self.tool == CLASSIC and not self.classic.empty():
+            self._warn("Classic contour in progress: W to validate or Esc to clear it before editing")
+            return False
+        cd = data.get("classic") or {}
+        pts = cd.get("points") or []
+        if len(pts) < 2:
+            self._warn("Unreadable drawing data: this drawing cannot be edited")
+            return False
+        self._before_edit = (self.tool, self.guide)
+        self.classic.load(pts, cd.get("normals") or [], cd.get("sharp") or [], data.get("closed"),
+                          cd.get("mode") or cl.SMOOTH)
+        self.editing = comp_id
+        self._edit_type = CLASSIC
+        self.tool = CLASSIC
+        self.guide = data.get("role") == "guide"
+        self.gesture = None
+        self.message = "Editing: drag the points, Ctrl+click inserts, W saves, Esc leaves it as it was"
+        self._changed()
+        return True
+
+    def _classic_hint(self):
+        ed = self.classic
+        c = ed.c
+        mode = "Curve" if c.mode == cl.SMOOTH else "Linear"
+        if ed.gesture is not None:
+            return "Classic: the point follows the %s" % ("scan" if self.access.surface is not None else "ground")
+        if not c.points:
+            return ("Classic (%s): click to place a point exactly under the cursor  ·  "
+                    "nothing follows the mouse between clicks" % mode)
+        state = "closed loop" if c.closed else "open curve"
+        return ("Classic (%s), %d points, %s: click = point  ·  drag a point: move  ·  Ctrl+click: insert  ·  "
+                "Shift+click: sharp corner  ·  first point or Enter: close  ·  W: validate"
+                % (mode, len(c.points), state))
+
+    def _classic_overlay(self):
+        ed = self.classic
+        c = ed.c
+        acc = self.access
+        off = acc.offset
+        curve = ed.polyline(acc) if len(c.points) >= 2 else []
+        g = ed.gesture
+        active = g["index"] if g is not None else -1
+        handles = []
+        for i, (p, n) in enumerate(zip(c.points, c.normals)):
+            q = (p[0] + n[0] * off, p[1] + n[1] * off, p[2] + n[2] * off) if off else p
+            handles.append({"p": q, "hot": i in (ed.hover, c.selected, active), "sharp": i in c.sharp,
+                            "first": i == 0 and not c.closed and len(c.points) >= 2})
+        return {"curve": curve, "closed": c.closed, "handles": handles}
+
     def hint(self):
         text = self._hint()
         p = self.pending
@@ -1515,6 +1772,8 @@ class Session:
         return "Guide line  ·  " + text if self.guide else text
 
     def _hint(self):
+        if self.tool == CLASSIC:
+            return self._classic_hint()
         p = self.pending
         g = self.gesture
         if g is not None and g["mode"] == "segments":
@@ -1589,6 +1848,10 @@ class Session:
     def overlay(self):
         ov = Overlay(active=True, tool_label=self.label() if self.guide else LABELS[self.tool],
                      hint=self.hint(), message=self.message, guide=self.guide)
+        if self.tool == CLASSIC:
+            ov.keys = CLASSIC_KEYS
+            ov.classic = self._classic_overlay()
+            return ov
         ov.scene_points = [sp.pos for sp in self._snaps()]
         p = self.pending
         g = self.gesture

@@ -43,6 +43,8 @@ MODE_PLANE = om.MColor((0.66, 0.68, 0.71, 0.92))   # "FLAT PLANE" banner, grey l
 MODE_FREE = om.MColor((0.27, 0.77, 0.55, 1.0))
 MODE_FREE_BACK = om.MColor((0.08, 0.10, 0.12, 0.85))
 FIT_REGION = om.MColor((0.95, 0.75, 0.45, 0.8))   # scan region a fit captured (sand)
+# Classic tool (v0.20): handles drawn like SplitIt V2's (screen pixels, dark ring).
+CLASSIC_FIRST = om.MColor((1.0, 0.83, 0.64, 1.0))   # ring of the first point
 UP = om.MVector(0.0, 1.0, 0.0)
 
 
@@ -231,6 +233,26 @@ class PreviewOverride(omr.MPxDrawOverride):
                 pass
             dm.endDrawable()
 
+        classic = getattr(ov, "classic", None)
+        if classic and len(classic.get("curve") or ()) >= 2:
+            begin()
+            try:
+                try:
+                    dm.setDepthPriority(omr.MRenderItem.sActiveWireDepthPriority)
+                except Exception:
+                    pass
+                dm.setLineStyle(omr.MUIDrawManager.kDashed if guide else omr.MUIDrawManager.kSolid)
+                dm.setLineWidth(4.0)
+                dm.setColor(accent)
+                arr = om.MPointArray([om.MPoint(*q) for q in classic["curve"]])
+                if classic.get("closed"):
+                    arr.append(om.MPoint(*classic["curve"][0]))
+                dm.lineStrip(arr, False)
+                dm.setLineStyle(omr.MUIDrawManager.kSolid)
+            except Exception:
+                pass
+            dm.endDrawable()
+
         begin()
         xray = hasattr(dm, "beginDrawInXray")
         if xray:
@@ -402,6 +424,37 @@ class PreviewOverride(omr.MPxDrawOverride):
             else:
                 dm.setColor(accent)
                 dm.circle2d(s, 4.0, True)
+
+        # Classic handles: always on top, a fixed size in pixels (SplitIt V2):
+        # a dark ring under a green disc, white and bigger when hot, a square for
+        # a sharp corner, a ring around the first point of an open curve.
+        if classic:
+            for h in classic.get("handles") or ():
+                q = om.MPoint(*h["p"]) * vpm
+                if q.w <= 1e-9:
+                    continue
+                sx = vx + (q.x / q.w + 1.0) * 0.5 * vw
+                sy = vy + (q.y / q.w + 1.0) * 0.5 * vh
+                if not (vx <= sx <= vx + vw and vy <= sy <= vy + vh):
+                    continue
+                c2 = om.MPoint(sx, sy)
+                hot = h.get("hot")
+                r_in, r_out = (6.0, 7.5) if hot else (4.5, 6.0)
+                fill = WHITE if hot else accent
+                if h.get("sharp"):
+                    dm.setColor(DARK)
+                    dm.rect2d(c2, om.MVector(0, 1, 0), r_out, r_out, True)
+                    dm.setColor(fill)
+                    dm.rect2d(c2, om.MVector(0, 1, 0), r_in, r_in, True)
+                else:
+                    dm.setColor(DARK)
+                    dm.circle2d(c2, r_out, True)
+                    dm.setColor(fill)
+                    dm.circle2d(c2, r_in, True)
+                if h.get("first"):
+                    dm.setLineWidth(1.5)
+                    dm.setColor(CLASSIC_FIRST)
+                    dm.circle2d(c2, r_in + 3.0, False)
 
         # Étiquettes du nombre de segments (pavé sombre, chiffre clair).
         dm.setFontSize(omr.MUIDrawManager.kDefaultFontSize)
@@ -580,7 +633,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.19.5", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.20.0", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

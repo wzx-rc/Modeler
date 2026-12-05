@@ -6,7 +6,7 @@ from .qt import QtCore, QtGui
 GREEN = "#63e2b0"
 VIOLET = "#ab8cff"
 SAND = "#f2bf73"
-KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "fillet")
+KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "fillet", "classic")
 
 
 def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
@@ -80,6 +80,24 @@ def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
         path.lineTo(25, 3)
         g.drawPath(path)
         sand = [(25, 18)]
+    elif kind == "classic":
+        # Classic (SplitIt-like): a smooth curve through placed points, one sharp corner.
+        path = QtGui.QPainterPath(QtCore.QPointF(4, 17))
+        path.cubicTo(6, 8, 11, 5, 15, 9)
+        path.lineTo(20, 15)
+        path.cubicTo(22, 17, 25, 12, 26, 5)
+        g.drawPath(path)
+        # Its points are what it is about: drawn even on the small palette icon.
+        g.setPen(QtCore.Qt.NoPen)
+        g.setBrush(QtGui.QColor(color))
+        side = 4.2 if minimal else 3.6 * weight
+        g.drawRect(QtCore.QRectF(20 - side / 2.0, 15 - side / 2.0, side, side))
+        for x, y in ((4, 17), (26, 5)):
+            g.drawEllipse(QtCore.QPointF(x, y), 2.3 if minimal else 1.8 * weight, 2.3 if minimal else 1.8 * weight)
+        g.setBrush(QtGui.QColor(SAND))
+        g.drawEllipse(QtCore.QPointF(15, 9), 2.3 if minimal else 2.2 * weight, 2.3 if minimal else 2.2 * weight)
+        g.setPen(pen)
+        g.setBrush(QtCore.Qt.NoBrush)
     elif kind == "group":
         # Espace de rangement : un dossier avec un trait de dessin dedans.
         g.drawRoundedRect(QtCore.QRectF(4, 6, 22, 13), 2.5, 2.5)

@@ -136,6 +136,41 @@ class MayaMeshSurface:
         p = hit[0]
         return (p.x, p.y, p.z)
 
+    def ray_hit(self, origin, direction):
+        """Classic tool (v0.20): (point, normal of the face) under the mouse ray, or None."""
+        self._sync()
+        hit = self._hit(origin, direction, self.far)
+        if hit is None:
+            return None
+        p, face = hit
+        n = (-direction[0], -direction[1], -direction[2])
+        try:
+            if face is not None:
+                n = self._face_normal(face, p)
+        except Exception:  # noqa: BLE001
+            pass
+        return ((p.x, p.y, p.z), n)
+
+    def edge_length(self):
+        """Mean edge length (world), read once on about 2000 edges (Classic tool)."""
+        got = getattr(self, "_edge_len", None)
+        if got is not None:
+            return got
+        total, count = 0.0, 0
+        try:
+            n = self.fn.numEdges
+            step = max(1, n // 2000)
+            for e in range(0, n, step):
+                a, b = self.fn.getEdgeVertices(e)
+                pa = self.fn.getPoint(a, om.MSpace.kWorld)
+                pb = self.fn.getPoint(b, om.MSpace.kWorld)
+                total += (pa - pb).length()
+                count += 1
+        except Exception:  # noqa: BLE001
+            pass
+        self._edge_len = total / count if count else None
+        return self._edge_len
+
     def ray_near(self, origin, direction, reach):
         """Rayon court (raccords en 3D) : (point, normale tournée vers l'origine) ou None."""
         hit = self._hit(origin, direction, reach)

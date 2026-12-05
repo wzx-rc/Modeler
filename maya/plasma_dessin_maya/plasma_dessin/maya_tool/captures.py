@@ -69,12 +69,13 @@ def _unit(v):
     return tuple(x / n for x in v)
 
 
-def run(out_dir=None, scan=None, quit_after=True):
+def run(out_dir=None, scan=None, quit_after=True, only=None):
     import plasma_dessin
     from . import controller as ctl
     from . import scene as scene_mod
     from ..core import surface as S
-    from ..core.session import (CANCEL, CIRCLE, FREEHAND, RECT, SEGMENT, VALIDATE, Pointer)
+    from ..core.session import (CANCEL, CIRCLE, CLASSIC, FREEHAND, RECT, SEGMENT, UNDO, VALIDATE, Pointer)
+    from ..core import classic as classic_core
 
     out_dir = out_dir or os.path.join(os.environ.get("TEMP", "/tmp"), "plasma_captures")
     os.makedirs(out_dir, exist_ok=True)
@@ -268,6 +269,8 @@ def run(out_dir=None, scan=None, quit_after=True):
             cmds.select(clear=True)
 
     def step(name, fn):
+        if only and name not in only:
+            return
         try:
             fn()
         except Exception:  # noqa: BLE001
@@ -406,6 +409,80 @@ def run(out_dir=None, scan=None, quit_after=True):
         bench._grab(pal, "06c_palette")
         REPORT["captures"]["06c_palette"] = {"fichier": "06c_palette.png", "message": s.message}
     step("container", container)
+
+    # ------------------------------------------------------------ 7. Classic (v0.20)
+    def classic():
+        """Clicks through the real mouse path (controller._make_pointer: ray from
+        the camera, 3D projection), like a hand in the view."""
+        c.scene.invalidate()
+        for cid in list(ids()):
+            show([cid], False)
+        s.set_tool(CLASSIC)
+        s.set_classic_mode(classic_core.SMOOTH)
+        targets = [at(-1.6, -0.9), at(-0.2, -1.3), at(1.4, -0.6), at(1.2, 0.9), at(-0.6, 1.1)]
+        pts3 = [lifter.to3d(q) for q in targets]
+        look(pts3, mix=(1.0, 0.35, 0.3), spread=2.2)
+        vroot = c._root_of(view)
+
+        def ptr_at(p3, **mods):
+            r = view.worldToView(om.MPoint(*p3))
+            ptr = c._make_pointer(view, vroot, r[0], r[1])
+            ptr.shift = mods.get("shift", False)
+            ptr.ctrl = mods.get("ctrl", False)
+            return ptr
+
+        timing = {"press_ms": [], "drag_ms": []}
+
+        def press(p3, **mods):
+            ptr = ptr_at(p3, **mods)
+            t0 = time.perf_counter()
+            s.on_move(ptr)
+            s.on_press(ptr)
+            s.on_release(ptr)
+            timing["press_ms"].append(round((time.perf_counter() - t0) * 1000.0, 2))
+
+        for p3 in pts3[:4]:
+            press(p3)
+        REPORT["classic_points_ecart"] = [
+            round(max(abs(a - b) for a, b in zip(q, t)), 6) for q, t in zip(s.classic.c.points, pts3)]
+        shot("07_classic_4_points")
+        press(pts3[4])
+        press(pts3[2], shift=True)                       # sharp corner
+        mid = tuple((a + b) / 2.0 for a, b in zip(pts3[0], pts3[1]))
+        press(lifter.to3d(lifter.to2d(mid)), ctrl=True)  # insert in the first span
+        # drag the last point a bit along the scan
+        a = ptr_at(pts3[3])
+        s.on_move(a)
+        s.on_press(a)
+        for k in range(1, 11):
+            q = lifter.to3d(at(1.2 + 0.04 * k, 0.9 + 0.03 * k))
+            t0 = time.perf_counter()
+            s.on_move(ptr_at(q))
+            timing["drag_ms"].append(round((time.perf_counter() - t0) * 1000.0, 2))
+        s.on_release(ptr_at(q))
+        shot("07b_classic_coin_vif_insertion")
+        press(s.classic.c.points[0])                     # click the first point: closes
+        REPORT["classic"] = {"points": len(s.classic.c.points), "ferme": s.classic.c.closed,
+                             "coins_vifs": sorted(s.classic.c.sharp), "message": s.message, "temps": timing}
+        shot("07c_classic_boucle_fermee")
+        s.on_key(UNDO)
+        REPORT["classic"]["apres_ctrl_z_ferme"] = s.classic.c.closed
+        press(s.classic.c.points[0])
+        s.on_key(VALIDATE)
+        REPORT["classic"]["valide"] = s.message
+        cmds.refresh(force=True)
+        shot("07d_classic_valide")
+        # Linear mode, a second open curve
+        s.set_classic_mode(classic_core.LINEAR)
+        for du, dv in ((-1.8, 1.7), (-0.4, 2.0), (0.9, 1.6), (2.0, 2.1)):
+            press(lifter.to3d(at(du, dv)))
+        shot("07e_classic_linear")
+        s.on_key(VALIDATE)
+        s.set_classic_mode(classic_core.SMOOTH)
+        bench._grab(pal, "07f_palette_classic")
+        REPORT["captures"]["07f_palette_classic"] = {"fichier": "07f_palette_classic.png"}
+        s.set_tool(SEGMENT)
+    step("classic", classic)
 
     REPORT["termine"] = True
     _save(out_dir)

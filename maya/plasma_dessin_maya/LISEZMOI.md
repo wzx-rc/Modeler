@@ -1,4 +1,18 @@
-# PLASMA · Force Lines (v0.19.5)
+# PLASMA · Force Lines (v0.20.0)
+
+Fait en v0.20.0 (Romain, 5 déc 2026 18 h 16 : « un mode pour scan où on peut poser simplement des points, draw, sans la détection automatique de trajectoire, un mode plus classique, on doit avoir le même feeling que le draw de SplitIt V2 ») :
+- **Outil Classic** (1er bouton de Draw), d'après le dessin de SplitIt V2 lu sur le PC de Romain (son code n'a pas été copié) :
+  - un clic pose un point **exactement sous le curseur** : un rayon depuis la caméra sur le scan (ou le plan net, ou le sol), sur n'importe quelle face, même vue de côté ; un clic à côté du scan ne fait rien ; rien ne suit la souris entre deux clics, le survol éclaire seulement le point le plus proche ;
+  - la courbe **passe par les points** : Catmull-Rom (Curve) ou droites (Linear), recollée sur le scan entre les points ; une extrémité ou un coin vif part droit ;
+  - glisser un point le fait glisser sur le scan ; **Ctrl + clic** insère un point dans la portion la plus proche ; **Shift + clic** sur un point : coin vif / lisse (Shift + clic à côté : nouveau point en coin vif) ; **clic sur le 1er point** (bougé de 5 px au plus, 3 points ou plus) ou **Entrée** ferme la boucle ; **Suppr / Retour arrière** enlève le point choisi (sinon le dernier) ;
+  - **Ctrl + Z / Ctrl + Maj + Z / Ctrl + Y** : un pas par geste tant que le contour en a ; ensuite Ctrl + Z revient à l'undo de Maya. **Échap** vide le contour (Ctrl + Z le rend) ;
+  - **W** (ou Entrée sur une boucle fermée) valide : un dessin PLASMA « Classic » (icône à coin carré), éditable de nouveau (Edit), utilisable par Path, Container et Fill comme les autres. Après une boucle fermée, cliquer à côté la valide et commence la suivante. Changer d'outil la valide aussi ;
+  - affichage façon SplitIt : poignées de taille fixe en pixels (disque vert sur liseré sombre, blanches et plus grosses au survol, carrées pour un coin vif, anneau pêche autour du 1er point), toujours visibles ; le trait (vert, épaisseur 4) est caché derrière le scan mais poussé devant sa surface (pas de scintillement).
+  - Palette : ligne « Mode » Curve / Linear ; Segments et Snap ne servent pas à cet outil (masqués).
+- Limites : le remplissage (Fill) d'un contour Classic part de ses points relevés dans l'axe de projection courant (8 par portion en Curve, les points cliqués en Linear) : sur une face vue de côté par rapport à l'axe, mieux vaut changer d'axe avant le Fill. Pas d'accroche aux autres dessins dans cet outil (comme SplitIt).
+
+
+# Avant : v0.19.5
 
 Corrigé en v0.19.5 (captures de suivi de la 0.19.4, 5 déc 2026 19 h 20) :
 - **Rectangle à plat sur une zone bombée** : seuls ses 4 coins étaient lus sur le scan pour poser son plan, le milieu de ses côtés passait dessous (et le bord du remplissage avec). Le scan est maintenant lu tout le long du contour (96 points répartis), le plan est posé au 95e centile de ces hauteurs.
