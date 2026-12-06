@@ -1,0 +1,268 @@
+{
+ "version": "0.24.0",
+ "etapes": [
+  {
+   "etape": "d_undo_redo_sans_rien_entre",
+   "retour": "['|PLASMA_lines|plasma_container_01|plasma_container_01_mesh']",
+   "message": "plasma_container_01 made with 6 drawings. 480 quads created on the scan in 5 patches along the lines, min angle 16 deg, but the scan pokes 0.119 above 31 edges (bumps between two vertices): raise the offset or the segments. Ctrl+Z to undo",
+   "avant": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": "B39CCAA4-44CA-A92F-F9EF-54BAE3D81AD2"
+   },
+   "undo_name": "PLASMA: fill",
+   "apres_undo": {},
+   "containers_apres_undo": [],
+   "redo_name": "PLASMA: fill",
+   "apres_redo": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": "B39CCAA4-44CA-A92F-F9EF-54BAE3D81AD2"
+   },
+   "containers_apres_redo": [
+    "plasma_container_01",
+    "plasma_container_01_mesh"
+   ],
+   "etats": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   }
+  }
+ ],
+ "erreurs": [],
+ "import": {
+  "retour": "|scan_jerrycan",
+  "message": "Test scan imported: scan_jerrycan as the scan, seen from the front (+Z). Jerrycan, Poly Haven, CC0",
+  "scan_lifter": "|scan_jerrycan",
+  "frame": "+Z",
+  "triangles": 20022,
+  "faces": 20022,
+  "bbox": [
+   -17.016,
+   0.001,
+   -8.861,
+   18.017,
+   45.517,
+   8.313
+  ]
+ },
+ "offset": 0.1,
+ "clics": [
+  {
+   "point": [
+    -15,
+    2
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    16,
+    2
+   ],
+   "touche_le_scan": true,
+   "z": 8.143,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    16,
+    43
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    13,
+    43
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 3,
+   "points_apres": 4,
+   "message": ""
+  },
+  {
+   "point": [
+    6,
+    38.5
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 4,
+   "points_apres": 5,
+   "message": ""
+  },
+  {
+   "point": [
+    -5,
+    38.5
+   ],
+   "touche_le_scan": true,
+   "z": 8.129,
+   "points_avant": 5,
+   "points_apres": 6,
+   "message": ""
+  },
+  {
+   "point": [
+    -9,
+    37
+   ],
+   "touche_le_scan": true,
+   "z": 8.094,
+   "points_avant": 6,
+   "points_apres": 7,
+   "message": ""
+  },
+  {
+   "point": [
+    -15,
+    33
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 7,
+   "points_apres": 8,
+   "message": ""
+  },
+  {
+   "point": [
+    6.1,
+    25.9
+   ],
+   "touche_le_scan": true,
+   "z": 7.901,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    14.3,
+    36.3
+   ],
+   "touche_le_scan": true,
+   "z": 7.886,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    16,
+    43
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    -5.0,
+    25.9
+   ],
+   "touche_le_scan": true,
+   "z": 7.876,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    -12.1,
+    32.4
+   ],
+   "touche_le_scan": true,
+   "z": 7.99,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    -15,
+    33
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    -5.0,
+    14.65
+   ],
+   "touche_le_scan": true,
+   "z": 7.878,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    -13.1,
+    4.1
+   ],
+   "touche_le_scan": true,
+   "z": 7.879,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    -15,
+    2
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    6.1,
+    14.65
+   ],
+   "touche_le_scan": true,
+   "z": 7.891,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    14.5,
+    7.4
+   ],
+   "touche_le_scan": true,
+   "z": 7.908,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    16,
+    2
+   ],
+   "touche_le_scan": true,
+   "z": 8.143,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  }
+ ],
+ "termine": true
+}
