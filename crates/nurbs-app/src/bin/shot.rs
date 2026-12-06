@@ -14845,6 +14845,7 @@ fn poly_six_b(h: &mut Harness) {
     pt_look(h, Vec3::new(0.0, 10.0, 0.0), 170.0, 0.7, 0.45);
     log.note(h, "symmetry X (World): its plane drawn red, dashed, round the objects", o, Some(true), "03-sym-world");
     let o2 = pt_cube(h, 70.0);
+    h.st.fpoly.as_mut().unwrap().sel_faces.clear();
     h.st.fpoly.as_mut().unwrap().set_symmetry(Some(Symmetry { axis: 2, space: SymSpace::Object }));
     h.key_now(Key::Num3);
     pt_look(h, Vec3::new(70.0, 10.0, 0.0), 150.0, 0.7, 0.45);
