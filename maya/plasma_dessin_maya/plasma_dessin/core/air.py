@@ -246,24 +246,32 @@ class ThinPlate:
         return h
 
 
-def _samples(comps3, base, step, limit, extra=()):
+def _samples(comps3, base, step, limit, extra=(), drop=None):
     """(u, v, h) along every line, every `step` at most, plus `extra` (u, v, h);
-    same (u, v) merged."""
+    same (u, v) merged. drop: {line index: [(u, v, radius)]}, places where that
+    line gives way to another one (no sample of it there)."""
     raw = []
-    for c in comps3:
+    for ci, c in enumerate(comps3):
         pts = [tuple(p) for p in c["points3"]]
         seq = pts + ([pts[0]] if c.get("closed") and len(pts) > 2 else [])
+        line = []
         for a, b in zip(seq, seq[1:]):
             d = math.sqrt(_dot(_sub(b, a), _sub(b, a)))
             n = max(1, int(math.ceil(d / step)))
             for k in range(n):
                 t = k / float(n)
-                raw.append(tuple(a[i] + (b[i] - a[i]) * t for i in range(3)))
+                line.append(tuple(a[i] + (b[i] - a[i]) * t for i in range(3)))
         if not c.get("closed"):
-            raw.append(seq[-1])
+            line.append(seq[-1])
+        holes = (drop or {}).get(ci)
+        for p in line:
+            uv = base.to2d(p)
+            if holes and any((uv[0] - u) ** 2 + (uv[1] - v) ** 2 < r * r for u, v, r in holes):
+                continue
+            raw.append(uv + (base.height(p),))
     cell = step * 0.5
     merged = {}
-    pts = [base.to2d(p) + (base.height(p),) for p in raw] + [tuple(e) for e in extra]
+    pts = raw + [tuple(e) for e in extra]
     for u, v, hh in pts:
         key = (int(math.floor(u / cell)), int(math.floor(v / cell)))
         acc = merged.setdefault(key, [0.0, 0.0, 0.0, 0])
@@ -278,28 +286,171 @@ def _samples(comps3, base, step, limit, extra=()):
     return out
 
 
-def _exact_heights(verts2, comps3, base, tol):
-    """{vertex: height} for the vertices lying on a projected line (exact)."""
+def _exact_heights(verts2, comps3, base, tol, rank=None):
+    """{vertex: height} for the vertices lying on a projected line (exact).
+    rank: {line index: rank}, 0 = strongest; a vertex on two lines that do not
+    agree takes the height of the stronger one."""
     segs = []
-    for c in comps3:
+    for ci, c in enumerate(comps3):
         pts = [tuple(p) for p in c["points3"]]
         seq = pts + ([pts[0]] if c.get("closed") and len(pts) > 2 else [])
+        r = (rank or {}).get(ci, ci)
         for a, b in zip(seq, seq[1:]):
-            segs.append((base.to2d(a), base.to2d(b), base.height(a), base.height(b)))
+            segs.append((r, base.to2d(a), base.to2d(b), base.height(a), base.height(b)))
     out = {}
     for i, p in enumerate(verts2):
         best = None
-        for a, b, ha, hb in segs:
+        for r, a, b, ha, hb in segs:
             ab = (b[0] - a[0], b[1] - a[1])
             l2 = ab[0] * ab[0] + ab[1] * ab[1]
             t = 0.0 if l2 < 1e-30 else max(0.0, min(1.0, ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2))
             q = (a[0] + ab[0] * t, a[1] + ab[1] * t)
             d = math.hypot(p[0] - q[0], p[1] - q[1])
-            if d <= tol and (best is None or d < best[0]):
-                best = (d, ha + (hb - ha) * t)
+            if d <= tol and (best is None or (r, d) < best[:2]):
+                best = (r, d, ha + (hb - ha) * t)
         if best is not None:
-            out[i] = best[1]
+            out[i] = best[2]
     return out
+
+
+# ------------------------------------------------ lines that no longer agree
+# v0.23.1 (essai du 6 déc dans un Maya de test) : un profil monté de 0.5 ne
+# rejoint plus le contour ni l'autre profil qu'il croise. La plaque passait par
+# les deux hauteurs à la fois et se creusait au croisement. Maintenant, là où
+# deux traits ne s'accordent pas, le plus fort l'emporte et l'autre lui laisse
+# la place autour du point de rencontre : le bord d'abord (contour, trous),
+# puis le trait modifié en dernier.
+
+def _line2(c, base):
+    """Projected polyline [(u, v, h)] of a line (closed: back to its start)."""
+    pts = [tuple(p) for p in c["points3"]]
+    seq = pts + ([pts[0]] if c.get("closed") and len(pts) > 2 else [])
+    return [base.to2d(p) + (base.height(p),) for p in seq]
+
+
+def _seg_point(p, a, b):
+    """(distance, t) from p to the segment ab, in (u, v)."""
+    ab = (b[0] - a[0], b[1] - a[1])
+    l2 = ab[0] * ab[0] + ab[1] * ab[1]
+    t = 0.0 if l2 < 1e-30 else max(0.0, min(1.0, ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2))
+    return math.hypot(p[0] - a[0] - ab[0] * t, p[1] - a[1] - ab[1] * t), t
+
+
+def _box(line, pad):
+    return (min(p[0] for p in line) - pad, min(p[1] for p in line) - pad,
+            max(p[0] for p in line) + pad, max(p[1] for p in line) + pad)
+
+
+def _meetings(la, lb, tol):
+    """Points where two projected lines meet: crossings, and an end of one
+    lying on the other. [(u, v, height on a, height on b)]."""
+    out = []
+    ba, bb = _box(la, tol), _box(lb, tol)
+    if ba[0] > bb[2] or bb[0] > ba[2] or ba[1] > bb[3] or bb[1] > ba[3]:
+        return out
+    for a0, a1 in zip(la, la[1:]):
+        for b0, b1 in zip(lb, lb[1:]):
+            r = (a1[0] - a0[0], a1[1] - a0[1])
+            q = (b1[0] - b0[0], b1[1] - b0[1])
+            den = r[0] * q[1] - r[1] * q[0]
+            if abs(den) < 1e-30:
+                continue
+            w = (b0[0] - a0[0], b0[1] - a0[1])
+            t = (w[0] * q[1] - w[1] * q[0]) / den
+            s = (w[0] * r[1] - w[1] * r[0]) / den
+            if 0.0 <= t <= 1.0 and 0.0 <= s <= 1.0:
+                out.append((a0[0] + r[0] * t, a0[1] + r[1] * t,
+                            a0[2] + (a1[2] - a0[2]) * t, b0[2] + (b1[2] - b0[2]) * s))
+    for end, other, mine_first in ((la[0], lb, True), (la[-1], lb, True), (lb[0], la, False), (lb[-1], la, False)):
+        best = None
+        for o0, o1 in zip(other, other[1:]):
+            d, t = _seg_point(end, o0, o1)
+            if d <= tol and (best is None or d < best[0]):
+                best = (d, o0[2] + (o1[2] - o0[2]) * t)
+        if best is not None:
+            ha, hb = (end[2], best[1]) if mine_first else (best[1], end[2])
+            out.append((end[0], end[1], ha, hb))
+    kept = []
+    for m in out:
+        if all((m[0] - k[0]) ** 2 + (m[1] - k[1]) ** 2 > tol * tol for k in kept):
+            kept.append(m)
+    return kept
+
+
+def _on_border(line, bedges, cell, grid, tol, share=0.6):
+    """True when most of a projected line lies on the border of the fill."""
+    if not line:
+        return False
+    near = 0
+    for p in line:
+        key = (int(math.floor(p[0] / cell)), int(math.floor(p[1] / cell)))
+        hit = False
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for e in grid.get((key[0] + dx, key[1] + dy), ()):
+                    if _seg_point(p, bedges[e][0], bedges[e][1])[0] <= tol:
+                        hit = True
+                        break
+                if hit:
+                    break
+            if hit:
+                break
+        near += hit
+    return near >= share * len(line)
+
+
+def ranking(comps3, base, verts2, faces, size):
+    """Order of strength of the lines, strongest first: the lines that make
+    the border of the fill (outline, holes), then the last modified (drawing
+    data "edited", time of its last change), then the line order. Returns
+    ({line index: rank}, [line index on the border])."""
+    count = {}
+    for f in faces:
+        for a, b in zip(f, f[1:] + f[:1]):
+            k = (min(a, b), max(a, b))
+            count[k] = count.get(k, 0) + 1
+    bedges = [(verts2[a], verts2[b]) for (a, b), n in count.items() if n == 1]
+    cell = max(size / 20.0, 1e-9)
+    grid = {}
+    for e, (a, b) in enumerate(bedges):
+        for i in range(int(math.floor(min(a[0], b[0]) / cell)), int(math.floor(max(a[0], b[0]) / cell)) + 1):
+            for j in range(int(math.floor(min(a[1], b[1]) / cell)), int(math.floor(max(a[1], b[1]) / cell)) + 1):
+                grid.setdefault((i, j), []).append(e)
+    tol = 2e-3 * size
+    border = [ci for ci, c in enumerate(comps3)
+              if _on_border(_line2(c, base), bedges, cell, grid, tol)]
+
+    def key(ci):
+        data = comps3[ci].get("data") or {}
+        try:
+            edited = float(data.get("edited") or 0.0)
+        except (TypeError, ValueError):
+            edited = 0.0
+        return (ci not in border, -edited, ci)
+
+    order = sorted(range(len(comps3)), key=key)
+    return {ci: r for r, ci in enumerate(order)}, border
+
+
+def disagreements(comps3, base, rank, size):
+    """Where two lines meet without the same height: the weaker line gives
+    way around that point (its samples there are left out).
+    Returns ({weak line index: [(u, v, radius)]}, [report])."""
+    lines = [_line2(c, base) for c in comps3]
+    order = sorted(rank, key=rank.get)
+    meet_tol, gap_tol = 1e-2 * size, 1e-3 * size
+    drop, report = {}, []
+    for k, hi in enumerate(order):
+        for lo in order[k + 1:]:
+            for u, v, h_hi, h_lo in _meetings(lines[hi], lines[lo], meet_tol):
+                gap = h_hi - h_lo
+                if abs(gap) <= gap_tol:
+                    continue
+                radius = min(max(3.0 * abs(gap), size / 30.0), size / 4.0)
+                drop.setdefault(lo, []).append((u, v, radius))
+                report.append({"ids": [comps3[hi].get("id"), comps3[lo].get("id")], "gap": abs(gap),
+                               "at": [u, v]})
+    return drop, report
 
 
 def _along_border(verts2, faces, exact, border):
@@ -355,15 +506,19 @@ def heights(verts2, faces, comps3, base, size):
         limit = 500
     except ImportError:
         limit = 90
-    exact = _exact_heights(verts2, comps3, base, 1e-6 * size)
+    rank, on_border = ranking(comps3, base, verts2, faces, size)
+    drop, report = disagreements(comps3, base, rank, size)
+    exact = _exact_heights(verts2, comps3, base, 1e-6 * size, rank)
     border = _border(faces)
     _along_border(verts2, faces, exact, border)
     # The border (with its closed gaps) is a line of the plate too: the plate
     # then needs almost no correction there.
     edge = [(verts2[i][0], verts2[i][1], exact[i]) for i in sorted(border) if i in exact]
-    samples = _samples(comps3, base, size / 60.0, max(limit - len(edge) // 2, limit // 2), extra=edge)
+    samples = _samples(comps3, base, size / 60.0, max(limit - len(edge) // 2, limit // 2), extra=edge, drop=drop)
+    gaps = {"conflicts": report[:20], "max_gap": max((r["gap"] for r in report), default=0.0),
+            "border_lines": [comps3[i].get("id") for i in on_border]}
     if max((abs(s[2]) for s in samples), default=0.0) <= 1e-9 * size:
-        return [0.0] * len(verts2), {"samples": len(samples), "flat": True}
+        return [0.0] * len(verts2), dict(gaps, samples=len(samples), flat=True)
     tps = ThinPlate(samples, size)
     h = [tps(p[0], p[1]) for p in verts2]
     fixed = {i: exact[i] - h[i] for i in border if i in exact}
@@ -378,7 +533,7 @@ def heights(verts2, faces, comps3, base, size):
         for i, v in exact.items():
             if i in border:
                 h[i] = v
-    return h, {"samples": len(samples), "flat": False, "border_exact": len(fixed)}
+    return h, dict(gaps, samples=len(samples), flat=False, border_exact=len(fixed))
 
 
 def fill_3d(comps3, rings=0, respect_segments=True, density=None, normals=()):

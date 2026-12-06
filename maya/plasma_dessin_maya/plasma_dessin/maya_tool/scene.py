@@ -7,6 +7,7 @@ Depuis la v0.14, chaque composant est un nœud PLASMA `plasmaDessin` (plug-in
 import hashlib
 import json
 import os
+import time
 
 import maya.api.OpenMaya as om
 from maya import cmds
@@ -168,6 +169,21 @@ def ensure_nodes_plugin():
         pass
 
 
+
+def _stamp_edit(data, old=None):
+    """v0.23.1: time of the drawing's last change, kept in its data ("edited").
+    Where lines no longer agree, the Fill in the air follows the newest one.
+    Rewritten unchanged (Edit then W without a move): the old time stays."""
+    if old is not None:
+        a = {k: v for k, v in data.items() if k != "edited"}
+        b = {k: v for k, v in old.items() if k != "edited"}
+        if json.dumps(a, sort_keys=True, default=list) == json.dumps(b, sort_keys=True, default=list) \
+                and "edited" in old:
+            data["edited"] = old["edited"]
+            return data
+    data["edited"] = round(time.time(), 3)
+    return data
+
 class MayaScene:
     def __init__(self):
         self._cache = None
@@ -260,6 +276,8 @@ class MayaScene:
             try:
                 data = self._data(holder)
                 pts, data2 = self._drawn(node, data)
+                if "edited" in data and isinstance(data2, dict) and "edited" not in data2:
+                    data2 = dict(data2, edited=data["edited"])
                 p3, normal = self.points3(data)
                 out.append({"id": cmds.ls(node, uuid=True)[0], "name": node,
                             "type": data.get("type"), "closed": bool(data.get("closed")),
@@ -423,6 +441,7 @@ class MayaScene:
         if found is None or found[1] == found[0]:
             return None
         node, holder, _old = found
+        data = _stamp_edit(dict(data))
         cmds.undoInfo(openChunk=True, chunkName="PLASMA: move %s" % LABELS.get(data.get("type"), "drawing"))
         try:
             cmds.setAttr("%s.%s" % (holder, DATA_ATTR), json.dumps(data), type="string")
@@ -747,6 +766,24 @@ class MayaScene:
         return out
 
     @staticmethod
+    def carry_look(old, new):
+        """v0.23.1: a mesh made again (Update, Auto update) is a new node with
+        the same name; it keeps the material given to the old one."""
+        try:
+            new = new[0] if isinstance(new, (list, tuple)) else new
+            shapes = cmds.listRelatives(old, shapes=True, fullPath=True) or [old]
+            groups = []
+            for g in cmds.listConnections(shapes, type="shadingEngine") or []:
+                if g != "initialShadingGroup" and g not in groups:
+                    groups.append(g)
+            if not groups or not new:
+                return None
+            cmds.sets(new, edit=True, forceElement=groups[0])
+            return groups[0]
+        except Exception:  # noqa: BLE001 - the new mesh keeps the default material
+            return None
+
+    @staticmethod
     def delete_nodes(nodes):
         nodes = [n for n in nodes if cmds.objExists(n)]
         if nodes:
@@ -900,7 +937,7 @@ class MayaScene:
         """Crée le composant (nœud PLASMA) dans un seul bloc d'annulation."""
         kind = data["type"]
         guide = data.get("role") == "guide"
-        data = self._with_surface(data)
+        data = _stamp_edit(self._with_surface(data))
         ensure_nodes_plugin()
         cmds.undoInfo(openChunk=True, chunkName="PLASMA: validate %s%s"
                       % (LABELS.get(kind, kind), " guide" if guide else ""))
@@ -919,7 +956,7 @@ class MayaScene:
         if found is None:
             return self.create(data)
         node, holder, _old = found
-        data = self._with_surface(data)
+        data = _stamp_edit(self._with_surface(data), _old if isinstance(_old, dict) else None)
         cmds.undoInfo(openChunk=True, chunkName="PLASMA: modify %s" % LABELS.get(data["type"], data["type"]))
         try:
             if holder != node:

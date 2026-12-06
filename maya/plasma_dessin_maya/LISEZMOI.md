@@ -1,4 +1,15 @@
-# PLASMA · Force Lines (v0.23.0)
+# PLASMA · Force Lines (v0.23.1)
+
+Fait en v0.23.1 (essai de la 0.23.0 dans un Maya de test, 6 déc 2026) :
+- **Traits qui ne se rejoignent plus** (un profil monté de 0.5 après le Fill : ses bouts flottent au-dessus du contour, son sommet n'est plus à la hauteur du profil de côté qu'il croise) : la surface se creusait au croisement en passant par les deux hauteurs à la fois. Maintenant, là où deux traits ne s'accordent pas, l'un l'emporte et l'autre lui laisse la place autour du point de rencontre : **le contour (et les trous) d'abord, puis le trait modifié en dernier**. La surface reste lisse et passe exactement par le trait qui l'emporte (profil monté : sommet à 2.5).
+- Chaque dessin garde l'heure de sa dernière modification (création, Edit puis W, déplacement) ; un Edit validé sans rien changer ne la change pas.
+- Le message du Fill le dit : « 3 places where lines do not meet (up to 0.5 apart): the surface follows the outline, then the line changed last ».
+- **Le matériau reste** sur un maillage refait (Update, Auto update) : c'est un nouveau nœud au même nom, il reprend le matériau de l'ancien (un seul matériau pour tout l'objet si l'ancien en avait plusieurs par faces).
+- L'essai Maya `essai_air` fait Ctrl+Z juste après le Fill (un changement de sélection entre les deux est aussi un pas d'annulation de Maya : c'est lui qui était annulé) et vérifie le matériau.
+- Banc : 9e cas « Profil de face monté de 0.5 », planche `essais_hors_maya/traits_air_v0231/`.
+
+
+# Avant : v0.23.0
 
 Fait en v0.23.0 (Romain, 6 déc 2026 : « Il faut maintenant travailler sur du non planar », choix « Traits dans l'air, sans scan ») :
 - **Dessiner sur des plans dans l'air** : sans scan, la page DRAW LINES a une rangée **Plane** : Top (sol, Y), Front (Z) ou Side (X), sa hauteur, et **Mid** qui pose le plan au milieu des traits sélectionnés. Les outils dessinent sur ce plan (une grille montre où il est). Top à 0 = le sol, comme avant.

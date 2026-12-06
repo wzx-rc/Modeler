@@ -107,17 +107,23 @@ def run(out_dir=None, quit_after=True):
         mesh = mesh[0] if isinstance(mesh, (list, tuple)) and mesh else mesh
         REPORT["etapes"]["fill"] = {"message": c.session.message, "maillage": _mesh(mesh),
                                     "etats": c.mesh_states()}
-        cmds.select(clear=True)
-        _shot("air_2_fill")
         _save(out_dir, "fill")
 
-        # 3. Ctrl+Z / Ctrl+Y of the Fill.
+        # 3. Ctrl+Z / Ctrl+Y of the Fill, right after it (v0.23.1: a selection
+        # change in between is a step of Maya's undo too, it was undone first).
         cmds.undo()
         REPORT["etapes"]["fill_annule"] = {"maillage": _mesh(mesh)}
         _save(out_dir, "fill_annule")
         cmds.redo()
         REPORT["etapes"]["fill_refait"] = {"maillage": _mesh(mesh), "etats": c.mesh_states()}
         _save(out_dir, "fill_refait")
+        cmds.select(clear=True)
+        _shot("air_2_fill")
+        # A material on the mesh: it must stay when the mesh is made again (v0.23.1).
+        sh = cmds.shadingNode("lambert", asShader=True, name="essai_air_mat")
+        sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name="essai_air_matSG")
+        cmds.connectAttr(sh + ".outColor", sg + ".surfaceShader", force=True)
+        cmds.sets(mesh, edit=True, forceElement=sg)
 
         # 4. Front profile moved up by 0.5: written, the mesh follows.
         fxf = c.scene.find(front)[0]
@@ -128,7 +134,9 @@ def run(out_dir=None, quit_after=True):
         REPORT["etapes"]["deplacer_profil"] = {
             "ecrits": written, "message": c.session.message, "translate": cmds.getAttr(fxf + ".translate")[0],
             "y_max_profil": max(q[1] for q in d.get("draw3d") or [[0, 0, 0]]),
-            "plane": (d.get("surface") or {}).get("plane"), "maillage": _mesh(mesh), "etats": c.mesh_states()}
+            "plane": (d.get("surface") or {}).get("plane"), "maillage": _mesh(mesh), "etats": c.mesh_states(),
+            "materiau": sorted(set(cmds.listConnections(cmds.listRelatives(mesh, shapes=True, fullPath=True) or [],
+                                                        type="shadingEngine") or [])) if cmds.objExists(mesh) else None}
         cmds.select(clear=True)
         _shot("air_3_profil_monte")
         _save(out_dir, "deplacer_profil")

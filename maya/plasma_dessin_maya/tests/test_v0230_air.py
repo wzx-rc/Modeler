@@ -150,3 +150,64 @@ class TestPlanesInTheAir(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _height_at(v, f, x, z):
+    """Height of the mesh at (x, z), seen from above."""
+    for q in f:
+        for tri in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
+            a, b, c = (v[i] for i in tri)
+            d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2])
+            if abs(d) < 1e-15:
+                continue
+            l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / d
+            l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / d
+            if min(l1, l2, 1 - l1 - l2) >= -1e-9:
+                return l1 * a[1] + l2 * b[1] + (1 - l1 - l2) * c[1]
+    return None
+
+
+class TestLinesThatDisagree(unittest.TestCase):
+    """v0.23.1, essai du 6 déc : profil de face monté de 0.5 après le Fill."""
+
+    def raised(self, edited):
+        up = line("f", lambda t: (6 * t, 2 * bump(t) + 0.5, 2.0), 24)
+        up["data"] = {"edited": edited}
+        side = dict(SIDE, data={"edited": 1.0})
+        return air.fill_3d([RECT, up, side], normals=PLANES)
+
+    def test_newest_line_wins_without_a_dip(self):
+        v, f, info, _ = self.raised(2.0)
+        self.assertAlmostEqual(max(p[1] for p in v), 2.5, places=3)
+        along = [_height_at(v, f, x / 8.0, 2.0) for x in range(0, 25)]   # x from 0 to 3
+        self.assertTrue(all(b >= a - 1e-6 for a, b in zip(along, along[1:])), along)
+        side = [_height_at(v, f, 3.0, z / 8.0) for z in range(0, 17)]   # z from 0 to 2
+        self.assertTrue(all(b >= a - 1e-6 for a, b in zip(side, side[1:])), side)
+        a = info["air"]
+        self.assertAlmostEqual(a["max_gap"], 0.5, places=4)
+        self.assertEqual(a["border_lines"], ["r"])
+        self.assertIn(["f", "s"], [c["ids"] for c in a["conflicts"]])
+
+    def test_older_line_gives_way(self):
+        v, f, info, _ = self.raised(0.5)
+        self.assertAlmostEqual(max(p[1] for p in v), 2.0, places=2)
+        self.assertIn(["s", "f"], [c["ids"] for c in info["air"]["conflicts"]])
+
+    def test_outline_always_wins(self):
+        v, f, _info, _ = self.raised(2.0)
+        for p in v:
+            if p[0] in (0.0, 6.0) or p[2] in (0.0, 4.0):
+                self.assertAlmostEqual(p[1], 0.0, places=9)
+
+    def test_lines_that_agree_are_unchanged(self):
+        v, f, info, _ = air.fill_3d([RECT, FRONT, SIDE], normals=PLANES)
+        self.assertEqual(info["air"]["conflicts"], [])
+        self.assertAlmostEqual(max(p[1] for p in v), 2.0, places=3)
+
+    def test_ranking(self):
+        base = air.choose_base([RECT, FRONT, SIDE], PLANES)
+        comps = [RECT, dict(FRONT, data={"edited": 1.0}), dict(SIDE, data={"edited": 5.0})]
+        v, f, _info, res = air.fill_3d(comps, normals=PLANES)
+        rank, border = air.ranking(comps, base, res.vertices, [list(q) for q in res.faces], 7.2)
+        self.assertEqual(border, [0])
+        self.assertEqual(sorted(rank, key=rank.get), [0, 2, 1])

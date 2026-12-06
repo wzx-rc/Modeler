@@ -1250,6 +1250,7 @@ class Controller:
                 log(traceback.format_exc())
             try:
                 if made and old:
+                    self.scene.carry_look(old, made)
                     self.scene.delete_nodes([old])
                 elif old:
                     cmds.rename(old, short)
@@ -1429,9 +1430,15 @@ class Controller:
         a = info.get("air") or {}
         rise = a.get("rise", 0.0)
         shape = ("flat" if a.get("flat") else "curved, %.3g high" % rise)
+        apart = ""
+        if a.get("conflicts"):
+            # v0.23.1: lines that no longer meet (a profile moved up...).
+            n = len(a["conflicts"])
+            apart = (". %d place%s where lines do not meet (up to %.3g apart): the surface follows the outline, "
+                     "then the line changed last" % (n, "s" if n > 1 else "", a.get("max_gap", 0.0)))
         self.session._warn("%d quads created between the lines (3D surface, %s, min angle %d deg seen "
-                           "from the base plane): Ctrl+Z to undo"
-                           % (info.get("quads", len(faces)), shape, round(info.get("min_angle", 0.0))))
+                           "from the base plane)%s: Ctrl+Z to undo"
+                           % (info.get("quads", len(faces)), shape, round(info.get("min_angle", 0.0)), apart))
         return made
 
     AIR_AXES = (("+Y", "Top", "Y"), ("+Z", "Front", "Z"), ("+X", "Side", "X"))
@@ -1532,6 +1539,7 @@ class Controller:
                 log(traceback.format_exc())
             try:
                 if made and old:
+                    self.scene.carry_look(old, made)
                     self.scene.delete_nodes([old])
                 elif old:
                     cmds.rename(old, short)

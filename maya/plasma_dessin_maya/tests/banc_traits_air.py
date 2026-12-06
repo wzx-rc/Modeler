@@ -53,6 +53,11 @@ SHAPES = [
              closed=True, kind="circle"),
         line("f", lambda t: (8 * t, 2 * bump(t), 3.0)), line("s", lambda t: (4.0, 2 * bump(t), 6 * t))]),
     ("Traits au sol seuls (plat, comme avant)", [RECT]),
+    # v0.23.1 (essai Maya du 6 déc) : profil de face monté de 0.5 après coup,
+    # il ne rejoint plus ni le contour ni le profil de côté ; il est le plus récent.
+    ("Profil de face monté de 0.5 (modifié en dernier)", [
+        RECT, dict(line("f", lambda t: (6 * t, 2 * bump(t) + 0.5, 2.0), 24), data={"edited": 2.0}),
+        dict(SIDE, data={"edited": 1.0})]),
 ]
 
 
@@ -156,6 +161,6 @@ if __name__ == "__main__":
         print("  %-50s %s" % (name, txt))
     if OUT:
         os.makedirs(OUT, exist_ok=True)
-        sheet(rows, "Fill entre des traits dans l'air (v0.23.0) : vert = traits, bleu = maillage   "
+        sheet(rows, "Fill entre des traits dans l'air (v0.23.1) : vert = traits, bleu = maillage   "
                     "(rendus hors Maya, même calcul que le bouton Fill)",
               os.path.join(OUT, "60-fill-traits-air.png"))
