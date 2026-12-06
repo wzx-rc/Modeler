@@ -1,0 +1,50 @@
+﻿{
+    "etape":  "a0_bevel_path_clic",
+    "message":  "Bevel Path: rounding of 88 deg, 1.56 cm wide, 143 cm (closed loop), 6 straight runs, 6 turns, 6 force points (edit: move them)  Â·  QUAD MESH \u003e Fill makes its quads",
+    "noeud":  "|PLASMA_lines|plasma_bevel_path_01",
+    "force":  {
+                  "coins":  6,
+                  "closed":  true,
+                  "corners":  [
+                                  [
+                                      -16.615,
+                                      34.092,
+                                      7.821
+                                  ],
+                                  [
+                                      -4.384,
+                                      38.909,
+                                      8.066
+                                  ],
+                                  [
+                                      5.359,
+                                      38.911,
+                                      7.966
+                                  ],
+                                  [
+                                      17.558,
+                                      48.73,
+                                      8.077
+                                  ],
+                                  [
+                                      17.346,
+                                      0.465,
+                                      7.985
+                                  ],
+                                  [
+                                      -16.782,
+                                      0.568,
+                                      7.866
+                                  ]
+                              ],
+                  "radii":  [
+                                4.6441,
+                                11.5563,
+                                3.6963,
+                                3.3883,
+                                4.3156,
+                                4.7138
+                            ],
+                  "sections":  6
+              }
+}
