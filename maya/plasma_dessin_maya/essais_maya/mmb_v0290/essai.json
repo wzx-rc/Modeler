@@ -1,0 +1,497 @@
+{
+ "version": "0.29.0",
+ "etapes": [
+  {
+   "etape": "a_ctrl_z_pose",
+   "outil": "trace",
+   "points_poses": 4,
+   "undoName_maya_avant": "",
+   "ctrl_z_1": {
+    "evenements": {
+     "override": [
+      true,
+      true
+     ],
+     "press": [
+      true,
+      true
+     ],
+     "release": [
+      true,
+      true
+     ]
+    },
+    "points": 3,
+    "message": "Undone (Ctrl+Z): 3 points"
+   },
+   "ctrl_z_2": {
+    "evenements": {
+     "override": [
+      true,
+      true
+     ],
+     "press": [
+      true,
+      true
+     ],
+     "release": [
+      true,
+      true
+     ]
+    },
+    "points": 2,
+    "message": "Undone (Ctrl+Z): 2 points"
+   },
+   "validate": true,
+   "message_valide": "Polyline validated",
+   "noeuds": [
+    "|PLASMA_lines|plasma_trace_01"
+   ],
+   "points_valides": [
+    [
+     -14.0,
+     -12.0
+    ],
+    [
+     -9.0,
+     -12.0
+    ]
+   ]
+  },
+  {
+   "etape": "b_milieu_outil_eteint",
+   "page": 1,
+   "actif_avant": false,
+   "filtre_passif": true,
+   "points_avant": [
+    [
+     -14.0,
+     -12.0
+    ],
+    [
+     -9.0,
+     -12.0
+    ]
+   ],
+   "apres_appui": {
+    "passif": false,
+    "middle_down": false,
+    "geste": null,
+    "message": "Polyline validated",
+    "actif": false
+   },
+   "evenements": [
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ]
+   ],
+   "message": "Polyline validated",
+   "actif_apres": false,
+   "points_apres": [
+    [
+     -14.0,
+     -12.0
+    ],
+    [
+     -9.0,
+     -12.0
+    ]
+   ],
+   "undoName": "",
+   "points_apres_ctrl_z_maya": [
+    [
+     -14.0,
+     -12.0
+    ],
+    [
+     -9.0,
+     -12.0
+    ]
+   ],
+   "points_apres_redo": [
+    [
+     -14.0,
+     -12.0
+    ],
+    [
+     -9.0,
+     -12.0
+    ]
+   ],
+   "vide": {
+    "passif_apres_appui": false,
+    "middle_down": false,
+    "evenements": [
+     [
+      true,
+      true
+     ],
+     [
+      true,
+      true
+     ],
+     [
+      true,
+      true
+     ]
+    ],
+    "points_inchanges": true,
+    "actif": false,
+    "message": "Polyline validated"
+   }
+  },
+  {
+   "etape": "c_rayon_bevel_milieu",
+   "outil": "bevel",
+   "points": 3,
+   "rayon_depart": 1.715,
+   "apres_appui": {
+    "geste": "radius",
+    "message": "Bevel radius: drag right to round more, left for less"
+   },
+   "rayons_vers_la_droite": [
+    3.215,
+    4.715,
+    4.9,
+    4.9
+   ],
+   "message_droite": "Bevel radius: drag right to round more, left for less",
+   "rayons_vers_la_gauche": [
+    4.9,
+    4.715,
+    3.215,
+    1.715,
+    0.0,
+    0.0
+   ],
+   "rayon_final": 4.715,
+   "message_relache": "Bevel radius 4.71 cm",
+   "validate": true,
+   "noeuds": [
+    "|PLASMA_lines|plasma_bevel_02"
+   ]
+  },
+  {
+   "etape": "e1_draw_curve_sol",
+   "select_tool": "True",
+   "outil": "curve",
+   "apres_4_clics": {
+    "points": 4,
+    "message": "Draw Curve: 4 points"
+   },
+   "apres_cliquer_glisser": {
+    "points": 5,
+    "tangents": {
+     "4": [
+      0.944,
+      -0.628
+     ]
+    },
+    "message": "Draw Curve: 5 points"
+   },
+   "apres_maj_clic": {
+    "points": 6,
+    "straight": [
+     5
+    ],
+    "message": "Draw Curve: 6 points, straight to this one"
+   },
+   "apres_fermeture": {
+    "pending": true,
+    "points": 6,
+    "closed": true,
+    "message": "",
+    "poignees": 10
+   },
+   "poignee_glissee": {
+    "ref": "('t', 0, 1)",
+    "tangents_avant": {
+     "4": [
+      0.944,
+      -0.628
+     ]
+    },
+    "tangents_apres": {
+     "4": [
+      0.944,
+      -0.628
+     ],
+     "0": [
+      -1.605,
+      -0.967
+     ]
+    },
+    "message": ""
+   },
+   "validate": true,
+   "message_valide": "Draw Curve validated",
+   "noeuds": [
+    "|PLASMA_lines|plasma_curve_03"
+   ],
+   "composant": {
+    "type": "curve",
+    "closed": true,
+    "n_points_traces": 41,
+    "axis": "+Y"
+   },
+   "plasmaData_curve": {
+    "|PLASMA_lines|plasma_curve_03|plasma_curve_03Shape": {
+     "type": "curve",
+     "curve": {
+      "points": [
+       [
+        -8.0,
+        5.0
+       ],
+       [
+        -9.0,
+        -3.0
+       ],
+       [
+        -3.0,
+        -7.0
+       ],
+       [
+        4.0,
+        -6.0
+       ],
+       [
+        8.0,
+        -1.0
+       ],
+       [
+        5.0,
+        6.0
+       ]
+      ],
+      "tangents": {
+       "0": [
+        -1.6054989187519304,
+        -0.9666357738646889
+       ],
+       "4": [
+        0.9437751004016075,
+        -0.6280506641952428
+       ]
+      },
+      "straight": [
+       5
+      ],
+      "segments": 8
+     },
+     "n_points": 41
+    }
+   },
+   "edit_selected": true,
+   "edition": {
+    "pending": true,
+    "kind": "curve",
+    "points": 6,
+    "poignees": 10,
+    "closed": true,
+    "message": "Editing: move the points, W to save, Esc to leave it as it was"
+   },
+   "apres_esc": {
+    "pending": false,
+    "noeud_existe": true
+   }
+  },
+  {
+   "etape": "e1_fill_sol",
+   "noeud": "|PLASMA_lines|plasma_curve_03",
+   "retour": "['|PLASMA_lines|plasma_container_01|plasma_container_01_mesh']",
+   "message": "plasma_container_01 made with 1 drawing. 236 quads created (42 points, 3 rings around a 11x10 core, min angle 64 deg): Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 236,
+     "quads": 236,
+     "tris": 0,
+     "angle_min": 63.9
+    }
+   }
+  },
+  {
+   "etape": "import_scan",
+   "import": "|scan_jerrycan",
+   "message": "Test scan imported: scan_jerrycan as the scan, seen from the front (+Z). Jerrycan, Poly Haven, CC0"
+  },
+  {
+   "etape": "e2_draw_curve_scan",
+   "select_tool": "True",
+   "outil": "curve",
+   "apres_4_clics": {
+    "points": 4,
+    "message": "Draw Curve: 4 points"
+   },
+   "apres_cliquer_glisser": {
+    "points": 5,
+    "tangents": {
+     "4": [
+      1.714,
+      1.138
+     ]
+    },
+    "message": "Draw Curve: 5 points"
+   },
+   "apres_maj_clic": {
+    "points": 6,
+    "straight": [
+     5
+    ],
+    "message": "Draw Curve: 6 points, straight to this one"
+   },
+   "apres_fermeture": {
+    "pending": true,
+    "points": 6,
+    "closed": true,
+    "message": "",
+    "poignees": 10
+   },
+   "poignee_glissee": {
+    "ref": "('t', 0, 1)",
+    "tangents_avant": {
+     "4": [
+      1.714,
+      1.138
+     ]
+    },
+    "tangents_apres": {
+     "4": [
+      1.714,
+      1.138
+     ],
+     "0": [
+      -1.504,
+      0.698
+     ]
+    },
+    "message": ""
+   },
+   "validate": true,
+   "message_valide": "Draw Curve validated",
+   "noeuds": [
+    "|PLASMA_lines|plasma_curve_04"
+   ],
+   "composant": {
+    "type": "curve",
+    "closed": true,
+    "n_points_traces": 41,
+    "axis": "+Z"
+   },
+   "plasmaData_curve": {
+    "|PLASMA_lines|plasma_curve_04|plasma_curve_04Shape": {
+     "type": "curve",
+     "curve": {
+      "points": [
+       [
+        -9.0,
+        17.0
+       ],
+       [
+        -10.0,
+        25.0
+       ],
+       [
+        -3.0,
+        29.0
+       ],
+       [
+        5.0,
+        28.0
+       ],
+       [
+        10.0,
+        22.0
+       ],
+       [
+        7.0,
+        15.0
+       ]
+      ],
+      "tangents": {
+       "0": [
+        -1.503706932067871,
+        0.698486328125
+       ],
+       "4": [
+        1.7143964767456055,
+        1.1380901336669922
+       ]
+      },
+      "straight": [
+       5
+      ],
+      "segments": 8
+     },
+     "n_points": 41
+    }
+   },
+   "edit_selected": true,
+   "edition": {
+    "pending": true,
+    "kind": "curve",
+    "points": 6,
+    "poignees": 10,
+    "closed": true,
+    "message": "Editing: move the points, W to save, Esc to leave it as it was"
+   },
+   "apres_esc": {
+    "pending": false,
+    "noeud_existe": true
+   }
+  },
+  {
+   "etape": "e2_fill_scan",
+   "noeud": "|PLASMA_lines|plasma_curve_04",
+   "retour": "['|PLASMA_lines|plasma_container_02|plasma_container_02_mesh']",
+   "message": "plasma_container_02 made with 1 drawing. 234 quads created on the scan, but the scan pokes 0.0414 above 5 edges (bumps between two vertices): raise the offset or the segments. Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh|plasma_container_02_meshShape": {
+     "faces": 234,
+     "quads": 234,
+     "tris": 0,
+     "angle_min": 59.3
+    }
+   }
+  }
+ ],
+ "erreurs": [],
+ "termine": true
+}
