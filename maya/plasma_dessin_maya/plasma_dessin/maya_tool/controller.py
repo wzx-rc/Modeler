@@ -25,7 +25,8 @@ from ..core import assembly, bevel_path, chemin, fill
 from ..core import move as move_core
 from ..core import straighten as st
 from ..core import geometry as geo
-from ..core.session import (BACK, CANCEL, CLASSIC, DELETE, ENTER, GUIDE, REDO, UNDO, VALIDATE,
+from ..core.session import (BACK, BEVEL_PATH, CANCEL, CLASSIC, DELETE, ENTER, FILLET, GUIDE, REDO, UNDO,
+                            TRACE, VALIDATE,
                             LifterFitter, Pointer, Session)
 from ..core import surface as surf_core
 from ..core.surface import fit_plane, mouse_ground
@@ -325,6 +326,9 @@ def _typing_widget():
                           QtWidgets.QAbstractSpinBox, QtWidgets.QComboBox))
 
 
+SCAN_INFO = "plasmaScan"     # v0.27.0: fileInfo key of the scan picked last
+
+
 def _view_ray(view, x, y):
     """API 2.0 : viewToWorld renseigne ses deux arguments de sortie."""
     origin, direction = om.MPoint(), om.MVector()
@@ -349,6 +353,7 @@ class Controller:
     def __init__(self):
         self.scene = MayaScene()
         self.session = Session(self.scene, on_change=self._on_change)
+        self.session.tool = TRACE   # 0.27: no Segment button any more, Polyline does it
         self.active = False
         self.views = []       # [(M3dView, widget racine)] des vues 3D
         self.left_down = False
@@ -382,6 +387,7 @@ class Controller:
         self.auto_update = True   # v0.21.0: linked meshes rebuilt when a line is saved
         # v0.24.0, QUAD MESH: holding loops on both sides of the lines drawn inside a
         # shape (0 = none), and wanted length of a quad's side (0 = auto).
+        self.auto_side = True       # v0.27.0: a new drawing on a scan takes the side under the cursor
         self.join_rounding = 4      # v0.25.0, Thickness on a scan: segments of a 90 degree rounding
         self.fill_support = 0.0
         self.fill_size = 0.0
@@ -539,6 +545,26 @@ class Controller:
         self.scene.invalidate()
         self.scene.decorate()
         self.session.unit = self.scene.unit_label()
+        self._recall_scan()
+
+    def _recall_scan(self):
+        """v0.27.0: the scan picked last in this scene (kept in the file) is
+        taken again when the tool starts without one."""
+        if self.scene.lifter.scan is not None:
+            return
+        try:
+            got = cmds.fileInfo(SCAN_INFO, q=True)
+            name = got[0] if isinstance(got, (list, tuple)) and got else got
+            if not isinstance(name, str) or not name:
+                return
+            # fileInfo keeps strings escaped by Maya: a plain node name has nothing to undo
+            if not (cmds.objExists(name) and cmds.ls(name, dag=True, type="mesh")):
+                return
+        except Exception:  # noqa: BLE001 - a scene that cannot tell keeps working without
+            return
+        msg = self.session.message
+        if self.set_source(name) is not None:
+            self.session.message = msg or "Scan %s taken again (picked last in this scene)" % name
 
     def _set_context(self):
         cmds.setToolTo(CTX)
@@ -829,10 +855,44 @@ class Controller:
                 self.session._warn("Cannot place the flat plane: %s" % exc)
             return
         try:
+            self._auto_side()
+        except Exception:  # noqa: BLE001 - the side stays as it was
+            log(traceback.format_exc())
+        try:
             self.left_down = True
             self.session.on_press(self._ctx_pointer("anchorPoint"))
         except Exception:  # noqa: BLE001
             log(traceback.format_exc())
+
+    def _auto_side(self):
+        """v0.27.0 (Romain, 13 h 48: « Les tools fonctionnent bien sur le Ground,
+        ils doivent faire pareil sur un scan »): a new drawing on the scan takes
+        the side of the surface under the cursor (front face: Front, top: Top...),
+        so the line lands where it is drawn, whatever the side picked before."""
+        s, lf = self.session, self.scene.lifter
+        if (not self.auto_side or lf.scan is None or lf.plane is not None or s.pending is not None
+                or s.editing is not None or s.tool in (CLASSIC, BEVEL_PATH, FILLET)):
+            return
+        view = omui.M3dView.active3dView()
+        x, y = cmds.draggerContext(CTX, q=True, anchorPoint=True)[:2]
+        origin, direction = _view_ray(view, x, y)
+        o, d = (origin.x, origin.y, origin.z), (direction.x, direction.y, direction.z)
+        hit = lf.scan.ray_hit(o, d)
+        if hit is None:
+            return
+        n = hit[1]
+        if n[0] * d[0] + n[1] * d[1] + n[2] * d[2] > 0:
+            n = (-n[0], -n[1], -n[2])
+        side = surf_core.side_facing(n)
+        if side != lf.frame.name:
+            lf.set_frame(side)
+            self.scene.invalidate()
+            self._on_change()
+
+    def set_auto_side(self, on):
+        self.auto_side = bool(on)
+        self.session._warn("Side: %s" % ("picked by the surface under the cursor at each new drawing" if on
+                                         else "fixed, as chosen"))
 
     # ---------------------------------------------------------- plan de dessin
     def start_plane_pick(self):
@@ -1481,7 +1541,19 @@ class Controller:
             try:
                 before = set(cmds.ls(assemblies=True, long=True) or [])
                 m0 = set(cmds.ls(type="mesh", long=True, noIntermediate=True) or [])
-                cmds.file(path, i=True, type="FBX", ignoreVersion=True, mergeNamespacesOnClash=False, options="fbx")
+                # v0.27.0 (Romain, 13 h 48): with a "metal_jerrycan" already in the scene,
+                # Maya's FBX import updated it instead of adding one ("holds no mesh").
+                # Always a new one: add mode, in a namespace of its own, merged back after.
+                try:
+                    import maya.mel as mel
+                    mel.eval("FBXImportMode -v add")
+                except Exception:  # noqa: BLE001 - older FBX plug-in: the namespace is enough
+                    pass
+                ns = "plasmaScanTest"
+                while cmds.namespace(exists=ns):
+                    ns += "_"
+                cmds.file(path, i=True, type="FBX", ignoreVersion=True, namespace=ns,
+                          mergeNamespacesOnClash=False, options="fbx")
                 meshes = [m for m in (cmds.ls(type="mesh", long=True, noIntermediate=True) or []) if m not in m0]
                 if not meshes:
                     self.session._warn("The test scan was imported but holds no mesh")
@@ -1503,6 +1575,10 @@ class Controller:
                 cmds.delete(node, constructionHistory=True)
                 cmds.makeIdentity(node, apply=True, translate=True, rotate=True, scale=True)
                 cmds.sets(node, edit=True, forceElement="initialShadingGroup")
+                if cmds.namespace(exists=ns):
+                    cmds.namespace(removeNamespace=ns, mergeNamespaceWithRoot=True)
+                    node = (cmds.ls(self.SCAN_TEST_NAME, long=True) or cmds.ls("*" + self.SCAN_TEST_NAME,
+                                                                               long=True) or [node])[0]
                 # What came with the file besides the mesh (empty groups) goes away.
                 for extra in set(cmds.ls(assemblies=True, long=True) or []) - before:
                     if extra != node and cmds.objExists(extra) and \
@@ -2116,6 +2192,18 @@ class Controller:
         self._last_plane = None
         self.scene.lifter.set_surface(surf, node)
         self.scene.invalidate()
+        # v0.27.0 (Romain): the scan is remembered with the scene, and let go of in
+        # the selection (a click in the view draws, it does not pick it again).
+        try:
+            cmds.fileInfo(SCAN_INFO, node.split("|")[-1])
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if node in (cmds.ls(selection=True, long=True) or []) or \
+                    node.split("|")[-1] in (cmds.ls(selection=True) or []):
+                cmds.select(clear=True)
+        except Exception:  # noqa: BLE001
+            pass
         self.session._warn("Source mesh: %s. Drawings lie on it, offset by %g"
                            % (node.split("|")[-1], self.scene.lifter.offset))
         try:

@@ -511,7 +511,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             b.setToolTip(tip)
             b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
             b.setMinimumWidth(10)
-            b.clicked.connect(lambda _=False, k=i: self.show_step(k))
+            b.clicked.connect(lambda _=False, k=i: self._step_clicked(k))
             self.step_group.addButton(b, i)
             self.step_buttons.append(b)
             sb.addWidget(b, (11, 12, 7)[i])   # by the length of their titles: none is cut at 270 px
@@ -614,10 +614,17 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.projection = Combo()
         for key in ("+Y", "+Z", "-Z", "+X", "-X", "-Y"):
             self.projection.addItem(AXES[key][2], key)
-        self.projection.setToolTip("Side of the scan you draw on. Draw in the Maya view that looks\n"
-                                   "along this axis (top view for Top, front view for Front...).")
+        self.projection.setToolTip("Side of the scan you draw on: a line is laid on the scan along this axis.\n"
+                                   "With Auto on, each new drawing takes the side of the surface under the\n"
+                                   "cursor (the front face: Front, the top: Top...).")
         self.projection.currentIndexChanged.connect(self._projection_changed)
-        self.side_row = _row("Side", (self.projection, 1))
+        self.auto_side = Check("Auto")
+        self.auto_side.setChecked(self.ctrl.auto_side)
+        self.auto_side.setToolTip("On: a new drawing on the scan takes the side of the surface under the cursor,\n"
+                                  "so it lands where you draw it, from any view, like on the ground.\n"
+                                  "Off: always the side chosen in the list.")
+        self.auto_side.toggled.connect(self.ctrl.set_auto_side)
+        self.side_row = _row("Side", (self.projection, 1), self.auto_side)
         c.addWidget(self.side_row)
         self.offset = DoubleSpin()
         self.offset.setRange(0.0, 100.0)
@@ -675,7 +682,6 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                      "Drag a point: move it  ·  Ctrl+click: insert  ·  Shift+click: sharp corner\n"
                      "Click the first point or Enter: close  ·  Delete: remove a point\n"
                      "Ctrl+Z: undo point by point  ·  W: validate",
-            SEGMENT: "Segment: two clicks, or click-drag. Then pull the line to bend it",
             FREEHAND: "Freehand: draw like a pencil, the stroke becomes a clean, editable curve",
             TRACE: "Polyline: one click per point. Click the first point to close",
             RECT: "Rectangle: two opposite corners. Sand handle of the corner: rounding (bevel)",
@@ -698,7 +704,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                         "QUAD MESH > Fill with the Bevel Path selected: the quads of the rounding\n"
                         "(Rounding of the BAKE page: segments for 90 degrees).",
         }
-        for kind in (CLASSIC, SEGMENT, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL, FILLET, BEVEL_PATH):
+        for kind in (CLASSIC, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL, FILLET, BEVEL_PATH):
             b = QtWidgets.QToolButton()
             b.setProperty("role", "tool")
             b.setProperty("kind", kind)
@@ -805,16 +811,19 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.seg_row = ValueRow("Segments", self.segments, slider_max=self.session.settings.circle_max,
                                 field_w=34)
         c.addWidget(self.seg_row)
-        self.grid = Check("Grid")
-        self.grid.setToolTip("Snaps points to the grid (hold Ctrl: no snapping)")
+        self.grid = Check("To grid")
+        self.grid.setToolTip("Snap to grid: each point you place jumps to the nearest node of a grid\n"
+                             "of the step on the right (hold Ctrl: no snapping)")
         self.grid.toggled.connect(self._grid_changed)
         self.step = Combo()
         self.step.setToolTip("Snapping grid step, in scene units")
         for v in STEPS:
             self.step.addItem("%g %s" % (v, unit), v)
         self.step.currentIndexChanged.connect(self._grid_changed)
-        self.points = Check("Points")
-        self.points.setToolTip("Snaps to the points of validated drawings (hold Ctrl: no snapping)")
+        self.points = Check("To line points")
+        self.points.setToolTip("Snap to line points: a point placed near an end or a corner of a\n"
+                               "line already validated lands exactly on it, so the lines connect\n"
+                               "(hold Ctrl: no snapping)")
         self.points.toggled.connect(self._points_changed)
         self.snap_row = _row("Snap", self.grid, self.step, 4, self.points, stretch=True)
         c.addWidget(self.snap_row)
@@ -1083,7 +1092,15 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.refresh_selection()
 
     def _projection_changed(self, *_):
-        if not self.ctrl.set_projection(self.projection.currentData()):
+        # A side picked by hand wins over Auto (v0.27.0). Read first: unchecking
+        # refreshes the palette, which shows the current side again.
+        side = self.projection.currentData()
+        if self.auto_side.isChecked():
+            self.auto_side.blockSignals(True)
+            self.auto_side.setChecked(False)
+            self.auto_side.blockSignals(False)
+            self.ctrl.auto_side = False
+        if not self.ctrl.set_projection(side):
             self.refresh()
 
     def _grid_changed(self, *_):
@@ -1163,6 +1180,20 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     def _busy(self):
         return self.ctrl.active or self.session.editing is not None
+
+    def _step_clicked(self, k):
+        """v0.27.0 (Romain, 13 h 48: « Quand je passe sur TAB QuadMesh ça OFF
+        automatiquement le mode Draw »): leaving DRAW LINES turns the draw tool
+        off. A drawing in progress is validated first (W); if it cannot be, the
+        page stays on DRAW LINES with the reason."""
+        if k != 0 and self.ctrl.active:
+            s = self.session
+            if s.pending is not None or s.editing is not None or s.classic_busy():
+                if not s.on_key(VALIDATE):
+                    self.show_step(0)
+                    return
+            self.ctrl.deactivate()
+        self.show_step(k)
 
     def show_step(self, k):
         """Shows the page of step k (0 DRAW LINES, 1 QUAD MESH, 2 BAKE)."""

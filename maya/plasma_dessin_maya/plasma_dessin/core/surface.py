@@ -89,6 +89,13 @@ class Frame:
 TOP = Frame("+Y")
 
 
+def side_facing(normal):
+    """v0.27.0: the side (projection axis) a surface with this normal is drawn
+    from: the axis closest to the normal, on the side it faces."""
+    k = max(range(3), key=lambda i: abs(normal[i]))
+    return ("+" if normal[k] >= 0 else "-") + "XYZ"[k]
+
+
 class TriangleSurface:
     """Surface en Python pur (tests, rendus hors Maya) : triangles + une grille
     2D par axe de projection, construite à la demande."""

@@ -1,4 +1,16 @@
-# PLASMA · Force Lines (v0.26.0)
+# PLASMA · Force Lines (v0.27.0)
+
+Fait en v0.27.0 (Romain, 6 déc 2026 13 h 48, sa liste sur le scan) :
+- **Import ScanTest** : le scan s'importe en mode « add » du FBX, dans un namespace à part puis remis à la racine, et le nœud est retrouvé après coup. Avant, un nom déjà pris dans la scène (pCube1, un ancien metal_jerrycan) faisait dire « holds no mesh ».
+- **Scan mémorisé** : le scan choisi est gardé dans la scène (fileInfo `plasmaScan`) et repris quand l'outil démarre sans scan. Il est **désélectionné** une fois pris, pour ne pas gêner le dessin.
+- **Côté du scan automatique** (case **Auto** à droite de Side, cochée par défaut) : chaque nouveau dessin sur le scan prend le côté de la surface sous le curseur (la face avant : Front, le dessus : Top...). Le trait tombe là où on le dessine, depuis n'importe quelle vue, comme sur le Ground. Avant, avec Side sur Top, un Freehand sur la face avant tombait à la verticale. Choisir un côté à la main dans la liste décoche Auto. Un trait qui passe d'un côté à l'autre (sur l'arrondi) garde le côté du premier clic.
+- **Segment retiré** de la palette : Polyline fait la même chose (deux clics, ou cliquer-glisser). Les anciens segments s'ouvrent et s'éditent toujours. Outil par défaut : Polyline.
+- **Snap** : « Grid » devient « To grid » et « Points » devient « To line points », avec des infobulles qui disent ce qu'elles font.
+- **Onglet QUAD MESH ou BAKE** : passer sur l'un d'eux éteint le mode Draw. Un dessin en cours est d'abord validé (comme W) ; s'il ne peut pas l'être, on reste sur DRAW LINES avec la raison. Avant, la palette revenait toute seule sur DRAW LINES tant que Draw était allumé.
+- Pas vu dans Maya au moment d'écrire ces lignes. Prochaine version : Freehand plus simple (option Auto Path, Ctrl supprime un point, Maj reprend un point) et un outil Draw Curve (courbes, Maj = ligne droite, poignées orange).
+
+
+# Avant : v0.26.0
 
 Fait en v0.26.0 (Romain, 6 déc 2026 13 h 23 : « il faut des "Bevel Path", que l'utilisateur peut cliquer ou glisser directement pour identifier comme ça les courbures ») :
 - **Outil Bevel Path** (page DRAW LINES, dernier bouton des outils, sur un scan) : un clic sur un arrondi du scan lit ses deux bords, là où la courbure commence et où elle finit, tout le long de l'arrondi (`core/bevel_path.py`).

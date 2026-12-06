@@ -10,7 +10,7 @@ from plasma_dessin.maya_tool import controller as ctl
 c = ctl.get()
 c._cursor_over_view = lambda: True
 assert not c.active
-pal.tool_buttons["segment"].click()
+pal.tool_buttons["trace"].click()
 assert c.active, "tool should activate from palette"
 assert ctl.current_overlay() is not None
 assert set(ctx_state["cb"]) == {"pressCommand", "dragCommand", "releaseCommand"}, ctx_state["cb"]
@@ -68,7 +68,7 @@ mouse(child, R, 100, 60)
 assert s.pending.points == [(1.0, 1.0), (5.0, 3.0)], s.pending.points
 assert pal.validate.isEnabled()
 key(QtCore.Qt.Key_W)
-assert s.pending is None and created == ["plasma_segment_01"], (s.pending, created)
+assert s.pending is None and created == ["plasma_trace_01"], (s.pending, created)
 # Alt+drag goes to Maya (camera), not consumed
 consumed_before = s.pending
 mouse(child, P, 50, 50, mods=QtCore.Qt.AltModifier)
@@ -107,8 +107,8 @@ mouse(child, M, 40, 40, QtCore.Qt.NoButton); mouse(child, P, 40, 40); mouse(chil
 assert override(QtCore.Qt.Key_Z, CT) and override(QtCore.Qt.Key_Delete)
 assert not override(QtCore.Qt.Key_Y, CT)
 key(QtCore.Qt.Key_Escape)
-pal.tool_buttons["segment"].click()
-assert s.tool == "segment"
+pal.tool_buttons["trace"].click()
+assert s.tool == "trace"
 # circle + shift drag
 pal.tool_buttons["circle"].click()
 assert s.tool == "circle"
@@ -129,8 +129,8 @@ assert not c.middle_down and not c.left_down
 assert pal.segments.value() == 20
 # v0.19: another tool validates the drawing in progress (as W)
 n_before = len(c.scene.created) if hasattr(c.scene, "created") else None
-pal.tool_buttons["segment"].click()
-assert s.tool == "segment" and s.pending is None and "Circle validated" in pal.message.text(), pal.message.text()
+pal.tool_buttons["trace"].click()
+assert s.tool == "trace" and s.pending is None and "Circle validated" in pal.message.text(), pal.message.text()
 pal.tool_buttons["circle"].click()
 key(QtCore.Qt.Key_Escape)
 assert s.pending is None
@@ -206,11 +206,11 @@ assert len(payload2["faces"]) > 0 and "quads created" in pal.message.text()
 # G -> guide line; segment from the right edge to the circle, then fill follows it
 key(QtCore.Qt.Key_G)
 assert s.guide and pal.guide.isChecked() and ctl.current_overlay().guide
-pal.tool_buttons["segment"].click()
+pal.tool_buttons["trace"].click()
 mouse(child, P, 300, 160); mouse(child, R, 300, 160)
 mouse(child, M, 250, 160, QtCore.Qt.NoButton); mouse(child, P, 250, 160); mouse(child, R, 250, 160)
 key(QtCore.Qt.Key_W)
-assert recorded[-1].get("role") == "guide" and created[-1].startswith("plasma_guide_segment"), created
+assert recorded[-1].get("role") == "guide" and created[-1].startswith("plasma_guide_trace"), created
 pal.border.click()                 # either/or: Border takes the line back
 assert not s.guide and not pal.guide.isChecked()
 # the guide joins the container (selected with it), then Fill
@@ -234,7 +234,7 @@ assert abs(c.scene.lifter.offset - 0.5) < 1e-12
 assert ctl.current_overlay().lift is not None and "on scan" in ctl.current_overlay().tool_label
 mouse(child, M, 100, 100, QtCore.Qt.NoButton)
 assert s.hover is not None and abs(s.hover.pos[0] - 5.0) < 1e-6 and abs(s.hover.pos[1] - 5.0) < 1e-6, s.hover
-pal.tool_buttons["segment"].click()
+pal.tool_buttons["trace"].click()
 mouse(child, P, 100, 100); mouse(child, R, 100, 100)
 mouse(child, M, 200, 100, QtCore.Qt.NoButton); mouse(child, P, 200, 100); mouse(child, R, 200, 100)
 key(QtCore.Qt.Key_W)
@@ -273,7 +273,7 @@ cen = ov.prim_map([tuple(d["center"])])[0]
 rr = [_m.sqrt(sum((q[i] - cen[i]) ** 2 for i in range(3))) for q in d["draw3d"]]
 assert max(rr) - min(rr) < 1e-9 and abs(rr[0] - d["radius"]) < 1e-9, (min(rr), max(rr), d["radius"])
 c.session.set_scan_fit(_fit)
-pal.tool_buttons["segment"].click()
+pal.tool_buttons["trace"].click()
 # projection axis: combo switches frame; refused while drawing
 assert pal.projection.isEnabled()
 pal.projection.setCurrentIndex(pal.projection.findData("+Z"))

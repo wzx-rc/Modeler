@@ -413,7 +413,7 @@ select([NODES[circle]["parent"]])
 pal.refresh_selection()
 assert pal.edit_btn.isEnabled()
 pal.edit_btn.click()
-assert c.active and s.editing == uuid_before and s.pending.kind == "circle"
+assert c.active and s.editing == uuid_before and s.pending.kind == "circle", (c.active, s.editing, uuid_before, s.pending and s.pending.kind, s.message)
 assert dessin_vue.is_edited(uuid_before)       # le nœud se cache, l'aperçu le remplace
 pal.segments.setValue(12)
 assert pal.validate.text().startswith("Save")
@@ -688,7 +688,7 @@ pal.circle_edge.click()
 assert s.settings.circle_from == "edge" and "edge" in pal.sec_draw.summary.text()
 pal.circle_center.click()
 assert s.settings.circle_from == "center"
-pal.tool_buttons["segment"].click()
+pal.tool_buttons["trace"].click()
 assert not pal.from_row.isVisibleTo(pal)
 # Tous les boutons, cases, champs et curseurs de la palette ont une infobulle.
 missing = [w.text() if hasattr(w, "text") else type(w).__name__
@@ -735,6 +735,13 @@ pal.refresh_selection()
 assert pal.fit.isChecked() and pal.fit_angle_row.isVisibleTo(pal) and pal.fit_tol_row.isVisibleTo(pal)
 assert pal.fit_phase_row.isVisibleTo(pal) and pal.fit_tol.text() == "Auto" and not pal.from_row.isEnabled()
 shot(pal, "fit")
+# 10. v0.27.0: no Segment button; leaving DRAW LINES for QUAD MESH turns the draw tool off.
+assert "segment" not in pal.tool_buttons and pal.grid.text() == "To grid"
+assert c.active and s.pending is None
+pal.step_buttons[1].click()
+assert not c.active and pal.pages.currentIndex() == 1 and pal.step_buttons[1].isChecked()
+pal.step_buttons[0].click()
+assert pal.pages.currentIndex() == 0
 c.deactivate()
 
 print("ESSAI UI OK : nœuds, chemin, remplissage lié, édition, Bevel point, Arc, Bevel, infobulles, ancienne courbe")
