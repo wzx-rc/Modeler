@@ -1,4 +1,15 @@
-# PLASMA · Force Lines (v0.20.6)
+# PLASMA · Force Lines (v0.21.0)
+
+Fait en v0.21.0 (Romain, 6 déc 2026 10 h 58 : « revoir toute l'UI, que les étapes soient mieux séparées et distinctes entre DRAW LINES, QUAD MESH (and Update It), BAKE ») :
+- **Palette en 3 étapes**, une page chacune, choisies par les onglets du haut : **1 DRAW LINES** (Support, Tools, Lines : Path, Container), **2 QUAD MESH** (état des maillages, Fill, Update, Rings, Keep curve segments, Auto update), **3 BAKE** (Thickness avec son réglage Height, Straighten, Bake). Dessiner ou éditer montre DRAW LINES ; une sélection montre la page de l'action conseillée (rien de sélectionné : la page reste).
+- **Maillage à jour ou périmé** : chaque Fill garde l'empreinte de ses traits. Un trait changé sans mise à jour (Auto update coupé, dessin glissé dans un autre container, dessin supprimé) : le maillage est « OUT OF DATE », l'onglet QUAD MESH affiche leur nombre en orange.
+- **Update** : refait les maillages sélectionnés (ou ceux du container, ou ceux d'un trait sélectionné) depuis leurs traits, chacun avec ses propres réglages, même nom. Rien de sélectionné : tous les maillages périmés de la scène. Ctrl+Z annule.
+- **Auto update** (coché par défaut, comme avant) : à l'enregistrement d'un trait (Edit puis W, Bevel point), ses maillages sont refaits tout seuls. Décoché : ils attendent Update.
+- **Bake** : les maillages sélectionnés (rien de sélectionné : tous les maillages PLASMA affichés) copiés en UN maillage Maya final `plasma_bake_NN` à la racine, soudé là où deux Fill se touchent, sans lien aux traits ni couleur PLASMA. Les traits et les maillages vivants restent (cachés si « Hide the live meshes »). Ctrl+Z annule.
+- Pas encore : mise à jour pendant le glissé d'un point, déplacement des traits (prochaine version).
+
+
+# Avant : v0.20.6
 
 Fait en v0.20.6 (Romain, 5 déc 2026 21 h 24 : « Est-ce qu'il sera possible de faire évoluer l'algorithme ? Ou qu'il soit aidé par IA ? » ; comparaison Algo contre IA sur 31 formes, `tests/banc_algo_vs_ia.py`) :
 - **Fill par blocs en grille** (découpage de l'IA porté en règle, `core/blocks.py`) : un contour à angles droits (rectangle, carré tourné, L, U, T...) est coupé en grille par des droites qui passent par ses sommets ; chaque trou a sa cellule, remplie en 4 secteurs du trou vers les coins ; les autres cellules sont des grilles régulières. **Plusieurs trous** dans un même contour sont acceptés (avant : refus). Rectangle et L : quads à 90°. Un cercle en « Keep segments » fixe les segments de sa colonne et de sa rangée.

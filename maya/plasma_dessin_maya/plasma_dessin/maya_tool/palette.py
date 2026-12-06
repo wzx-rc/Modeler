@@ -2,10 +2,11 @@
 
 De haut en bas :
   barre de titre : logo, version, On / Off, menu (raccourcis, diagnostic)
+  étapes (v0.21.0) : 1 DRAW LINES · 2 QUAD MESH · 3 BAKE, une page chacune
   bande « à faire » : la prochaine action, et le dernier résultat en orange
-  Support   : Ground / Scan / Flat plane, côté, décalage, plan
-  Draw      : les 8 outils sur une rangée, puis les options de l'outil choisi
-  Selection : Path, Fill, Thickness, Straighten, et les réglages de l'action possible
+  DRAW LINES : Support (Ground / Scan / Flat plane), Tools (outils et options), Lines (Path, Container)
+  QUAD MESH  : état des maillages (à jour / périmé), Fill, Update, Rings, Auto update
+  BAKE       : Thickness, Straighten, Bake (un maillage Maya final, sans lien aux traits)
   barre du bas : Cancel / Apply pendant un dessin, Edit quand un dessin est sélectionné
 
 Chaque contrôle est dessiné ici (case 12 px, curseur fin, champ sombre, liste à
@@ -114,6 +115,16 @@ QSlider::handle:horizontal:disabled { background: #5a5a5a; }
 QScrollBar:vertical { background: %(PANEL)s; width: 8px; margin: 0; }
 QScrollBar::handle:vertical { background: #4a4a4a; border-radius: 3px; min-height: 24px; margin: 1px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QFrame#stepBar { background: %(STRIP)s; border-bottom: 1px solid %(LINE_SOFT)s; }
+QPushButton[role="step"] { background: transparent; border: none; border-bottom: 2px solid transparent;
+                           border-radius: 0; min-height: 26px; max-height: 26px; padding: 0 2px;
+                           color: %(MUTED)s; font-weight: 700; letter-spacing: 0.5px; }
+QPushButton[role="step"]:hover { color: #ffffff; }
+QPushButton[role="step"][next="true"] { background: transparent; color: %(TEXT)s;
+                                        border: none; border-bottom: 2px solid #3f6f5d; }
+QPushButton[role="step"][stale="true"] { color: %(ORANGE)s; }
+QPushButton[role="step"]:checked { background: %(PANEL)s; color: %(GREEN)s; border: none;
+                                   border-bottom: 2px solid %(GREEN)s; }
 QMenu { background: %(PANEL)s; border: 1px solid %(LINE)s; padding: 3px 0; font-size: 11px; }
 QMenu::item { padding: 3px 16px; color: %(TEXT)s; }
 QMenu::item:disabled { color: %(LABEL)s; }
@@ -134,6 +145,13 @@ SHORTCUTS = (
     ("Hold Ctrl", "no snapping"),
     ("Alt + mouse", "Maya camera"),
 )
+
+
+def _page_of(step, advised):
+    """Page of the palette (0 DRAW LINES, 1 QUAD MESH, 2 BAKE) for a step of next_step."""
+    if advised in ("path", "edit", "source"):
+        return 0
+    return {"1": 0, "2": 0, "3": 1, "4": 2}.get(step, 0)
 
 
 def _label(text, role):
@@ -467,6 +485,38 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         bl.addWidget(self.menu_btn)
         frame.addWidget(bar)
 
+        # ---------------------------------------------------------- les 3 étapes (v0.21.0)
+        # Romain: « revoir toute l'UI, que les étapes soient mieux séparées et
+        # distinctes entre DRAW LINES, QUAD MESH (and Update It), BAKE ».
+        stepbar = QtWidgets.QFrame()
+        stepbar.setObjectName("stepBar")
+        sb = QtWidgets.QHBoxLayout(stepbar)
+        sb.setContentsMargins(0, 0, 0, 0)
+        sb.setSpacing(0)
+        self.step_group = QtWidgets.QButtonGroup(self)
+        self.step_group.setExclusive(True)
+        self.step_buttons = []
+        for i, (num, title, tip) in enumerate((
+                ("1", "DRAW LINES", "Step 1: support (ground, scan, plane), drawing tools, lines,\n"
+                                    "paths and Path Containers"),
+                ("2", "QUAD MESH", "Step 2: Fill the lines with quads, and Update the meshes\n"
+                                   "when a line changes"),
+                ("3", "BAKE", "Step 3: Thickness, Straighten, then Bake: one final Maya mesh,\n"
+                              "no longer linked to the lines"))):
+            b = QtWidgets.QPushButton("%s  %s" % (num, title))
+            b.setProperty("role", "step")
+            b.setCheckable(True)
+            b.setCursor(QtCore.Qt.PointingHandCursor)
+            b.setToolTip(tip)
+            b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            b.setMinimumWidth(10)
+            b.clicked.connect(lambda _=False, k=i: self.show_step(k))
+            self.step_group.addButton(b, i)
+            self.step_buttons.append(b)
+            sb.addWidget(b, (11, 12, 7)[i])   # by the length of their titles: none is cut at 270 px
+        self.step_buttons[0].setChecked(True)
+        frame.addWidget(stepbar)
+
         # ---------------------------------------------------------- bande « à faire »
         strip = QtWidgets.QFrame()
         strip.setObjectName("hintStrip")
@@ -483,18 +533,29 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                          "In orange: the last result, or why an action was refused.")
         frame.addWidget(strip)
 
-        # ---------------------------------------------------------- corps (défile)
-        body = QtWidgets.QWidget()
-        body.setObjectName("plasmaBody")
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
-        scroll.setWidget(body)
-        frame.addWidget(scroll, 1)
-        lay = QtWidgets.QVBoxLayout(body)
-        lay.setContentsMargins(8, 8, 8, 8)
-        lay.setSpacing(8)
+        # ---------------------------------------------------------- corps : une page par étape
+        self.pages = QtWidgets.QStackedWidget()
+        frame.addWidget(self.pages, 1)
+        page_layouts = []
+        for _ in range(3):
+            body = QtWidgets.QWidget()
+            body.setObjectName("plasmaBody")
+            scroll = QtWidgets.QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+            scroll.setWidget(body)
+            self.pages.addWidget(scroll)
+            pl = QtWidgets.QVBoxLayout(body)
+            pl.setContentsMargins(8, 8, 8, 8)
+            pl.setSpacing(8)
+            page_layouts.append(pl)
+        self._step = 0
+        self._advised_page = None
+        self._states = {}
+        self._sel_meshes = []
+        self._was_busy = False
+        lay = page_layouts[0]
 
         # ---------------------------------------------------------- Support
         self.sec_support = Section("Support")
@@ -570,7 +631,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         lay.addWidget(self.sec_support)
 
         # ---------------------------------------------------------- Draw
-        self.sec_draw = Section("Draw")
+        self.sec_draw = Section("Tools")
         c = self.sec_draw.content
         tools = QtWidgets.QHBoxLayout()
         tools.setSpacing(2)
@@ -722,44 +783,53 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         c.addWidget(self.snap_row)
         lay.addWidget(self.sec_draw)
 
-        # ---------------------------------------------------------- Selection
-        self.sec_build = Section("Selection")
-        c = self.sec_build.content
+        # ---------------------------------------------------------- Lines (page 1)
+        self.sec_lines = Section("Lines")
+        c = self.sec_lines.content
         acts = QtWidgets.QHBoxLayout()
         acts.setSpacing(2)
         self.path_btn = QtWidgets.QPushButton("Path")
         self.path_btn.clicked.connect(lambda: self._act(self.ctrl.make_path_selected, self.close_path.isChecked()))
         self.group_btn = QtWidgets.QPushButton("Container")
         self.group_btn.clicked.connect(lambda: self._act(self.ctrl.group_selected))
-        self.fill_btn = QtWidgets.QPushButton("Fill")
-        self.fill_btn.clicked.connect(
-            lambda: self._act(self.ctrl.fill_selected, self.rings.value(), self.respect.isChecked()))
-        self.connect_btn = QtWidgets.QPushButton("Thickness")
-        self.connect_btn.clicked.connect(lambda: self._act(self.ctrl.connect_selected, self.rings.value()))
-        self.straighten_btn = QtWidgets.QPushButton("Straighten")
-        self.straighten_btn.clicked.connect(
-            lambda: self._act(self.ctrl.straighten_selected, self.tolerance.value()))
-        # Two rows: build (path, container, fill), then finish (thickness, straighten).
-        acts2 = QtWidgets.QHBoxLayout()
-        acts2.setSpacing(2)
-        for row, buttons in ((acts, (self.path_btn, self.group_btn, self.fill_btn)),
-                             (acts2, (self.connect_btn, self.straighten_btn))):
-            for b in buttons:
-                b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-                b.setMinimumWidth(10)
-                b.setStyleSheet("padding: 0 2px;")
-                row.addWidget(b, 1)
+        for b in (self.path_btn, self.group_btn):
+            b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            b.setMinimumWidth(10)
+            b.setStyleSheet("padding: 0 2px;")
+            acts.addWidget(b, 1)
         c.addLayout(acts)
-        c.addLayout(acts2)
         self.close_path = Check("Close with a straight segment")
         self.close_path.setToolTip("Closes the path with a straight segment if its two ends do not touch")
         self.close_row = _row("Path", self.close_path, stretch=True)
         c.addWidget(self.close_row)
+        lay.addWidget(self.sec_lines)
+        lay.addStretch(1)
+
+        # ---------------------------------------------------------- Quad mesh (page 2)
+        lay = page_layouts[1]
+        self.sec_build = Section("Quad mesh")
+        c = self.sec_build.content
+        self.mesh_state = _label("", "muted")
+        self.mesh_state.setWordWrap(True)
+        c.addWidget(self.mesh_state)
+        acts = QtWidgets.QHBoxLayout()
+        acts.setSpacing(2)
+        self.fill_btn = QtWidgets.QPushButton("Fill")
+        self.fill_btn.clicked.connect(
+            lambda: self._act(self.ctrl.fill_selected, self.rings.value(), self.respect.isChecked()))
+        self.update_btn = QtWidgets.QPushButton("Update")
+        self.update_btn.clicked.connect(lambda: self._act(self.ctrl.update_meshes))
+        for b in (self.fill_btn, self.update_btn):
+            b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            b.setMinimumWidth(10)
+            b.setStyleSheet("padding: 0 2px;")
+            acts.addWidget(b, 1)
+        c.addLayout(acts)
         self.rings = Spin()
         self.rings.setRange(0, 64)
         self.rings.setSpecialValueText("Auto")
-        self.rings.setToolTip("Rings of quads between the two shapes (and quads across the thickness).\n"
-                              "Auto: the squarest quads.")
+        self.rings.setToolTip("Rings of quads between the two shapes, or around each hole of a grid.\n"
+                              "Auto: the squarest quads. Used by Fill; Update keeps each mesh's own.")
         self.rings_row = ValueRow("Rings", self.rings, slider_max=16, field_w=40)
         self.rings_row.setToolTip(self.rings.toolTip())
         c.addWidget(self.rings_row)
@@ -770,6 +840,44 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                                 "Corners and points of polylines and paths are always kept.")
         self.respect_row = _row("", self.respect, stretch=True)
         c.addWidget(self.respect_row)
+        self.auto_update = Check("Auto update")
+        self.auto_update.setChecked(self.ctrl.auto_update)
+        self.auto_update.setToolTip("On: when a line is saved (Edit then W, Bevel point), the meshes made\n"
+                                    "with it are rebuilt by themselves.\n"
+                                    "Off: they wait, marked out of date, for Update.")
+        self.auto_update.toggled.connect(self.ctrl.set_auto_update)
+        self.auto_row = _row("Lines", self.auto_update, stretch=True)
+        c.addWidget(self.auto_row)
+        lay.addWidget(self.sec_build)
+        lay.addStretch(1)
+
+        # ---------------------------------------------------------- Bake (page 3)
+        lay = page_layouts[2]
+        self.sec_bake = Section("Bake")
+        c = self.sec_bake.content
+        self.bake_state = _label("", "muted")
+        self.bake_state.setWordWrap(True)
+        c.addWidget(self.bake_state)
+        acts2 = QtWidgets.QHBoxLayout()
+        acts2.setSpacing(2)
+        self.connect_btn = QtWidgets.QPushButton("Thickness")
+        self.connect_btn.clicked.connect(lambda: self._act(self.ctrl.connect_selected, self.height.value()))
+        self.straighten_btn = QtWidgets.QPushButton("Straighten")
+        self.straighten_btn.clicked.connect(
+            lambda: self._act(self.ctrl.straighten_selected, self.tolerance.value()))
+        for b in (self.connect_btn, self.straighten_btn):
+            b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            b.setMinimumWidth(10)
+            b.setStyleSheet("padding: 0 2px;")
+            acts2.addWidget(b, 1)
+        c.addLayout(acts2)
+        self.height = Spin()
+        self.height.setRange(0, 64)
+        self.height.setSpecialValueText("Auto")
+        self.height.setToolTip("Thickness: quads across the height of the sides. Auto: the squarest quads.")
+        self.height_row = ValueRow("Height", self.height, slider_max=16, field_w=40)
+        self.height_row.setToolTip(self.height.toolTip())
+        c.addWidget(self.height_row)
         self.tolerance = DoubleSpin()
         self.tolerance.setRange(0.5, 30.0)
         self.tolerance.setDecimals(1)
@@ -782,7 +890,17 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.tol_row = ValueRow("Tolerance", self.tolerance, slider_max=30.0, field_w=46, scale=2)
         self.tol_row.setToolTip(self.tolerance.toolTip())
         c.addWidget(self.tol_row)
-        lay.addWidget(self.sec_build)
+        self.bake_btn = QtWidgets.QPushButton("Bake")
+        self.bake_btn.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.bake_btn.clicked.connect(lambda: self._act(self.ctrl.bake_selected, self.hide_live.isChecked()))
+        c.addWidget(self.bake_btn)
+        self.hide_live = Check("Hide the live meshes")
+        self.hide_live.setChecked(True)
+        self.hide_live.setToolTip("After Bake, the meshes still linked to the lines are hidden\n"
+                                  "(not deleted: show them again to go on editing).")
+        self.hide_row = _row("", self.hide_live, stretch=True)
+        c.addWidget(self.hide_row)
+        lay.addWidget(self.sec_bake)
         lay.addStretch(1)
 
         # ---------------------------------------------------------- barre du bas
@@ -807,10 +925,12 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
             bb.addWidget(b, 1)
         frame.addWidget(bottom)
+        self.bottom = bottom
 
         self._sync_settings()
         self.ctrl.add_listener(self.refresh)
         self._watch_selection()
+        self._read_states()
         self.refresh()
 
     # ------------------------------------------------------------ actions
@@ -911,12 +1031,45 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     def refresh_selection(self):
         self._sel = self.ctrl.selection_info()
+        self._read_states()
+        self.refresh()
+        # The page follows the selection when it holds something to act on
+        # (v0.21.0); with nothing selected the artist's page stays.
+        sel = self._sel
+        if any(sel.get(k) for k in ("drawings", "meshes", "containers", "curves", "scans")):
+            page = _page_of(*self.next_step()[::2])
+            if page != self._advised_page and not self._busy():
+                self.show_step(page)
+            self._advised_page = page
+        else:
+            self._advised_page = None
+
+    def _read_states(self):
+        """Out of date meshes (v0.21.0): read on a selection change or after an
+        action, never at each mouse move."""
+        self._states = self.ctrl.mesh_states()
+        try:
+            self._sel_meshes = self.ctrl.meshes_of_selection(self._sel)
+        except Exception:  # noqa: BLE001
+            self._sel_meshes = []
+
+    def _busy(self):
+        return self.ctrl.active or self.session.editing is not None
+
+    def show_step(self, k):
+        """Shows the page of step k (0 DRAW LINES, 1 QUAD MESH, 2 BAKE)."""
+        self._step = k
+        if self.pages.currentIndex() != k:
+            self.pages.setCurrentIndex(k)
+        b = self.step_buttons[k]
+        if not b.isChecked():
+            b.setChecked(True)
         self.refresh()
 
     # ------------------------------------------------------------ état
     def next_step(self):
         """(étape, phrase, bouton conseillé) : ce que l'artiste peut faire maintenant.
-        Étapes : 1 support, 2 dessin, 3 sélection (construire), 4 sélection (finir)."""
+        Étapes : 1 support, 2 dessin (DRAW LINES), 3 QUAD MESH, 4 BAKE."""
         s, c, sel = self.session, self.ctrl, self._sel
         lifter = c.scene.lifter
         if c.picking_plane:
@@ -926,18 +1079,25 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         meshes, drawings = len(sel["meshes"]), len(sel["drawings"])
         if sel.get("scans") and not meshes and not drawings and not lifter.active:
             return "1", "Use the selected mesh as the scan (Support: Scan), then draw on it", "source"
+        mine = getattr(self, "_sel_meshes", []) or []
+        stale = [n for n in mine if self._states.get(n) == "stale"]
+        if stale:
+            what = stale[0].split("|")[-1] if len(stale) == 1 else "the %d meshes" % len(stale)
+            return "3", "Update %s: a line changed since the fill" % what, "update"
         loose = sel["open"] + len(sel["curves"])
         if meshes >= 2:
-            return ("3", "Thickness between the %d selected meshes, or straighten them" % meshes,
+            return ("4", "Thickness between the %d selected meshes, Straighten or Bake them" % meshes,
                     "connect")
         if meshes == 1:
-            return "4", "Straighten the selected mesh (flat faces, straight edges)", "straighten"
+            return "4", "Bake the selected mesh into a final Maya mesh (Straighten it first if needed)", "bake"
         if loose and not sel["closed"]:
-            return "3", ("Make a path with %s" %
+            return "2", ("Make a path with %s" %
                          ("the selected curve" if loose == 1 else "the %d selected curves" % loose)), "path"
         conts = sel.get("containers") or []
         if len(conts) == 1:
-            return "3", "Fill the selected Path Container (or update its mesh)", "fill"
+            if mine:
+                return "3", "Its mesh follows its lines: Fill again to change Rings, or go to BAKE", None
+            return "3", "Fill the selected Path Container", "fill"
         if sel["closed"] >= 2:
             return "3", "Fill with quads between the %d selected closed shapes" % sel["closed"], "fill"
         if sel["closed"] == 1 and drawings == 1:
@@ -973,12 +1133,36 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         if self.message.text() != s.message:
             self.message.setText(s.message)
         self.message.setVisible(bool(s.message))
-        current = {"1": self.sec_support, "2": self.sec_draw, "3": self.sec_build, "4": self.sec_build}[step]
-        for sec in (self.sec_support, self.sec_draw, self.sec_build):
+        current = {"1": self.sec_support, "2": self.sec_draw, "3": self.sec_build, "4": self.sec_bake}[step]
+        if advised == "path":
+            current = self.sec_lines
+        for sec in (self.sec_support, self.sec_draw, self.sec_lines, self.sec_build, self.sec_bake):
             sec.set_current(sec is current)
         if step == "1" and self._last_step != "1":
             self.sec_support.set_open(True)
         self._last_step = step
+        # Steps (v0.21.0): drawing or editing shows DRAW LINES; when it ends, the
+        # mesh states are read again (a save may have rebuilt or outdated meshes).
+        busy = self._busy()
+        if busy and self._step != 0:
+            self._step = 0
+            self.pages.setCurrentIndex(0)
+            self.step_buttons[0].setChecked(True)
+        if self._was_busy and not busy:
+            self._read_states()
+        self._was_busy = busy
+        n_stale = sum(1 for st in self._states.values() if st == "stale")
+        titles = ("1  DRAW LINES", "2  QUAD MESH" + (" \u00b7 %d" % n_stale if n_stale else ""), "3  BAKE")
+        page = _page_of(step, advised)
+        for i, b in enumerate(self.step_buttons):
+            if b.text() != titles[i]:
+                b.setText(titles[i])
+            _set_prop(b, "next", "true" if (i == page and i != self._step and advised) else "false")
+            _set_prop(b, "stale", "true" if (i == 1 and n_stale) else "false")
+        self.step_buttons[1].setToolTip(
+            "Step 2: Fill the lines with quads, and Update the meshes when a line changes"
+            + ("\n\n%d mesh%s out of date: a line changed since the fill" % (n_stale, "es" * (n_stale > 1))
+               if n_stale else ""))
 
         # Support
         lifter = self.ctrl.scene.lifter
@@ -1097,36 +1281,65 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.validate.setEnabled((p is not None and p.check(s.settings.min_length)[0])
                                  or (busy and s.classic.c.valid()))
         self.validate.setText("Save (W)" if s.editing is not None else "Apply (W)")
+        # Cancel / Apply belong to DRAW LINES; the other steps show the bar only for Edit.
+        self.bottom.setVisible(self._step == 0 or one)
         self._enable(self.edit_btn, one,
                      "Its points, curve and segments become editable again.\n"
                      "W saves, Esc leaves it as it was.",
                      "Select a single PLASMA drawing (green or purple) in the view or the Outliner.")
 
-        # Selection
+        # Lines (page 1)
         loose = sel["open"] + len(sel["curves"])
         parts = []
         if sel["drawings"]:
             parts.append("%d drawing%s" % (len(sel["drawings"]), "s" * (len(sel["drawings"]) > 1)))
         if sel["curves"]:
             parts.append("%d Maya curve%s" % (len(sel["curves"]), "s" * (len(sel["curves"]) > 1)))
-        if sel["meshes"]:
-            parts.append("%d mesh%s" % (len(sel["meshes"]), "es" * (len(sel["meshes"]) > 1)))
-        conts = sel.get("containers") or []
-        if conts:
-            parts.append("%d container%s" % (len(conts), "s" * (len(conts) > 1)))
-        self.sec_build.set_summary(", ".join(parts) if parts else "nothing selected")
+        self.sec_lines.set_summary(", ".join(parts) if parts else "nothing selected")
         self._enable(self.path_btn, loose >= 1 and p is None,
                      "Path: joins the selected curves end to end (drawings or Maya curves).\n"
                      "Closed, the path becomes an outline to fill. Ctrl+Z undoes.",
                      "Select one or more open curves (PLASMA drawings or Maya curves).")
         self._enable(self.group_btn, bool(sel["drawings"]) and p is None,
                      "Path Container: groups the selected drawings. Select the container and Fill:\n"
-                     "the fill takes exactly its drawings; Fill again updates its mesh.\n"
+                     "the fill takes exactly its drawings.\n"
                      "Drag drawings in or out of it in the Outliner. Ctrl+Z undoes.",
                      "Select the drawings to group (in the view or the Outliner).")
+        self.close_row.setVisible(self.path_btn.isEnabled())
+
+        # Quad mesh (page 2)
+        conts = sel.get("containers") or []
+        mine = getattr(self, "_sel_meshes", []) or []
+        states = self._states
+        n_stale = sum(1 for st in states.values() if st == "stale")
+        word = {"ok": "follows its lines", "stale": "OUT OF DATE (a line changed)",
+                "unknown": "linked to its lines", "orphan": "its lines are gone"}
+        if mine:
+            lines = ["%s: %s" % (n.split("|")[-1], word.get(states.get(n), "not linked (Thickness or Bake)"))
+                     for n in mine[:3]]
+            if len(mine) > 3:
+                lines.append("... %d more" % (len(mine) - 3))
+            state_txt = "\n".join(lines)
+        elif conts:
+            state_txt = "%s: no mesh yet" % self.ctrl.scene.container_name(conts[0])
+        elif sel["drawings"]:
+            state_txt = "%d line%s selected, no mesh yet" % (len(sel["drawings"]), "s" * (len(sel["drawings"]) > 1))
+        elif states:
+            state_txt = "Scene: %d mesh%s, %s" % (len(states), "es" * (len(states) > 1),
+                                                   ("%d out of date" % n_stale) if n_stale else "all up to date")
+        else:
+            state_txt = "No quad mesh yet: select lines or a Path Container, then Fill"
+        if self.mesh_state.text() != state_txt:
+            self.mesh_state.setText(state_txt)
+        summary = []
+        if conts:
+            summary.append("%d container%s" % (len(conts), "s" * (len(conts) > 1)))
+        if mine:
+            summary.append("%d mesh%s" % (len(mine), "es" * (len(mine) > 1)))
+        self.sec_build.set_summary(", ".join(summary) if summary else "")
         self.fill_btn.setEnabled(p is None and len(conts) <= 1)
         if conts:
-            fill_what = "Fill the selected Path Container (updates its mesh if it has one)"
+            fill_what = "Fill the selected Path Container (remakes its mesh with these settings)"
         elif sel["drawings"]:
             fill_what = "Group the selected drawings in a Path Container and fill it"
         else:
@@ -1136,29 +1349,60 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             "shape inside it (e.g. rectangle + circle). Nested shapes: several welded parts.\n"
             "Right-angle outline (rectangle, L, U...): a grid of blocks, one block per hole\n"
             "(several holes allowed).\n"
-            "Guides steer the edges.\n"
-            "The mesh stays linked to its container: when you change a drawing (Edit, Bevel\n"
-            "point) it is rebuilt by itself; select the container and Fill to update it.")
-        self._enable(self.connect_btn, len(sel["meshes"]) >= 2,
+            "Guides steer the edges.")
+        linked = [n for n in mine if states.get(n) in ("ok", "stale", "unknown")]
+        can_update = p is None and (bool(linked) or (not mine and not conts and not sel["drawings"]
+                                                     and n_stale > 0))
+        self._enable(self.update_btn, can_update,
+                     "Update: rebuilds the meshes from their lines, each with its own settings\n"
+                     "(Rings, Keep curve segments), same name. With nothing selected: every\n"
+                     "out of date mesh of the scene. Ctrl+Z undoes.",
+                     "Select a mesh, a Path Container or a line that has a mesh, or select\n"
+                     "nothing to update every out of date mesh.")
+        self.rings_row.setVisible(True)
+        self.respect_row.setVisible(True)
+        if self.auto_update.isChecked() != self.ctrl.auto_update:
+            self.auto_update.blockSignals(True)
+            self.auto_update.setChecked(self.ctrl.auto_update)
+            self.auto_update.blockSignals(False)
+
+        # Bake (page 3)
+        meshes = sel["meshes"]
+        self.sec_bake.set_summary("%d mesh%s" % (len(meshes), "es" * (len(meshes) > 1)) if meshes else "")
+        self._enable(self.connect_btn, len(meshes) >= 2,
                      "Thickness: links two fills facing each other (e.g. top and bottom)\n"
                      "with bands of quads on the sides and in the holes.\n"
-                     "One closed mesh comes out. \"Rings\": number of quads across the height.\n"
+                     "One closed mesh comes out. \"Height\": number of quads across the height.\n"
                      "Ctrl+Z undoes.",
                      "Select at least two fills facing each other (e.g. top and bottom).")
-        self._enable(self.straighten_btn, len(sel["meshes"]) >= 1,
+        self._enable(self.straighten_btn, len(meshes) >= 1,
                      "Straighten: flattens the almost flat faces and straightens the almost straight\n"
                      "edges of the selected mesh. Sharp edges stay sharp. Ctrl+Z undoes.",
                      "Select a PLASMA fill or assembly.")
-        # Only the settings of what can be done now.
-        can_fill = self.fill_btn.isEnabled()
-        self.close_row.setVisible(self.path_btn.isEnabled())
-        self.rings_row.setVisible(can_fill or self.connect_btn.isEnabled())
-        self.respect_row.setVisible(can_fill)
+        nothing = not any(sel.get(k) for k in ("drawings", "meshes", "containers", "curves"))
+        to_bake = len(mine) if mine else (len(states) if nothing else 0)
+        if mine or meshes:
+            bake_txt = "Bake: %d selected mesh%s into one final Maya mesh" % (
+                max(len(mine), len(meshes)), "es" * (max(len(mine), len(meshes)) > 1))
+        elif nothing and states:
+            bake_txt = "Nothing selected: Bake takes every shown PLASMA mesh"
+        else:
+            bake_txt = "Select the quad meshes to bake (or nothing: all of them)"
+        if self.bake_state.text() != bake_txt:
+            self.bake_state.setText(bake_txt)
+        self._enable(self.bake_btn, p is None and (bool(mine) or bool(meshes) or (nothing and to_bake > 0)),
+                     "Bake: the selected quad meshes (nothing selected: every shown PLASMA mesh)\n"
+                     "copied into ONE final Maya mesh, welded where two fills touch, no longer\n"
+                     "linked to the lines (plasma_bake_NN). The lines and the live meshes stay.\n"
+                     "Ctrl+Z undoes.",
+                     "Make a quad mesh first (QUAD MESH > Fill), then select it.")
+        self.height_row.setVisible(self.connect_btn.isEnabled())
         self.tol_row.setVisible(self.straighten_btn.isEnabled())
 
         # The button advised by the strip at the top stands out (one at a time).
-        for key, b in (("path", self.path_btn), ("fill", self.fill_btn), ("connect", self.connect_btn),
-                       ("straighten", self.straighten_btn), ("source", self.sup_scan)):
+        for key, b in (("path", self.path_btn), ("fill", self.fill_btn), ("update", self.update_btn),
+                       ("connect", self.connect_btn), ("straighten", self.straighten_btn),
+                       ("bake", self.bake_btn), ("source", self.sup_scan)):
             _set_prop(b, "next", "true" if key == advised and b.isEnabled() else "false")
 
     @staticmethod

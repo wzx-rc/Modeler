@@ -229,6 +229,52 @@ def current_overlay():
     return ov
 
 
+def _shown(node):
+    """True when the node and all its parents are visible."""
+    path = node
+    while path:
+        try:
+            if not cmds.getAttr(path + ".visibility"):
+                return False
+        except Exception:  # noqa: BLE001
+            return True
+        path = path.rsplit("|", 1)[0] if "|" in path.strip("|") else ""
+    return True
+
+
+def _weld_tolerance(mesh):
+    """Bake: two fills that touch share their border points exactly; welded
+    within a millionth of the mesh size, nothing else moves."""
+    try:
+        bb = cmds.exactWorldBoundingBox(mesh)
+        size = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
+        return max(size * 1e-6, 1e-7)
+    except Exception:  # noqa: BLE001
+        return 1e-5
+
+
+def _plain_mesh(mesh):
+    """Bake output: a plain Maya mesh, no PLASMA link, attributes or colour."""
+    nodes = [mesh] + (cmds.listRelatives(mesh, shapes=True, fullPath=True) or [])
+    for node in nodes:
+        for attr in cmds.listAttr(node, userDefined=True) or []:
+            if attr.startswith("plasma"):
+                try:
+                    cmds.deleteAttr(node, attribute=attr)
+                except Exception:  # noqa: BLE001
+                    pass
+        for attr, value in (("useOutlinerColor", False), ("overrideEnabled", False)):
+            try:
+                cmds.setAttr("%s.%s" % (node, attr), value)
+            except Exception:  # noqa: BLE001
+                pass
+        try:   # Maya's own mesh icon again, not PLASMA's blue quads
+            from .scene import _fn_api1
+            _fn_api1(node).setIcon("")
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def log_path():
     try:
         return os.path.join(cmds.internalVar(userAppDir=True), "plasma_dessin_journal.txt")
@@ -323,6 +369,7 @@ class Controller:
         self.session.begin_edit = self._begin_edit
         self.session.fitter = LifterFitter(self.scene.lifter)   # Circle / Arc / Bevel on the scan
         self.scene.after_update = self._refill_linked
+        self.auto_update = True   # v0.21.0: linked meshes rebuilt when a line is saved
         self.scene.update_note = self.refill_note
         self._last_refill = ([], [])
         self._validate_key_at = 0.0   # last W / Enter handled by the tool (time.time())
@@ -1241,6 +1288,11 @@ class Controller:
                   "axis": lifter.frame.name if lifter.active else "+Y", "vertices": len(res.vertices)}
         if container:
             source["container"] = container
+        try:
+            # v0.21.0: fingerprint of the lines, to tell when the mesh is out of date.
+            source["stamp"] = self.scene.drawings_stamp(list(only) if only is not None else source["ids"])
+        except Exception:  # noqa: BLE001 - the mesh is made anyway, its state is "unknown"
+            log(traceback.format_exc())
         fixed = {}
         if lifter.active and lifter.plane is None:
             try:
@@ -1306,6 +1358,11 @@ class Controller:
         except Exception:  # noqa: BLE001
             log(traceback.format_exc())
             return []
+        if not self.auto_update:
+            # v0.21.0: Auto update off, the meshes wait for QUAD MESH > Update.
+            self._last_refill = ([], [])
+            self._last_stale = [node.split("|")[-1] for node, _src in linked]
+            return []
         done, failed = [], []
         for node, src in linked:
             short = node.split("|")[-1]
@@ -1341,12 +1398,157 @@ class Controller:
         """Phrase à ajouter au message après une modification de dessin."""
         done, failed = getattr(self, "_last_refill", ([], []))
         self._last_refill = ([], [])
+        stale, self._last_stale = getattr(self, "_last_stale", []), []
         parts = []
+        if stale:
+            parts.append("mesh %s out of date (QUAD MESH > Update)" % ", ".join(stale))
         if done:
             parts.append("mesh %s updated" % ", ".join(done))
         for short, why in failed:
             parts.append("mesh %s kept as it was (%s)" % (short, why or "remplissage impossible"))
         return " · ".join(parts)
+
+    # ---------------------------------------------------------- QUAD MESH > Update (v0.21.0)
+    def _meshes_of_selection(self, sel):
+        """PLASMA fills of the selection: selected meshes, the meshes of the
+        selected containers, the meshes made with the selected drawings."""
+        out = []
+        for node in sel.get("meshes") or []:
+            out.append(node)
+        for cont in sel.get("containers") or []:
+            out += [n for n, _src in self.scene.container_meshes(cont)]
+        for cid in sel.get("drawings") or []:
+            out += [n for n, _src in self.scene.linked_meshes(cid)]
+            cont = self.scene.container_of(cid)
+            if cont:
+                out += [n for n, _src in self.scene.container_meshes(cont)]
+        seen, res = set(), []
+        for n in out:
+            if n not in seen and cmds.objExists(n):
+                seen.add(n)
+                res.append(n)
+        return res
+
+    def update_meshes(self, nodes=None):
+        """Rebuilds fills from their lines, each with its own settings (Rings,
+        Keep curve segments), same name, one undo step. nodes None: the
+        selection's meshes, or, with none, every out of date mesh of the scene."""
+        if nodes is None:
+            sel = self.selection_info()
+            nodes = self._meshes_of_selection(sel)
+            if not nodes:
+                states = self.scene.mesh_states()
+                nodes = [n for n, st in states.items() if st == "stale"]
+                if not nodes:
+                    self.session._warn("Every mesh follows its lines: nothing to update"
+                                       if states else "No quad mesh yet: Fill first")
+                    return []
+        sources = dict(self.scene.fills())
+        done, failed = [], []
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA: update meshes")
+        try:
+            for node in nodes:
+                src = sources.get(node)
+                if src is None:
+                    failed.append((node.split("|")[-1], "not linked to lines (Thickness or Bake output)"))
+                    continue
+                cont = src.get("container")
+                if cont and self.scene._node_of(cont) is None:
+                    cont = None
+                ids = self.scene.fill_ids(src)
+                if not ids:
+                    failed.append((node.split("|")[-1], "its lines are gone"))
+                    continue
+                self.session.message = ""
+                got = self._rebuild([(node, src)], ids, src.get("rings", 0), src.get("respect", True), cont)
+                if got:
+                    done += got
+                else:
+                    failed.append((node.split("|")[-1], self.session.message or "fill refused"))
+        finally:
+            cmds.undoInfo(closeChunk=True)
+        parts = []
+        if done:
+            parts.append("%d mesh%s updated (%s)" % (len(done), "es" * (len(done) > 1), ", ".join(done)))
+        for short, why in failed:
+            parts.append("%s kept as it was: %s" % (short, why))
+        self.session._warn(" · ".join(parts) + (": Ctrl+Z to undo" if done else ""))
+        self._notify()
+        return done
+
+    def mesh_states(self):
+        """{mesh: "ok" | "stale" | "unknown" | "orphan"}; {} if the scene cannot be read."""
+        try:
+            return self.scene.mesh_states()
+        except Exception:  # noqa: BLE001 - the palette stays usable
+            log(traceback.format_exc())
+            return {}
+
+    def meshes_of_selection(self, sel=None):
+        return self._meshes_of_selection(self.selection_info() if sel is None else sel)
+
+    def set_auto_update(self, on):
+        self.auto_update = bool(on)
+
+    # ---------------------------------------------------------- BAKE (v0.21.0)
+    def bake_selected(self, hide_sources=True):
+        """Bake: the selected quad meshes (or, with nothing selected, every
+        PLASMA mesh that is shown) copied into ONE final Maya mesh, welded where
+        two fills touch, no longer linked to the lines (no plasmaSource), named
+        plasma_bake_NN at the root. The lines and the live meshes stay; the
+        baked meshes are hidden (hide_sources). One undo step."""
+        sel = self.selection_info()
+        nodes = self._meshes_of_selection(sel)
+        if not nodes and not (sel.get("drawings") or sel.get("containers") or sel.get("meshes")):
+            nodes = [n for n, _src in self.scene.fills()]
+            nodes += [n for n in (cmds.ls("plasma_assemblage_*", type="transform", long=True) or [])
+                      if n not in nodes]
+            nodes = [n for n in nodes if _shown(n)]
+        if not nodes:
+            self.session._warn("Nothing to bake: make a quad mesh first (QUAD MESH > Fill), then select it")
+            return None
+        count = 1
+        name = "plasma_bake_%02d" % count
+        while cmds.objExists(name):
+            count += 1
+            name = "plasma_bake_%02d" % count
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA: bake")
+        try:
+            copies = []
+            for node in nodes:
+                dup = cmds.duplicate(node, name=name + "_part", returnRootsOnly=True)[0]
+                if cmds.listRelatives(dup, parent=True):
+                    dup = cmds.parent(dup, world=True)[0]
+                copies.append(dup)
+            if len(copies) > 1:
+                made = cmds.polyUnite(copies, name=name, mergeUVSets=1)[0]
+                cmds.delete(made, constructionHistory=True)
+                self.scene.delete_nodes(copies)
+            else:
+                made = cmds.rename(copies[0], name)
+            tol = _weld_tolerance(made)
+            cmds.polyMergeVertex(made, distance=tol)
+            cmds.delete(made, constructionHistory=True)
+            _plain_mesh(made)
+            if hide_sources:
+                for node in nodes:
+                    try:
+                        cmds.setAttr(node + ".visibility", False)
+                    except Exception:  # noqa: BLE001 - locked or connected: stays shown
+                        pass
+            cmds.select(made, replace=True)
+        finally:
+            cmds.undoInfo(closeChunk=True)
+        faces = 0
+        try:
+            faces = cmds.polyEvaluate(made, face=True)
+        except Exception:  # noqa: BLE001
+            pass
+        self.session._warn("%s baked: %d mesh%s, %s quads, no longer linked to the lines%s. Ctrl+Z to undo"
+                           % (made.split("|")[-1], len(nodes), "es" * (len(nodes) > 1), faces,
+                              " (the live meshes are hidden)" if hide_sources else ""))
+        self._notify()
+        return made
 
     # ---------------------------------------------------------- raccord (épaisseur)
     def connect_selected(self, segments=0):

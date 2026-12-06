@@ -4,6 +4,7 @@ annulable des composants validés.
 Depuis la v0.14, chaque composant est un nœud PLASMA `plasmaDessin` (plug-in
 `plasma_dessin_noeuds`) qui garde toutes ses données de dessin et reste
 éditable. Les anciennes courbes NURBS avec `plasmaData` sont toujours lues."""
+import hashlib
 import json
 import os
 
@@ -404,6 +405,69 @@ class MayaScene:
         made = cmds.plasmaQuadFill(json.dumps(data))
         style_mesh(made)
         return made
+
+    # ---------------------------------------------------------- suivi des maillages (v0.21.0)
+    def _data_by_id(self):
+        """{uuid: (transform, données brutes)} of every drawing, read once."""
+        out = {}
+        for node, holder in self._items():
+            try:
+                out[cmds.ls(node, uuid=True)[0]] = (node, cmds.getAttr("%s.%s" % (holder, DATA_ATTR)) or "")
+            except Exception:  # noqa: BLE001
+                continue
+        return out
+
+    def drawings_stamp(self, ids, index=None):
+        """Fingerprint of the drawings a fill is made of: their ids and their
+        data. Kept on the mesh (plasmaSource "stamp"): when it no longer matches
+        its drawings, the mesh is out of date (QUAD MESH > Update)."""
+        index = self._data_by_id() if index is None else index
+        h = hashlib.sha1()
+        for cid in sorted(set(ids)):
+            h.update(cid.encode("utf-8"))
+            h.update(b"\0")
+            h.update(index.get(cid, (None, "missing"))[1].encode("utf-8"))
+            h.update(b"\1")
+        return h.hexdigest()[:16]
+
+    def fills(self):
+        """[(mesh, source)] of every fill still linked to its drawings."""
+        out = []
+        for node in cmds.ls("*.%s" % SOURCE_ATTR, objectsOnly=True, recursive=True, long=True) or []:
+            try:
+                src = json.loads(cmds.getAttr("%s.%s" % (node, SOURCE_ATTR)) or "{}")
+            except Exception:  # noqa: BLE001
+                continue
+            out.append((node, src))
+        return out
+
+    def fill_ids(self, src, index=None):
+        """The drawings a fill follows now: its container's members, else the
+        drawings it was made from that still exist."""
+        index = self._data_by_id() if index is None else index
+        cont = src.get("container")
+        node = self._node_of(cont) if cont else None
+        if node is not None:
+            return [i for i, (n, _raw) in index.items() if n.startswith(node + "|")]
+        return [i for i in src.get("ids", []) if i in index]
+
+    def mesh_states(self, only=None):
+        """{mesh: state} of the fills: "ok" (follows its lines), "stale" (a line
+        changed since its last fill), "unknown" (made before v0.21: no stamp),
+        "orphan" (its lines are gone). only: the meshes to look at."""
+        index = self._data_by_id()
+        out = {}
+        for node, src in self.fills():
+            if only is not None and node not in only:
+                continue
+            ids = self.fill_ids(src, index)
+            if not ids:
+                out[node] = "orphan"
+            elif not src.get("stamp"):
+                out[node] = "unknown"
+            else:
+                out[node] = "ok" if src["stamp"] == self.drawings_stamp(ids, index) else "stale"
+        return out
 
     def linked_meshes(self, comp_id):
         """[(maillage, source)] des remplissages faits avec le dessin comp_id.

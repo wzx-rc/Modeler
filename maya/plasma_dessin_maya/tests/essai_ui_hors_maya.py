@@ -111,6 +111,8 @@ def object_type(node, **k):
 
 
 def delete(nodes, **k):
+    if k.get("constructionHistory"):
+        return                      # « delete history » keeps the node
     for node in ([nodes] if isinstance(nodes, str) else nodes):
         n = _long(node)
         if n is None:
@@ -163,6 +165,38 @@ def parent(child, grp, **k):
     SELECTION[:] = [new + x[len(n):] if (x == n or x.startswith(n + "|")) else x for x in SELECTION]
     return [new]
 
+
+def duplicate(node, name=None, returnRootsOnly=False, **k):
+    """Copy of a node and its shapes, at the root (v0.21.0 Bake)."""
+    import copy
+    n = _long(node)
+    base = name or n.split("|")[-1] + "1"
+    new, i = base, 1
+    while _long(new) is not None:
+        i += 1
+        new = "%s%d" % (base, i)
+    _count[0] += 1
+    NODES["|" + new] = {"type": NODES[n]["type"], "parent": None, "attrs": copy.deepcopy(NODES[n]["attrs"]),
+                        "uuid": "UUID-%04d" % _count[0]}
+    for c in children(n):
+        _count[0] += 1
+        NODES["|" + new + "|" + c.split("|")[-1]] = {"type": NODES[c]["type"], "parent": "|" + new,
+                                                    "attrs": copy.deepcopy(NODES[c]["attrs"]),
+                                                    "uuid": "UUID-%04d" % _count[0]}
+    return [new]
+
+
+def list_attr(node, userDefined=False, **k):
+    return [a for a in NODES[_long(node)]["attrs"] if not a.startswith("_")]
+
+
+def delete_attr(node, attribute=None, **k):
+    NODES[_long(node)]["attrs"].pop(attribute, None)
+
+
+for fn, impl in (("duplicate", duplicate), ("listAttr", list_attr), ("deleteAttr", delete_attr)):
+    getattr(cmds, fn).side_effect = impl
+cmds.polyEvaluate.return_value = 42
 
 for fn, impl in (("createNode", create_node), ("group", group), ("objExists", obj_exists),
                  ("setAttr", set_attr), ("getAttr", get_attr), ("ls", ls), ("listRelatives", list_relatives),
@@ -315,9 +349,9 @@ c.deactivate()
 select([NODES[n]["parent"] for n in segs])
 pal.refresh_selection()
 step, todo, advised = pal.next_step()
-assert step == "3" and "4 selected curves" in todo and advised == "path", (step, todo)
+assert step == "2" and "4 selected curves" in todo and advised == "path", (step, todo)
 assert pal.path_btn.property("next") == "true" and pal.fill_btn.property("next") == "false"
-assert pal.path_btn.isEnabled() and pal.sec_build.summary.text() == "4 drawings", pal.sec_build.summary.text()
+assert pal.path_btn.isEnabled() and pal.sec_lines.summary.text() == "4 drawings", pal.sec_lines.summary.text()
 shot(pal, "selection")
 pal.path_btn.click()
 paths = ls(type="plasmaDessin")
@@ -354,7 +388,8 @@ assert len(mesh_nodes) == 1 and NODES[mesh_nodes[0]]["parent"] == conts[0], (mes
 # Fill again with the container selected: same mesh, rebuilt (updated), 8 -> rings 2.
 select([conts[0]])
 pal.refresh_selection()
-assert pal.sec_build.summary.text() == "1 container" and pal.next_step()[2] == "fill", pal.next_step()
+assert pal.sec_build.summary.text() == "1 container, 1 mesh" and pal.next_step()[2] is None, pal.next_step()
+assert "follows its lines" in pal.mesh_state.text() and pal.pages.currentIndex() == 1, pal.mesh_state.text()
 assert pal.fill_btn.toolTip().startswith("Fill the selected Path Container")
 pal.rings.setValue(2)
 pal.fill_btn.click()
@@ -439,11 +474,66 @@ for n in ls(type="plasmaDessin"):
         delete(NODES[n]["parent"])
 c.deactivate()
 
+# 4 quater. v0.21.0 : 3 étapes ; Auto update coupé -> maillage périmé -> Update ; Bake.
+assert [b.text() for b in pal.step_buttons] == ["1  DRAW LINES", "2  QUAD MESH", "3  BAKE"]
+mesh_long = [n for n in NODES if n.split("|")[-1] == fill_name and NODES[n]["type"] == "transform"][0]
+assert c.mesh_states() == {mesh_long: "ok"}, c.mesh_states()
+pal.auto_update.click()
+assert c.auto_update is False
+circle = [n for n in ls(type="plasmaDessin") if json.loads(get_attr(n + ".plasmaData"))["type"] == "circle"][0]
+select([NODES[circle]["parent"]])
+pal.refresh_selection()
+pal.edit_btn.click()
+assert pal.pages.currentIndex() == 0 and pal.step_buttons[0].isChecked()   # editing: DRAW LINES
+n_fills = len(FILLS)
+pal.segments.setValue(16)
+pal.validate.click()
+assert len(FILLS) == n_fills and "out of date" in s.message, s.message
+c.deactivate()
+select([])
+pal.refresh_selection()
+assert c.mesh_states()[mesh_long] == "stale"
+assert pal.step_buttons[1].text() == "2  QUAD MESH \u00b7 1" and pal.step_buttons[1].property("stale") == "true"
+select([conts[0]])
+pal.refresh_selection()
+assert pal.next_step()[2] == "update" and pal.pages.currentIndex() == 1 and pal.update_btn.isEnabled()
+assert pal.update_btn.property("next") == "true" and "OUT OF DATE" in pal.mesh_state.text()
+shot(pal, "update")
+for b in pal.step_buttons:   # no step title cut at the palette's 270 px
+    assert b.fontMetrics().horizontalAdvance(b.text()) + 4 <= b.width(), (b.text(), b.width())
+pal.update_btn.click()
+assert len(FILLS) == n_fills + 1 and "1 mesh updated" in s.message, s.message
+assert len(FILLS[-1]["vertices"]) > len(FILLS[-2]["vertices"])          # 16 segments
+assert c.mesh_states()[mesh_long] == "ok" and pal.step_buttons[1].text() == "2  QUAD MESH"
+pal.auto_update.click()
+assert c.auto_update is True
+# Nothing selected, nothing out of date: Update says so.
+select([])
+pal.refresh_selection()
+assert not pal.update_btn.isEnabled()
+c.update_meshes()
+assert "nothing to update" in s.message, s.message
+# Bake: the mesh selected -> one plain Maya mesh at the root, the live mesh hidden.
+select([mesh_long])
+pal.refresh_selection()
+assert pal.pages.currentIndex() == 2 and pal.bake_btn.isEnabled() and pal.next_step()[2] == "bake", pal.next_step()
+shot(pal, "bake")
+pal.bake_btn.click()
+baked = _long("plasma_bake_01")
+assert baked == "|plasma_bake_01" and not any(a.startswith("plasma") for a in NODES[baked]["attrs"]), NODES[baked]
+assert get_attr(mesh_long + ".visibility") is False and c.mesh_states()[mesh_long] == "ok"
+assert "plasma_bake_01 baked: 1 mesh" in s.message, s.message
+assert SELECTION == ["|plasma_bake_01"]
+set_attr(mesh_long + ".visibility", True)
+delete("plasma_bake_01")
+select([])
+pal.refresh_selection()
+
 # 5. Une courbe Maya (degré 3) + Créer un chemin : chemin ouvert, la courbe Maya reste.
 curve(degree=3, point=[[5, 0, 0], [8, 0, 3], [11, 0, 0]], knot=[0, 0, 0, 1, 1, 1], name="arc_maya")
 select(["arc_maya"])
 pal.refresh_selection()
-assert "1 Maya curve" in pal.sec_build.summary.text() and pal.path_btn.isEnabled()
+assert "1 Maya curve" in pal.sec_lines.summary.text() and pal.path_btn.isEnabled()
 pal.path_btn.click()
 assert obj_exists("arc_maya")
 arcs = [n for n in ls(type="plasmaDessin") if json.loads(get_attr(n + ".plasmaData"))["type"] == "path"
@@ -451,9 +541,9 @@ arcs = [n for n in ls(type="plasmaDessin") if json.loads(get_attr(n + ".plasmaDa
 assert len(arcs) == 1 and len(json.loads(get_attr(arcs[0] + ".plasmaData"))["points"]) == 17
 assert "Open" in s.message and "Close" in s.message, s.message
 
-# 6. « Convertir en courbes Maya » n'existe plus (v0.15) ; Redresser est le gros bouton de l'étape 4.
-assert not hasattr(pal, "bake_btn") and not hasattr(c, "bake_selected")
-assert pal.straighten_btn.text() == "Straighten"
+# 6. « Convertir en courbes Maya » n'existe plus (v0.15) ; Straighten et Bake (v0.21.0) sont à l'étape BAKE.
+assert pal.straighten_btn.text() == "Straighten" and pal.bake_btn.text() == "Bake"
+pal.show_step(0)
 # v0.17 compact: the 8 tools on one row, 26 px high, icon only (name in the tooltip).
 _ys = {b.geometry().y() for b in pal.tool_buttons.values()}
 assert len(_ys) == 1 and all(b.height() <= 26 and not b.text() for b in pal.tool_buttons.values()), _ys
@@ -518,11 +608,13 @@ print("ESSAI UI OK : nœuds, chemin, remplissage lié, édition, Bevel point, Ar
 # ------------------------------------------------------------------ planche (rendu hors Maya)
 if OUT:
     os.makedirs(OUT, exist_ok=True)
-    keys = [k for k in ("avant", "repos", "selection", "edition", "bevel", "scan", "fit") if k in shots]
+    keys = [k for k in ("avant", "repos", "selection", "edition", "update", "bake", "scan", "fit") if k in shots]
     vtag = "v" + pal.windowTitle().rsplit("v", 1)[-1].strip()
     titles = {"avant": "Avant (v0.16)", "repos": vtag + " : au repos",
               "selection": vtag + " : 4 courbes sélectionnées", "edition": vtag + " : édition d'un cercle",
               "bevel": vtag + " : Bevel point en cours",
+              "update": vtag + " : QUAD MESH, maillage périmé",
+              "bake": vtag + " : BAKE, maillage sélectionné",
               "scan": vtag + " : plan net, cercle par le bord",
               "fit": vtag + " : Circle sur le scan, réglages du script"}
     widths = [shots[k].width() / max(shots[k].devicePixelRatio(), 1.0) for k in keys]

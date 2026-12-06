@@ -452,8 +452,10 @@ pal.refresh_selection()                      # comme le scriptJob « sélection 
 assert pal.straighten_btn.isEnabled()
 was = c.active; c.active = False             # outil coupé : la carte « à faire » propose l'étape 4
 assert pal.next_step()[0] == "4", pal.next_step()
+pal.refresh_selection()
+assert pal.pages.currentIndex() == 2, pal.pages.currentIndex()   # v0.21.0: a mesh selected shows BAKE
 c.active = was
-assert "1 mesh" in pal.sec_build.summary.text(), pal.sec_build.summary.text()
+assert "1 mesh" in pal.sec_bake.summary.text(), pal.sec_bake.summary.text()
 cmds.plasmaSetPoints.reset_mock()
 pal.straighten_btn.click()
 sent = json.loads(cmds.plasmaSetPoints.call_args[0][0])
