@@ -846,7 +846,7 @@ class Session:
         p = Pending(TRACE, pts, closed=closed, fillets=fillets)
         p.fillet_segments = self.settings.fillet_segments
         self._before_edit = (self.tool, self.guide)
-        self._bevel_editing = {"force": force, "corners2d": pts,
+        self._bevel_editing = {"force": force, "corners2d": list(pts),
                                "depths": [c[frame.k] if frame is not None else c[1] for c in corners]}
         self.pending = p
         self.editing = comp_id
@@ -1949,6 +1949,9 @@ class Session:
             if p.kind == CIRCLE and len(p.points) == 2:
                 p.edge, p.edge_ref = None, None   # from now on: center + rim, like any circle
             p.default_bevel()
+            if not p.needs_more() and p.kind in (CIRCLE, ARC, BEVEL, RECT, SEGMENT):
+                # v0.30.1 (PC test of 0.30.0): the second click of a circle said nothing
+                self.message = "%s ready: W to validate, Esc to cancel" % LABELS[p.kind]
         self._push_undo()
         self._changed()
 
@@ -2003,6 +2006,19 @@ class Session:
                 self._warn(reason)
                 return False
             if self.editing is not None and self._edit_type == BEVEL_PATH:
+                ed = self._bevel_editing or {}
+                force = ed.get("force") or {}
+                old_r = {j: float(r) for j, r in enumerate(force.get("radii") or []) if r > 1e-9}
+                if (bool(p.closed) == bool(force.get("closed")) and len(p.points) == len(ed.get("corners2d") or ())
+                        and all(geo.dist(a, b) < 1e-9 for a, b in zip(p.points, ed["corners2d"]))
+                        and {j: r for j, r in p.fillets.items() if r > 1e-9}.keys() == old_r.keys()
+                        and all(abs(p.fillets[j] - old_r[j]) < 1e-9 for j in old_r)):
+                    # v0.30.1 (PC test of 0.30.0): nothing moved, nothing saved
+                    self.pending = None
+                    self._end_edit()
+                    self.message = "Bevel Path unchanged"
+                    self._changed()
+                    return True
                 bp = self._bevel_from_pending(p)
                 if bp is None:
                     self._warn("Bevel Path: these force points do not make a path (two at least, "
@@ -2257,7 +2273,7 @@ class Session:
         return {
             "type": BEVEL_PATH,
             "points": [[float(x) for x in to2(q)] for q in marks],
-            "closed": False,
+            "closed": bool(bp.closed and bp.force is not None),   # v0.30.1: a loop of force points
             "refs": {},
             "bevel_path": bp.to_dict(),
             "curve3d": [list(map(float, q)) for q in rail],

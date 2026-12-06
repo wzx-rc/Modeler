@@ -1,4 +1,13 @@
-# PLASMA · Force Lines (v0.30.0)
+# PLASMA · Force Lines (v0.30.1)
+
+Fait en v0.30.1 (d'après l'essai de la 0.30.0 dans Maya) :
+- **Points de force hors du scan attrapables** : 4 des 6 coins du Bevel Path du bidon tombent juste à côté de la silhouette du scan (le coin d'un arrondi est dans le vide). Le curseur à côté du scan, jusqu'à 30 % de sa taille, donne maintenant un point dans le plan du milieu du scan. Glisser un coin, Bevel point sur un coin ou un clic à côté d'un contour arrondi marchent.
+- Édition d'un Bevel Path sans rien changer puis W : plus d'enregistrement ni de pas d'annulation (« Bevel Path unchanged »).
+- Un Bevel Path en boucle est noté fermé dans ses données.
+- Second clic d'un cercle, d'un arc, d'un bevel, d'un rectangle : « Circle ready: W to validate, Esc to cancel ».
+
+
+# Avant : v0.30.0
 
 Fait en v0.30.0 (Romain, 6 déc 2026 15 h 09) :
 - **Bevel Path en lignes droites et virages** : l'arrondi lu sur le scan est réduit à ses **points de force**, les coins où ses morceaux droits se croisent, avec un rayon par coin. Ses deux bords sont ensuite refaits à partir d'eux : morceaux exactement droits (**rouge**) et virages en arc de cercle (**jaune**), sans les vagues du scan. Sur le bidon : 6 points de force au lieu de 311 coupes, bande de 1 332 quads à 82-99° (avant : 73-106°). Écart au scan : médiane 0,03 cm, 95 % sous 0,14 cm, au pire 0,73 cm. Un arrondi qui tourne tout du long, sans morceau droit, reste tel qu'il a été lu.

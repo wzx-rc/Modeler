@@ -240,3 +240,30 @@ class BevelPathEdit(unittest.TestCase):
         del data["bevel_path"]["force"]
         self.assertFalse(s.edit("c0", data))
         self.assertIn("before 0.30", s.message)
+
+
+class Fixes0300(unittest.TestCase):
+    """v0.30.1, from the PC test of 0.30.0."""
+
+    def test_cursor_beside_the_scan_still_points(self):
+        from plasma_dessin.core.surface import mouse_ground
+        lf = Lifter(prism([(0, 0), (20, 0), (20, 30), (0, 30)]))
+        lf.set_frame("+Y")
+        miss = mouse_ground(lf, (21.0, 50.0, 31.0), (0.0, -1.0, 0.0), None)
+        self.assertEqual(miss, (21.0, 31.0))                 # beside the box: kept
+        self.assertIsNone(mouse_ground(lf, (60.0, 50.0, 15.0), (0.0, -1.0, 0.0), None))   # far: no
+
+    def test_edit_without_change_saves_nothing(self):
+        s = bevel_session()
+        self.assertTrue(s.edit("c0", s.scene.created[0]))
+        self.assertTrue(s.on_key(VALIDATE))
+        self.assertEqual(s.scene.updated, [])
+        self.assertIn("unchanged", s.message)
+        self.assertTrue(s.scene.created[0]["closed"])
+
+    def test_circle_second_click_says_ready(self):
+        s, _ = new_session()
+        s.set_tool(CIRCLE)
+        click(s, 100, 100)
+        click(s, 160, 100)
+        self.assertIn("Circle ready", s.message)

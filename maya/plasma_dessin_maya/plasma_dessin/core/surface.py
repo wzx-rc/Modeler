@@ -1060,5 +1060,28 @@ def mouse_ground(lifter: Lifter, origin: Vec3, direction: Vec3,
         return plane(origin, direction)
     hit = lifter.surface.ray(origin, direction)
     if hit is None:
-        return None
+        return beside_scan(lifter, origin, direction)
     return lifter.frame.to2d(hit)
+
+
+def beside_scan(lifter, origin, direction, margin=0.3):
+    """v0.30.1: a cursor just beside the scan (a corner of a rounded outline, the
+    force point of a Bevel Path) still gives its (u, v): the ray meets the plane
+    across the axis at the middle of the scan. None farther than margin x the
+    scan's size from its box seen along the axis."""
+    scan = lifter.scan
+    lo, hi = getattr(scan, "lo", None), getattr(scan, "hi", None)
+    if scan is None or lo is None or hi is None:
+        return None
+    fr = lifter.frame
+    k = fr.k
+    if abs(direction[k]) < 1e-9:
+        return None
+    w0 = 0.5 * (lo[k] + hi[k])
+    t = (w0 - origin[k]) / direction[k]
+    q = tuple(origin[i] + direction[i] * t for i in range(3))
+    u, v = fr.to2d(q)
+    m = margin * (getattr(scan, "size", None) or max(hi[i] - lo[i] for i in range(3)))
+    if not (lo[fr.iu] - m <= u <= hi[fr.iu] + m and lo[fr.iv] - m <= v <= hi[fr.iv] + m):
+        return None
+    return (u, v)
