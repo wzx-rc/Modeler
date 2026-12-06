@@ -345,12 +345,14 @@ assert lo[0] < 0 < 6 < hi[0]
 assert dessin_vue.style(pr, "lead")["width"] > dessin_vue.style(pr, "dormant")["width"]
 c.deactivate()
 
-# 2. Sélection des 4 segments : la palette propose « Créer un chemin ».
+# 2. Sélection des 4 segments : depuis la v0.22.0 la palette propose le Fill (les
+#    traits ouverts sont fermés par le calcul) ; le chemin reste possible.
 select([NODES[n]["parent"] for n in segs])
 pal.refresh_selection()
 step, todo, advised = pal.next_step()
-assert step == "2" and "4 selected curves" in todo and advised == "path", (step, todo)
-assert pal.path_btn.property("next") == "true" and pal.fill_btn.property("next") == "false"
+assert step == "3" and "4 selected lines" in todo and advised == "fill", (step, todo)
+assert pal.fill_btn.property("next") == "true" and pal.path_btn.property("next") == "false"
+assert "Open lines need not touch" in pal.fill_btn.toolTip()
 assert pal.path_btn.isEnabled() and pal.sec_lines.summary.text() == "4 drawings", pal.sec_lines.summary.text()
 shot(pal, "selection")
 pal.path_btn.click()
@@ -574,6 +576,32 @@ assert abs(dc2["center"][0] - dc["center"][0] - 0.5) < 1e-9, (dc["center"], dc2[
 select([])
 pal.refresh_selection()
 assert "Move lines" in pal.move_note.text()
+
+# 4 sexies. v0.22.0 : quatre traits ouverts qui se croisent (#), sans chemin : le Fill ferme.
+before = set(ls(type="plasmaDessin"))
+assert c.activate("segment")
+for a, b in (((19, 0), (27, 0)), ((19, 6), (27, 6)), ((20, -1), (20, 7)), ((26, -1), (26, 7))):
+    s.pending = Pending("segment", [a, b], segments=2, ctrl=sp.straight(a, b))
+    assert s.on_key("validate")
+c.deactivate()
+diese = [n for n in ls(type="plasmaDessin") if n not in before]
+assert len(diese) == 4, diese
+select([NODES[n]["parent"] for n in diese])
+pal.refresh_selection()
+step, todo, advised = pal.next_step()
+assert step == "3" and advised == "fill" and "4 selected lines" in todo, (step, todo)
+n_fills = len(FILLS)
+pal.fill_btn.click()
+assert len(FILLS) == n_fills + 1, s.message
+assert "4 open lines closed by the fill" in s.message and "8 overshoots cut" in s.message, s.message
+diese = [n for n in ls(type="plasmaDessin") if "|plasma_segment_" in n]   # now in their container
+conts_d = {"|".join(n.split("|")[:3]) for n in diese}
+assert len(diese) == 4 and len(conts_d) == 1 and "|plasma_container_" in list(conts_d)[0], diese
+delete(list(conts_d))              # container, its 4 lines and its mesh: the next steps start clean
+c.scene.invalidate()
+assert not [n for n in ls(type="plasmaDessin") if "|plasma_segment_" in n]
+select([])
+pal.refresh_selection()
 
 # 5. Une courbe Maya (degré 3) + Créer un chemin : chemin ouvert, la courbe Maya reste.
 curve(degree=3, point=[[5, 0, 0], [8, 0, 3], [11, 0, 0]], knot=[0, 0, 0, 1, 1, 1], name="arc_maya")

@@ -131,6 +131,19 @@ def alone(components):
 
 
 def fill_regions(components, rings=0, respect_segments=True, density=None):
+    """Remplit les traits : les traits de bord ouverts sont d'abord fermés
+    « fictivement » (v0.22.0, `fermeture.close_open`), puis `_fill_regions`."""
+    from .fermeture import close_open
+    components, closing = close_open(components)
+    if closing is not None and not closing["loops"] and not _loops_of(components):
+        raise FillError("The open lines enclose no area: draw the missing sides, or more lines")
+    res = _fill_regions(components, rings=rings, respect_segments=respect_segments, density=density)
+    if closing is not None:
+        res.info["closing"] = closing
+    return res
+
+
+def _fill_regions(components, rings=0, respect_segments=True, density=None):
     """Remplit toutes les parties emboîtées et les soude en un seul maillage 2D.
 
     Une seule partie : résultat identique à fill_components. Les formes seules
@@ -144,7 +157,7 @@ def fill_regions(components, rings=0, respect_segments=True, density=None):
     caps = alone(components)
     if caps and (parts or len(caps) > 1):
         rest = [c for c in components if not any(c is k for k in caps)]
-        done = [fill_regions(rest, rings, respect_segments, density)] if parts else []
+        done = [_fill_regions(rest, rings, respect_segments, density)] if parts else []
         return _merge(done, caps, rings, respect_segments, density)
     if not parts:
         return fill_components(components, rings=rings, respect_segments=respect_segments, density=density)

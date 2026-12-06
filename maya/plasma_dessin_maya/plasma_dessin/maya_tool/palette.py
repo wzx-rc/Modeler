@@ -1102,7 +1102,8 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                     "connect")
         if meshes == 1:
             return "4", "Bake the selected mesh into a final Maya mesh (Straighten it first if needed)", "bake"
-        if loose and not sel["closed"]:
+        if sel["curves"] and not sel["closed"]:
+            # Maya curves are not PLASMA lines: they go through a path first.
             return "2", ("Make a path with %s" %
                          ("the selected curve" if loose == 1 else "the %d selected curves" % loose)), "path"
         conts = sel.get("containers") or []
@@ -1115,6 +1116,11 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         if sel["closed"] == 1 and drawings == 1:
             # v0.20.5: a closed shape alone fills too (a core of quads in the middle).
             return "3", "Fill the selected closed shape with quads, or Edit it", "fill"
+        if drawings >= 2 and sel["open"]:
+            # v0.22.0: open lines fill too, the fill closes them where needed.
+            return "3", ("Fill between the %d selected lines (the fill closes the open ones)" % drawings), "fill"
+        if drawings == 1 and sel["open"]:
+            return "2", "Edit the selected line, Fill it (its two ends get joined), or make a path", "edit"
         if drawings == 1:
             return "2", "Edit the selected drawing, or pick a tool to draw", "edit"
         if not lifter.active:
@@ -1364,6 +1370,8 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             "shape inside it (e.g. rectangle + circle). Nested shapes: several welded parts.\n"
             "Right-angle outline (rectangle, L, U...): a grid of blocks, one block per hole\n"
             "(several holes allowed).\n"
+            "Open lines need not touch: the fill closes them where needed (crossings,\n"
+            "overshoots cut, gaps bridged). If the result is wrong, add lines or guides.\n"
             "Guides steer the edges.")
         linked = [n for n in mine if states.get(n) in ("ok", "stale", "unknown")]
         can_update = p is None and (bool(linked) or (not mine and not conts and not sel["drawings"]

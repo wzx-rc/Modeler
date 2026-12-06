@@ -520,7 +520,13 @@ class QuadFillCmd(om.MPxCommand):
 
     json = {"name": str, "vertices": [[x, z] ou [x, y, z], ...], "faces": [[i, j, k, l], ...]}
     Deux coordonnées : sommet sur Y = 0. Trois : sommet relevé sur un mesh source.
-    Annulable : Ctrl+Z supprime le maillage, Ctrl+Y le recrée.
+    Annulable : Ctrl+Z supprime le maillage, Ctrl+Y le remet (le MÊME nœud).
+
+    v0.22.0 : Ctrl+Y recréait un nouveau nœud ; les commandes faites après
+    celle-ci dans le même pas d'annulation (rename, parent, setAttr du style...)
+    visaient encore l'ancien, supprimé : Maya plantait (access violation dans
+    redo, essai du 6 déc 2026). Maintenant Ctrl+Z supprime par un MDagModifier
+    gardé, et Ctrl+Y annule cette suppression : le même nœud revient.
     """
     NAME = "plasmaQuadFill"
 
@@ -528,6 +534,8 @@ class QuadFillCmd(om.MPxCommand):
         om.MPxCommand.__init__(self)
         self._data = None
         self._handle = None
+        self._path = None
+        self._deleted = None
 
     @staticmethod
     def creator():
@@ -545,9 +553,22 @@ class QuadFillCmd(om.MPxCommand):
     def doIt(self, args):
         db = om.MArgDatabase(self.syntax(), args)
         self._data = json.loads(db.commandArgumentString(0))
-        self.redoIt()
+        self._create()
 
     def redoIt(self):
+        if self._deleted is not None:
+            # Ctrl+Y: the deletion of Ctrl+Z is undone, the same node comes back.
+            self._deleted.undoIt()
+            self._deleted = None
+            self.clearResult()
+            if self._handle is not None and self._handle.isValid():
+                self.setResult(om.MFnDagNode(self._handle.object()).fullPathName())
+            elif self._path:
+                self.setResult(self._path)
+            return
+        self._create()
+
+    def _create(self):
         d = self._data
         points = om.MPointArray([om.MPoint(v[0], v[1], v[2]) if len(v) == 3 else om.MPoint(v[0], 0.0, v[1])
                                  for v in d["vertices"]])
@@ -576,6 +597,7 @@ class QuadFillCmd(om.MPxCommand):
             dep.addAttribute(attr)
             dep.findPlug(attr_name, False).setString(text)
         self._handle = om.MObjectHandle(xform)
+        self._path = path
         self.clearResult()
         self.setResult(path)
 
@@ -584,7 +606,7 @@ class QuadFillCmd(om.MPxCommand):
             mod = om.MDagModifier()
             mod.deleteNode(self._handle.object())
             mod.doIt()
-        self._handle = None
+            self._deleted = mod      # kept: Ctrl+Y undoes this deletion
 
 
 class SetPointsCmd(om.MPxCommand):
@@ -635,7 +657,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.21.1", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.22.0", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

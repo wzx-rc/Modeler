@@ -1,4 +1,19 @@
-# PLASMA · Force Lines (v0.21.1)
+# PLASMA · Force Lines (v0.22.0)
+
+Fait en v0.22.0 (Romain, 6 déc 2026 : « Il ne doit pas y avoir nécessité que les path soient fermés, c'est l'algo qui ferme "fictivement" s'il a besoin [...] On peut donc avoir plein de draw non connectés et ça peut quand même fill ») :
+- **Fill sur des traits ouverts et non connectés** : segments, main levée, arcs, polylignes, chemins ouverts n'ont plus besoin d'être fermés ni de se toucher. Le Fill calcule à chaque fois un contour fermé « fictif », jamais dessiné dans la scène (`core/fermeture.py`) :
+  - les croisements entre traits sont trouvés, un bout qui dépasse d'un croisement est coupé (un #, un triangle aux traits qui se croisent) ;
+  - un bout posé sur un autre trait s'y accroche ; un bout droit qui s'arrête un peu avant un autre trait est prolongé jusqu'à lui ;
+  - les bouts restés libres sont reliés deux à deux, les plus proches d'abord : en coin vif quand deux traits droits pointent vers le même coin, sinon par un segment droit (bouts d'arcs, U ouvert, arc seul fermé par sa corde).
+- Les formes fermées restent des trous dans ce contour (un # avec un cercle dedans) ; un trait ouvert dessiné **à l'intérieur** d'une forme fermée n'est pas un bord et reste ignoré, comme avant. Les lignes guides restent des guides.
+- Le message du Fill le dit : « 4 open lines closed by the fill (2 gaps bridged, 8 overshoots cut) ». Un trait seul qui n'entoure rien : refus, « draw the missing sides, or more lines ».
+- La palette conseille **Fill** (et non plus Path) quand des traits PLASMA ouverts sont sélectionnés ; Path reste là pour les courbes Maya et pour qui veut un chemin dessiné.
+- **Ctrl+Y après Ctrl+Z d'un Fill ou d'un déplacement faisait planter Maya** (essai du 6 déc dans un Maya de test, access violation dans redo) : la commande du Fill recréait un nouveau maillage au Ctrl+Y alors que la suite du même pas (nom, parent, couleur) visait l'ancien. Ctrl+Y fait maintenant revenir le même maillage.
+- Banc hors Maya : `python tests/banc_traits_ouverts.py . <dossier>` (13 cas), planche `essais_hors_maya/traits_ouverts_v0220/`.
+- Pas encore : les traits ouverts dessinés à l'intérieur comme guides du maillage (aujourd'hui ignorés).
+
+
+# Avant : v0.21.1
 
 Fait en v0.21.1 (Romain, 6 déc 2026 : « Possibilité de déplacer les Draw Curve ») :
 - **Déplacer les traits avec l'outil Move de Maya** : un trait, plusieurs, ou un Path Container entier (PLASMA sur Off, ou l'outil Move choisi). Le translate des traits et des containers n'est plus verrouillé (rotate / scale le restent).

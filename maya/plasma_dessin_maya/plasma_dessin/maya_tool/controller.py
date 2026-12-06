@@ -1250,6 +1250,23 @@ class Controller:
         return done
 
     def fill_quads(self, rings=0, respect_segments=True, only=None, name=None, container=None):
+        """Fill (see _fill_quads); the open lines closed by the fill are told."""
+        self._closing = None
+        made = self._fill_quads(rings, respect_segments, only=only, name=name, container=container)
+        cl = self._closing
+        if made and cl:
+            note = "%d open line%s closed by the fill" % (cl["open"], "s" * (cl["open"] > 1))
+            extra = []
+            if cl.get("gaps_closed"):
+                extra.append("%d gap%s bridged" % (cl["gaps_closed"], "s" * (cl["gaps_closed"] > 1)))
+            if cl.get("trimmed"):
+                extra.append("%d overshoot%s cut" % (cl["trimmed"], "s" * (cl["trimmed"] > 1)))
+            if extra:
+                note += " (%s)" % ", ".join(extra)
+            self.session.message = (self.session.message or "") + " · " + note
+        return made
+
+    def _fill_quads(self, rings=0, respect_segments=True, only=None, name=None, container=None):
         """Remplit en quads entre les composants validés (Ctrl+Z annule).
 
         Le maillage garde la liste de ses dessins (attribut plasmaSource) : quand
@@ -1278,6 +1295,7 @@ class Controller:
         except fill.FillError as exc:
             self.session._warn(str(exc))
             return None
+        self._closing = res.info.get("closing")
         missing = lifter.missing(res.vertices)
         faces = fill.faces_y_up(res)  # normales vers +Y vu de dessus
         if lifter.active and lifter.frame.uv_cross_w() > 0:
