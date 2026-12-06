@@ -788,20 +788,33 @@ class Lifter:
         h = max(self.drape_step() * 2.0, 1e-6)
         return (int(math.floor(p[0] / h)), int(math.floor(p[1] / h)))
 
-    def near_anchor(self, p):
-        """The anchor remembered nearest to p within two drape steps (the
-        cursor went there): its depth guides a point that has none."""
+    def near_anchor(self, p, rings=1):
+        """The anchor remembered nearest to p within `rings` cells of two drape
+        steps (the cursor went there): its depth guides a point that has none.
+        v0.38.1 (PC test of 0.38.0: grid snap moved points 0.15-6.6 cm off the
+        click and lost the new laying): the search widens ring by ring."""
         if self.scan is None or self.plane is not None or not self._anchors:
             return None
         cx, cy = self._near_cell(p)
         best = None
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for k in self._near.get((cx + dx, cy + dy), ()):
-                    d = (k[0] - p[0]) ** 2 + (k[1] - p[1]) ** 2
-                    if best is None or d < best[0]:
-                        best = (d, k)
+        for r in range(0, rings + 1):
+            for dx in range(-r, r + 1):
+                for dy in range(-r, r + 1):
+                    if max(abs(dx), abs(dy)) != r:
+                        continue
+                    for k in self._near.get((cx + dx, cy + dy), ()):
+                        d = (k[0] - p[0]) ** 2 + (k[1] - p[1]) ** 2
+                        if best is None or d < best[0]:
+                            best = (d, k)
+            if best is not None and r >= 1:
+                break
         return None if best is None else self._anchors.get(best[1])
+
+    def _hint_rings(self):
+        """Rings of near_anchor for points without an anchor: ~5 % of the scan."""
+        size = getattr(self.scan, "size", None) or 0.0
+        h = max(self.drape_step() * 2.0, 1e-6)
+        return max(1, min(12, int(math.ceil(0.05 * size / h)))) if size else 2
 
     def anchor(self, p):
         """(3D point, normal) where p was taken on the scan, or None."""
@@ -1029,12 +1042,12 @@ class Lifter:
             # Sur un plan net, une ligne droite reste droite : rien à redécouper.
             return self.lift_all(points, near=False)
         anchors = [self.anchor(p) for p in points]
-        if any(a is not None for a in anchors):
-            return self._lay(points, anchors, closed, coarse)
-        hints = [self.near_anchor(p) for p in points]
-        if sum(1 for h in hints if h is not None) >= max(1, len(points) // 4):
-            # a stroke whose points are new (vectorized): the depths where the
-            # cursor went guide it, nothing is fixed
+        # v0.38.1: a point without an anchor (grid / line snap, points of an
+        # Auto Path curve) takes its depth from where the cursor went near it
+        rings = self._hint_rings()
+        hints = [None if a is not None else self.near_anchor(p, rings) for p, a in zip(points, anchors)]
+        if any(a is not None for a in anchors) or \
+                sum(1 for h in hints if h is not None) >= max(1, len(points) // 4):
             return self._lay(points, anchors, closed, coarse, hints)
         step = self.drape_step() * coarse
         pts = list(points) + ([points[0]] if closed else [])
@@ -1067,6 +1080,9 @@ class Lifter:
             if anchors[i] is not None:
                 base.append(tuple(anchors[i][0]))
                 continue
+            if guide[i] is not None:
+                base.append(fr.to3d(p[0], p[1], guide[i][0][fr.k]))
+                continue
             a = max((k for k in known if k < i), default=None)
             b = min((k for k in known if k > i), default=None)
             if a is None or b is None:
@@ -1075,13 +1091,31 @@ class Lifter:
                 t = (acc[i] - acc[a]) / max(acc[b] - acc[a], 1e-12)
                 w = guide[a][0][fr.k] + (guide[b][0][fr.k] - guide[a][0][fr.k]) * t
             base.append(fr.to3d(p[0], p[1], w))
-        if hints:
-            # nothing fixed: the normals of the hints guide the pressing
-            nrm = [None if g is None else (None, g[1]) for g in guide]
-            return pose3d.lay(self.scan, [None] * len(points), self.drape_step() * coarse,
-                              offset=self.lift_offset, closed=closed, base=base, normals=nrm, view=self.view)
+        # the anchors are fixed; the hints only guide the depth and the normals
+        nrm = [None if g is None else (None, g[1]) for g in guide]
         return pose3d.lay(self.scan, anchors, self.drape_step() * coarse, offset=self.lift_offset,
-                          closed=closed, base=base, view=self.view)
+                          closed=closed, base=base, normals=nrm, view=self.view)
+
+    def press_line(self, pts3, closed=False):
+        """v0.38.1: a flat 3D line (circle, rectangle on the scan) pressed onto
+        the scan along the line of sight, smooth (PC test of 0.38.0: a circle
+        on the skull floated 2-4 cm in front of it). Unchanged without a view."""
+        if self.scan is None or self.plane is not None or self.view is None or len(pts3) < 3:
+            return pts3
+        from . import pose3d
+        eye, look, ortho = self.view
+        off = self.lift_offset
+        worst = 0.0
+        for q in pts3:
+            sv = pose3d._unit(pose3d._mul(look, -1.0)) if ortho else pose3d._unit(pose3d._sub(eye, q))
+            h = pose3d.height(self.scan, tuple(q), sv, max(4.0 * self.drape_step(), 1.0), front=True)
+            if h is None:
+                continue
+            worst = max(worst, abs(h + off))
+        if worst <= 0.5 * off + 1e-3 * (getattr(self.scan, "size", None) or 1.0):
+            return pts3                     # on a flat face: the flat shape stays exact
+        return pose3d.lay(self.scan, [None] * len(pts3), self.drape_step(), offset=off,
+                          closed=closed, base=[tuple(q) for q in pts3], view=self.view)
 
     def drape_preview(self, points, closed=False, moving=False):
         """Ligne relevée pour l'aperçu de la vue, redemandée à chaque image.

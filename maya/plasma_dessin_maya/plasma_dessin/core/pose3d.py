@@ -148,7 +148,7 @@ def _gauss(vals, sigma, pin=True):
     return out
 
 
-def press_span(surface, base, normals, smooth=0.15, sink=0.05, reach=None, front=False):
+def press_span(surface, base, normals, smooth=0.15, sink=0.05, reach=None, front=False, far_reach=None):
     """Heights (along normals) that lay base (3D samples, its ends ON the scan)
     on the scan, smooth. Returns the list of heights, 0 at both ends."""
     n = len(base)
@@ -160,6 +160,15 @@ def press_span(surface, base, normals, smooth=0.15, sink=0.05, reach=None, front
     # the eye; farther is something else (a tooth in front)
     reach = reach or max(4.0 * step, (0.75 if front else 0.35) * length)
     raw = [0.0] + [height(surface, base[i], normals[i], reach, front) for i in range(1, n - 1)] + [0.0]
+    if front:
+        # v0.38.1 (PC test of 0.38.0, view grazing the face: 15 points of 109
+        # up to 3 cm behind the scan): a sample with nothing in front within
+        # reach looks farther toward the eye before going back
+        for i in range(1, n - 1):
+            if raw[i] is None or raw[i] < 0:
+                far = short_hit(surface, base[i], normals[i], far_reach or 3.0 * reach)
+                if far is not None:
+                    raw[i] = far
     h = _fill(raw)
     h = _median(h)
     sigma = max(1.5, smooth * (n - 1))
@@ -169,7 +178,16 @@ def press_span(surface, base, normals, smooth=0.15, sink=0.05, reach=None, front
     for _ in range(3):
         s = [max(a, b - sink) for a, b in zip(s, h)]
         s = _gauss(s, max(1.0, sigma / 3.0))
-    s = [max(a, b - sink) for a, b in zip(s, h)]
+    if front:
+        # v0.38.1: seen from the eye, the line never goes behind the scan by more
+        # than sink: only single-sample spikes are let through (median of 3)
+        h3 = _median(_fill(raw), 1)
+        for _ in range(2):
+            s = [max(a, b - sink) for a, b in zip(s, h3)]
+            s = _gauss(s, 1.0)
+        s = [max(a, b - sink) for a, b in zip(s, h3)]
+    else:
+        s = [max(a, b - sink) for a, b in zip(s, h)]
     s[0], s[-1] = 0.0, 0.0
     return s
 

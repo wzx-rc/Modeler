@@ -1526,7 +1526,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         bevel_path = tool in (BEVEL_PATH, TUBE_PATH)
         self.seg_row.setVisible(not classic and not bevel_path)
         self.snap_row.setVisible(not classic and not bevel_path)
-        self.from_row.setEnabled(not fit_on and not (p is not None and p.kind == CIRCLE and len(p.points) == 2))
+        self.from_row.setEnabled(not (p is not None and p.kind == CIRCLE and len(p.points) == 2))
         {"edge": self.circle_edge, "corner": self.circle_corner}.get(
             s.settings.circle_from, self.circle_center).setChecked(True)
         n = s.current_segments()

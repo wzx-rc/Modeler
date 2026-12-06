@@ -1352,6 +1352,11 @@ class Session:
         départ (comme pour le rectangle) »), from a corner of its square."""
         mode = mode if mode in ("edge", "corner") else "center"
         self.settings.circle_from = mode
+        if self.settings.scan_fit:
+            # v0.38.1 (PC test of 0.38.0: Start was greyed out while Fit was on):
+            # choosing how to draw a circle by hand turns the fit off
+            self.settings.scan_fit = False
+            self.fit_a = None
         self.message = {
             "edge": "Circle from the edge: click a point of the edge, then the opposite one",
             "corner": "Circle from the start point: click a corner, then the opposite corner (like a rectangle)",

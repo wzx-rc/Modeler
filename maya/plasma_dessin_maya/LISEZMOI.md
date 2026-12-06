@@ -1,4 +1,15 @@
-# PLASMA · Force Lines (v0.38.0)
+# PLASMA · Force Lines (v0.38.1)
+
+Fait en v0.38.1 (essai de la 0.38.0 sur la tête dans le Maya de test) :
+- **Snap Grid / Lines** : un point accroché (déplacé du clic) n'a pas d'ancre à lui ; il prend la profondeur de l'endroit où le curseur est passé près de lui (jusqu'à ~5 % de la taille du scan), puis le trait est posé comme les autres. Avant, il retombait sur l'ancienne projection le long de l'axe (sauts de 4 à 7 cm).
+- **Auto Path** : les points de la courbe devinée prennent aussi la profondeur du trait glissé (avant, seules les deux extrémités).
+- **Vue rasante** : un échantillon qui ne trouve le scan devant lui qu'au-delà de la portée regarde plus loin vers l'œil ; seules les pointes d'un échantillon restent ignorées. Un trait peut encore passer derrière une dent quand il la traverse dans la vue (choix : stable plutôt que sauter dessus).
+- **Circle Start** : choisir Center / Edge / Start décoche le Fit du scan (le bouton était grisé). Sur un scan courbe (crâne), le cercle est posé sur le scan le long de la vue ; sur une face plate il reste plat et exact.
+- Message de Pick sans sélection.
+- 442 tests.
+
+
+# Avant : v0.38.0
 
 Fait en v0.38.0 (Romain, 6 déc 2026 21 h 46 : « Tout les tracé sont totalement trop perturbé par le scan [...] entre deux point le trait doit rester stable [...] Reprend tout de zero niveau detection », « Option pour le circle de ne pas draw par le centre mais par le point de départ », « Change tout le color scheme, UI comme curve en rouge », 21 h 47 : « Enlève import scan test : à la place mets un slot où on doit pick le mesh input ») :
 - **Pose des traits refaite (core/pose3d.py)** : chaque point cliqué garde l'endroit du scan sous la souris (point 3D et normale, devant comme derrière). Entre deux points, le trait part du segment 3D qui les joint et n'est poussé sur le scan que le long de la ligne de vue : à l'écran il reste exactement là où on l'a tracé (droit entre deux clics d'une Polyline), seule sa profondeur suit le scan, lissée sur une bonne partie du morceau. Les petites bosses, fentes et pointes du scan ne sont plus suivies ; le trait ne reste jamais caché sous le scan. Plus de projection le long de l'axe du côté : un trait peut faire le tour du modèle. Les points gardent leur place dans le nœud (`surface.anchors3d`).

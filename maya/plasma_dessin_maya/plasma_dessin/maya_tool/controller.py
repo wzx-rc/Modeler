@@ -2610,7 +2610,7 @@ class Controller:
         de Maya) : il n'est ni modifié, ni parcouru sommet par sommet."""
         node = node or msurf.mesh_from_selection()
         if not node:
-            self.session._warn("Select the scan mesh in the scene first, then \"Scan\"")
+            self.session._warn("Select the input mesh in the view or the Outliner first, then Pick")
             return None
         try:
             surf = msurf.MayaMeshSurface(node)

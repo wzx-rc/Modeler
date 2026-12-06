@@ -199,3 +199,45 @@ class CircleFromStart(unittest.TestCase):
         self.assertAlmostEqual(p.radius(), 2.0)
         self.assertAlmostEqual(p.points[0][0], -2.0)
         self.assertAlmostEqual(p.points[0][1], -2.0)
+
+
+class SnappedPoints(unittest.TestCase):
+    """v0.38.1 (PC test of 0.38.0): a grid-snapped point has no anchor of its
+    own; it takes its depth from where the cursor went near it."""
+
+    def test_snapped_point_lies_on_the_front_face(self):
+        # two layers: the front at z = 2, a "tooth layer" behind at z = -6
+        class Two(Field):
+            def ray_hit_near(self, o, d, reach):
+                best = None
+                for zz in (2.0, -6.0):
+                    if abs(d[2]) < 1e-12:
+                        continue
+                    t = (zz - o[2]) / d[2]
+                    if 0 <= t <= reach and (best is None or t < best[0]):
+                        best = (t, zz)
+                if best is None:
+                    return None
+                t = best[0]
+                return (o[0] + d[0] * t, o[1] + d[1] * t, best[1]), (0.0, 0.0, 1.0)
+        lf = Lifter()
+        lf.set_surface(Two(lambda x, y: 0.0), "two")
+        lf.set_frame("+Z")
+        lf.offset = 0.0
+        for x in (0.0, 0.3, 4.0, 4.3):
+            d = (x - EYE[0], 0.0 - EYE[1], 2.0 - EYE[2])
+            L = math.sqrt(sum(c * c for c in d))
+            mouse_ground(lf, EYE, tuple(c / L for c in d), lambda o, dd: None)
+        lf.view = (EYE, (0.0, 0.0, -1.0), False)
+        pts = [(0.5, 0.0), (4.5, 0.0)]           # snapped: no anchor of their own
+        self.assertIsNone(lf.anchor(pts[0]))
+        out = lf.drape(pts)
+        for q in out:
+            self.assertAlmostEqual(q[2], 2.0, delta=0.05)
+
+    def test_start_turns_the_fit_off(self):
+        from test_v017_circle_edge import session
+        s, sc = session("center")
+        s.settings.scan_fit = True
+        s.set_circle_from("corner")
+        self.assertFalse(s.settings.scan_fit)

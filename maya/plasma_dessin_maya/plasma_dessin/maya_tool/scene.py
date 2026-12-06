@@ -962,7 +962,9 @@ class MayaScene:
                 # Circle / rectangle on the scan: flat, turned onto the scan's
                 # plane under it (v0.19), not draped over each bump.
                 pts3 = prim.map(pts2)
-                draw = pts3
+                # v0.38.1: pressed onto a curved scan along the line of sight (a
+                # circle on the skull floated 2-4 cm in front of it)
+                draw = self.lifter.press_line(pts3, closed=data["closed"])
                 surf = {"mesh": self.lifter.name, "offset": self.lifter.offset, "axis": self.lifter.frame.name,
                         "points3d": [list(q) for q in pts3], "primitive": prim.to_dict()}
             else:
