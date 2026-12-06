@@ -1591,6 +1591,12 @@ class Session:
             return None
         return own(o, d)
 
+    @staticmethod
+    def _bevel_far(a, b, scan, part):
+        """a and b more than `part` of the scan's size apart."""
+        size = getattr(scan, "size", None) or 10.0
+        return math.dist(a, b) > part * size
+
     def _bevel_press(self, ev):
         if ev.middle:
             return
@@ -1609,11 +1615,13 @@ class Session:
         if st is None:
             return
         last = st["screen"][-1]
-        if (ev.screen[0] - last[0]) ** 2 + (ev.screen[1] - last[1]) ** 2 < 16.0:
-            return
         scan = self.access.lifter.scan if self.access.lifter is not None else None
         hit = self._bevel_hit(ev, scan) if scan is not None else None
-        if hit is not None:
+        moved = (ev.screen[0] - last[0]) ** 2 + (ev.screen[1] - last[1]) ** 2 >= 16.0
+        if hit is not None and not moved:
+            # the pointer may not move on screen (scripted gestures): its point on the scan does
+            moved = self._bevel_far(st["pts"][-1][0], hit[0], scan, 1.0 / 400.0)
+        if hit is not None and moved:
             st["pts"].append(hit)
             st["screen"].append(tuple(ev.screen))
             self._changed()
@@ -1629,7 +1637,8 @@ class Session:
             return
         pts = st["pts"]
         s0, s1 = st["screen"][0], st["screen"][-1]
-        dragged = len(pts) >= 3 and math.hypot(s1[0] - s0[0], s1[1] - s0[1]) >= 12.0
+        dragged = len(pts) >= 3 and (math.hypot(s1[0] - s0[0], s1[1] - s0[1]) >= 12.0
+                                     or self._bevel_far(pts[0][0], pts[-1][0], scan, 1.0 / 100.0))
         p, n = pts[0]
         try:
             bp = bpm.trace(scan, p, n, view=st.get("view"))

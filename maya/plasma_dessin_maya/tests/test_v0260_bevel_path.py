@@ -216,6 +216,19 @@ class TestTool(unittest.TestCase):
         bp = s.scene.created[0]["bevel_path"]
         self.assertFalse(bp["closed"])
 
+    def test_drag_with_a_still_screen_point(self):
+        # a scripted gesture: the ray moves, the screen point given stays at (0, 0)
+        s = session()
+
+        def still(x, y):
+            return Pointer((0.0, 0.0), (x, y), lambda q: (0.0, 0.0), ray=((x, y, 100.0), (0.0, 0.0, -1.0)))
+        s.on_press(still(15.9, -8.0))
+        for k in range(1, 9):
+            s.on_move(still(15.9, -8.0 + 2.0 * k))
+        s.on_release(still(15.9, 8.0))
+        self.assertEqual(len(s.scene.created), 1, s.message)
+        self.assertFalse(s.scene.created[0]["bevel_path"]["closed"])
+
     def test_click_on_flat_says_why(self):
         s = session()
         s.on_press(ev(0.0, 0.0))
