@@ -1,0 +1,28 @@
+﻿{
+    "etape":  "a2_bevel_fill",
+    "retour":  "[\u0027|PLASMA_lines|plasma_container_01|plasma_container_01_mesh\u0027]",
+    "message":  "plasma_container_01 made with 1 drawing. 840 quads on the rounding (210 columns, closed loop, 4 segments across, min angle 79 deg): Ctrl+Z to undo",
+    "maillages":  {
+                      "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape":  {
+                                                                                                                       "faces":  840,
+                                                                                                                       "quads":  840,
+                                                                                                                       "tris":  0,
+                                                                                                                       "sommets":  1050,
+                                                                                                                       "angle_min":  79.2,
+                                                                                                                       "angle_max":  103.5,
+                                                                                                                       "bbox":  [
+                                                                                                                                    -17.118,
+                                                                                                                                    -0.093,
+                                                                                                                                    6.866,
+                                                                                                                                    18.102,
+                                                                                                                                    45.566,
+                                                                                                                                    8.414
+                                                                                                                                ]
+                                                                                                                   }
+                  },
+    "sous_le_scan":  {
+                         "sommets":  1050,
+                         "sous_le_scan_de_plus_de_0.02":  356,
+                         "profondeur_max":  0.758
+                     }
+}

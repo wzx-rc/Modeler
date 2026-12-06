@@ -1,0 +1,43 @@
+﻿{
+    "etape":  "b_tube_ctrl_z",
+    "message":  "Tube Path: 12.3 cm long, radius 1.13 cm, 24 cuts  Â·  Edit: drag its start / end cuts  Â·  QUAD MESH \u003e Fill makes its quads",
+    "edit_selected":  true,
+    "avant":  {
+                  "start":  0.0,
+                  "end":  12.313,
+                  "scale":  1.0
+              },
+    "glisser_fin":  {
+                        "geste":  {
+
+                                  },
+                        "message_pendant":  "Tube Path: end cut moved, 10.31 cm kept of 12.31 cm read",
+                        "message":  "Tube Path: end cut moved, 10.31 cm kept of 12.31 cm read"
+                    },
+    "apres_glisser":  {
+                          "start":  0.0,
+                          "end":  10.311
+                      },
+    "ctrl_z_touche":  {
+                          "override":  [
+                                           true,
+                                           true
+                                       ],
+                          "press":  [
+                                        true,
+                                        true
+                                    ],
+                          "release":  [
+                                          false,
+                                          false
+                                      ]
+                      },
+    "tube_edit_encore":  true,
+    "apres_ctrl_z":  {
+                         "start":  0.0,
+                         "end":  12.313,
+                         "message":  "Undo"
+                     },
+    "noeud_existe":  true,
+    "message_esc":  "Editing dropped: the Tube Path stays as it was"
+}
