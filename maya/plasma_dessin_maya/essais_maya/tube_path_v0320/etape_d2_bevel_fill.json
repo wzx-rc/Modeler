@@ -1,0 +1,23 @@
+﻿{
+    "etape":  "d2_bevel_fill",
+    "retour":  "[\u0027|PLASMA_lines|plasma_container_02|plasma_container_02_mesh\u0027]",
+    "message":  "plasma_container_02 made with 1 drawing. 1068 quads on the rounding (268 columns, 4 segments across, min angle 77 deg): Ctrl+Z to undo",
+    "maillages":  {
+                      "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh|plasma_container_02_meshShape":  {
+                                                                                                                       "faces":  1068,
+                                                                                                                       "quads":  1068,
+                                                                                                                       "tris":  0,
+                                                                                                                       "sommets":  1340,
+                                                                                                                       "angle_min":  77.2,
+                                                                                                                       "angle_max":  107.1,
+                                                                                                                       "bbox":  [
+                                                                                                                                    -17.121,
+                                                                                                                                    -0.083,
+                                                                                                                                    6.952,
+                                                                                                                                    18.101,
+                                                                                                                                    45.75,
+                                                                                                                                    8.622
+                                                                                                                                ]
+                                                                                                                   }
+                  }
+}

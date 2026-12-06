@@ -1,0 +1,24 @@
+﻿{
+    "etape":  "d3_bevel_coin_garde_son_rayon",
+    "edit_selected":  true,
+    "coin":  2,
+    "avant":  [
+                  17.557,
+                  48.872
+              ],
+    "rayon_avant":  3.4246,
+    "glisser":  {
+                    "geste":  {
+                                  "mode":  "\u0027grab\u0027",
+                                  "index":  "2"
+                              },
+                    "message_pendant":  "",
+                    "message":  ""
+                },
+    "apres":  [
+                  16.233,
+                  49.268
+              ],
+    "rayon_apres":  3.4246,
+    "message_esc":  "Editing dropped: the drawing stays as it was"
+}

@@ -1,0 +1,56 @@
+﻿{
+    "etape":  "d0_bevel_path_clic",
+    "message":  "Bevel Path: rounding of 88 deg, 1.56 cm wide, 147 cm, 6 straight runs, 5 turns, 7 force points (edit: move them)  Â·  QUAD MESH \u003e Fill makes its quads",
+    "noeud":  "|PLASMA_lines|plasma_bevel_path_02",
+    "force":  {
+                  "coins":  7,
+                  "closed":  false,
+                  "corners":  [
+                                  [
+                                      -9.071,
+                                      38.666,
+                                      8.235
+                                  ],
+                                  [
+                                      5.687,
+                                      39.157,
+                                      7.854
+                                  ],
+                                  [
+                                      17.557,
+                                      48.872,
+                                      8.051
+                                  ],
+                                  [
+                                      17.348,
+                                      0.461,
+                                      7.981
+                                  ],
+                                  [
+                                      -16.777,
+                                      0.572,
+                                      7.87
+                                  ],
+                                  [
+                                      -16.616,
+                                      34.361,
+                                      7.781
+                                  ],
+                                  [
+                                      -5.021,
+                                      38.38,
+                                      8.208
+                                  ]
+                              ],
+                  "radii":  [
+                                0.0,
+                                4.7128,
+                                3.4246,
+                                4.3134,
+                                4.688,
+                                5.467,
+                                0.0
+                            ],
+                  "sections":  6
+              }
+}

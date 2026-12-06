@@ -1,0 +1,119 @@
+﻿{
+    "etape":  "b_tube_edit",
+    "edit_selected":  true,
+    "message_edit":  "Tube Path: drag a white cut along the tube (start / end), the sand handle for its radius. W saves, Esc leaves it",
+    "outil":  "tube_path",
+    "poignees":  [
+                     [
+                         "start",
+                         [
+                             -4.729,
+                             44.047,
+                             6.29
+                         ]
+                     ],
+                     [
+                         "end",
+                         [
+                             7.54,
+                             44.233,
+                             5.929
+                         ]
+                     ],
+                     [
+                         "radius",
+                         [
+                             1.423,
+                             45.424,
+                             6.353
+                         ]
+                     ]
+                 ],
+    "avant":  {
+                  "start":  0.0,
+                  "end":  12.313,
+                  "scale":  1.0,
+                  "rayon":  1.128
+              },
+    "glisser_debut":  {
+                          "geste":  {
+
+                                    },
+                          "message_pendant":  "Tube Path: start cut moved, 10.81 cm kept of 12.31 cm read",
+                          "message":  "Tube Path: start cut moved, 10.81 cm kept of 12.31 cm read"
+                      },
+    "apres_debut":  {
+                        "start":  1.502,
+                        "end":  12.313
+                    },
+    "glisser_fin":  {
+                        "geste":  {
+
+                                  },
+                        "message_pendant":  "Tube Path: end cut moved, 9.31 cm kept of 12.31 cm read",
+                        "message":  "Tube Path: end cut moved, 9.31 cm kept of 12.31 cm read"
+                    },
+    "apres_fin":  {
+                      "start":  1.502,
+                      "end":  10.811
+                  },
+    "glisser_rayon":  {
+                          "geste":  {
+
+                                    },
+                          "message_pendant":  "Tube Path: radius 1.35 cm (x1.20 of the scan)",
+                          "message":  "Tube Path: radius 1.35 cm (x1.20 of the scan)"
+                      },
+    "apres_rayon":  {
+                        "scale":  1.2,
+                        "rayon":  1.354
+                    },
+    "ctrl_z_touche":  {
+                          "override":  [
+                                           true,
+                                           false
+                                       ],
+                          "press":  [
+                                        true,
+                                        true
+                                    ],
+                          "release":  [
+                                          false,
+                                          false
+                                      ]
+                      },
+    "apres_ctrl_z_touche":  {
+                                "scale":  1.2,
+                                "start":  1.502,
+                                "end":  10.811,
+                                "message":  "Tube Path: radius 1.35 cm (x1.20 of the scan)"
+                            },
+    "ctrl_z_session":  true,
+    "apres_ctrl_z_session":  {
+                                 "scale":  1.0,
+                                 "start":  1.502,
+                                 "end":  10.811,
+                                 "message":  "Undo"
+                             },
+    "validate":  true,
+    "message_W":  "Tube Path modified: 9.31 cm long, radius 1.13 cm (Ctrl+Z to undo)",
+    "undoName":  "PLASMA: modify Tube Path",
+    "donnees_apres_W":  {
+                            "cuts":  24,
+                            "start":  1.50166,
+                            "end":  10.81083,
+                            "scale":  1.0,
+                            "closed":  false,
+                            "x_min":  -4.729,
+                            "x_max":  7.54,
+                            "rayons":  [
+                                           1.08,
+                                           1.122,
+                                           1.128,
+                                           1.129,
+                                           1.129,
+                                           1.128
+                                       ]
+                        },
+    "tube_edit_apres":  false
+}

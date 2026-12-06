@@ -1,0 +1,47 @@
+﻿{
+    "etape":  "a_tube_path_clic",
+    "select_tool":  "True",
+    "outil":  "tube_path",
+    "aide":  "Tube Path: click a tube of the scan (handle, hose, bar), it is followed both ways  Â·  drag along it: only that stretch",
+    "message":  "Tube Path: 12.3 cm long, radius 1.13 cm, 24 cuts  Â·  Edit: drag its start / end cuts  Â·  QUAD MESH \u003e Fill makes its quads",
+    "noeuds":  [
+                   "|PLASMA_lines|plasma_tube_path_01"
+               ],
+    "donnees":  {
+                    "cuts":  24,
+                    "start":  0.0,
+                    "end":  12.31275,
+                    "scale":  1.0,
+                    "closed":  false,
+                    "x_min":  -4.729,
+                    "x_max":  7.54,
+                    "rayons":  [
+                                   1.08,
+                                   1.122,
+                                   1.128,
+                                   1.129,
+                                   1.129,
+                                   1.128
+                               ]
+                },
+    "composant":  {
+                      "type":  "tube_path",
+                      "closed":  false,
+                      "points":  [
+                                     [
+                                         -4.729,
+                                         44.047
+                                     ],
+                                     [
+                                         7.54,
+                                         44.233
+                                     ]
+                                 ]
+                  },
+    "longueur_lue":  12.313,
+    "rayon":  1.128,
+    "span":  [
+                 0.0,
+                 12.313
+             ]
+}

@@ -1,0 +1,23 @@
+﻿{
+    "etape":  "c_tube_fill",
+    "retour":  "[\u0027|PLASMA_lines|plasma_container_01|plasma_container_01_mesh\u0027]",
+    "message":  "plasma_container_01 made with 1 drawing. 336 quads on the tube (22 rings, 16 around, min angle 89 deg): Ctrl+Z to undo",
+    "maillages":  {
+                      "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape":  {
+                                                                                                                       "faces":  336,
+                                                                                                                       "quads":  336,
+                                                                                                                       "tris":  0,
+                                                                                                                       "sommets":  352,
+                                                                                                                       "angle_min":  88.8,
+                                                                                                                       "angle_max":  91.1,
+                                                                                                                       "bbox":  [
+                                                                                                                                    -3.319,
+                                                                                                                                    42.961,
+                                                                                                                                    4.997,
+                                                                                                                                    6.201,
+                                                                                                                                    45.528,
+                                                                                                                                    7.581
+                                                                                                                                ]
+                                                                                                                   }
+                  }
+}

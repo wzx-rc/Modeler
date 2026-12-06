@@ -1,0 +1,609 @@
+{
+ "version": "0.32.0",
+ "etapes": [
+  {
+   "etape": "0_import",
+   "import": "|scan_jerrycan"
+  },
+  {
+   "etape": "a_tube_path_clic",
+   "select_tool": "True",
+   "outil": "tube_path",
+   "aide": "Tube Path: click a tube of the scan (handle, hose, bar), it is followed both ways  ·  drag along it: only that stretch",
+   "message": "Tube Path: 12.3 cm long, radius 1.13 cm, 24 cuts  ·  Edit: drag its start / end cuts  ·  QUAD MESH > Fill makes its quads",
+   "noeuds": [
+    "|PLASMA_lines|plasma_tube_path_01"
+   ],
+   "donnees": {
+    "cuts": 24,
+    "start": 0.0,
+    "end": 12.31275,
+    "scale": 1.0,
+    "closed": false,
+    "x_min": -4.729,
+    "x_max": 7.54,
+    "rayons": [
+     1.08,
+     1.122,
+     1.128,
+     1.129,
+     1.129,
+     1.128
+    ]
+   },
+   "composant": {
+    "type": "tube_path",
+    "closed": false,
+    "points": [
+     [
+      -4.729,
+      44.047
+     ],
+     [
+      7.54,
+      44.233
+     ]
+    ]
+   },
+   "longueur_lue": 12.313,
+   "rayon": 1.128,
+   "span": [
+    0.0,
+    12.313
+   ]
+  },
+  {
+   "etape": "b_tube_edit",
+   "edit_selected": true,
+   "message_edit": "Tube Path: drag a white cut along the tube (start / end), the sand handle for its radius. W saves, Esc leaves it",
+   "outil": "tube_path",
+   "poignees": [
+    [
+     "start",
+     [
+      -4.729,
+      44.047,
+      6.29
+     ]
+    ],
+    [
+     "end",
+     [
+      7.54,
+      44.233,
+      5.929
+     ]
+    ],
+    [
+     "radius",
+     [
+      1.423,
+      45.424,
+      6.353
+     ]
+    ]
+   ],
+   "avant": {
+    "start": 0.0,
+    "end": 12.313,
+    "scale": 1.0,
+    "rayon": 1.128
+   },
+   "glisser_debut": {
+    "geste": {},
+    "message_pendant": "Tube Path: start cut moved, 10.81 cm kept of 12.31 cm read",
+    "message": "Tube Path: start cut moved, 10.81 cm kept of 12.31 cm read"
+   },
+   "apres_debut": {
+    "start": 1.502,
+    "end": 12.313
+   },
+   "glisser_fin": {
+    "geste": {},
+    "message_pendant": "Tube Path: end cut moved, 9.31 cm kept of 12.31 cm read",
+    "message": "Tube Path: end cut moved, 9.31 cm kept of 12.31 cm read"
+   },
+   "apres_fin": {
+    "start": 1.502,
+    "end": 10.811
+   },
+   "glisser_rayon": {
+    "geste": {},
+    "message_pendant": "Tube Path: radius 1.35 cm (x1.20 of the scan)",
+    "message": "Tube Path: radius 1.35 cm (x1.20 of the scan)"
+   },
+   "apres_rayon": {
+    "scale": 1.2,
+    "rayon": 1.354
+   },
+   "ctrl_z_touche": {
+    "override": [
+     true,
+     false
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     false,
+     false
+    ]
+   },
+   "apres_ctrl_z_touche": {
+    "scale": 1.2,
+    "start": 1.502,
+    "end": 10.811,
+    "message": "Tube Path: radius 1.35 cm (x1.20 of the scan)"
+   },
+   "ctrl_z_session": true,
+   "apres_ctrl_z_session": {
+    "scale": 1.0,
+    "start": 1.502,
+    "end": 10.811,
+    "message": "Undo"
+   },
+   "validate": true,
+   "message_W": "Tube Path modified: 9.31 cm long, radius 1.13 cm (Ctrl+Z to undo)",
+   "undoName": "PLASMA: modify Tube Path",
+   "donnees_apres_W": {
+    "cuts": 24,
+    "start": 1.50166,
+    "end": 10.81083,
+    "scale": 1.0,
+    "closed": false,
+    "x_min": -4.729,
+    "x_max": 7.54,
+    "rayons": [
+     1.08,
+     1.122,
+     1.128,
+     1.129,
+     1.129,
+     1.128
+    ]
+   },
+   "tube_edit_apres": false
+  },
+  {
+   "etape": "c_tube_fill",
+   "retour": "['|PLASMA_lines|plasma_container_01|plasma_container_01_mesh']",
+   "message": "plasma_container_01 made with 1 drawing. 336 quads on the tube (22 rings, 16 around, min angle 89 deg): Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 336,
+     "quads": 336,
+     "tris": 0,
+     "sommets": 352,
+     "angle_min": 88.8,
+     "angle_max": 91.1,
+     "bbox": [
+      -3.319,
+      42.961,
+      4.997,
+      6.201,
+      45.528,
+      7.581
+     ]
+    }
+   }
+  },
+  {
+   "etape": "d0_bevel_path_clic",
+   "message": "Bevel Path: rounding of 88 deg, 1.56 cm wide, 147 cm, 6 straight runs, 5 turns, 7 force points (edit: move them)  ·  QUAD MESH > Fill makes its quads",
+   "noeud": "|PLASMA_lines|plasma_bevel_path_02",
+   "force": {
+    "coins": 7,
+    "closed": false,
+    "corners": [
+     [
+      -9.071,
+      38.666,
+      8.235
+     ],
+     [
+      5.687,
+      39.157,
+      7.854
+     ],
+     [
+      17.557,
+      48.872,
+      8.051
+     ],
+     [
+      17.348,
+      0.461,
+      7.981
+     ],
+     [
+      -16.777,
+      0.572,
+      7.87
+     ],
+     [
+      -16.616,
+      34.361,
+      7.781
+     ],
+     [
+      -5.021,
+      38.38,
+      8.208
+     ]
+    ],
+    "radii": [
+     0.0,
+     4.7128,
+     3.4246,
+     4.3134,
+     4.688,
+     5.467,
+     0.0
+    ],
+    "sections": 6
+   }
+  },
+  {
+   "etape": "d1_bevel_edit_lignes_de_plan",
+   "edit_selected": true,
+   "message_edit": "Bevel Path: drag a corner to move it, a sand cut along the path for its turn's radius, a blue edge handle across for that flat line (Shift: every run). W rebuilds it, Esc leaves it",
+   "poignees": {
+    "cut": 10,
+    "edge": 12
+   },
+   "styles_poignees": [
+    "bevel_cut",
+    "bevel_edge",
+    "move",
+    "point"
+   ],
+   "etat_avant": {
+    "points": [
+     [
+      -9.071,
+      38.666
+     ],
+     [
+      5.687,
+      39.157
+     ],
+     [
+      17.557,
+      48.872
+     ],
+     [
+      17.348,
+      0.461
+     ],
+     [
+      -16.777,
+      0.572
+     ],
+     [
+      -16.616,
+      34.361
+     ],
+     [
+      -5.021,
+      38.38
+     ]
+    ],
+    "closed": false,
+    "rayons": {
+     "1": 4.7128,
+     "2": 3.4246,
+     "3": 4.3134,
+     "4": 4.688,
+     "5": 5.467
+    },
+    "sections": [
+     {
+      "a": [
+       -0.5954,
+       -0.1706
+      ],
+      "b": [
+       0.9573,
+       -0.405
+      ]
+     },
+     {
+      "a": [
+       -0.4262,
+       -0.0992
+      ],
+      "b": [
+       0.6837,
+       -0.3051
+      ]
+     },
+     {
+      "a": [
+       -0.4824,
+       -0.1991
+      ],
+      "b": [
+       1.06,
+       -0.402
+      ]
+     },
+     {
+      "a": [
+       -0.4922,
+       -0.1975
+      ],
+      "b": [
+       0.9323,
+       -0.3131
+      ]
+     },
+     {
+      "a": [
+       -0.9067,
+       -0.2211
+      ],
+      "b": [
+       0.7214,
+       -0.3954
+      ]
+     },
+     {
+      "a": [
+       -0.233,
+       -0.0616
+      ],
+      "b": [
+       0.8946,
+       -0.4578
+      ]
+     }
+    ]
+   },
+   "morceau": 4,
+   "a_avant": [
+    -15.881,
+    17.464
+   ],
+   "glisser": {
+    "geste": {
+     "mode": "'grab'",
+     "index": "('edge', 4, 'a')"
+    },
+    "message_pendant": "Bevel Path: edge moved along its face, rounding 2.07 cm wide",
+    "message": "Bevel Path: edge moved along its face, rounding 2.07 cm wide"
+   },
+   "a_apres": [
+    -15.292,
+    17.461
+   ],
+   "morceaux_changes": [
+    4
+   ],
+   "glisser_maj": {
+    "geste": {
+     "mode": "'grab'",
+     "index": "('edge', 4, 'a')"
+    },
+    "message_pendant": "Bevel Path: edge moved along its face, rounding 2.57 cm wide (every run)",
+    "message": "Bevel Path: edge moved along its face, rounding 2.57 cm wide (every run)"
+   },
+   "a_apres_maj": [
+    -14.699,
+    17.458
+   ],
+   "morceaux_changes_maj": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "etat_apres": {
+    "points": [
+     [
+      -9.071,
+      38.666
+     ],
+     [
+      5.687,
+      39.157
+     ],
+     [
+      17.557,
+      48.872
+     ],
+     [
+      17.348,
+      0.461
+     ],
+     [
+      -16.777,
+      0.572
+     ],
+     [
+      -16.616,
+      34.361
+     ],
+     [
+      -5.021,
+      38.38
+     ]
+    ],
+    "closed": false,
+    "rayons": {
+     "1": 4.7128,
+     "2": 3.4246,
+     "3": 4.3134,
+     "4": 4.688,
+     "5": 5.467
+    },
+    "sections": [
+     {
+      "a": [
+       -1.025,
+       -0.5796
+      ],
+      "b": [
+       0.9573,
+       -0.405
+      ]
+     },
+     {
+      "a": [
+       -0.9108,
+       -0.4412
+      ],
+      "b": [
+       0.6837,
+       -0.3051
+      ]
+     },
+     {
+      "a": [
+       -0.9062,
+       -0.6141
+      ],
+      "b": [
+       1.06,
+       -0.402
+      ]
+     },
+     {
+      "a": [
+       -0.9215,
+       -0.6068
+      ],
+      "b": [
+       0.9323,
+       -0.3131
+      ]
+     },
+     {
+      "a": [
+       -1.7735,
+       -1.0242
+      ],
+      "b": [
+       0.7214,
+       -0.3954
+      ]
+     },
+     {
+      "a": [
+       -0.7258,
+       -0.3918
+      ],
+      "b": [
+       0.8946,
+       -0.4578
+      ]
+     }
+    ]
+   },
+   "validate": true,
+   "message_W": "Bevel Path modified: 6 straight runs, 5 turns (Ctrl+Z to undo)",
+   "force_apres_W": {
+    "coins": 7,
+    "closed": false,
+    "corners": [
+     [
+      -9.071,
+      38.666,
+      8.235
+     ],
+     [
+      5.687,
+      39.157,
+      7.854
+     ],
+     [
+      17.557,
+      48.872,
+      8.051
+     ],
+     [
+      17.348,
+      0.461,
+      7.981
+     ],
+     [
+      -16.777,
+      0.572,
+      7.87
+     ],
+     [
+      -16.616,
+      34.361,
+      7.781
+     ],
+     [
+      -5.021,
+      38.38,
+      8.208
+     ]
+    ],
+    "radii": [
+     0.0,
+     4.7128,
+     3.4246,
+     4.3134,
+     4.688,
+     5.467,
+     0.0
+    ],
+    "sections": 6
+   }
+  },
+  {
+   "etape": "d2_bevel_fill",
+   "retour": "['|PLASMA_lines|plasma_container_02|plasma_container_02_mesh']",
+   "message": "plasma_container_02 made with 1 drawing. 1068 quads on the rounding (268 columns, 4 segments across, min angle 77 deg): Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh|plasma_container_02_meshShape": {
+     "faces": 1068,
+     "quads": 1068,
+     "tris": 0,
+     "sommets": 1340,
+     "angle_min": 77.2,
+     "angle_max": 107.1,
+     "bbox": [
+      -17.121,
+      -0.083,
+      6.952,
+      18.101,
+      45.75,
+      8.622
+     ]
+    }
+   }
+  },
+  {
+   "etape": "d3_bevel_coin_garde_son_rayon",
+   "edit_selected": true,
+   "coin": 2,
+   "avant": [
+    17.557,
+    48.872
+   ],
+   "rayon_avant": 3.4246,
+   "glisser": {
+    "geste": {
+     "mode": "'grab'",
+     "index": "2"
+    },
+    "message_pendant": "",
+    "message": ""
+   },
+   "apres": [
+    16.233,
+    49.268
+   ],
+   "rayon_apres": 3.4246,
+   "message_esc": "Editing dropped: the drawing stays as it was"
+  }
+ ],
+ "erreurs": [],
+ "termine": true
+}
