@@ -1,0 +1,54 @@
+{
+ "etape": "4b_dessin_vue_prepare",
+ "xray_dans_le_code": true,
+ "noeud_dessin": "|PLASMA_lines|plasma_tube_path_01|plasma_tube_path_01Shape",
+ "extra": [
+  {
+   "points": 35,
+   "ferme": false,
+   "couleur": null,
+   "xray": false
+  },
+  {
+   "points": 35,
+   "ferme": false,
+   "couleur": null,
+   "xray": false
+  },
+  {
+   "points": 35,
+   "ferme": false,
+   "couleur": null,
+   "xray": false
+  },
+  {
+   "points": 35,
+   "ferme": false,
+   "couleur": null,
+   "xray": false
+  },
+  {
+   "points": 33,
+   "ferme": false,
+   "couleur": null,
+   "xray": true
+  },
+  {
+   "points": 33,
+   "ferme": false,
+   "couleur": null,
+   "xray": true
+  },
+  {
+   "points": 33,
+   "ferme": false,
+   "couleur": [
+    0.3,
+    0.86,
+    0.84
+   ],
+   "xray": true
+  }
+ ],
+ "anneaux_xray": 3
+}

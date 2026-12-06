@@ -1,0 +1,439 @@
+{
+ "etape": "4_maj_cercle_du_joint",
+ "rayon_px": 114.0,
+ "avant": {
+  "start": -0.177,
+  "end": 20.53,
+  "lu": 17.474,
+  "coupes": 34,
+  "rayon": 1.128,
+  "joints": [
+   [
+    14.948,
+    1.0
+   ]
+  ],
+  "start_scale": 1.0,
+  "end_scale": 1.0,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -6.7,
+   39.5,
+   6.01
+  ],
+  "bout_fin": [
+   10.5,
+   44.23,
+   5.53
+  ],
+  "axe_fin": [
+   1.0,
+   0.0,
+   -0.02
+  ]
+ },
+ "sous_le_curseur": {
+  "poignee": "None",
+  "anneau": "('joint', 0)"
+ },
+ "message_a_l_appui": "",
+ "prise": "{'ref': 'wall', 'ring': ('joint', 0)}",
+ "message_pendant": "Tube Path: ring radius 0.68 cm (x0.60)",
+ "message": "Tube Path: ring radius 0.68 cm (x0.60)",
+ "mouvements": [
+  {
+   "px": [
+    1973,
+    1319
+   ],
+   "on_move_s": 0.0047,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34
+  },
+  {
+   "px": [
+    1973,
+    1315
+   ],
+   "on_move_s": 0.0045,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34
+  },
+  {
+   "px": [
+    1973,
+    1312
+   ],
+   "on_move_s": 0.0042,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34
+  },
+  {
+   "px": [
+    1973,
+    1308
+   ],
+   "on_move_s": 0.0043,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34
+  },
+  {
+   "px": [
+    1973,
+    1304
+   ],
+   "on_move_s": 0.0047,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34
+  },
+  {
+   "px": [
+    1973,
+    1300
+   ],
+   "on_move_s": 0.004,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34
+  },
+  {
+   "px": [
+    1973,
+    1296
+   ],
+   "on_move_s": 0.0043,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34
+  },
+  {
+   "px": [
+    1973,
+    1293
+   ],
+   "on_move_s": 0.0047,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34
+  },
+  {
+   "px": [
+    1973,
+    1289
+   ],
+   "on_move_s": 0.0046,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34
+  },
+  {
+   "px": [
+    1973,
+    1285
+   ],
+   "on_move_s": 0.0043,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34
+  },
+  {
+   "px": [
+    1973,
+    1281
+   ],
+   "on_move_s": 0.0043,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34
+  },
+  {
+   "px": [
+    1973,
+    1277
+   ],
+   "on_move_s": 0.004,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34
+  }
+ ],
+ "on_move_max_s": 0.0047,
+ "apres": {
+  "start": -0.177,
+  "end": 20.53,
+  "lu": 17.474,
+  "coupes": 34,
+  "rayon": 1.128,
+  "joints": [
+   [
+    14.948,
+    0.6
+   ]
+  ],
+  "start_scale": 1.0,
+  "end_scale": 1.0,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -6.7,
+   39.5,
+   6.01
+  ],
+  "bout_fin": [
+   10.5,
+   44.23,
+   5.53
+  ],
+  "axe_fin": [
+   1.0,
+   0.0,
+   -0.02
+  ]
+ },
+ "piles": [
+  5,
+  0
+ ],
+ "undo_redo": {
+  "avant": {
+   "start": -0.177,
+   "end": 20.53,
+   "lu": 17.474,
+   "coupes": 34,
+   "rayon": 1.128,
+   "joints": [
+    [
+     14.948,
+     0.6
+    ]
+   ],
+   "start_scale": 1.0,
+   "end_scale": 1.0,
+   "around": null,
+   "along": 1.0,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.5,
+    44.23,
+    5.53
+   ],
+   "axe_fin": [
+    1.0,
+    0.0,
+    -0.02
+   ]
+  },
+  "ctrl_z_touche": {
+   "override": [
+    true,
+    true
+   ],
+   "press": [
+    true,
+    true
+   ],
+   "release": [
+    true,
+    true
+   ]
+  },
+  "message_ctrl_z": "Undo",
+  "ctrl_z_change": true,
+  "apres_ctrl_z": {
+   "start": -0.177,
+   "end": 20.53,
+   "joints": [
+    [
+     14.948,
+     1.0
+    ]
+   ],
+   "start_scale": 1.0,
+   "end_scale": 1.0,
+   "around": null,
+   "along": 1.0,
+   "lu": 17.474
+  },
+  "ctrl_y_touche": {
+   "override": [
+    true,
+    true
+   ],
+   "press": [
+    true,
+    true
+   ],
+   "release": [
+    false,
+    false
+   ]
+  },
+  "message_ctrl_y": "Redo",
+  "ctrl_y_remet": true
+ },
+ "W": true,
+ "message_W": "Tube Path modified: 20.71 cm long, radius 1.13 cm (Ctrl+Z to undo)",
+ "data": {
+  "closed": false,
+  "start": -0.17745,
+  "end": 20.53015,
+  "scale": 1.0,
+  "joints": [
+   [
+    14.94786,
+    0.6
+   ]
+  ],
+  "dirs": [
+   null,
+   [
+    1.0,
+    0.00042,
+    0.0
+   ]
+  ],
+  "cuts": 34
+ }
+}
