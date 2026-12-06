@@ -13,7 +13,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(HERE)
-OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "essais_hors_maya", "tube_path_v0331")
+OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "essais_hors_maya", "tube_path_v0332")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 _argv, sys.argv = sys.argv, sys.argv[:1]

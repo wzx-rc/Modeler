@@ -1,4 +1,13 @@
-# PLASMA · Force Lines (v0.33.1)
+# PLASMA · Force Lines (v0.33.2)
+
+Fait en v0.33.2 (essai 0.33.1 dans Maya : montant suivi pour 3 clics sur 6, clic x 0 à 10-163°) :
+- Le montant de la poignée est ouvert d'un côté (il se fond dans le corps) : aucune coupe fermée n'y est ronde, et le suivi pas à pas le trouvait ou non selon l'endroit exact du clic. Il est maintenant cherché comme tel : des coupes ouvertes d'un côté, tournées de 15 à 90° depuis la barre, gardées seulement si trois coupes alignées le confirment. Le montant est lu jusqu'au corps, puis relié à la barre par un arc lisse.
+- Une coupe fermée qui n'est ni ronde ni de la forme du tube n'est plus prise (c'étaient les coupes fausses du coude, à l'origine des anneaux croisés).
+- Hors Maya, 38 clics sur la barre (x −4 à +5, quatre hauteurs) : le même tube à chaque fois, 19,2-20,4 cm, montant jusqu'à y 39,8-40,7, angles du Fill 75-108° (avant : 15 clics mauvais sur 38). Lecture en 0,7-1,1 s.
+- Le bout droit suit maintenant le départ de la barre qui repart vers l'arrière, à la jonction (x 9,1-9,6).
+
+
+# Avant : v0.33.1
 
 Fait en v0.33.1 (retours de l'essai 0.33.0 dans Maya, suite de « Essaie de continuer la longueur du tube ») :
 - Le coude et le montant gauche de la poignée sont suivis quel que soit le clic. Hors Maya, six clics sur la barre (x −4 à +5) : le tube descend jusqu'à y 39,4-41,2 (le bidon est à ~39). Le coude choisi est le plus tourné qui tombe sur une coupe ronde. Les bouts sont jugés sur leur vraie forme : le montant, plus rond que la barre, n'est plus rogné.

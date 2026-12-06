@@ -441,6 +441,18 @@ def _rotate(v, axis, ang):
     return _add(_add(_mul(v, c), _mul(_cross(axis, v), s_)), _mul(axis, _dot(axis, v) * (1 - c)))
 
 
+def _shape_gap(a, b):
+    """How far the shape of cut a is from b's (at a's size), best of a few turns."""
+    if not a.profile or not b.profile or b.r < 1e-9:
+        return 0.0
+    k = a.r / b.r
+    best = None
+    for sh in range(-2, 3):
+        g = math.sqrt(sum((a.profile[i] - k * b.profile[(i + sh) % RAYS]) ** 2 for i in range(RAYS)) / RAYS)
+        best = g if best is None else min(best, g)
+    return best
+
+
 def _try(surface, cur, way, med, d, step_len, loose=False):
     """Next cut going from cur along d (unit, the way of travel), or None."""
     guess = _add(cur.c, _mul(d, step_len))
@@ -464,6 +476,8 @@ def _try(surface, cur, way, med, d, step_len, loose=False):
     nxt = section(surface, guess, _mul(d, way), med)
     if nxt is None or abs(nxt.r - med) > RADIUS_DRIFT * med:
         return None
+    if nxt.rms > 0.12 * nxt.r and _shape_gap(nxt, cur) > 0.04 * nxt.r:
+        return None     # v0.33.2: neither round nor the tube's shape (a leg open on one side, read wrong)
     t = _unit(_sub(nxt.c, cur.c))
     if _dot(t, d) < 0.5 or _dot(t, _mul(cur.axis, way)) < 0.2:
         return None
@@ -533,13 +547,107 @@ def _wall_gap(surface, cut):
     return gaps[len(gaps) // 2]
 
 
-def _elbow(surface, cur, way, med, pace, plane=None):
+def _leg(surface, cur, way, med, pace):
+    """v0.33.2 (PC test of 0.33.1: the elbow was found or not depending on where
+    the click fell): past a tight elbow, the tube goes on as a leg merging into
+    the body, open on one side (no closed cut there). The leg is looked for as
+    such: half-open cuts in a direction turned 30 to 100 degrees from cur, a
+    little past it, kept only if two more along the same line confirm it. Then
+    the leg is read down to its end, and joined to cur by a smooth arc. [cuts]
+    (arc + leg) or None; _leg.score says how good (lower is better)."""
+    a = _mul(cur.axis, way)
+    u, v = _basis(a)
+    best, score = None, None
+    for tilt in (90.0, 75.0, 60.0, 45.0, 30.0, 15.0):
+        t = math.radians(tilt)
+        for k in range(12):
+            az = 2.0 * math.pi * k / 12
+            side = _add(_mul(u, math.cos(az)), _mul(v, math.sin(az)))
+            d = _unit(_add(_mul(a, math.cos(t)), _mul(side, math.sin(t))))
+            for s1 in (0.0, 0.75, 1.5):
+                for s2 in (1.5, 2.5):
+                    q = _add(cur.c, _add(_mul(a, s1 * med), _mul(d, s2 * med)))
+                    c1 = loose_section(surface, q, d, med, cur)
+                    if c1 is None:
+                        continue
+                    off = _sub(c1.c, q)
+                    if _len(_sub(off, _mul(d, _dot(off, d)))) > 0.6 * med:
+                        continue
+                    run = [c1]
+                    for j in (1, 2):
+                        cj = loose_section(surface, _add(c1.c, _mul(d, j * 0.8 * med)), d, med, cur)
+                        if cj is None:
+                            break
+                        run.append(cj)
+                    if len(run) < 3:
+                        continue
+                    line = _unit(_sub(run[2].c, run[0].c))
+                    if _dot(line, d) < 0.9:
+                        continue
+                    if _dot(_sub(run[0].c, cur.c), a) < -0.25 * med:
+                        continue        # behind cur: the bar itself
+                    sc = sum(c.rms / c.r for c in run) / 3.0 + 0.3 * (1.0 - _dot(line, d))
+                    if score is None or sc < score:
+                        best, score = (run[0], line), sc
+    if best is None:
+        return None
+    _leg.score = score
+    top, d = best
+    # up the leg toward the elbow, as far as its cuts go on
+    for _ in range(6):
+        c = loose_section(surface, _sub(top.c, _mul(d, 0.5 * pace)), d, med, cur)
+        if c is None or _dot(_sub(c.c, cur.c), a) < 0.0 or _len(_sub(c.c, cur.c)) < 1.2 * med:
+            break
+        top = c
+    # down the leg, to where it stops being a tube (the body)
+    leg = [top]
+    for _ in range(int(20.0 * med / pace)):
+        last = leg[-1]
+        ax = d if len(leg) < 3 else _unit(_sub(leg[-1].c, leg[-3].c))
+        c = loose_section(surface, _add(last.c, _mul(ax, pace)), ax, med, cur)
+        if c is None or _dot(_unit(_sub(c.c, last.c)), d) < math.cos(math.radians(25.0)):
+            break
+        leg.append(c)
+    for i, c in enumerate(leg):
+        c.leg = True          # read as a leg: its open side is the body
+        nb = leg[min(i + 1, len(leg) - 1)].c if len(leg) > 1 else _add(c.c, d)
+        pb = leg[max(i - 1, 0)].c if len(leg) > 1 else c.c
+        ax = _unit(_sub(nb, pb)) if _len(_sub(nb, pb)) > 1e-9 else d
+        c.axis = _mul(ax, way)
+    # the arc: a cubic from cur (along a) to the top of the leg (along d)
+    p0, p3 = cur.c, top.c
+    h = 0.5 * _len(_sub(p3, p0))
+    p1, p2 = _add(p0, _mul(a, h)), _sub(p3, _mul(d, h))
+
+    def bez(f):
+        g = 1.0 - f
+        return _add(_add(_mul(p0, g * g * g), _mul(p1, 3 * g * g * f)), _add(_mul(p2, 3 * g * f * f), _mul(p3, f * f * f)))
+    span = sum(_len(_sub(bez((i + 1) / 20.0), bez(i / 20.0))) for i in range(20))
+    count = max(1, int(round(span / pace)))
+    out = []
+    for i in range(1, count):
+        f = i / float(count)
+        c = bez(f)
+        ax = _unit(_sub(bez(min(1.0, f + 0.02)), bez(max(0.0, f - 0.02))))
+        mid = Cut(c, _mul(ax, way), cur.r * (1 - f) + top.r * f, 0.0, 1.0, None,
+                  [x * (1 - f) + y * f for x, y in zip(cur.profile, top.profile)])
+        mid.u = _unit(_sub(cur.u, _mul(mid.axis, _dot(cur.u, mid.axis))))
+        if _len(mid.u) < 0.5:
+            mid.u = _basis(mid.axis)[0]
+        mid.loose = True
+        out.append(mid)
+    return out + leg
+
+
+_leg.score = 0.0
+
+
+def _elbow(surface, cur, way, med, pace):
     """A tight elbow (bend radius about the tube's): no cut in it is round, the
     tube is found again past it. Cuts are looked for at the end of circular
     bends of 45 to 90 degrees all around (closed, or open on one side); the
-    roundest one found is joined to cur by cuts along the arc. [cuts] or None.
-    plane: normal of the turn begun before (a second elbow goes on turning the
-    same way, v0.33.1)."""
+    roundest one found is joined to cur by cuts along the arc. [cuts] or None
+    (_elbow.score: how good the landing is, lower is better)."""
     d0 = _mul(cur.axis, way)
     u, v = _basis(d0)
     best, score = None, None
@@ -550,8 +658,6 @@ def _elbow(surface, cur, way, med, pace, plane=None):
             for k in range(12):
                 az = 2.0 * math.pi * k / 12
                 side = _add(_mul(u, math.cos(az)), _mul(v, math.sin(az)))
-                if plane is not None and abs(_dot(side, plane)) > 0.5:
-                    continue
                 c = _add(cur.c, _add(_mul(d0, R * math.sin(th)), _mul(side, R * (1.0 - math.cos(th)))))
                 ax_dir = _unit(_add(_mul(d0, math.cos(th)), _mul(side, math.sin(th))))
                 # past the elbow, a closed round cut (v0.33.1: a half-open one
@@ -569,6 +675,7 @@ def _elbow(surface, cur, way, med, pace, plane=None):
                     best, score = (cut, side, th, R), sc
     if best is None:
         return None
+    _elbow.score = score
     cut, side, th, R = best
     count = max(1, int(round(R * th / pace)))
     out = []
@@ -586,6 +693,9 @@ def _elbow(surface, cur, way, med, pace, plane=None):
         out.append(mid)
     out.append(cut)
     return out
+
+
+_elbow.score = 0.0
 
 
 def trace(surface, p, n, step=None, max_cuts=600):
@@ -608,7 +718,6 @@ def trace(surface, p, n, step=None, max_cuts=600):
         loose_run = 0.0
         run_axis = None
         elbows = 0
-        start_axis = first.axis
         for _ in range(max_cuts):
             med = sorted(rs)[len(rs) // 2]
             nxt = _advance(surface, cur, way, med, pace, prev)
@@ -624,27 +733,22 @@ def trace(surface, p, n, step=None, max_cuts=600):
                     stop = True
             if stop:
                 bend = None
-                if elbows < 1:
-                    # an elbow, looked for from the last closed cut (v0.33.1: the
-                    # half-open ones before it may already lean into the plate)
+                if not elbows:
+                    # past the last closed cut (the half-open ones after it may
+                    # already lean into the plate): a leg open on one side
+                    # (v0.33.2), else a closed tube past a tight elbow
                     keep = len(out[way])
                     while keep and getattr(out[way][keep - 1], "loose", False):
                         keep -= 1
                     base = out[way][keep - 1] if keep else first
-                    plane = None
-                    if elbows:
-                        plane = _unit(_cross(start_axis, base.axis))
-                        if _len(plane) < 0.5:
-                            plane = None
-                    bend = _elbow(surface, base, way, med, pace, plane)
-                    if bend is not None and elbows:
-                        # a second, short elbow ends the first one (it may land
-                        # half way round): the whole turn stays under 110 degrees
-                        if _dot(bend[-1].axis, start_axis) < math.cos(math.radians(110.0)):
-                            bend = None
+                    leg = _leg(surface, base, way, med, pace)
+                    if leg is not None:
+                        del out[way][keep:]
+                        out[way].extend(leg)
+                        bent[way] = 1
+                        break
+                    bend = _elbow(surface, base, way, med, pace)
                     if bend is not None:
-                        if not elbows:
-                            start_axis = base.axis
                         del out[way][keep:]
                 if bend is None:
                     break
@@ -695,7 +799,8 @@ def trace(surface, p, n, step=None, max_cuts=600):
                         cuts = keep
                     break
         for end in (0, -1):
-            while len(cuts) > 3 and _wall_gap(surface, cuts[end]) > 0.12 * cuts[end].r:
+            while len(cuts) > 3 and not getattr(cuts[end], "leg", False) and \
+                    _wall_gap(surface, cuts[end]) > 0.12 * cuts[end].r:
                 cuts.pop(end)
         # the last cuts where the tube meets the body are no longer its shape
         # (one side opens onto the body)
