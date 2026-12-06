@@ -79,6 +79,8 @@ def run(out_dir=None, quit_after=True):
         circ = c.scene.create(_circle(3.0, 2.0, 1.0))
         cmds.select([c.scene.find(rect)[0], c.scene.find(circ)[0]], replace=True)
         mesh = c.fill_selected(0, True)
+        if isinstance(mesh, (list, tuple)):
+            mesh = mesh[0] if mesh else None     # plasmaQuadFill gives a list in Maya
         REPORT["etapes"]["fill"] = {"mesh": mesh, "message": c.session.message, "maillages": _mesh_info(c),
                                     "etats": c.mesh_states()}
         _save(out_dir, "fill")
@@ -145,7 +147,8 @@ def run(out_dir=None, quit_after=True):
         REPORT["termine"] = True
     except Exception:  # noqa: BLE001
         REPORT["erreurs"]["run"] = traceback.format_exc()
-    _save(out_dir, "fin")
+        REPORT["erreurs"]["apres_etape"] = REPORT.get("derniere_etape")
+    _save(out_dir, "fin" if REPORT.get("termine") else "erreur")
     if quit_after:
         from . import bench
         bench._quit()
