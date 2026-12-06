@@ -1,4 +1,16 @@
-# PLASMA · Force Lines (v0.34.0)
+# PLASMA · Force Lines (v0.35.0)
+
+Fait en v0.35.0 (Romain, 6 déc 2026 18 h 25 : « Avec shift on peut faire une nouvelle extension dans la continuité, avec un nouvel anneau qu'on peut scale [en rayon] avec Shift + drag. CTRL + Drag change la segmentation de tout le mesh ») :
+- **Maj + glisser l'anneau de début ou de fin** : une nouvelle extension dans la continuité. L'ancien anneau reste en place (anneau de jonction) et un nouvel anneau part au bout, tout droit dans la tangente du tube (pas de lecture du scan pendant ce geste). Un Maj+clic sans glisser ne laisse aucun anneau en trop.
+- **Maj + glisser le cercle d'un anneau** (début, fin ou jonction) : change le rayon de cet anneau. Entre deux anneaux de rayons différents, le tube passe en cône. Rayon gardé à la sauvegarde.
+- **Ctrl + glisser n'importe où** : segmentation de tout le maillage. Gauche / droite = nombre de quads autour (2 de plus tous les 25 px, 4 à 64), haut / bas = longueur des quads le long du tube. L'aperçu montre les lignes du futur maillage pendant le glissé.
+- Ctrl+Z / Ctrl+Y annulent chacun de ces gestes.
+- **Anneau de fin bloqué (essai 0.34.0)** : quand le scan ne se lit plus au bout (raccord des trois barres), l'anneau tiré quitte la partie lue là où sa tangente vise le curseur, puis va tout droit. Il ne reste plus collé à la jonction.
+- Hors Maya, sur le jerrycan : anneaux tirés (montant gauche suivi, droite tout droit jusqu'à x 12), extension à Maj avec anneau de fin à ×0,55, segmentation 20 autour ; Fill 83,6-96,6°. 407 tests.
+- Rappel : le rayon du Fill (1,229 pour 1,13 lu) inclut le décalage de 0,1 du dessin au-dessus du scan.
+
+
+# Avant : v0.34.0
 
 Fait en v0.34.0 (Romain, 6 déc 2026 18 h : « il faut surtout que l'utilisateur puisse prendre les anneaux de départ et de fin et les faire tirer [...] ça puisse s'adapter au scan, tout en maintenant une forme cylindrique [...] un tube parfaitement avec le même rayon tout du long ») :
 - **Tube rond, un seul rayon** : le Tube Path est un vrai cylindre, un rayon (la moyenne lue) du début à la fin. Il ne suit plus les ovales ni les renflements du scan (finis les 1,5 cm au bout droit).

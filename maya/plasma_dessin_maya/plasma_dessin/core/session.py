@@ -70,7 +70,8 @@ UNDO = "undo"     # Ctrl+Z while a Classic contour has steps to undo
 REDO = "redo"     # Ctrl+Shift+Z / Ctrl+Y
 BEVEL_PATH_KEYS = "Click: the whole rounding   Drag: a stretch of it   Esc: drop the drag   Ctrl+Z: undo"
 TUBE_PATH_KEYS = "Click: the whole tube   Drag along it: a stretch   Esc: drop the drag   Ctrl+Z: undo"
-TUBE_EDIT_KEYS = ("Drag a white cut: start / end   Drag the sand handle: radius   W save   Esc leave it   "
+TUBE_EDIT_KEYS = ("Drag a white ring: start / end   Shift + drag a ring: new extension (centre) / its radius "
+                  "(circle)   Ctrl + drag: segmentation   Sand handle: radius   W save   Esc leave it   "
                   "Ctrl+Z: undo a move")
 CLASSIC_KEYS = ("W validate   Enter close the loop   Esc clear (Ctrl+Z brings it back)   "
                 "Delete / Backspace: remove the point   Ctrl+Z: undo a point   G: guide line")
@@ -2512,15 +2513,40 @@ class Session:
         self._tube_view = tuple(ev.ray[1]) if getattr(ev, "ray", None) else None
         ed = self.tube_edit
         if ed is not None:
-            ref = self._tube_handle_under(ev)
-            if ref is None:
-                self.message = "Tube Path: drag a white cut (start / end) or the sand handle (radius), W saves"
+            tp = ed["tp"]
+            if ev.ctrl:
+                # v0.35.0 (Romain 18 h 25: « CTRL + Drag change la segmentation de
+                # tout le mesh »): left / right = around, up / down = along
+                ed["undo"].append(tp.state())
+                ed["redo"] = []
+                ed["grab"] = {"ref": "seg", "s0": tuple(ev.screen), "around0": int(tp.around or 16),
+                              "along0": tp.along}
                 self._changed()
                 return
-            tp = ed["tp"]
-            ed["undo"].append((tp.start, tp.end, tp.scale))
+            ref = self._tube_handle_under(ev)
+            ring = None
+            if ev.shift and ref not in ("start", "end"):
+                ring = self._tube_ring_under(ev)
+            if ref is None and ring is None:
+                self.message = ("Tube Path: drag a white ring (start / end), the sand handle (radius); "
+                                "Shift + drag a ring: new extension (from its centre) or its radius (its circle); "
+                                "Ctrl + drag: segmentation. W saves")
+                self._changed()
+                return
+            ed["undo"].append(tp.state())
             ed["redo"] = []
-            ed["grab"] = {"ref": ref, "scale0": tp.scale}
+            if ring is not None:
+                ed["grab"] = {"ref": "wall", "ring": ring}
+            else:
+                ed["grab"] = {"ref": ref, "scale0": tp.scale, "shift": bool(ev.shift)}
+                if ev.shift and ref in ("start", "end") and not tp.closed:
+                    # « une nouvelle extension dans la continuité, avec un nouvel
+                    # anneau »: the ring stays where it is, as a joint; a new end
+                    # ring is pulled on, straight in line with the tube
+                    x = tp.end if ref == "end" else tp.start
+                    f = tp.end_scale if ref == "end" else tp.start_scale
+                    tp.joints.append([x, f])
+                    self.message = "Tube Path: new extension, drag it out (the ring left behind is a joint)"
             self._changed()
             return
         scan = self._bevel_surface()
@@ -2569,7 +2595,11 @@ class Session:
             ed["grab"] = None
             if g is not None:
                 tp = ed["tp"]
-                if ed["undo"] and ed["undo"][-1] == (tp.start, tp.end, tp.scale):
+                if g.get("shift") and g.get("ref") in ("start", "end") and tp.joints:
+                    # an extension not pulled out: no joint on top of its ring
+                    x = tp.end if g["ref"] == "end" else tp.start
+                    tp.joints = [j for j in tp.joints if abs(j[0] - x) > 1e-6]
+                if ed["undo"] and ed["undo"][-1] == tp.state():
                     ed["undo"].pop()          # nothing moved: no undo step
             self._changed()
             return
@@ -2646,7 +2676,7 @@ class Session:
             return False
         self._before_edit = (self.tool, self.guide)
         lf = self.access.lifter
-        self.tube_edit = {"tp": tp, "orig": (tp.start, tp.end, tp.scale), "undo": [], "redo": [],
+        self.tube_edit = {"tp": tp, "orig": tp.state(), "undo": [], "redo": [],
                           "grab": None, "hover": None,
                           "scan": None if lf is None else getattr(lf, "scan", None)}
         self.editing = comp_id
@@ -2668,8 +2698,33 @@ class Session:
         if not tp.closed:
             out.append(("start", tp.at(a)[0]))
             out.append(("end", tp.at(b)[0]))
+            for i, (x, _f) in enumerate(tp.joints):
+                out.append((("joint", i), tp.at(x)[0]))
         out.append(("radius", self._tube_radius_point(tp)))
         return out
+
+    def _tube_ring_under(self, ev, near=10.0):
+        """The ring whose circle is under the cursor: "start", "end", ("joint",
+        i) or None."""
+        tp = self.tube_edit["tp"]
+        if tp.closed:
+            return None
+        proj = self._p3(ev)
+        best, found = near, None
+        rings = [("start", tp.start), ("end", tp.end)] + [(("joint", i), x) for i, (x, _f) in enumerate(tp.joints)]
+        for ref, x in rings:
+            pts = [proj(q) for q in tp.ring(x, 32)]
+            for p0, p1 in zip(pts, pts[1:]):
+                if p0 is None or p1 is None:
+                    continue
+                dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+                l2 = dx * dx + dy * dy
+                t = 0.0 if l2 < 1e-12 else max(0.0, min(1.0, ((ev.screen[0] - p0[0]) * dx
+                                                              + (ev.screen[1] - p0[1]) * dy) / l2))
+                d = math.hypot(p0[0] + dx * t - ev.screen[0], p0[1] + dy * t - ev.screen[1])
+                if d < best:
+                    best, found = d, ref
+        return found
 
     def _tube_radius_point(self, tp):
         """The wall in the middle of the kept part, on the side seen from the eye
@@ -2699,6 +2754,54 @@ class Session:
         tp = self.tube_edit["tp"]
         proj = self._p3(ev)
         ref = g["ref"]
+        if ref == "seg":
+            dx = ev.screen[0] - g["s0"][0]
+            dy = ev.screen[1] - g["s0"][1]
+            tp.around = int(max(4, min(64, g["around0"] + 2 * int(round(dx / 25.0)))))
+            tp.along = max(0.25, min(4.0, g["along0"] * 2.0 ** (dy / 120.0)))
+            v, f, info = tpm.tube_mesh(tp, around=tp.around)
+            self.message = "Tube Path: segmentation %d around x %d rings (quads x%.2f along)" % (
+                tp.around, info.get("rings", 0), tp.along)
+            return
+        if ref == "wall":
+            ring = g["ring"]
+            x = tp.start if ring == "start" else tp.end if ring == "end" else tp.joints[ring[1]][0]
+            c, ax, _r = tp.at(x)
+            c0 = proj(c)
+            u, _v = tpm._basis(ax)
+            # pixels of one unit of factor: the tube's radius (factor 1) on screen
+            w = proj(tpm._add(c, tpm._mul(u, tp.radius())))
+            view = getattr(self, "_tube_view", None)
+            if view is not None:
+                d = tpm._cross(ax, view)
+                if tpm._len(d) > 1e-6:
+                    w = proj(tpm._add(c, tpm._mul(tpm._unit(d), tp.radius())))
+            if c0 is None or w is None:
+                return
+            full = math.hypot(w[0] - c0[0], w[1] - c0[1])
+            if full < 1.0:
+                return
+            f = max(0.1, min(5.0, math.hypot(ev.screen[0] - c0[0], ev.screen[1] - c0[1]) / full))
+            if ring == "start":
+                tp.start_scale = f
+            elif ring == "end":
+                tp.end_scale = f
+            else:
+                tp.joints[ring[1]][1] = f
+            self.message = "Tube Path: ring radius %s (x%.2f)" % (self._fmt(tp.radius() * f), f)
+            return
+        if isinstance(ref, tuple) and ref[0] == "joint":
+            bx = self._tube_nearest_x(tp, proj, ev)
+            if bx is None:
+                return
+            gap = 0.5 * tp.radius()
+            others = sorted(x for k, (x, _f) in enumerate(tp.joints) if k != ref[1])
+            lo = max([tp.start] + [x for x in others if x < tp.joints[ref[1]][0]]) + gap
+            hi = min([tp.end] + [x for x in others if x > tp.joints[ref[1]][0]]) - gap
+            if lo < hi:
+                tp.joints[ref[1]][0] = max(lo, min(hi, bx))
+            self.message = "Tube Path: joint ring moved"
+            return
         if ref == "radius":
             x = 0.5 * sum(tp.span())
             c = proj(tp.at(x)[0])
@@ -2723,35 +2826,181 @@ class Session:
         bx = self._tube_nearest_x(tp, proj, ev)
         if bx is None:
             return
-        scan = ed.get("scan")
+        scan = None if g.get("shift") else ed.get("scan")   # Shift: straight on, in line
         L = tp.length()
-        if scan is not None and (bx > L if ref == "end" else bx < 0.0):
+        r = tp.read_radius()
+        # read further when the ring is pulled past the read part, or held near
+        # its end with the cursor away from the tube (round an elbow)
+        near_end = bx > L - 2.0 * r if ref == "end" else bx < 2.0 * r
+        grew = False
+        past_end = bx > L if ref == "end" else bx < 0.0
+        if scan is not None and near_end and (past_end or self._tube_off_screen(tp, proj, ev, bx)):
+            n0 = len(tp.cuts)
             try:
                 if ref == "end":
                     tpm.extend(scan, tp, True, bx - L + tp.read_radius())
                 else:
-                    shift = tpm.extend(scan, tp, False, -bx + tp.read_radius())
-                    if shift > 0.0:
-                        tp.start += shift
-                        tp.end += shift
-                        ed["orig"] = (ed["orig"][0] + shift, ed["orig"][1] + shift, ed["orig"][2])
-                        for k in ("undo", "redo"):
-                            ed[k] = [(a + shift, b + shift, c) for a, b, c in ed[k]]
+                    tpm.extend(scan, tp, False, -bx + tp.read_radius())
+                    self._tube_shift(tp.length() - L)
             except Exception:  # noqa: BLE001 - the scan not read further: straight on
                 pass
+            grew = len(tp.cuts) > n0
             bx = self._tube_nearest_x(tp, proj, ev)
             if bx is None:
                 return
             L = tp.length()
+        if not grew and not g.get("shift") and self._tube_at_read_end(tp, proj, ref, bx):
+            # only at the end of what was read: the scan cannot go where the
+            # cursor is, the ring leaves it (inside the read part, it slides)
+            bx = self._tube_turn_off(tp, proj, ev, ref, bx)
+        L = tp.length()
         gap = min(2.0 * tp.radius(), 0.25 * L)
+        js = [x for x, _f in tp.joints]
         if ref == "start":
-            tp.start = min(bx, tp.end - gap)
+            tp.start = min(bx, tp.end - gap, (min(js) - 0.5 * tp.radius()) if js else bx)
         else:
-            tp.end = max(bx, tp.start + gap)
+            tp.end = max(bx, tp.start + gap, (max(js) + 0.5 * tp.radius()) if js else bx)
         past = max(0.0, -tp.start) + max(0.0, tp.end - L)
         self.message = "Tube Path: %s cut moved, %s long (%s read on the scan%s)" % (
             ref, self._fmt(tp.end - tp.start), self._fmt(L),
             ", %s carried on straight" % self._fmt(past) if past > 1e-6 else "")
+
+    def _tube_at_read_end(self, tp, proj, ref, bx):
+        """True when the read part left past the ring at bx is short on screen
+        (two radii of the tube): at its end, or the rest goes toward the view."""
+        L = tp.length()
+        a, b = (bx, L) if ref == "end" else (0.0, bx)
+        if b - a <= 1e-9:
+            return True
+        c, ax, r = tp.at(bx)
+        c0 = proj(c)
+        u, _v = tpm._basis(ax)
+        w = proj(tpm._add(c, tpm._mul(u, r)))
+        if c0 is None or w is None:
+            return True
+        r_px = max(4.0, math.hypot(w[0] - c0[0], w[1] - c0[1]))
+        n = 12
+        prev, run = None, 0.0
+        for i in range(n + 1):
+            q = proj(tp.at(a + (b - a) * i / float(n))[0])
+            if q is not None and prev is not None:
+                run += math.hypot(q[0] - prev[0], q[1] - prev[1])
+            prev = q
+        return run < 2.0 * r_px
+
+    def _tube_off_screen(self, tp, proj, ev, bx, near=None):
+        """(near, radius in pixels) when the cursor is farther from the ring at
+        bx than near (default: 0.6 x the tube's radius on screen, 10 to 30 pixels),
+        else None."""
+        c, ax, r = tp.at(bx)
+        c0 = proj(c)
+        if c0 is None:
+            return None
+        u, _v = tpm._basis(ax)
+        w = proj(tpm._add(c, tpm._mul(u, r)))
+        r_px = math.hypot(w[0] - c0[0], w[1] - c0[1]) if w is not None else 20.0
+        r_px = max(r_px, 4.0)
+        if near is None:
+            near = max(10.0, min(30.0, 0.6 * r_px))
+        if math.hypot(c0[0] - ev.screen[0], c0[1] - ev.screen[1]) < near:
+            return None
+        return near, r_px
+
+    def _tube_turn_off(self, tp, proj, ev, ref, bx):
+        """v0.34.1 (PC test of 0.34.0: the end ring stuck where the read part
+        turned toward the back, the cursor going on to the right): when the cursor
+        is far from the tube on screen, the ring leaves the read part where its
+        tangent points at the cursor, and goes on straight from there (the read
+        part past that point is dropped). Returns the abscissa of the ring."""
+        L = tp.length()
+        straight = bx > L if ref == "end" else bx < 0.0
+        off = self._tube_off_screen(tp, proj, ev, bx, 6.0 if straight else None)
+        if not off:
+            return bx
+        near, r_px = off
+        per_unit = r_px / max(tp.radius(), 1e-9)
+        ed = self.tube_edit
+        # the read part near the dragged end only (8 radii): the tube turns off
+        # there, not back at the other end
+        reach = 8.0 * tp.read_radius()
+        lo, hi = (max(tp.start, L - reach), L) if ref == "end" else (0.0, min(tp.end, reach))
+        count = max(8, min(400, 8 * len(tp.cuts)))
+        best = None
+        for i in range(count + 1):
+            x = lo + (hi - lo) * i / float(count)
+            c, ax, _r = tp.at(x)
+            s0 = proj(c)
+            s1 = proj(tpm._add(c, ax if ref == "end" else tpm._mul(ax, -1.0)))
+            if s0 is None or s1 is None:
+                continue
+            tx, ty = s1[0] - s0[0], s1[1] - s0[1]
+            unit = math.hypot(tx, ty)
+            if unit < 0.4 * per_unit:
+                continue                  # toward the view: no way to follow the cursor
+            tx, ty = tx / unit, ty / unit
+            u = (ev.screen[0] - s0[0]) * tx + (ev.screen[1] - s0[1]) * ty
+            if u <= 0.0:
+                continue
+            d = abs((ev.screen[0] - s0[0]) * ty - (ev.screen[1] - s0[1]) * tx)
+            # the point nearest to the dragged end whose tangent aims at the
+            # cursor within a few pixels; else the best aimed one
+            # (a tangent nearly in the screen plane first: one leaning toward
+            # the view would send the tube where the eye cannot see it)
+            flat = unit >= 0.97 * per_unit
+            key = (0 if d <= 6.0 and flat else 1 if d <= 6.0 else 2, -x if ref == "end" else x, d)
+            if best is None or key < best[3]:
+                best = (d, x, u / unit, key)
+        if best is None or best[0] > max(near, 30.0):
+            return bx
+        best = best[:3]
+        # refined around the best sample
+        step = (hi - lo) / float(count)
+        for x in [best[1] + step * (k / 10.0 - 1.0) for k in range(21)]:
+            if not lo <= x <= hi:
+                continue
+            c, ax, _r = tp.at(x)
+            s0 = proj(c)
+            s1 = proj(tpm._add(c, ax if ref == "end" else tpm._mul(ax, -1.0)))
+            if s0 is None or s1 is None:
+                continue
+            tx, ty = s1[0] - s0[0], s1[1] - s0[1]
+            unit = math.hypot(tx, ty)
+            if unit < 0.4 * per_unit:
+                continue
+            tx, ty = tx / unit, ty / unit
+            u = (ev.screen[0] - s0[0]) * tx + (ev.screen[1] - s0[1]) * ty
+            d = abs((ev.screen[0] - s0[0]) * ty - (ev.screen[1] - s0[1]) * tx)
+            if u > 0.0 and d < best[0]:
+                best = (d, x, u / unit)
+        _d, x, far = best
+        if ref == "end":
+            tp.cut_at(x, True)
+            return tp.length() + far
+        tp.cut_at(x, False)
+        self._tube_shift(tp.length() - L)
+        return -far
+
+    def _tube_shift(self, shift):
+        """The read part changed before the start: every abscissa of the edit
+        moves by shift (the end side of the tube has not moved)."""
+        if abs(shift) < 1e-12:
+            return
+        ed = self.tube_edit
+        tp = ed["tp"]
+        tp.start += shift
+        tp.end += shift
+        for j in tp.joints:
+            j[0] += shift
+
+        def moved(st):
+            st = dict(st)
+            st["start"] += shift
+            st["end"] += shift
+            st["joints"] = [[x + shift, f] for x, f in st["joints"]]
+            return st
+        ed["orig"] = moved(ed["orig"])
+        for k in ("undo", "redo"):
+            ed[k] = [moved(st) for st in ed[k]]
 
     def _tube_nearest_x(self, tp, proj, ev):
         """Abscissa of the centre line (and its straight continuation past both
@@ -2790,7 +3039,7 @@ class Session:
             return False
         tp = ed["tp"]
         if action in (VALIDATE, ENTER):
-            if (tp.start, tp.end, tp.scale) == ed["orig"]:
+            if tp.state() == ed["orig"]:
                 self.message = "Tube Path unchanged"
             else:
                 self.scene.update(self.editing, self.export_tube(tp))
@@ -2810,8 +3059,8 @@ class Session:
             src, dst = (ed["undo"], ed["redo"]) if action == UNDO else (ed["redo"], ed["undo"])
             if not src:
                 return False
-            dst.append((tp.start, tp.end, tp.scale))
-            tp.start, tp.end, tp.scale = src.pop()
+            dst.append(tp.state())
+            tp.set_state(src.pop())
             self.message = "Undo" if action == UNDO else "Redo"
             self._changed()
             return True
@@ -2849,8 +3098,20 @@ class Session:
                 lines.append((tp.centre_line(b, L, 12), "trace"))
             lines.append((tp.ring(a), "cut"))
             lines.append((tp.ring(b), "cut"))
-        for w in tp.wall_lines(4):
-            lines.append((w, "tube"))
+            for x, _f in tp.joints:
+                lines.append((tp.ring(x), "cut"))
+        g = ed.get("grab") or {}
+        if tp.around or g.get("ref") == "seg":
+            # v0.35.0: the segmentation as it will be filled (Ctrl + drag)
+            around = int(tp.around or 16)
+            for w in tp.wall_lines(around, count=60):
+                lines.append((w, "tube"))
+            size = 2.0 * math.pi * tp.radius() / around * tp.along
+            for x in tpm._ring_places(tp, a, max(b - a, 1e-9), size)[1:-1]:
+                lines.append((tp.ring(x, around), "tube"))
+        else:
+            for w in tp.wall_lines(4):
+                lines.append((w, "tube"))
         ov.bevel3d = lines
         hot = (ed.get("grab") or {}).get("ref") or ed.get("hover")
         handles = []

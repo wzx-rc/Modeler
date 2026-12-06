@@ -274,6 +274,16 @@ class TubePath:
         self.scale = scale                 # the wall pushed out / in (radius handle)
         self._rad = None
         self._grow = {}                    # reading further past an end (extend)
+        # v0.35.0 (Romain 18 h 25: « Avec shift on peut faire une nouvelle
+        # extension dans la continuité, avec un nouvel anneau qu'on peut scale
+        # radius avec Shift + drag. CTRL + Drag change la segmentation de tout le
+        # mesh »): rings in between ([abscissa, radius factor]), the factor of
+        # the start / end rings, and the segmentation (around, length of quads)
+        self.joints = []
+        self.start_scale = 1.0
+        self.end_scale = 1.0
+        self.around = None                 # None: from Rounding (BAKE page)
+        self.along = 1.0                   # quad length factor along the tube
 
     def centre(self):
         return [c.c for c in self.cuts]
@@ -294,6 +304,40 @@ class TubePath:
 
     def radius(self):
         return self.read_radius() * self.scale
+
+    def rings(self):
+        """[(abscissa, factor)] of the start ring, the joints and the end ring."""
+        a, b = self.span()
+        if self.closed:
+            return [(a, 1.0), (b, 1.0)]
+        js = sorted((min(max(x, a), b), f) for x, f in self.joints)
+        return [(a, self.start_scale)] + js + [(b, self.end_scale)]
+
+    def radius_at(self, x):
+        """Radius at abscissa x: the tube's, times the ring factors (straight in
+        between two rings: a cone; the same past the end rings)."""
+        rs = self.rings()
+        f = rs[0][1]
+        if x >= rs[-1][0]:
+            f = rs[-1][1]
+        else:
+            for (x0, f0), (x1, f1) in zip(rs, rs[1:]):
+                if x0 <= x <= x1:
+                    f = f0 if x1 - x0 < 1e-9 else f0 + (f1 - f0) * (x - x0) / (x1 - x0)
+                    break
+        return self.radius() * f
+
+    def state(self):
+        """What the edit changes (for undo)."""
+        return {"start": self.start, "end": self.end, "scale": self.scale,
+                "joints": [list(j) for j in self.joints], "start_scale": self.start_scale,
+                "end_scale": self.end_scale, "around": self.around, "along": self.along}
+
+    def set_state(self, st):
+        self.start, self.end, self.scale = st["start"], st["end"], st["scale"]
+        self.joints = [list(j) for j in st["joints"]]
+        self.start_scale, self.end_scale = st["start_scale"], st["end_scale"]
+        self.around, self.along = st["around"], st["along"]
 
     def cuts_at(self, x):
         """(cut before, cut after, fraction) at abscissa x (an end cut past the ends)."""
@@ -323,7 +367,7 @@ class TubePath:
                 end = self.cuts[0] if x < 0.0 else self.cuts[-1]
                 over = x if x < 0.0 else x - L
                 ax = self.at(L if x > L else 0.0)[1]     # the curve's own tangent: no kink
-                return _add(end.c, _mul(ax, over)), ax, self.radius()
+                return _add(end.c, _mul(ax, over)), ax, self.radius_at(x)
         pts = self.centre() + ([self.cuts[0].c] if self.closed else [])
         cuts = self.cuts + ([self.cuts[0]] if self.closed else [])
         acc = 0.0
@@ -347,10 +391,38 @@ class TubePath:
                 ax = _unit(dc)
                 if _len(ax) < 0.5:
                     ax = _unit(_sub(p2, p1))
-                return c, ax, self.radius()
+                return c, ax, self.radius_at(x)
             acc += seg
         c = self.cuts[0]
-        return c.c, c.axis, self.radius()
+        return c.c, c.axis, self.radius_at(x)
+
+    def cut_at(self, x, keep_end):
+        """v0.34.1: the read part cut at abscissa x, the side toward keep_end
+        (True: the start side is kept, the cuts past x go). A cut is put at x.
+        Returns the shift of the abscissas (x when the start side goes)."""
+        L = self.length()
+        x = max(0.0, min(L, x))
+        c, ax, _r = self.at(x)
+        here = Cut(c, ax, self.read_radius(), 0.0, 1.0, None, [self.read_radius()] * RAYS)
+        acc, pos = 0.0, [0.0]
+        for i in range(len(self.cuts) - 1):
+            acc += _len(_sub(self.cuts[i + 1].c, self.cuts[i].c))
+            pos.append(acc)
+        gap = 0.3 * self.read_radius()      # no cut right next to the new end
+        if keep_end:
+            kept = [q for q, p in zip(self.cuts, pos) if p < x - gap] + [here]
+        else:
+            rest = [(q, p) for q, p in zip(self.cuts, pos) if p > x + gap]
+            kept = [here] + [q for q, _p in rest]
+        if len(kept) < 2:
+            return 0.0
+        self.cuts = kept
+        self._rad = None
+        self._grow[bool(keep_end)] = {"leg": True, "done": True, "run": 0.0, "axis": None}
+        if keep_end:
+            return 0.0
+        # the abscissas of the part kept shift by what went before it
+        return rest[0][1] - _len(_sub(rest[0][0].c, here.c))
 
     def span(self):
         """(start, end) abscissas of the part kept (all of it for a loop)."""
@@ -417,17 +489,32 @@ class TubePath:
 
     def to_dict(self):
         r = lambda v: [round(float(x), 5) for x in v]   # noqa: E731
-        return {"closed": self.closed, "start": round(self.start, 5), "end": round(self.end, 5),
-                "scale": round(self.scale, 5),
-                "cuts": [{"c": r(c.c), "a": r(c.axis), "r": round(c.r, 5), "u": r(c.u), "p": r(c.profile)}
-                         for c in self.cuts]}
+        d = {"closed": self.closed, "start": round(self.start, 5), "end": round(self.end, 5),
+             "scale": round(self.scale, 5),
+             "cuts": [{"c": r(c.c), "a": r(c.axis), "r": round(c.r, 5), "u": r(c.u), "p": r(c.profile)}
+                      for c in self.cuts]}
+        if self.joints:
+            d["joints"] = [[round(x, 5), round(f, 5)] for x, f in self.joints]
+        if self.start_scale != 1.0 or self.end_scale != 1.0:
+            d["ring_scale"] = [round(self.start_scale, 5), round(self.end_scale, 5)]
+        if self.around:
+            d["around"] = int(self.around)
+        if self.along != 1.0:
+            d["along"] = round(self.along, 5)
+        return d
 
     @classmethod
     def from_dict(cls, d):
         cuts = [Cut(tuple(c["c"]), tuple(c["a"]), float(c["r"]), u=tuple(c["u"]) if c.get("u") else None,
                     profile=[float(x) for x in c["p"]] if c.get("p") else None) for c in d.get("cuts") or ()]
-        return cls(cuts, bool(d.get("closed")), float(d.get("start", 0.0)), d.get("end"),
-                   float(d.get("scale", 1.0) or 1.0))
+        tp = cls(cuts, bool(d.get("closed")), float(d.get("start", 0.0)), d.get("end"),
+                 float(d.get("scale", 1.0) or 1.0))
+        tp.joints = [[float(x), float(f)] for x, f in d.get("joints") or ()]
+        rs = d.get("ring_scale") or (1.0, 1.0)
+        tp.start_scale, tp.end_scale = float(rs[0]), float(rs[1])
+        tp.around = int(d["around"]) if d.get("around") else None
+        tp.along = float(d.get("along", 1.0) or 1.0)
+        return tp
 
 
 def _smooth(cuts, closed, passes=3):
@@ -720,7 +807,7 @@ def _elbow(surface, cur, way, med, pace):
     return out
 
 
-def _ease_bends(cuts, r, closed=False, ratio=1.6, passes=60):
+def _ease_bends(cuts, r, closed=False, ratio=1.6, passes=60, pop=True):
     """v0.34.0: a round tube of radius r cannot bend tighter than about r (its
     inner wall would fold, quads of 16-165 degrees): where the centre line turns
     tighter than ratio x r, it is relaxed (the corner of the bend cut a little;
@@ -752,7 +839,7 @@ def _ease_bends(cuts, r, closed=False, ratio=1.6, passes=60):
                for j in zone}
         for j, q in new.items():
             cuts[j].c = q
-    if not closed:
+    if not closed and pop:
         # still too tight next to an end (the end cut does not move): that end
         # is dropped, the tube is shorter there (its ring can be pulled again)
         while n > 4 and rho(n - 2) < ratio * r:
@@ -974,7 +1061,9 @@ def extend(surface, tp, at_end, need, max_steps=8):
             t = _unit(_sub(tp.cuts[i + 1].c, tp.cuts[i - 1].c))
             if _len(t) > 0.5:
                 tp.cuts[i].axis = t
-        _ease_bends(tp.cuts, med)
+        # only the end that grew is eased (the rest of the tube does not move)
+        k = min(len(tp.cuts), new + 6)
+        _ease_bends(tp.cuts[-k:] if at_end else tp.cuts[:k], med, pop=False)
         tp._rad = None
     if at_end or not new:
         return 0.0
@@ -1017,7 +1106,8 @@ def tube_mesh(tp, around=8, size=0.0, offset=0.0):
     r = tp.radius()
     if r <= 0 or len(tp.cuts) < 2:
         return [], [], {"rings": 0, "around": around}
-    size = size or (2.0 * math.pi * r / around)
+    around = int(tp.around or around)          # v0.35.0: Ctrl + drag in the edit
+    size = (size or (2.0 * math.pi * r / around)) * tp.along
     x0, x1 = tp.span()
     span = max(x1 - x0, 1e-9)
     xs = _ring_places(tp, x0, span, size)
@@ -1040,7 +1130,7 @@ def tube_mesh(tp, around=8, size=0.0, offset=0.0):
         for k in range(around):
             a = 2.0 * math.pi * k / around
             d = _add(_mul(u, math.cos(a)), _mul(v, math.sin(a)))
-            verts.append(_add(c, _mul(d, r + offset)))     # round, one radius (v0.34.0)
+            verts.append(_add(c, _mul(d, rr + offset)))    # round (v0.34.0), ring radii (v0.35.0)
     faces = []
     last = count if tp.closed else count - 1
     for i in range(last):

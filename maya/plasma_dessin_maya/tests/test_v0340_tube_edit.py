@@ -105,5 +105,38 @@ class TestPullRing(unittest.TestCase):
         self.assertLess(worst, 0.5)
 
 
+class TestTurnOff(unittest.TestCase):
+    """v0.34.1 (PC test of 0.34.0: the end ring stuck where the read part went on
+    toward the back of the view; pulled in the void, it did not go straight)."""
+
+    def full_u(self):
+        s = session()
+        s.on_press(ev(5.0, 0.0))
+        s.on_release(ev(5.0, 0.0))
+        s.edit("c0", s.scene.created[0])
+        return s, s.tube_edit["tp"]
+
+    def test_end_ring_leaves_the_read_part_toward_the_cursor(self):
+        s, tp = self.full_u()
+        drag(s, "end", (16.0, -9.0), steps=10)            # past the leg, off to the right
+        c, ax, r = tp.at(tp.end)
+        self.assertLess(math.hypot(c[0] - 16.0, c[1] + 9.0), 1.5)   # by the cursor
+        self.assertGreater(c[0], 14.5)                      # off the leg (x 13)
+        self.assertIn("carried on straight", s.message)
+        from plasma_dessin.core import assembly
+        v, f, info = tpm.tube_mesh(tp, around=8)
+        self.assertGreater(assembly.mesh_report(v, f)["min_angle"], 70.0)
+
+    def test_start_ring_past_a_straight_bar_stays_straight(self):
+        # nothing in the read part aims at the cursor: straight on, projected
+        s, tp = self.full_u()
+        end0 = tp.at(tp.end)[0]
+        drag(s, "start", (-2.0, 1.5), steps=10)
+        c, ax, r = tp.at(tp.start)
+        self.assertAlmostEqual(c[0], -2.0, delta=0.6)
+        self.assertAlmostEqual(c[1], 0.0, delta=0.2)
+        self.assertLess(tpm._len(tpm._sub(tp.at(tp.end)[0], end0)), 1e-3)   # the other end stays
+
+
 if __name__ == "__main__":
     unittest.main()
