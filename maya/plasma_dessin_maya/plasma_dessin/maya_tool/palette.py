@@ -941,6 +941,20 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.height_row = ValueRow("Height", self.height, slider_max=16, field_w=40)
         self.height_row.setToolTip(self.height.toolTip())
         c.addWidget(self.height_row)
+        # v0.25.0 (Romain, 6 déc : « comment on retopo le gros bevel ? ») : sur un scan, les
+        # rangées de la bande suivent sa coupe ; ce réglage donne les segments d'un arrondi.
+        self.rounding = Spin()
+        self.rounding.setRange(0, 16)
+        self.rounding.setValue(self.ctrl.join_rounding)
+        self.rounding.setSpecialValueText("Off")
+        self.rounding.setToolTip("Thickness on a scan: the rows of the join follow the shape of the scan\n"
+                                 "(a row where every rounding starts and ends, on every sharp edge).\n"
+                                 "This is the number of segments of a 90 degree rounding.\n"
+                                 "Off: rows at equal distance.")
+        self.rounding.valueChanged.connect(self.ctrl.set_join_rounding)
+        self.rounding_row = ValueRow("Rounding", self.rounding, slider_max=8, field_w=40)
+        self.rounding_row.setToolTip(self.rounding.toolTip())
+        c.addWidget(self.rounding_row)
         self.tolerance = DoubleSpin()
         self.tolerance.setRange(0.5, 30.0)
         self.tolerance.setDecimals(1)

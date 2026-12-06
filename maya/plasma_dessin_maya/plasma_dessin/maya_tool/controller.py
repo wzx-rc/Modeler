@@ -382,6 +382,7 @@ class Controller:
         self.auto_update = True   # v0.21.0: linked meshes rebuilt when a line is saved
         # v0.24.0, QUAD MESH: holding loops on both sides of the lines drawn inside a
         # shape (0 = none), and wanted length of a quad's side (0 = auto).
+        self.join_rounding = 4      # v0.25.0, Thickness on a scan: segments of a 90 degree rounding
         self.fill_support = 0.0
         self.fill_size = 0.0
         self.scene.update_note = self.refill_note
@@ -1942,7 +1943,12 @@ class Controller:
         return made
 
     # ---------------------------------------------------------- raccord (épaisseur)
-    def connect_selected(self, segments=0):
+    def set_join_rounding(self, value):
+        """Thickness on a scan (v0.25.0): segments of a 90 degree rounding of the
+        join; 0 = rows at equal distance, as before."""
+        self.join_rounding = max(0, int(value))
+
+    def connect_selected(self, segments=0, rounding=None):
         """Raccorde les remplissages sélectionnés (ex. dessus et dessous d'un
         engrenage) par des bandes de quads entre leurs bords qui se font face :
         flanc des dents, alésage... Un seul maillage en sort ; les remplissages
@@ -1978,9 +1984,12 @@ class Controller:
         verts, faces, remap = assembly.weld(verts, faces, with_map=True)
         groups = [(sorted(set(remap[i] for i in idx)), exact) for idx, exact in groups]
         try:
+            # the bands lie on the scan; v0.25.0: their rows follow its section
+            # (start and end of every rounding, sharp edges)
             verts, faces, info = assembly.connect_loops(
                 verts, faces, segments=segments,
-                surface=lifter.scan, offset=lifter.offset)  # les bandes se posent sur le scan
+                surface=lifter.scan, offset=lifter.offset,
+                rounding=self.join_rounding if rounding is None else int(rounding))
         except fill.FillError as exc:
             self.session._warn(str(exc))
             return None
@@ -2001,6 +2010,12 @@ class Controller:
             extra += ", %d joining vertices off the scan" % info["missing"]
         if rep["inconsistent_edges"]:
             extra += ", %d edges with opposite orientation" % rep["inconsistent_edges"]
+        shaped = [b["shape"] for b in bands if b.get("shape")]
+        if shaped:
+            rounds = sum(1 for sh in shaped for f in sh["features"] if f[3] == "round")
+            sharp = sum(1 for sh in shaped for f in sh["features"] if f[3] == "edge")
+            extra += ", rows on the scan's shape (%d rounding%s, %d sharp edge%s)" % (
+                rounds, "s" * (rounds != 1), sharp, "s" * (sharp != 1))
         self.session._warn("%d join%s (%s): %d quads in all, %s%s. Ctrl+Z to undo"
                            % (len(bands), "s" * (len(bands) > 1),
                               ", ".join("%d x %d" % (b["points"], b["segments"]) for b in bands),

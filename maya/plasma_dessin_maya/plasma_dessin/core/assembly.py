@@ -21,6 +21,8 @@ par exactement deux faces (étanche), orientation cohérente, angles.
 """
 import math
 
+from . import section
+
 from .fill import FillError, FillResult, fill_components, is_guide, point_in_polygon, signed_area
 from .surface import ray_near
 
@@ -351,7 +353,7 @@ def pair_loops(vertices, faces, max_ratio=1.5):
     return out, [lp for k, lp in enumerate(loops) if k not in used]
 
 
-def connect_loops(vertices, faces, segments=0, surface=None, offset=0.0, pairs=None):
+def connect_loops(vertices, faces, segments=0, surface=None, offset=0.0, pairs=None, rounding=0):
     """Raccorde les bords libres qui se font face par des bandes de quads.
 
     vertices : sommets 3D ; faces : quads. Les bandes réutilisent les sommets
@@ -359,6 +361,10 @@ def connect_loops(vertices, faces, segments=0, surface=None, offset=0.0, pairs=N
     la bande (0 = automatique, quads à peu près carrés). Avec un scan
     (surface), les sommets intérieurs des bandes sont posés dessus et décalés
     de `offset` le long de sa normale.
+    rounding (v0.25.0, avec un scan) : segments d'un arrondi de 90 degrés. Les
+    rangées sont alors posées d'après la coupe du scan (section.py) : début et
+    fin de chaque arrondi, arêtes vives, parties plates partagées ; 0 = rangées
+    à intervalle égal, comme avant.
     Retourne (sommets, faces, info)."""
     verts = [tuple(v) for v in vertices]
     faces = [tuple(f) for f in faces]
@@ -376,33 +382,123 @@ def connect_loops(vertices, faces, segments=0, surface=None, offset=0.0, pairs=N
         rung = sum(_len(_sub(verts[a[i]], verts[bidx[i]])) for i in range(n)) / n
         edge = sum(_len(_sub(verts[a[i]], verts[a[(i + 1) % n]])) +
                    _len(_sub(verts[bidx[i]], verts[bidx[(i + 1) % n]])) for i in range(n)) / (2 * n)
-        # Avec un scan, au moins 2 quads dans la hauteur : la rangée du milieu se pose dessus.
-        m = segments if segments > 0 else max(MIN_ROWS_ON_SCAN if surface is not None else 1,
-                                              int(round(rung / max(edge, 1e-9))))
-        # Rangées : 0 = bord a, m = bord b, intérieures créées.
-        rows = [list(a)]
-        for r in range(1, m):
-            t = r / float(m)
-            row = []
-            for i in range(n):
-                p = _add(_mul(verts[a[i]], 1 - t), _mul(verts[bidx[i]], t))
-                row.append(len(verts))
-                verts.append(p)
-            rows.append(row)
-        rows.append(bidx)
+        shaped = None
+        if surface is not None and rounding > 0:
+            shaped = _shaped_rows(verts, faces, a, bidx, surface, offset, rung, edge, rounding, segments)
+        if shaped is not None:
+            grid, note = shaped
+            m = len(grid) + 1
+            rows = [list(a)]
+            for line in grid:
+                row = []
+                for q in line:
+                    row.append(len(verts))
+                    verts.append(q)
+                rows.append(row)
+            rows.append(bidx)
+        else:
+            note = None
+            # Avec un scan, au moins 2 quads dans la hauteur : la rangée du milieu se pose dessus.
+            m = segments if segments > 0 else max(MIN_ROWS_ON_SCAN if surface is not None else 1,
+                                                  int(round(rung / max(edge, 1e-9))))
+            # Rangées : 0 = bord a, m = bord b, intérieures créées.
+            rows = [list(a)]
+            for r in range(1, m):
+                t = r / float(m)
+                row = []
+                for i in range(n):
+                    p = _add(_mul(verts[a[i]], 1 - t), _mul(verts[bidx[i]], t))
+                    row.append(len(verts))
+                    verts.append(p)
+                rows.append(row)
+            rows.append(bidx)
         # Quads : le bord a est parcouru à l'envers de sa partie (orientation cohérente).
         band = []
         for r in range(m):
             for i in range(n):
                 j = (i + 1) % n
                 band.append((rows[r][j], rows[r][i], rows[r + 1][i], rows[r + 1][j]))
-        if surface is not None and m > 1:
+        if shaped is None and surface is not None and m > 1:
             missing += _settle(verts, band, rows[1:-1], surface, offset, rung)
+        if note:
+            missing += note["failed"]
         bands += band
-        rows_info.append({"points": n, "segments": m, "height": rung})
+        rows_info.append({"points": n, "segments": m, "height": rung, "shape": note})
     faces = faces + bands
     return verts, faces, {"bands": rows_info, "band_quads": len(bands), "missing": missing,
                           "unpaired": len(unpaired)}
+
+
+def _shaped_rows(verts, faces, a, bidx, surface, offset, rung, edge, rounding, segments):
+    """Rangées intérieures d'une bande posées d'après la coupe du scan sous
+    chaque colonne : ([rangée][colonne] -> point, note), ou None quand trop
+    peu de coupes rejoignent l'autre bord (bande à rangées égales alors)."""
+    n = len(a)
+    normals = _vertex_normals(verts, faces, set(a) | set(bidx))
+    cen = (0.0, 0.0, 0.0)
+    for i in list(a) + list(bidx):
+        cen = _add(cen, verts[i])
+    cen = _mul(cen, 1.0 / (2 * n))
+    step = max(rung / 90.0, 1e-9)
+    paths = []
+    for i in range(n):
+        pa, pb = verts[a[i]], verts[bidx[i]]
+        tan = _unit(_sub(verts[a[(i + 1) % n]], verts[a[i - 1]]))
+        out = _unit(_sub(_mul(_add(pa, pb), 0.5), cen))
+        try:
+            paths.append(section.section(surface, pa, pb, tan, out, step, normals.get(a[i]), normals.get(bidx[i]),
+                                         reach=max(4.0 * step, 3.0 * offset)))
+        except Exception:  # noqa: BLE001 - a section that cannot be read is a missing one
+            paths.append(None)
+    plan = section.plan_rows(paths, edge, rounding, segments)
+    if plan is None or plan.rows < 1:
+        return None
+    us = [section.place_rows(plan, p) for p in paths]
+    # along the border: one odd column does not make a row zigzag
+    for r in range(plan.rows):
+        col = [us[i][r] for i in range(n)]
+        med = [sorted((col[i - 1], col[i], col[(i + 1) % n]))[1] for i in range(n)]
+        col = [0.25 * med[i - 1] + 0.5 * med[i] + 0.25 * med[(i + 1) % n] for i in range(n)]
+        for i in range(n):
+            us[i][r] = col[i]
+    grid, failed = [], 0
+    for r in range(plan.rows):
+        line = []
+        for i in range(n):
+            path = paths[i]
+            if path is None:
+                t = us[i][r]
+                line.append(_add(_mul(verts[a[i]], 1 - t), _mul(verts[bidx[i]], t)))
+                continue
+            q, up = path.at(us[i][r] * path.length)
+            line.append(_add(q, _mul(up, offset)))
+        grid.append(line)
+    # a column without a section: between its neighbours that have one
+    bad = [i for i in range(n) if paths[i] is None]
+    for i in bad:
+        lo = hi = None
+        for k in range(1, n):
+            if lo is None and paths[(i - k) % n] is not None:
+                lo = k
+            if hi is None and paths[(i + k) % n] is not None:
+                hi = k
+            if lo is not None and hi is not None:
+                break
+        if lo is None or hi is None:
+            failed += plan.rows
+            continue
+        f = lo / float(lo + hi)
+        for r in range(plan.rows):
+            t = us[i][r]
+            straight = lambda j: _add(_mul(verts[a[j]], 1 - t), _mul(verts[bidx[j]], t))   # noqa: E731
+            dl = _sub(grid[r][(i - lo) % n], straight((i - lo) % n))
+            dh = _sub(grid[r][(i + hi) % n], straight((i + hi) % n))
+            grid[r][i] = _add(straight(i), _add(_mul(dl, 1 - f), _mul(dh, f)))
+    note = {"rows": plan.rows, "sections": n - len(bad), "failed": failed, "parts": list(zip(plan.kinds, plan.parts)),
+            "features": [(round(u0 * plan.length, 4), round(u1 * plan.length, 4), round(t, 1), kind)
+                         for u0, u1, t, kind in plan.feats],
+            "length": plan.length}
+    return grid, note
 
 
 def _vertex_normals(verts, faces, wanted):

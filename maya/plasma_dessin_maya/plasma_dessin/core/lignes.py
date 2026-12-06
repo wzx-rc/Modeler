@@ -39,8 +39,27 @@ JUNCTION_BONUS = 40.0   # degrés : un coin là où des traits se rejoignent pas
 MAX_CORNER = 165.0      # degrés : un angle plus ouvert n'est pas un coin
 
 
+KEPT_TYPES = ("trace", "rect", "path")            # every point is one the user placed
+SEGMENTED_TYPES = ("circle", "arc", "bevel", "segment")   # segments chosen by the user
+
+
 class LayoutError(Exception):
     pass
+
+
+def kept_points(comp, respect_segments=True):
+    """Points of a drawing that stay vertices of the mesh (v0.25.0): the points
+    of a polyline / rectangle / path and the vertices of their bevels (Romain,
+    6 Dec 2026: "bevel vertex dans les angles pour epouser les arrondis"), and
+    with Respect segments the segments of a circle, an arc or a bevel. A
+    freehand or Classic stroke keeps none: its points are only samples."""
+    data = comp.get("data") or {}
+    kind = comp.get("type")
+    if kind in KEPT_TYPES or data.get("bevel") or data.get("fillets"):
+        return [tuple(p) for p in comp.get("points") or ()]
+    if respect_segments and kind in SEGMENTED_TYPES:
+        return [tuple(p) for p in comp.get("points") or ()]
+    return []
 
 
 def _d(a, b):
@@ -528,6 +547,8 @@ def _support_ends(g, lines):
             for f, d in at[node]:
                 if f == e or not holds(lines[g.edges[f][3]].kind):
                     continue
+                if len(at[node]) == 2 and g.edges[f][3] == li:
+                    continue      # a point of the line itself (bend, bevel vertex): nothing to hold
                 l1, l2 = math.hypot(*mine), math.hypot(*d)
                 if l1 < 1e-12 or l2 < 1e-12:
                     continue
@@ -636,8 +657,12 @@ def fill_lines(components, rings=0, respect_segments=True, density=None, support
 
     support = max(0.0, float(support or 0.0))
 
+    keep = []
+    for c in [outer] + inner_closed + opens:
+        keep += kept_points(c, respect_segments)
+
     def attempt_layout(junctions_first):
-        extra, forced = [], []
+        extra, forced = [], list(keep)
         for attempt in range(4):
             try:
                 lines, g = layout(extra, forced)
