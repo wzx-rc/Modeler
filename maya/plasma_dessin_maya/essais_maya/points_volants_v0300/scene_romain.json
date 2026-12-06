@@ -1,0 +1,426 @@
+{
+ "scan": "|metal_jerrycan",
+ "bbox_scan": [
+  -17.016,
+  0.001,
+  -8.861,
+  18.017,
+  45.517,
+  8.313
+ ],
+ "dessins": [
+  {
+   "noeud": "|PLASMA_lines|plasma_container_01|plasma_bevel_path_01|plasma_bevel_path_01Shape",
+   "type": "bevel_path",
+   "points": 6,
+   "closed": false,
+   "surface": true,
+   "surface_mesh": "|metal_jerrycan",
+   "axis": "+Y",
+   "offset": 0.01,
+   "plane": null,
+   "n_points3d": 6,
+   "bbox_points3d": [
+    [
+     -16.78,
+     0.46,
+     7.82
+    ],
+    [
+     17.56,
+     48.8,
+     8.07
+    ]
+   ],
+   "n_draw3d": 336,
+   "bbox_draw3d": [
+    [
+     -17.03,
+     0.01,
+     6.91
+    ],
+    [
+     18.02,
+     45.69,
+     7.39
+    ]
+   ],
+   "sort_du_scan": false,
+   "sans_points3d": false,
+   "visible": true,
+   "force_corners": [
+    [
+     -16.62,
+     34.09,
+     7.82
+    ],
+    [
+     -16.78,
+     0.57,
+     7.87
+    ],
+    [
+     17.35,
+     0.46,
+     7.98
+    ],
+    [
+     17.56,
+     48.8,
+     8.06
+    ],
+    [
+     5.52,
+     39.02,
+     7.92
+    ],
+    [
+     -4.39,
+     38.91,
+     8.07
+    ]
+   ],
+   "bbox_force": [
+    [
+     -16.78,
+     0.46,
+     7.82
+    ],
+    [
+     17.56,
+     48.8,
+     8.07
+    ]
+   ],
+   "force_sort_du_scan": true
+  },
+  {
+   "noeud": "|PLASMA_lines|plasma_container_01|plasma_bevel_path_02|plasma_bevel_path_02Shape",
+   "type": "bevel_path",
+   "points": 5,
+   "closed": false,
+   "surface": true,
+   "surface_mesh": "|metal_jerrycan",
+   "axis": "+Y",
+   "offset": 0.01,
+   "plane": null,
+   "n_points3d": 5,
+   "bbox_points3d": [
+    [
+     -16.88,
+     0.1,
+     -0.92
+    ],
+    [
+     17.9,
+     45.05,
+     -0.92
+    ]
+   ],
+   "n_draw3d": 668,
+   "bbox_draw3d": [
+    [
+     -16.8,
+     0.2,
+     -0.88
+    ],
+    [
+     17.81,
+     45.05,
+     -0.84
+    ]
+   ],
+   "sort_du_scan": false,
+   "sans_points3d": false,
+   "visible": true,
+   "force_corners": [
+    [
+     17.9,
+     45.05,
+     -0.92
+    ],
+    [
+     17.73,
+     0.1,
+     -0.92
+    ],
+    [
+     -16.88,
+     0.16,
+     -0.92
+    ],
+    [
+     -16.72,
+     34.03,
+     -0.92
+    ],
+    [
+     -7.3,
+     38.32,
+     -0.92
+    ]
+   ],
+   "bbox_force": [
+    [
+     -16.88,
+     0.1,
+     -0.92
+    ],
+    [
+     17.9,
+     45.05,
+     -0.92
+    ]
+   ],
+   "force_sort_du_scan": false
+  },
+  {
+   "noeud": "|PLASMA_lines|plasma_curve_03|plasma_curve_03Shape",
+   "type": "curve",
+   "points": 50,
+   "closed": false,
+   "surface": false,
+   "surface_mesh": null,
+   "axis": null,
+   "offset": null,
+   "plane": null,
+   "n_points3d": 0,
+   "bbox_points3d": null,
+   "n_draw3d": 50,
+   "bbox_draw3d": [
+    [
+     -109.53,
+     0.0,
+     -43.16
+    ],
+    [
+     -55.25,
+     0.0,
+     41.84
+    ]
+   ],
+   "sort_du_scan": true,
+   "sans_points3d": true,
+   "visible": true
+  },
+  {
+   "noeud": "|PLASMA_lines|plasma_rect_04|plasma_rect_04Shape",
+   "type": "rect",
+   "points": 4,
+   "closed": true,
+   "surface": true,
+   "surface_mesh": "metal_jerrycan",
+   "axis": "+Z",
+   "offset": 0.01,
+   "plane": null,
+   "n_points3d": 4,
+   "bbox_points3d": [
+    [
+     -4.0,
+     20.0,
+     8.2
+    ],
+    [
+     1.0,
+     29.0,
+     8.2
+    ]
+   ],
+   "n_draw3d": 4,
+   "bbox_draw3d": [
+    [
+     -4.0,
+     20.0,
+     8.2
+    ],
+    [
+     1.0,
+     29.0,
+     8.2
+    ]
+   ],
+   "sort_du_scan": false,
+   "sans_points3d": false,
+   "visible": true
+  },
+  {
+   "noeud": "|PLASMA_lines|plasma_circle_05|plasma_circle_05Shape",
+   "type": "circle",
+   "points": 16,
+   "closed": true,
+   "surface": true,
+   "surface_mesh": "metal_jerrycan",
+   "axis": "+Z",
+   "offset": 0.01,
+   "plane": null,
+   "n_points3d": 16,
+   "bbox_points3d": [
+    [
+     -3.3,
+     23.7,
+     8.28
+    ],
+    [
+     15.3,
+     42.3,
+     8.28
+    ]
+   ],
+   "n_draw3d": 16,
+   "bbox_draw3d": [
+    [
+     -3.3,
+     23.7,
+     8.28
+    ],
+    [
+     15.3,
+     42.3,
+     8.28
+    ]
+   ],
+   "sort_du_scan": false,
+   "sans_points3d": false,
+   "visible": true
+  },
+  {
+   "noeud": "|PLASMA_lines|plasma_circle_06|plasma_circle_06Shape",
+   "type": "circle",
+   "points": 16,
+   "closed": true,
+   "surface": true,
+   "surface_mesh": "metal_jerrycan",
+   "axis": "+Z",
+   "offset": 0.01,
+   "plane": null,
+   "n_points3d": 16,
+   "bbox_points3d": [
+    [
+     -4.07,
+     2.93,
+     8.32
+    ],
+    [
+     10.07,
+     17.07,
+     8.32
+    ]
+   ],
+   "n_draw3d": 16,
+   "bbox_draw3d": [
+    [
+     -4.07,
+     2.93,
+     8.32
+    ],
+    [
+     10.07,
+     17.07,
+     8.32
+    ]
+   ],
+   "sort_du_scan": false,
+   "sans_points3d": false,
+   "visible": true
+  },
+  {
+   "noeud": "|PLASMA_lines|plasma_circle_07|plasma_circle_07Shape",
+   "type": "circle",
+   "points": 18,
+   "closed": true,
+   "surface": true,
+   "surface_mesh": "metal_jerrycan",
+   "axis": "+X",
+   "offset": 0.01,
+   "plane": null,
+   "n_points3d": 18,
+   "bbox_points3d": [
+    [
+     18.02,
+     23.96,
+     -3.04
+    ],
+    [
+     18.02,
+     38.04,
+     11.04
+    ]
+   ],
+   "n_draw3d": 18,
+   "bbox_draw3d": [
+    [
+     18.02,
+     23.96,
+     -3.04
+    ],
+    [
+     18.02,
+     38.04,
+     11.04
+    ]
+   ],
+   "sort_du_scan": true,
+   "sans_points3d": false,
+   "visible": true
+  },
+  {
+   "noeud": "|PLASMA_lines|plasma_circle_08|plasma_circle_08Shape",
+   "type": "circle",
+   "points": 18,
+   "closed": true,
+   "surface": true,
+   "surface_mesh": "metal_jerrycan",
+   "axis": "+X",
+   "offset": 0.01,
+   "plane": null,
+   "n_points3d": 18,
+   "bbox_points3d": [
+    [
+     18.0,
+     35.54,
+     -8.44
+    ],
+    [
+     18.0,
+     44.46,
+     0.44
+    ]
+   ],
+   "n_draw3d": 18,
+   "bbox_draw3d": [
+    [
+     18.0,
+     35.54,
+     -8.44
+    ],
+    [
+     18.0,
+     44.46,
+     0.44
+    ]
+   ],
+   "sort_du_scan": false,
+   "sans_points3d": false,
+   "visible": true
+  }
+ ],
+ "etat": {
+  "actif": true,
+  "outil": "circle",
+  "pending": false,
+  "auto_side": false,
+  "scan_lifter": "metal_jerrycan",
+  "frame": "+X",
+  "flat_plane": false,
+  "plane": null,
+  "plane_mode": false,
+  "offset": 0.01,
+  "grid_snap": true,
+  "message": "Middle drag: press on a point of the line to move it",
+  "ctx": "plasmaDessinCtx"
+ },
+ "selection": [],
+ "meshes_plasma": [
+  "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape"
+ ]
+}
