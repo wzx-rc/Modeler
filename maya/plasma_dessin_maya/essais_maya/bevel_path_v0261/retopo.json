@@ -1,0 +1,59 @@
+{
+ "version": "0.26.1",
+ "etapes": [
+  {
+   "etape": "f_glisse",
+   "avant": {},
+   "outil": "bevel_path",
+   "secondes": 0.79,
+   "message": "Bevel Path: rounding of 88 deg, 1.64 cm wide, read over 21.7 cm, 2 corner marks  ·  QUAD MESH > Fill makes its quads",
+   "apres": {
+    "|PLASMA_lines|plasma_bevel_path_01": "1D7F9B2E-40C7-A5C3-B250-21A54C822A6D"
+   },
+   "composants": [
+    {
+     "name": "|PLASMA_lines|plasma_bevel_path_01",
+     "type": "bevel_path",
+     "closed": false,
+     "n_points": 2
+    }
+   ],
+   "bbox_noeud": [
+    -17.318,
+    7.836,
+    6.691,
+    -15.617,
+    30.016,
+    8.504
+   ],
+   "data": {
+    "closed": false,
+    "ticks": [
+     0,
+     47
+    ],
+    "stations": "[{'c': [-16.74576, 8.05422, 7.72625], 'nc': [-0.7255, 0.00046, 0.68822], 'a': [-15.97576, 8.05515, 8.18556], 'na': [-0.35164, 0.00032, 0.93614], 'b': [-17.0001, 8.05324, 6.90577], 'nb': [-0.99957, 0.00051, 0.02944], 'turn': 88.313, 't': [0.00031, 1.0, -0.00034], 'x': [-0.64519, -6e-05, -0.76402], 'w': 1.63925}, {'c': [-16.7452, 8.4894, 7.72652], 'nc': [-0.73095, 0.00046, 0.68243], 'a': [-15.97277,"
+   }
+  }
+ ],
+ "erreurs": [],
+ "import": {
+  "retour": "|scan_jerrycan",
+  "message": "Test scan imported: scan_jerrycan as the scan, seen from the front (+Z). Jerrycan, Poly Haven, CC0",
+  "scan_lifter": "|scan_jerrycan",
+  "frame": "+Z",
+  "triangles": 20022,
+  "faces": 20022,
+  "bbox": [
+   -17.016,
+   0.001,
+   -8.861,
+   18.017,
+   45.517,
+   8.313
+  ]
+ },
+ "offset": 0.1,
+ "clics": [],
+ "termine": true
+}
