@@ -839,7 +839,7 @@ class Lifter:
             return (p[0], 0.0, p[1])
         hit = self.sample(p)
         if hit is None:
-            return self.frame.to3d(p[0], p[1], 0.0 if fallback is None else fallback)
+            return self.frame.to3d(p[0], p[1], self.mid_depth() if fallback is None else fallback)
         q, n = hit
         d = self.lift_offset
         return (q[0] + n[0] * d, q[1] + n[1] * d, q[2] + n[2] * d)
@@ -904,15 +904,27 @@ class Lifter:
             nxt[i] = last
         k = self.frame.k
         filled = list(out)
+        mid = self.mid_depth()
         for i, p in enumerate(points):
             if out[i] is None:
-                w = 0.0
+                w = mid
                 a, b = prev[i], nxt[i]
                 j = a if b is None or (a is not None and i - a <= b - i) else b
                 if j is not None:
                     w = out[j][k]
                 filled[i] = self.frame.to3d(p[0], p[1], w)
         return filled
+
+    def mid_depth(self):
+        """v0.30.2 (Romain, 15 h 44: « Il y a encore plein de points volants »): a
+        point that touches nothing, with no lifted neighbour, sits at the middle of
+        the scan along the axis, not on the plane w = 0 (the ground, seen from Top:
+        a Draw Curve drawn beside the jerrycan landed 92 cm away on the floor)."""
+        scan = self.scan
+        lo, hi = getattr(scan, "lo", None), getattr(scan, "hi", None)
+        if scan is None or lo is None or hi is None:
+            return 0.0
+        return 0.5 * (lo[self.frame.k] + hi[self.frame.k])
 
     def to2d(self, p3):
         """Point 3D -> (u, v) du repère courant (sol : (x, z))."""

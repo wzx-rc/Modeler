@@ -263,11 +263,39 @@ class MayaScene:
             try:
                 uuid = cmds.ls(node, uuid=True)[0]
                 data = self._data(holder)
+                keep = self._seen_here(data)
                 for i, q in enumerate(self._drawn(node, data)[0]):
-                    pts.append(SnapPoint(uuid, i, q))
+                    if keep is None or keep(q):
+                        pts.append(SnapPoint(uuid, i, q))
             except Exception:  # courbe modifiée à la main, supprimée, etc.
                 continue
         return pts
+
+    def _seen_here(self, data):
+        """v0.30.2 (Romain, 15 h 44: « Il y a encore plein de points volants »): the
+        points of a drawing made on another support (another side of the scan, the
+        ground) are put back in the current view along its axis, where they are not:
+        a curve of the ground became a row of points across the jerrycan. Only those
+        that land back where they are (an edge seen from both sides) stay as snaps
+        and dots. None: every point stays (same side, or no scan)."""
+        lf = self.lifter
+        if not lf.active:
+            return None
+        surf = data.get("surface") or {}
+        if surf and surf.get("axis", "+Y") == lf.frame.name and not surf.get("air"):
+            same_plane = (not surf.get("plane")) == (lf.plane is None)
+            if same_plane:
+                return None
+        p3 = [tuple(q) for q in surf.get("points3d") or ()]
+        if not p3:
+            return lambda q: False
+        size = getattr(lf.scan, "size", 1.0) or 1.0
+        tol = max(3.0 * lf.offset, 0.01 * size)
+
+        def keep(q):
+            r = lf.to3d(q)
+            return min(sum((r[k] - t[k]) ** 2 for k in range(3)) for t in p3) <= tol * tol
+        return keep
 
     def components(self):
         """Composants validés : type, fermeture et points 2D du repère courant."""

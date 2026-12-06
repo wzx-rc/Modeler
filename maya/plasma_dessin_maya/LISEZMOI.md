@@ -1,4 +1,12 @@
-# PLASMA · Force Lines (v0.30.1)
+# PLASMA · Force Lines (v0.30.2)
+
+Fait en v0.30.2 (Romain, 6 déc 2026 15 h 44 : « Il y a encore plein de points volants ») :
+- Les points d'accroche d'un dessin fait sur un autre côté du scan (ou au sol) étaient replacés dans la vue courante le long de son axe, là où ils ne sont pas. Par exemple, une Draw Curve tracée au sol devenait une rangée de points à travers le bidon, et les coins d'un Bevel Path de face flottaient vus de côté. Seuls restent ceux qui retombent à leur vraie place, comme une arête vue des deux côtés.
+- Les points de force d'un Bevel Path (coins, dans le vide à l'extérieur de chaque virage) ne s'affichent que quand il est sélectionné ou édité.
+- Un point qui ne touche rien et n'a pas de voisin posé reste à mi-profondeur du scan, plus au sol (y = 0 en vue de dessus).
+
+
+# Avant : v0.30.1
 
 Fait en v0.30.1 (d'après l'essai de la 0.30.0 dans Maya) :
 - **Points de force hors du scan attrapables** : 4 des 6 coins du Bevel Path du bidon tombent juste à côté de la silhouette du scan (le coin d'un arrondi est dans le vide). Le curseur à côté du scan, jusqu'à 30 % de sa taille, donne maintenant un point dans le plan du milieu du scan. Glisser un coin, Bevel point sur un coin ou un clic à côté d'un contour arrondi marchent.

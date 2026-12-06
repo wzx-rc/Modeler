@@ -205,7 +205,8 @@ class TestTool(unittest.TestCase):
         self.assertEqual(len(pr["line"]), len(data["bevel_path"]["stations"]))
         # edge b, a mark at each start / end of a turn, then 4 runs + 4 turns on both edges
         self.assertEqual(len(pr["extra"]), 1 + 8 + 16)
-        self.assertEqual(len(pr["dots"]), 4)
+        self.assertEqual(pr["dots"], [])                # v0.30.2: corners only while selected
+        self.assertEqual(len(pr["handles"]), 4)
 
     def test_drag_keeps_a_stretch(self):
         s = session()

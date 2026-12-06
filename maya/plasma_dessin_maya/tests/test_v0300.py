@@ -267,3 +267,32 @@ class Fixes0300(unittest.TestCase):
         click(s, 100, 100)
         click(s, 160, 100)
         self.assertIn("Circle ready", s.message)
+
+
+class FlyingPoints0302(unittest.TestCase):
+    def test_a_stroke_beside_the_scan_stays_at_its_depth(self):
+        lf = Lifter(prism([(0, 0), (20, 0), (20, 30), (0, 30)]))   # y 0..h
+        lf.set_frame("+Y")
+        h = lf.scan.hi[1]
+        for p in lf.lift_all([(-3.0, 5.0), (-4.0, 6.0)]):            # nothing under them
+            self.assertAlmostEqual(p[1], 0.5 * h, places=9)            # not on the floor y = 0
+        self.assertAlmostEqual(lf.to3d((-3.0, 5.0))[1], 0.5 * h, places=9)
+
+    def test_points_of_another_side_are_not_shown_in_the_air(self):
+        import faux_maya  # noqa: F401 - maya modules for scene.py
+        from plasma_dessin.maya_tool import scene as scene_mod
+        lf = Lifter(prism([(0, 0), (20, 0), (20, 30), (0, 30)]), offset=0.1)   # x 0..20, z 0..30, y 0..h
+        lf.set_frame("+X")
+        stub = type("S", (), {"lifter": lf})()
+        seen = scene_mod.MayaScene._seen_here
+        # a ground curve far away: none of its points
+        keep = seen(stub, {"type": "curve", "points": [[-100.0, 5.0]]})
+        self.assertFalse(keep((5.0, 0.0)))
+        # a drawing of the Top side: its point on the top edge (x = 20) is seen from +X, one in the middle is not
+        h = lf.scan.hi[1]
+        data = {"type": "trace", "surface": {"axis": "+Y", "points3d": [[20.1, h - 0.1, 10.0], [15.0, h + 0.1, 20.0]]}}
+        keep = seen(stub, data)
+        self.assertTrue(keep(lf.to2d((20.1, h - 0.1, 10.0))))
+        self.assertFalse(keep(lf.to2d((15.0, h + 0.1, 20.0))))
+        # same side: everything
+        self.assertIsNone(seen(stub, {"type": "trace", "surface": {"axis": "+X", "points3d": []}}))

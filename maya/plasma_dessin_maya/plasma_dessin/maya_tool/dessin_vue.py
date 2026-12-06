@@ -55,6 +55,7 @@ def _prepare(text):
         dots = [[p[k] + (nrm[i][k] * off if i < len(nrm) else 0.0) for k in range(3)]
                 for i, p in enumerate(cd["points"])]
     extra = []
+    handles = []
     closed = bool(d.get("closed"))
     bp = d.get("bevel_path") if d.get("type") == "bevel_path" else None
     if isinstance(bp, dict) and bp.get("stations"):
@@ -84,7 +85,9 @@ def _prepare(text):
                     pts = [up(st[i % n][side], st[i % n][nside]) for i in range(int(i0), int(i1) + 1)]
                     if len(pts) >= 2:
                         extra.append((pts, False, col))
-            dots = [tuple(c) for c in force.get("corners") or ()]
+            # v0.30.2 (Romain, 15 h 44: « plein de points volants »): the corners sit
+            # out of each rounded turn, in the air: shown only while selected.
+            handles = [tuple(c) for c in force.get("corners") or ()]
     return {
         "line": [tuple(p) for p in line],
         "dots": [tuple(p) for p in dots],
@@ -92,6 +95,7 @@ def _prepare(text):
         "guide": d.get("role") == "guide",
         "type": d.get("type", ""),
         "extra": extra,
+        "handles": handles,
     }
 
 
@@ -107,7 +111,8 @@ def bounds(text):
 
 def _bounds(text):
     pr = prepare(text) or {"line": [], "dots": []}
-    pts = pr["line"] + pr["dots"] + [q for item in pr.get("extra") or () for q in item[0]]
+    pts = (pr["line"] + pr["dots"] + list(pr.get("handles") or ())
+           + [q for item in pr.get("extra") or () for q in item[0]])
     if not pts:
         return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
     lo = [min(p[i] for p in pts) for i in range(3)]
@@ -162,8 +167,10 @@ def draw(dm, prepared, status, frameContext=None):
                 if closed:
                     a.append(om.MPoint(*ln[0]))
                 xarr.append((a, item[2] if len(item) > 2 else None))
-        arrays = prepared["_arrays"] = (arr, darr, xarr)
-    arr, darr, xarr = arrays
+        hs = prepared.get("handles") or ()
+        harr = om.MPointArray([om.MPoint(*p) for p in hs]) if hs else None
+        arrays = prepared["_arrays"] = (arr, darr, xarr, harr)
+    arr, darr, xarr, harr = arrays
     if arr is not None:
         dm.setColor(om.MColor(st["color"] + (1.0,)))
         dm.setLineWidth(st["width"])
@@ -183,3 +190,7 @@ def draw(dm, prepared, status, frameContext=None):
         dm.setColor(om.MColor(st["dot_color"] + (1.0,)))
         dm.setPointSize(st["dot"])
         dm.points(darr, False)
+    if harr is not None and status in ("lead", "active"):
+        dm.setColor(om.MColor(st["dot_color"] + (1.0,)))
+        dm.setPointSize(st["dot"] + 2.0)
+        dm.points(harr, False)
