@@ -1,0 +1,75 @@
+{
+ "version": "0.21.0",
+ "onglets": [
+  "1  DRAW LINES",
+  "2  QUAD MESH",
+  "3  BAKE"
+ ],
+ "boutons_visibles": {
+  "1  DRAW LINES": [
+   "Off",
+   "...",
+   "1  DRAW LINES",
+   "2  QUAD MESH",
+   "3  BAKE",
+   "Support",
+   "Ground",
+   "Scan",
+   "Flat plane",
+   "Tools",
+   "Border",
+   "Guide  G",
+   "Grid",
+   "Points",
+   "Lines",
+   "Path",
+   "Container",
+   "Cancel (Esc)",
+   "Apply (W)"
+  ],
+  "2  QUAD MESH": [
+   "Off",
+   "...",
+   "1  DRAW LINES",
+   "2  QUAD MESH",
+   "3  BAKE",
+   "Quad mesh",
+   "Fill",
+   "Update",
+   "Keep curve segments",
+   "Auto update"
+  ],
+  "3  BAKE": [
+   "Off",
+   "...",
+   "1  DRAW LINES",
+   "2  QUAD MESH",
+   "3  BAKE",
+   "Bake",
+   "Thickness",
+   "Straighten",
+   "Bake",
+   "Hide the live meshes"
+  ]
+ },
+ "mesh_states": {
+  "|PLASMA_lines|plasma_container_01|plasma_quads_01": "unknown",
+  "|PLASMA_lines|plasma_container_09|plasma_container_09_mesh": "unknown",
+  "|PLASMA_lines|plasma_container_08|plasma_container_08_mesh": "unknown",
+  "|PLASMA_lines|plasma_container_07|plasma_container_07_mesh": "unknown",
+  "|PLASMA_lines|plasma_container_06|plasma_container_06_mesh": "unknown",
+  "|PLASMA_lines|plasma_container_05|plasma_container_05_mesh": "unknown",
+  "|PLASMA_lines|plasma_container_04|plasma_container_04_mesh": "unknown",
+  "|PLASMA_lines|plasma_container_03|plasma_container_03_mesh": "unknown",
+  "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh": "unknown"
+ },
+ "onglet_remis": true,
+ "outil_actif": false,
+ "selection_avant": [
+  "|PLASMA_lines|plasma_container_10"
+ ],
+ "selection_apres": [
+  "|PLASMA_lines|plasma_container_10"
+ ],
+ "installateur": "preview plug-in kept loaded ; drawings plug-in kept loaded (15 drawings in the scene) ; aucun avertissement ni erreur Maya"
+}
