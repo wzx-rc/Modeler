@@ -1,0 +1,64 @@
+﻿{
+    "etape":  "1_milieu_puis_coupes_vers_l_exterieur",
+    "message":  "Tube Path: 12.3 cm long, radius 1.13 cm, 24 cuts  Â·  Edit: drag its start / end cuts  Â·  QUAD MESH \u003e Fill makes its quads",
+    "lu":  {
+               "coupes":  24,
+               "longueur_lue":  12.313,
+               "start":  0.0,
+               "end":  12.313,
+               "rayon":  1.128,
+               "closed":  false,
+               "premier_centre":  [
+                                      -4.73,
+                                      44.05,
+                                      6.29
+                                  ],
+               "dernier_centre":  [
+                                      7.54,
+                                      44.23,
+                                      5.93
+                                  ],
+               "x":  [
+                         -4.73,
+                         7.54
+                     ],
+               "y":  [
+                         44.05,
+                         44.27
+                     ]
+           },
+    "edit_selected":  true,
+    "fin_vers_l_exterieur_3_cm":  {
+                                      "message_pendant":  "Tube Path: end cut moved, 12.31 cm kept of 12.31 cm read",
+                                      "message":  "Tube Path: end cut moved, 12.31 cm kept of 12.31 cm read"
+                                  },
+    "apres_fin":  {
+                      "start":  0.0,
+                      "end":  12.313
+                  },
+    "debut_vers_l_exterieur_3_cm":  {
+                                        "message_pendant":  "Tube Path: start cut moved, 12.31 cm kept of 12.31 cm read",
+                                        "message":  "Tube Path: start cut moved, 12.31 cm kept of 12.31 cm read"
+                                    },
+    "apres_debut":  {
+                        "start":  0.0,
+                        "end":  12.313
+                    },
+    "fin_le_long_du_coude":  {
+                                 "message_pendant":  "Tube Path: end cut moved, 12.31 cm kept of 12.31 cm read",
+                                 "message":  "Tube Path: end cut moved, 12.31 cm kept of 12.31 cm read"
+                             },
+    "apres_fin_coude":  {
+                            "start":  0.0,
+                            "end":  12.313
+                        },
+    "debut_le_long_du_coude":  {
+                                   "message_pendant":  "Tube Path: start cut moved, 12.31 cm kept of 12.31 cm read",
+                                   "message":  "Tube Path: start cut moved, 12.31 cm kept of 12.31 cm read"
+                               },
+    "apres_debut_coude":  {
+                              "start":  0.0,
+                              "end":  12.313
+                          },
+    "message_esc":  "Editing dropped: the Tube Path stays as it was"
+}

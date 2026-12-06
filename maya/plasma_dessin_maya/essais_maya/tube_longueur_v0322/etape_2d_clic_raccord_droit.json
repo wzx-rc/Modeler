@@ -1,0 +1,12 @@
+﻿{
+    "etape":  "2d_clic_raccord_droit",
+    "clic_monde":  [
+                       10.0,
+                       43.6,
+                       8.0
+                   ],
+    "message":  "Tube Path: no round tube under the click (the cut across is not a circle). Click on the tube itself (a handle, a hose, a bar)",
+    "noeuds":  [
+
+               ]
+}
