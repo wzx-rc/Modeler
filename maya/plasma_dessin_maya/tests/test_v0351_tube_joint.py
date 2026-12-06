@@ -48,7 +48,7 @@ class TestJointRing(unittest.TestCase):
         data = json.loads(json.dumps(s.scene.updated[-1][1]))
         look = dessin_vue.prepare(json.dumps(dict(data, surface={"mesh": "tube", "offset": 0.0, "axis": "+Z"})))
         self.assertEqual(len(look["extra"]), 4 + 3)     # four wall lines, three rings
-        self.assertEqual(len(look["extra"][-1]), 3)      # the joint ring in its own colour
+        self.assertEqual(look["extra"][-1][2:], ((0.30, 0.86, 0.84), True))   # joint colour, over the scan
 
 
 class TestUndoReadPart(unittest.TestCase):

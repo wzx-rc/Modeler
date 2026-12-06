@@ -1,4 +1,11 @@
-# PLASMA · Force Lines (v0.35.2)
+# PLASMA · Force Lines (v0.35.3)
+
+Fait en v0.35.3 (essai de la 0.35.2 dans Maya : extension Maj et anneau dans le vide corrigés, mais anneau de jonction toujours invisible après W) :
+- Après W, les anneaux du Tube Path (début, fin, jonction en turquoise) sont dessinés par-dessus le scan, comme en édition. La poignée du bidon est un ovale plus large que le tube rond : les anneaux restaient cachés dedans.
+- Rappel : un anneau tiré dans le vide part tout droit dans l'axe du tube (il ne monte pas vers le curseur).
+
+
+# Avant : v0.35.2
 
 Fait en v0.35.2 (essai de la 0.35.1 dans Maya) :
 - **Extension Maj et anneau tiré dans le vide** : ils restaient bloqués (extension à 0,56 cm de la jonction, anneau revenu au bout lu). Cause : Maya ne donne pas de place à l'écran pour un point hors de la vue, et la recherche de la partie droite au-delà du bout partait de très loin. Elle échantillonne maintenant la droite et ignore ces points. Hors Maya, avec une vue coupée comme dans Maya : extension de x 7,5 à x 10,5, anneau tiré dans le vide jusqu'au curseur (x 16,5).

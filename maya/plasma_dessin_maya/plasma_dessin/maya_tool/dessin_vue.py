@@ -109,11 +109,13 @@ def _prepare(text):
                 # v0.35.2 (PC test of 0.35.1: after W the joint ring was not
                 # seen, under the scan where the tube swells): the rings are
                 # drawn a little out of the wall, the joints turquoise
-                extra.append((tp.ring(a, 32, 0.06), False))
-                extra.append((tp.ring(b, 32, 0.06), False))
+                # v0.35.3 (PC test of 0.35.2: still unseen, the jerrycan handle
+                # is an oval, wider than the round tube): drawn over the scan
+                extra.append((tp.ring(a, 32, 0.06), False, None, True))
+                extra.append((tp.ring(b, 32, 0.06), False, None, True))
                 for x, _f in tp.joints:
                     if a < x < b:
-                        extra.append((tp.ring(x, 32, 0.08), False, (0.30, 0.86, 0.84)))
+                        extra.append((tp.ring(x, 32, 0.08), False, (0.30, 0.86, 0.84), True))
         except Exception:  # noqa: BLE001 - shown as its plain line
             pass
     return {
@@ -194,7 +196,7 @@ def draw(dm, prepared, status, frameContext=None):
                 a = om.MPointArray([om.MPoint(*p) for p in ln])
                 if closed:
                     a.append(om.MPoint(*ln[0]))
-                xarr.append((a, item[2] if len(item) > 2 else None))
+                xarr.append((a, item[2] if len(item) > 2 else None, bool(item[3]) if len(item) > 3 else False))
         hs = prepared.get("handles") or ()
         harr = om.MPointArray([om.MPoint(*p) for p in hs]) if hs else None
         arrays = prepared["_arrays"] = (arr, darr, xarr, harr)
@@ -204,16 +206,30 @@ def draw(dm, prepared, status, frameContext=None):
         dm.setLineWidth(st["width"])
         dm.setLineStyle(omr.MUIDrawManager.kDashed if st["dashed"] else omr.MUIDrawManager.kSolid)
         dm.lineStrip(arr, False)
-        for a, col in xarr:
-            if col is None:
+        for a, col, xr in xarr:
+            if col is None and not xr:
                 dm.lineStrip(a, False)
         dm.setLineStyle(omr.MUIDrawManager.kSolid)
         # coloured pieces (Bevel Path: straight red, turns yellow) over the role colour
-        for a, col in xarr:
-            if col is not None:
+        for a, col, xr in xarr:
+            if col is not None and not xr:
                 dm.setColor(om.MColor(col + (1.0,)))
                 dm.setLineWidth(st["width"] + 0.7)   # v0.30.2: readable (PC test of 0.30.1)
                 dm.lineStrip(a, False)
+        # v0.35.3: Tube Path rings, seen whole over the scan (x-ray)
+        over = [(a, col) for a, col, xr in xarr if xr]
+        if over:
+            inx = hasattr(dm, "beginDrawInXray")
+            if inx:
+                dm.beginDrawInXray()
+            try:
+                for a, col in over:
+                    dm.setColor(om.MColor((col or st["color"]) + (1.0,)))
+                    dm.setLineWidth(st["width"])
+                    dm.lineStrip(a, False)
+            finally:
+                if inx:
+                    dm.endDrawInXray()
     if darr is not None:
         dm.setColor(om.MColor(st["dot_color"] + (1.0,)))
         dm.setPointSize(st["dot"])
