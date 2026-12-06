@@ -2611,7 +2611,13 @@ class Session:
             if st is not None and len(st["pts"]) >= 2:
                 ov.classic = {"curve": [q for q, _n in st["pts"]], "closed": False, "handles": []}
             return ov
-        ov.scene_points = [sp.pos for sp in self._snaps()]
+        # v0.30.2 (PC test, Romain 15 h 44 « points volants »): the snap points are
+        # drawn through the scan (x-ray), those of the far side too; only the ones
+        # around the cursor are shown, where a snap can happen.
+        near = self.hover.pos if self.hover is not None else None
+        reach = max(6.0 * self.settings.grid_step, 3.0)
+        ov.scene_points = [sp.pos for sp in self._snaps()
+                           if near is not None and geo.dist(sp.pos, near) <= reach]
         p = self.pending
         g = self.gesture
         h = self.hover

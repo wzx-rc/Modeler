@@ -1,4 +1,9 @@
-# PLASMA · Force Lines (v0.30.2)
+# PLASMA · Force Lines (v0.30.3)
+
+Fait en v0.30.3 (suite des points volants) : les points d'accroche des traits sont dessinés à travers le scan, y compris ceux de la face cachée. Seuls ceux à moins de 6 cm du curseur s'affichent, là où une accroche peut se faire.
+
+
+# Avant : v0.30.2
 
 Fait en v0.30.2 (Romain, 6 déc 2026 15 h 44 : « Il y a encore plein de points volants ») :
 - Les points d'accroche d'un dessin fait sur un autre côté du scan (ou au sol) étaient replacés dans la vue courante le long de son axe, là où ils ne sont pas. Par exemple, une Draw Curve tracée au sol devenait une rangée de points à travers le bidon, et les coins d'un Bevel Path de face flottaient vus de côté. Seuls restent ceux qui retombent à leur vraie place, comme une arête vue des deux côtés.

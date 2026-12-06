@@ -296,3 +296,13 @@ class FlyingPoints0302(unittest.TestCase):
         self.assertFalse(keep(lf.to2d((15.0, h + 0.1, 20.0))))
         # same side: everything
         self.assertIsNone(seen(stub, {"type": "trace", "surface": {"axis": "+X", "points3d": []}}))
+
+    def test_only_snaps_near_the_cursor_are_drawn(self):
+        s, _ = new_session()
+        s.set_tool(TRACE)
+        click(s, 100, 100); click(s, 200, 100); click(s, 200, 300)
+        s.on_key(VALIDATE)
+        s.on_move(ev(105, 100))
+        pts = s.overlay().scene_points
+        self.assertIn((100 / SCALE, 100 / SCALE), [tuple(q) for q in pts])
+        self.assertNotIn((200 / SCALE, 300 / SCALE), [tuple(q) for q in pts])   # 10 cm away
