@@ -529,6 +529,52 @@ delete("plasma_bake_01")
 select([])
 pal.refresh_selection()
 
+# 4 quinquies. v0.21.1 : traits déplacés à l'outil Move de Maya (translate), le maillage suit.
+circle = [n for n in ls(type="plasmaDessin") if json.loads(get_attr(n + ".plasmaData"))["type"] == "circle"][0]
+cxf = NODES[circle]["parent"]
+c0 = json.loads(get_attr(circle + ".plasmaData"))["center"]
+n_fills = len(FILLS)
+set_attr(cxf + ".translate", 0.5, 0.0, 0.25)
+assert c.scene.moved_drawings() == [(NODES[cxf]["uuid"], (0.5, 0.0, 0.25))], c.scene.moved_drawings()
+c.apply_moves()
+dc = json.loads(get_attr(circle + ".plasmaData"))
+assert abs(dc["center"][0] - c0[0] - 0.5) < 1e-9 and abs(dc["center"][1] - c0[1] - 0.25) < 1e-9, (c0, dc["center"])
+assert dc["draw3d"][0][1] == 0.0 and get_attr(cxf + ".translate") == (0.0, 0.0, 0.0)
+assert len(FILLS) == n_fills + 1 and "1 line moved" in s.message and "updated" in s.message, s.message
+assert c.mesh_states()[mesh_long] == "ok" and c.scene.moved_drawings() == []
+# The container moved: both lines follow, the mesh is rebuilt once.
+paths_ = [n for n in ls(type="plasmaDessin") if json.loads(get_attr(n + ".plasmaData"))["type"] == "path"]
+p0 = json.loads(get_attr(paths_[0] + ".plasmaData"))["points"][0]
+set_attr(conts[0] + ".translate", 1.0, 0.0, 0.0)
+assert len(c.scene.moved_drawings()) == 2
+c.apply_moves()
+p1 = json.loads(get_attr(paths_[0] + ".plasmaData"))["points"][0]
+assert abs(p1[0] - p0[0] - 1.0) < 1e-9 and abs(p1[1] - p0[1]) < 1e-9, (p0, p1)
+assert get_attr(conts[0] + ".translate") == (0.0, 0.0, 0.0) and len(FILLS) == n_fills + 2, len(FILLS)
+assert "2 lines moved" in s.message, s.message
+# After a manipulator drag: Maya's move undone then done again here (one Ctrl+Z).
+undone = []
+def _undo_info(*a, **k):
+    if k.get("q") and k.get("undoName"):
+        return "move -r -os -wd 0.5 0 0"
+    return None
+def _undo():
+    undone.append(1)
+    set_attr(cxf + ".translate", 0.0, 0.0, 0.0)
+cmds.undoInfo.side_effect = _undo_info
+cmds.undo.side_effect = _undo
+select([cxf])
+set_attr(cxf + ".translate", -0.5, 0.0, 0.0)
+c.apply_moves(after_drag=True)
+cmds.undoInfo.side_effect = None
+cmds.undo.side_effect = None
+assert undone == [1] and get_attr(cxf + ".translate") == (0.0, 0.0, 0.0)
+dc2 = json.loads(get_attr(circle + ".plasmaData"))
+assert abs(dc2["center"][0] - dc["center"][0] - 0.5) < 1e-9, (dc["center"], dc2["center"])   # +1 container -0.5 own
+select([])
+pal.refresh_selection()
+assert "Move lines" in pal.move_note.text()
+
 # 5. Une courbe Maya (degré 3) + Créer un chemin : chemin ouvert, la courbe Maya reste.
 curve(degree=3, point=[[5, 0, 0], [8, 0, 3], [11, 0, 0]], knot=[0, 0, 0, 1, 1, 1], name="arc_maya")
 select(["arc_maya"])

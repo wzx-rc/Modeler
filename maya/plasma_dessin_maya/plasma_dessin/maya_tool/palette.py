@@ -26,6 +26,7 @@ from .qt import QtCore, QtGui, QtWidgets
 
 STEPS = (0.5, 1.0, 2.0, 5.0)
 _SEL_JOB = [None]   # scriptJob « sélection changée » de la palette ouverte
+_DRAG_JOB = [None]  # scriptJob « DragRelease » : traits déplacés à l'outil Move (v0.21.1)
 _PALETTE = [None]
 
 # Colours (mockup v2): Maya greys, one accent per kind of line.
@@ -802,6 +803,12 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.close_path.setToolTip("Closes the path with a straight segment if its two ends do not touch")
         self.close_row = _row("Path", self.close_path, stretch=True)
         c.addWidget(self.close_row)
+        self.move_note = _label("Move lines: Maya's Move tool on lines or a container (tool Off).\n"
+                                "At release they are laid again and their mesh follows.", "muted")
+        self.move_note.setWordWrap(True)
+        self.move_note.setToolTip("v0.21.1: select one or more lines, or a Path Container, turn PLASMA Off\n"
+                                  "(or pick Maya's Move tool) and drag. One Ctrl+Z undoes the move.")
+        c.addWidget(self.move_note)
         lay.addWidget(self.sec_lines)
         lay.addStretch(1)
 
@@ -1028,6 +1035,11 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             _SEL_JOB[0] = cmds.scriptJob(event=["SelectionChanged", _on_selection_changed])
         except Exception:  # noqa: BLE001 - sans ce suivi, les boutons restent utilisables
             _SEL_JOB[0] = None
+        try:
+            # End of a manipulator drag (Move tool): moved lines written when Maya is idle.
+            _DRAG_JOB[0] = cmds.scriptJob(event=["DragRelease", _on_drag_release])
+        except Exception:  # noqa: BLE001 - moves are then written at the next action
+            _DRAG_JOB[0] = None
 
     def refresh_selection(self):
         self._sel = self.ctrl.selection_info()
@@ -1295,6 +1307,9 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             parts.append("%d drawing%s" % (len(sel["drawings"]), "s" * (len(sel["drawings"]) > 1)))
         if sel["curves"]:
             parts.append("%d Maya curve%s" % (len(sel["curves"]), "s" * (len(sel["curves"]) > 1)))
+        if sel.get("containers"):
+            n_c = len(sel["containers"])
+            parts.append("%d container%s" % (n_c, "s" * (n_c > 1)))
         self.sec_lines.set_summary(", ".join(parts) if parts else "nothing selected")
         self._enable(self.path_btn, loose >= 1 and p is None,
                      "Path: joins the selected curves end to end (drawings or Maya curves).\n"
@@ -1460,15 +1475,41 @@ def release_at_exit():
 
 
 def _kill_selection_job():
-    job = _SEL_JOB[0]
-    _SEL_JOB[0] = None
-    if job is None:
-        return
+    for holder in (_SEL_JOB, _DRAG_JOB):
+        job = holder[0]
+        holder[0] = None
+        if job is None:
+            continue
+        try:
+            if cmds.scriptJob(exists=job):
+                cmds.scriptJob(kill=job, force=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _on_drag_release(*_):
+    """A manipulator drag ended: written when Maya is idle (after its own undo
+    step for the move), through a command string like the other deferred calls."""
     try:
-        if cmds.scriptJob(exists=job):
-            cmds.scriptJob(kill=job, force=True)
+        cmds.evalDeferred("import %s as _pdp; _pdp._moves_after_drag()" % __name__)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _moves_after_drag():
+    try:
+        done = ctl.get().apply_moves(after_drag=True)
+    except Exception:  # noqa: BLE001
+        from .controller import log
+        import traceback
+        log(traceback.format_exc())
+        return
+    pal = _PALETTE[0]
+    if done and pal is not None:
+        try:
+            pal.refresh_selection()
+        except RuntimeError:
+            _PALETTE[0] = None
 
 
 def show():

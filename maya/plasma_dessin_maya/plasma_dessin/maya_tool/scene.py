@@ -24,6 +24,9 @@ CONTAINER_ICON = "plasma_container.png"   # sand box, unlike the PLASMA_lines fo
 MESH_ICON = "plasma_mesh.png"   # blue quads: polygonal, unlike the green lines (v0.20.4)
 MESH_COLOR = (0.36, 0.62, 1.0)  # Outliner name + wireframe of the meshes PLASMA makes
 NODE_TYPE = "plasmaDessin"
+# Transforms of drawings and containers: rotate / scale / shear locked; translate
+# free since v0.21.1 (Maya's Move tool; the move is then written in the data).
+LOCKED = ("rotate", "scale", "shear")
 NODES_PLUGIN = "plasma_dessin_noeuds"
 NODES_PLUGIN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), NODES_PLUGIN + ".py")
 COLOR = (0.27, 0.77, 0.55)  # vert des lignes de bord (v0.19 : un peu plus foncé)
@@ -300,7 +303,110 @@ class MayaScene:
                     continue
         except Exception:  # noqa: BLE001
             pass
+        self.free_translate()
         return count
+
+    def free_translate(self):
+        """Drawings and containers made before v0.21.1 had their translate
+        locked: unlocked, so Maya's Move tool moves them."""
+        nodes = [n for n, h in self._items() if h != n]
+        try:
+            group = group_name()
+            if cmds.objExists(group):
+                nodes += [n for n in cmds.listRelatives(group, children=True, type="transform", fullPath=True) or []
+                          if self.is_container(n)]
+        except Exception:  # noqa: BLE001
+            pass
+        for node in nodes:
+            try:
+                cmds.setAttr(node + ".translate", lock=False)
+            except Exception:  # noqa: BLE001
+                pass
+
+    # ----------------------------------------------------------- déplacement (v0.21.1)
+    def _plasma_chain(self, node):
+        """The drawing's transform, then its PLASMA parents (container, the
+        PLASMA group): the nodes whose translate moves it. A group of the
+        artist above the PLASMA group is never touched."""
+        chain, path = [], node
+        group = group_name()
+        while path:
+            chain.append(path)
+            if path.split("|")[-1] == group:
+                break
+            parent = (cmds.listRelatives(path, parent=True, fullPath=True) or [None])[0]
+            if not parent or not (self.is_container(parent) or parent.split("|")[-1] == group):
+                break
+            path = parent
+        return chain
+
+    @staticmethod
+    def _translate(node):
+        try:
+            t = cmds.getAttr(node + ".translate")
+        except Exception:  # noqa: BLE001
+            return (0.0, 0.0, 0.0)
+        if t and isinstance(t[0], (list, tuple)):
+            t = t[0]
+        try:
+            return (float(t[0]), float(t[1]), float(t[2]))
+        except (TypeError, IndexError, ValueError):
+            return (0.0, 0.0, 0.0)
+
+    def moved_drawings(self, eps=1e-6):
+        """[(uuid, (tx, ty, tz))]: drawings moved with Maya's Move tool, or whose
+        container or PLASMA group was moved. Their data are in world
+        coordinates: the sum of these translates is the move."""
+        out = []
+        for node, holder in self._items():
+            if holder == node:
+                continue   # ancienne courbe Maya : pas de données monde à décaler
+            t = [0.0, 0.0, 0.0]
+            for path in self._plasma_chain(node):
+                for i, x in enumerate(self._translate(path)):
+                    t[i] += x
+            if max(abs(x) for x in t) > eps:
+                try:
+                    out.append((cmds.ls(node, uuid=True)[0], tuple(t)))
+                except Exception:  # noqa: BLE001
+                    continue
+        return out
+
+    def reset_moves(self, comp_ids):
+        """Translate back to zero on the moved drawings and their PLASMA parents,
+        once the move is written in their data."""
+        done = set()
+        for cid in comp_ids:
+            found = self.find(cid)
+            if found is None:
+                continue
+            for path in self._plasma_chain(found[0]):
+                if path in done:
+                    continue
+                done.add(path)
+                if max(abs(x) for x in self._translate(path)) > 0.0:
+                    try:
+                        cmds.setAttr(path + ".translate", 0.0, 0.0, 0.0)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    def write_raw(self, comp_id, data):
+        """Writes a drawing's data as given (a rigid move off its support):
+        nothing laid again on the scan. Linked meshes follow (after_update)."""
+        found = self.find(comp_id)
+        if found is None or found[1] == found[0]:
+            return None
+        node, holder, _old = found
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA: move %s" % LABELS.get(data.get("type"), "drawing"))
+        try:
+            cmds.setAttr("%s.%s" % (holder, DATA_ATTR), json.dumps(data), type="string")
+            self.invalidate()
+            if self.after_update is not None:
+                self.after_update(comp_id)
+        finally:
+            cmds.undoInfo(closeChunk=True)
+        self.invalidate()
+        return comp_id
 
     # ----------------------------------------------------------- sélection
     def selection(self):
@@ -514,7 +620,7 @@ class MayaScene:
         cmds.addAttr(xform, longName=CONTAINER_ATTR, dataType="string")
         cmds.setAttr("%s.%s" % (xform, CONTAINER_ATTR), json.dumps({"version": 1}), type="string")
         set_icon(xform, CONTAINER_ICON)
-        for attr in ("translate", "rotate", "scale", "shear"):
+        for attr in LOCKED:
             try:
                 cmds.setAttr("%s.%s" % (xform, attr), lock=True)
             except Exception:  # noqa: BLE001
@@ -751,7 +857,7 @@ class MayaScene:
         shape = cmds.createNode(NODE_TYPE, name=name + "Shape", parent=xform, skipSelect=True)
         cmds.setAttr("%s.%s" % (shape, DATA_ATTR), json.dumps(data), type="string")
         set_node_icons(xform, shape, icon_for(data))
-        for attr in ("translate", "rotate", "scale", "shear"):
+        for attr in LOCKED:
             try:
                 cmds.setAttr("%s.%s" % (xform, attr), lock=True)
             except Exception:  # noqa: BLE001

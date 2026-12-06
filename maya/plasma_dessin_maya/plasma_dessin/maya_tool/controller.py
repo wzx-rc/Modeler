@@ -21,6 +21,7 @@ import maya.api.OpenMayaUI as omui
 from maya import cmds
 
 from ..core import assembly, chemin, fill
+from ..core import move as move_core
 from ..core import straighten as st
 from ..core import geometry as geo
 from ..core.session import (BACK, CANCEL, CLASSIC, DELETE, ENTER, GUIDE, REDO, UNDO, VALIDATE,
@@ -1125,6 +1126,7 @@ class Controller:
     def group_selected(self):
         """« Container » : the selected drawings go into a new Path Container
         (v0.19.3). Fill on the container then takes exactly them."""
+        self.apply_moves()   # lines moved with Maya's Move tool: written first (v0.21.1)
         sel = self.selection_info()
         ids = list(sel["drawings"])
         conts = list(sel.get("containers") or [])
@@ -1168,6 +1170,7 @@ class Controller:
         - Nothing selected: the drawings of the current side that are in no
           container yet are grouped and filled; if there are none, ask for a
           container."""
+        self.apply_moves()   # lines moved with Maya's Move tool: written first (v0.21.1)
         sel = self.selection_info()
         conts = list(sel.get("containers") or [])
         if len(conts) > 1:
@@ -1433,6 +1436,7 @@ class Controller:
         """Rebuilds fills from their lines, each with its own settings (Rings,
         Keep curve segments), same name, one undo step. nodes None: the
         selection's meshes, or, with none, every out of date mesh of the scene."""
+        self.apply_moves()   # lines moved with Maya's Move tool: written first (v0.21.1)
         if nodes is None:
             sel = self.selection_info()
             nodes = self._meshes_of_selection(sel)
@@ -1443,28 +1447,9 @@ class Controller:
                     self.session._warn("Every mesh follows its lines: nothing to update"
                                        if states else "No quad mesh yet: Fill first")
                     return []
-        sources = dict(self.scene.fills())
-        done, failed = [], []
         cmds.undoInfo(openChunk=True, chunkName="PLASMA: update meshes")
         try:
-            for node in nodes:
-                src = sources.get(node)
-                if src is None:
-                    failed.append((node.split("|")[-1], "not linked to lines (Thickness or Bake output)"))
-                    continue
-                cont = src.get("container")
-                if cont and self.scene._node_of(cont) is None:
-                    cont = None
-                ids = self.scene.fill_ids(src)
-                if not ids:
-                    failed.append((node.split("|")[-1], "its lines are gone"))
-                    continue
-                self.session.message = ""
-                got = self._rebuild([(node, src)], ids, src.get("rings", 0), src.get("respect", True), cont)
-                if got:
-                    done += got
-                else:
-                    failed.append((node.split("|")[-1], self.session.message or "fill refused"))
+            done, failed = self._update_nodes(nodes)
         finally:
             cmds.undoInfo(closeChunk=True)
         parts = []
@@ -1475,6 +1460,115 @@ class Controller:
         self.session._warn(" · ".join(parts) + (": Ctrl+Z to undo" if done else ""))
         self._notify()
         return done
+
+    def _update_nodes(self, nodes):
+        """(done, failed): the fills rebuilt from their lines (no undo chunk)."""
+        sources = dict(self.scene.fills())
+        done, failed = [], []
+        for node in nodes:
+            src = sources.get(node)
+            if src is None:
+                failed.append((node.split("|")[-1], "not linked to lines (Thickness or Bake output)"))
+                continue
+            cont = src.get("container")
+            if cont and self.scene._node_of(cont) is None:
+                cont = None
+            ids = self.scene.fill_ids(src)
+            if not ids:
+                failed.append((node.split("|")[-1], "its lines are gone"))
+                continue
+            self.session.message = ""
+            got = self._rebuild([(node, src)], ids, src.get("rings", 0), src.get("respect", True), cont)
+            if got:
+                done += got
+            else:
+                failed.append((node.split("|")[-1], self.session.message or "fill refused"))
+        return done, failed
+
+    # ---------------------------------------------------------- déplacer les traits (v0.21.1)
+    def apply_moves(self, after_drag=False):
+        """Lines moved with Maya's Move tool (Romain, 6 déc : « Possibilité de
+        déplacer les Draw Curve »): the move of each drawing (its translate, its
+        container's, the PLASMA group's) is written in its data, the translates
+        go back to zero, the line is laid again on its support (ground, scan,
+        flat plane), and the linked meshes are rebuilt once (Auto update).
+
+        after_drag: called at the end of a manipulator drag. When the selection
+        holds only PLASMA lines / containers and Maya's last undo step is that
+        move, the move is undone first and done again here, so that the whole
+        thing is ONE Ctrl+Z. Otherwise two steps (Maya's move, then this)."""
+        if getattr(self, "_applying_moves", False) or _EXITING[0]:
+            return []
+        if self.session.editing is not None or self.session.pending is not None:
+            return []   # a drawing is being edited: written after its W / Esc
+        try:
+            moved = self.scene.moved_drawings()
+        except Exception:  # noqa: BLE001
+            log(traceback.format_exc())
+            return []
+        if not moved:
+            return []
+        one_step = False
+        if after_drag:
+            try:
+                sel = self.scene.selection()
+                only_lines = not (sel["meshes"] or sel["curves"] or sel["scans"] or sel["other"])
+                name = cmds.undoInfo(q=True, undoName=True)
+                if only_lines and isinstance(name, str) and name.lstrip().lower().startswith(("move", "xform")):
+                    cmds.undo()
+                    again = dict(self.scene.moved_drawings())
+                    one_step = not any(i in again for i, _t in moved)
+                    if not one_step:
+                        log("apply_moves: Maya's undo did not bring the lines back; two undo steps")
+            except Exception:  # noqa: BLE001 - written as two undo steps then
+                log(traceback.format_exc())
+        lifter = self.scene.lifter
+        ids = [i for i, _t in moved]
+        rigid_n = 0
+        saved_auto = self.auto_update
+        self._applying_moves = True
+        cmds.undoInfo(openChunk=True, chunkName="PLASMA: move lines")
+        try:
+            self.auto_update = False          # each mesh rebuilt once, below
+            for cid, t3 in moved:
+                found = self.scene.find(cid)
+                if found is None:
+                    continue
+                data = found[2]
+                rigid = not move_core.same_support(data, lifter)
+                new = move_core.shift_data(data, t3, rigid=rigid)
+                if rigid:
+                    rigid_n += 1
+                    self.scene.write_raw(cid, new)
+                else:
+                    self.scene.update(cid, new)
+            if not one_step:
+                self.scene.reset_moves(ids)
+            self.auto_update = saved_auto
+            self._last_stale = []
+            meshes = []
+            for node, src in self.scene.fills():
+                if set(self.scene.fill_ids(src)) & set(ids):
+                    meshes.append(node)
+            done, failed = (self._update_nodes(meshes) if (saved_auto and meshes) else ([], []))
+        finally:
+            self.auto_update = saved_auto
+            self._applying_moves = False
+            cmds.undoInfo(closeChunk=True)
+        n = len(ids)
+        parts = ["%d line%s moved" % (n, "s" * (n > 1))]
+        if rigid_n:
+            parts.append("%d moved as %s (not on the current support: pick its scan to lay it again)"
+                         % (rigid_n, "they are" if rigid_n > 1 else "it is"))
+        if done:
+            parts.append("mesh %s updated" % ", ".join(done))
+        for short, why in failed:
+            parts.append("mesh %s kept as it was (%s)" % (short, why))
+        if meshes and not saved_auto:
+            parts.append("%d mesh%s out of date (QUAD MESH > Update)" % (len(meshes), "es" * (len(meshes) > 1)))
+        self.session._warn(" · ".join(parts) + ". Ctrl+Z to undo")
+        self._notify()
+        return ids
 
     def mesh_states(self):
         """{mesh: "ok" | "stale" | "unknown" | "orphan"}; {} if the scene cannot be read."""
@@ -1497,6 +1591,7 @@ class Controller:
         two fills touch, no longer linked to the lines (no plasmaSource), named
         plasma_bake_NN at the root. The lines and the live meshes stay; the
         baked meshes are hidden (hide_sources). One undo step."""
+        self.apply_moves()   # lines moved with Maya's Move tool: written first (v0.21.1)
         sel = self.selection_info()
         nodes = self._meshes_of_selection(sel)
         if not nodes and not (sel.get("drawings") or sel.get("containers") or sel.get("meshes")):
@@ -1699,6 +1794,7 @@ class Controller:
     def edit_selected(self):
         """Reprend le dessin PLASMA sélectionné : ses points, sa courbe, ses
         segments redeviennent éditables. W enregistre, Échap le laisse tel quel."""
+        self.apply_moves()   # lines moved with Maya's Move tool: written first (v0.21.1)
         sel = self.selection_info()
         if len(sel["drawings"]) != 1:
             self.session._warn("Select a single PLASMA drawing (green or purple) to edit")
@@ -1746,6 +1842,7 @@ class Controller:
         ou courbes Maya) sont jointes bout à bout. Fermé, le chemin sert de
         contour au remplissage. Les dessins PLASMA joints sont remplacés par le
         chemin ; les courbes Maya restent intactes. Ctrl+Z annule."""
+        self.apply_moves()   # lines moved with Maya's Move tool: written first (v0.21.1)
         if self.session.pending is not None:
             self.session._warn("Drawing in progress: W or Esc before making a path")
             return None

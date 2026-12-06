@@ -1,4 +1,15 @@
-# PLASMA · Force Lines (v0.21.0)
+# PLASMA · Force Lines (v0.21.1)
+
+Fait en v0.21.1 (Romain, 6 déc 2026 : « Possibilité de déplacer les Draw Curve ») :
+- **Déplacer les traits avec l'outil Move de Maya** : un trait, plusieurs, ou un Path Container entier (PLASMA sur Off, ou l'outil Move choisi). Le translate des traits et des containers n'est plus verrouillé (rotate / scale le restent).
+- Au relâché (événement DragRelease de Maya), le déplacement est écrit dans les données du trait, le translate revient à zéro, le trait est reposé sur son support (sol, scan, plan net) et ses maillages sont refaits une fois (Auto update). Le pas « move » de Maya est repris : **un seul Ctrl+Z** annule le tout, quand la sélection ne contient que des traits ou des containers.
+- Un trait qui n'est pas sur le support courant (dessiné sur un autre scan ou sur le sol pendant qu'un scan est choisi) est déplacé tel quel, sans être reposé ; le message le dit.
+- Une valeur tapée dans la Channel Box est écrite à la prochaine action PLASMA (Fill, Update, Bake, Path, Container, Edit).
+- Pas encore : le maillage qui suit pendant le glissé (il suit au relâché).
+- Essai pour un Maya de test : `plasma_dessin.maya_tool.essai_deplacer.run(out_dir)`.
+
+
+# Avant : v0.21.0
 
 Fait en v0.21.0 (Romain, 6 déc 2026 10 h 58 : « revoir toute l'UI, que les étapes soient mieux séparées et distinctes entre DRAW LINES, QUAD MESH (and Update It), BAKE ») :
 - **Palette en 3 étapes**, une page chacune, choisies par les onglets du haut : **1 DRAW LINES** (Support, Tools, Lines : Path, Container), **2 QUAD MESH** (état des maillages, Fill, Update, Rings, Keep curve segments, Auto update), **3 BAKE** (Thickness avec son réglage Height, Straighten, Bake). Dessiner ou éditer montre DRAW LINES ; une sélection montre la page de l'action conseillée (rien de sélectionné : la page reste).
