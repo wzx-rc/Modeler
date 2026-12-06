@@ -1,0 +1,961 @@
+{
+ "version": "0.30.0",
+ "etapes": [
+  {
+   "etape": "a_bevel_path",
+   "import": "|scan_jerrycan",
+   "message_import": "Test scan imported: scan_jerrycan as the scan, seen from the front (+Z). Jerrycan, Poly Haven, CC0",
+   "select_tool": "True",
+   "outil": "bevel_path",
+   "message": "Bevel Path: rounding of 88 deg, 1.56 cm wide, 143 cm (closed loop), 6 straight runs, 6 turns, 6 force points (edit: move them)  ·  QUAD MESH > Fill makes its quads",
+   "pending": false,
+   "noeuds": [
+    "|PLASMA_lines|plasma_bevel_path_01"
+   ],
+   "force": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.359,
+      38.911,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "composant": {
+    "type": "bevel_path",
+    "closed": false,
+    "n_points": 6
+   }
+  },
+  {
+   "etape": "b_fill_bevel_path",
+   "noeud": "|PLASMA_lines|plasma_bevel_path_01",
+   "retour": "['|PLASMA_lines|plasma_container_01|plasma_container_01_mesh']",
+   "message": "plasma_container_01 made with 1 drawing. 1336 quads on the rounding (334 columns, closed loop, 4 segments across, min angle 81 deg): Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1336,
+     "quads": 1336,
+     "tris": 0,
+     "sommets": 1670,
+     "angle_min": 81.3,
+     "angle_max": 99.9,
+     "bbox": [
+      -17.133,
+      -0.096,
+      6.866,
+      18.113,
+      45.777,
+      8.414
+     ]
+    }
+   }
+  },
+  {
+   "etape": "c1_coin_haut_droit_hors_scan",
+   "force_avant": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.359,
+      38.911,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "maillage_avant": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1336,
+     "quads": 1336,
+     "tris": 0,
+     "sommets": 1670,
+     "angle_min": 81.3,
+     "angle_max": 99.9,
+     "bbox": [
+      -17.133,
+      -0.096,
+      6.866,
+      18.113,
+      45.777,
+      8.414
+     ]
+    }
+   },
+   "edit_selected": true,
+   "message_edit": "Bevel Path: 6 force points, move them (drag / middle drag), Bevel point sets a corner's radius, W rebuilds it, Esc leaves it",
+   "coin": {
+    "indice": 3,
+    "avant": [
+     17.558,
+     48.73
+    ],
+    "apres_glisser": [
+     17.558,
+     48.73
+    ]
+   },
+   "apres_appui": {
+    "message": "The cursor is not over the drawing surface",
+    "geste": null
+   },
+   "message_glisser": "The cursor is not over the drawing surface",
+   "points_apres_glisser": [
+    [
+     -16.615,
+     34.092
+    ],
+    [
+     -4.384,
+     38.909
+    ],
+    [
+     5.359,
+     38.911
+    ],
+    [
+     17.558,
+     48.73
+    ],
+    [
+     17.346,
+     0.465
+    ],
+    [
+     -16.782,
+     0.568
+    ]
+   ],
+   "validate": true,
+   "message_W": "Bevel Path modified: 6 straight runs, 6 turns (Ctrl+Z to undo) · mesh plasma_container_01_mesh updated",
+   "undoName": "PLASMA: modify Bevel Path",
+   "noeud_apres": "|PLASMA_lines|plasma_container_01|plasma_bevel_path_01",
+   "force_apres": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.359,
+      38.911,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "maillage_apres": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1336,
+     "quads": 1336,
+     "tris": 0,
+     "sommets": 1670,
+     "angle_min": 81.3,
+     "angle_max": 99.9,
+     "bbox": [
+      -17.133,
+      -0.096,
+      6.866,
+      18.113,
+      45.777,
+      8.414
+     ]
+    }
+   },
+   "etats": "{'|PLASMA_lines|plasma_container_01|plasma_container_01_mesh': 'ok'}",
+   "force_apres_ctrl_z": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.359,
+      38.911,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "maillage_apres_ctrl_z": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1336,
+     "quads": 1336,
+     "tris": 0,
+     "sommets": 1670,
+     "angle_min": 81.3,
+     "angle_max": 99.9,
+     "bbox": [
+      -17.133,
+      -0.096,
+      6.866,
+      18.113,
+      45.777,
+      8.414
+     ]
+    }
+   },
+   "force_apres_redo": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.359,
+      38.911,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "maillage_apres_redo": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1336,
+     "quads": 1336,
+     "tris": 0,
+     "sommets": 1670,
+     "angle_min": 81.3,
+     "angle_max": 99.9,
+     "bbox": [
+      -17.133,
+      -0.096,
+      6.866,
+      18.113,
+      45.777,
+      8.414
+     ]
+    }
+   }
+  },
+  {
+   "etape": "c2_coin_du_haut_sur_scan",
+   "force_avant": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.359,
+      38.911,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "maillage_avant": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1336,
+     "quads": 1336,
+     "tris": 0,
+     "sommets": 1670,
+     "angle_min": 81.3,
+     "angle_max": 99.9,
+     "bbox": [
+      -17.133,
+      -0.096,
+      6.866,
+      18.113,
+      45.777,
+      8.414
+     ]
+    }
+   },
+   "edit_selected": true,
+   "message_edit": "Bevel Path: 6 force points, move them (drag / middle drag), Bevel point sets a corner's radius, W rebuilds it, Esc leaves it",
+   "coin": {
+    "indice": 2,
+    "avant": [
+     5.359,
+     38.911
+    ],
+    "apres_glisser": [
+     5.0,
+     39.0
+    ]
+   },
+   "apres_appui": {
+    "message": "",
+    "geste": "grab"
+   },
+   "message_glisser": "",
+   "points_apres_glisser": [
+    [
+     -16.615,
+     34.092
+    ],
+    [
+     -4.384,
+     38.909
+    ],
+    [
+     5.0,
+     39.0
+    ],
+    [
+     17.558,
+     48.73
+    ],
+    [
+     17.346,
+     0.465
+    ],
+    [
+     -16.782,
+     0.568
+    ]
+   ],
+   "validate": true,
+   "message_W": "Bevel Path modified: 6 straight runs, 6 turns (Ctrl+Z to undo) · mesh plasma_container_01_mesh updated",
+   "undoName": "PLASMA: modify Bevel Path",
+   "noeud_apres": "|PLASMA_lines|plasma_container_01|plasma_bevel_path_01",
+   "force_apres": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.0,
+      39.0,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "maillage_apres": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1336,
+     "quads": 1336,
+     "tris": 0,
+     "sommets": 1670,
+     "angle_min": 80.8,
+     "angle_max": 100.3,
+     "bbox": [
+      -17.133,
+      -0.096,
+      6.866,
+      18.112,
+      45.938,
+      8.414
+     ]
+    }
+   },
+   "etats": "{'|PLASMA_lines|plasma_container_01|plasma_container_01_mesh': 'ok'}",
+   "force_apres_ctrl_z": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.359,
+      38.911,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "maillage_apres_ctrl_z": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1336,
+     "quads": 1336,
+     "tris": 0,
+     "sommets": 1670,
+     "angle_min": 81.3,
+     "angle_max": 99.9,
+     "bbox": [
+      -17.133,
+      -0.096,
+      6.866,
+      18.113,
+      45.777,
+      8.414
+     ]
+    }
+   },
+   "force_apres_redo": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.0,
+      39.0,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "maillage_apres_redo": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1336,
+     "quads": 1336,
+     "tris": 0,
+     "sommets": 1670,
+     "angle_min": 80.8,
+     "angle_max": 100.3,
+     "bbox": [
+      -17.133,
+      -0.096,
+      6.866,
+      18.112,
+      45.938,
+      8.414
+     ]
+    }
+   }
+  },
+  {
+   "etape": "d1_bevel_point_coin_bas_gauche",
+   "force_avant": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.0,
+      39.0,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "select_tool": "True",
+   "outil": "fillet",
+   "coin": {
+    "indice": 5,
+    "pos": [
+     -16.782,
+     0.568,
+     7.866
+    ]
+   },
+   "apres_appui": {
+    "message": "The cursor is not over the drawing surface",
+    "geste": null,
+    "pending": false,
+    "editing": false
+   },
+   "pendant": "The cursor is not over the drawing surface",
+   "message": "The cursor is not over the drawing surface",
+   "pending_apres": false,
+   "force_apres": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.0,
+      39.0,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "maillage_apres": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1336,
+     "quads": 1336,
+     "tris": 0,
+     "sommets": 1670,
+     "angle_min": 80.8,
+     "angle_max": 100.3,
+     "bbox": [
+      -17.133,
+      -0.096,
+      6.866,
+      18.112,
+      45.938,
+      8.414
+     ]
+    }
+   }
+  },
+  {
+   "etape": "d2_bevel_point_coin_du_haut",
+   "force_avant": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.0,
+      39.0,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "select_tool": "True",
+   "outil": "fillet",
+   "coin": {
+    "indice": 1,
+    "pos": [
+     -4.384,
+     38.909,
+     8.066
+    ]
+   },
+   "apres_appui": {
+    "message": "",
+    "geste": "fillet",
+    "pending": true,
+    "editing": true
+   },
+   "pendant": "",
+   "message": "Corner rounded, radius 10.25 cm (Ctrl+Z to undo) · mesh plasma_container_01_mesh updated",
+   "pending_apres": false,
+   "force_apres": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.0,
+      39.0,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     10.2524,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "maillage_apres": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1340,
+     "quads": 1340,
+     "tris": 0,
+     "sommets": 1675,
+     "angle_min": 80.8,
+     "angle_max": 100.3,
+     "bbox": [
+      -17.133,
+      -0.096,
+      6.866,
+      18.112,
+      45.938,
+      8.414
+     ]
+    }
+   }
+  }
+ ],
+ "erreurs": [],
+ "termine": true
+}

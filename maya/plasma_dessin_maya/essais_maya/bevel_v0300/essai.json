@@ -1,0 +1,262 @@
+{
+ "version": "0.30.0",
+ "etapes": [
+  {
+   "etape": "g_milieu_meme_case",
+   "grid_snap": true,
+   "actif_avant": false,
+   "points_avant": [
+    [
+     2.0,
+     2.0
+    ],
+    [
+     7.0,
+     2.0
+    ],
+    [
+     7.0,
+     6.0
+    ],
+    [
+     2.0,
+     6.0
+    ]
+   ],
+   "undoName_avant": "",
+   "apres_appui": {
+    "geste": "grab",
+    "message": "Middle drag: move the point, release to save",
+    "actif": true
+   },
+   "message": "Point not moved (same grid cell)",
+   "actif_apres": false,
+   "points_apres": [
+    [
+     2.0,
+     2.0
+    ],
+    [
+     7.0,
+     2.0
+    ],
+    [
+     7.0,
+     6.0
+    ],
+    [
+     2.0,
+     6.0
+    ]
+   ],
+   "undoName_apres": ""
+  },
+  {
+   "etape": "a_bevel_path",
+   "import": "|scan_jerrycan",
+   "message_import": "Test scan imported: scan_jerrycan as the scan, seen from the front (+Z). Jerrycan, Poly Haven, CC0",
+   "select_tool": "True",
+   "outil": "bevel_path",
+   "message": "Bevel Path: rounding of 88 deg, 1.56 cm wide, 143 cm (closed loop), 6 straight runs, 6 turns, 6 force points (edit: move them)  ·  QUAD MESH > Fill makes its quads",
+   "pending": false,
+   "noeuds": [
+    "|PLASMA_lines|plasma_bevel_path_02"
+   ],
+   "force": {
+    "coins": 6,
+    "closed": true,
+    "corners": [
+     [
+      -16.615,
+      34.092,
+      7.821
+     ],
+     [
+      -4.384,
+      38.909,
+      8.066
+     ],
+     [
+      5.359,
+      38.911,
+      7.966
+     ],
+     [
+      17.558,
+      48.73,
+      8.077
+     ],
+     [
+      17.346,
+      0.465,
+      7.985
+     ],
+     [
+      -16.782,
+      0.568,
+      7.866
+     ]
+    ],
+    "radii": [
+     4.6441,
+     11.5563,
+     3.6963,
+     3.3883,
+     4.3156,
+     4.7138
+    ],
+    "sections": 6
+   },
+   "composant": {
+    "type": "bevel_path",
+    "closed": false,
+    "n_points": 6
+   }
+  },
+  {
+   "etape": "b_fill_bevel_path",
+   "noeud": "|PLASMA_lines|plasma_bevel_path_02",
+   "retour": "['|PLASMA_lines|plasma_container_01|plasma_container_01_mesh']",
+   "message": "plasma_container_01 made with 1 drawing. 1336 quads on the rounding (334 columns, closed loop, 4 segments across, min angle 81 deg): Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1336,
+     "quads": 1336,
+     "tris": 0,
+     "sommets": 1670,
+     "angle_min": 81.3,
+     "angle_max": 99.9,
+     "bbox": [
+      -17.133,
+      -0.096,
+      6.866,
+      18.113,
+      45.777,
+      8.414
+     ]
+    }
+   }
+  },
+  {
+   "etape": "c_edition_coin",
+   "erreur": "Traceback (most recent call last):\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_bevel_0300.py\", line 261, in run\n    f0 = bp_force(bp); d[\"force_avant\"] = fsum(f0); d[\"maillage_avant\"] = {m: mstats(m) for m in pmeshes()}\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_bevel_0300.py\", line 173, in bp_force\n    for n, v in node_data(node).items():\n                ~~~~~~~~~^^^^^^\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_bevel_0300.py\", line 71, in node_data\n    for n in [node] + (cmds.listRelatives(node, allDescendents=True, fullPath=True) or []):\n                       ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nValueError: No object matches name: |PLASMA_lines|plasma_bevel_path_02\n"
+  },
+  {
+   "etape": "d_bevel_point_coin",
+   "erreur": "Traceback (most recent call last):\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_bevel_0300.py\", line 283, in run\n    f0 = bp_force(bp); d[\"force_avant\"] = fsum(f0)\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_bevel_0300.py\", line 173, in bp_force\n    for n, v in node_data(node).items():\n                ~~~~~~~~~^^^^^^\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_bevel_0300.py\", line 71, in node_data\n    for n in [node] + (cmds.listRelatives(node, allDescendents=True, fullPath=True) or []):\n                       ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nValueError: No object matches name: |PLASMA_lines|plasma_bevel_path_02\n"
+  },
+  {
+   "etape": "e1_cercle_scan",
+   "scan_fit": true,
+   "outil": "circle",
+   "clic_1": {
+    "message": "Circle by hand (the axis of this round surface is tilted 88 deg from the Front (+Z) view: set Projection to Right (+X))",
+    "pending": true,
+    "points": 1
+   },
+   "clic_2": {
+    "message": "",
+    "pending": true,
+    "points": 2,
+    "rayon": 4.0
+   },
+   "validate": true,
+   "message_W": "Circle validated",
+   "noeuds": [
+    "|PLASMA_lines|plasma_circle_03"
+   ],
+   "composant": {
+    "type": "circle",
+    "closed": true,
+    "n_points": 16,
+    "axis": "+Z"
+   },
+   "z_min_max": [
+    8.286,
+    8.286
+   ]
+  },
+  {
+   "etape": "f_flat_plane",
+   "start_plane_pick": "True",
+   "message_pick": "Click a flat face of the scan, in the Front (+Z) view",
+   "plan": {
+    "point": [
+     0.4904232323169708,
+     32.983009338378906,
+     8.185577522515619
+    ],
+    "normal": [
+     1.7177013652788505e-06,
+     -9.578185563543107e-05,
+     0.9999999954114428
+    ],
+    "size": 45.51599587930832
+   },
+   "message": "Flat plane placed (77 scan points, gap 1.28e-06, tilted 0.0 deg from the axis): drawings now lie on this flat plane",
+   "quad": [
+    [
+     -20.658,
+     -3.642,
+     8.282
+    ],
+    [
+     21.658,
+     -3.642,
+     8.282
+    ],
+    [
+     21.658,
+     49.159,
+     8.287
+    ],
+    [
+     -20.658,
+     49.159,
+     8.287
+    ]
+   ],
+   "bbox_scan": [
+    -17.016,
+    0.001,
+    -8.861,
+    18.017,
+    45.517,
+    8.313
+   ]
+  },
+  {
+   "etape": "e2_cercle_flat_plane",
+   "scan_fit": true,
+   "outil": "circle",
+   "clic_1": {
+    "message": "Circle by hand (the axis of this round surface is tilted 88 deg from the Front (+Z) view: set Projection to Right (+X))",
+    "pending": true,
+    "points": 1
+   },
+   "clic_2": {
+    "message": "",
+    "pending": true,
+    "points": 2,
+    "rayon": 3.0
+   },
+   "validate": true,
+   "message_W": "Circle validated",
+   "noeuds": [
+    "|PLASMA_lines|plasma_circle_04"
+   ],
+   "composant": {
+    "type": "circle",
+    "closed": true,
+    "n_points": 16,
+    "axis": "+Z"
+   },
+   "z_min_max": [
+    8.283,
+    8.283
+   ]
+  }
+ ],
+ "erreurs": [],
+ "termine": true
+}
