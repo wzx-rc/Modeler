@@ -1,0 +1,15 @@
+{
+ "version": "0.27.0",
+ "erreurs": [],
+ "import": "|scan_jerrycan",
+ "cases": [
+  "To grid",
+  "To line points"
+ ],
+ "taille": [
+  270,
+  640
+ ],
+ "capture": true,
+ "capture_fenetre": true
+}

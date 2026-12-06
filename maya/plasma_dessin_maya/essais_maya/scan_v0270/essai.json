@@ -1,0 +1,201 @@
+{
+ "version": "0.27.0",
+ "etapes": [
+  {
+   "etape": "a_import_avec_metal_jerrycan_deja_la",
+   "avant": [
+    "persp",
+    "top",
+    "front",
+    "side",
+    "plasmaDessinPreview",
+    "pCube1",
+    "metal_jerrycan"
+   ],
+   "retour": "|scan_jerrycan",
+   "message": "Test scan imported: scan_jerrycan as the scan, seen from the front (+Z). Jerrycan, Poly Haven, CC0",
+   "selection_apres": [],
+   "scan_lifter": "|scan_jerrycan",
+   "frame": "+Z",
+   "apres": [
+    "persp",
+    "top",
+    "front",
+    "side",
+    "plasmaDessinPreview",
+    "pCube1",
+    "metal_jerrycan",
+    "scan_jerrycan"
+   ],
+   "triangles": 20022,
+   "bbox": [
+    -17.016,
+    0.001,
+    -8.861,
+    18.017,
+    45.517,
+    8.313
+   ],
+   "metal_jerrycan_triangles": 12
+  },
+  {
+   "etape": "b_scan_memorise",
+   "fileInfo": [
+    "scan_jerrycan"
+   ],
+   "actif_apres_deactivate": false,
+   "scan_vide": true,
+   "actif": true,
+   "message": "Tool active: click in a 3D view",
+   "scan_repris": true,
+   "scan_lifter": "scan_jerrycan",
+   "frame": "+Z"
+  },
+  {
+   "etape": "c_cote_auto_freehand",
+   "auto_avant": [
+    true,
+    true
+   ],
+   "apres_side_top": {
+    "case_auto": false,
+    "ctrl_auto_side": false,
+    "frame": "+Y",
+    "combo": "+Y",
+    "message": "Projection: Top (+Y). Draw in a view looking along this axis"
+   },
+   "apres_recoche": {
+    "case_auto": true,
+    "ctrl_auto_side": true,
+    "frame": "+Y",
+    "message": "Side: picked by the surface under the cursor at each new drawing"
+   },
+   "outil": "freehand",
+   "frame_apres_auto": "+Z",
+   "combo_apres_auto": "+Z",
+   "message_trace": "Stroke vectorized: 4 control points",
+   "pending": true,
+   "validate": true,
+   "message_valide": "Freehand validated",
+   "dessins": [
+    "|PLASMA_lines|plasma_freehand_01"
+   ],
+   "trait": {
+    "type": "freehand",
+    "axis": "+Z",
+    "n": 17,
+    "x": [
+     -10.995,
+     8.972
+    ],
+    "y": [
+     29.611,
+     32.326
+    ],
+    "z": [
+     8.243,
+     8.285
+    ],
+    "distance_au_scan_max": 0.1,
+    "ecart_z_a_la_face_max": 0.047
+   }
+  },
+  {
+   "etape": "e_palette_draw_lines",
+   "cases": [
+    "To grid",
+    "To line points"
+   ],
+   "boutons": [
+    "After Bake, the meshes still linked to the lines are hidden",
+    "Arc: with a scan, one click on a curved side fits it (Fit on",
+    "Bake: the selected quad meshes (nothing selected: every show",
+    "Bevel Path (scan): click a rounding of the scan. Its two edg",
+    "Bevel point (vertex fillet, like in 3ds Max): press on a cor",
+    "Bevel: a rounded corner. With a scan, click its two flat sid",
+    "Border line (green): outline of an area to fill",
+    "Circle from its center: click the center, then the radius (o",
+    "Circle from its edge: click a point of the edge, then the op",
+    "Circle: from its center (center, then radius) or from its ed",
+    "Classic (like SplitIt V2): a click puts a point exactly unde",
+    "Classic: a smooth curve through the points (Catmull-Rom, lik",
+    "Classic: straight lines between the points, laid on the scan",
+    "Click: fold or unfold",
+    "Closes the path with a straight segment if its two ends do n",
+    "Creates the current drawing in the scene (Ctrl+Z undoes). Th",
+    "Draw on the ground plane Y = 0 (drops the scan)",
+    "Drops the current drawing (or the edit: the drawing stays as",
+    "Freehand: draw like a pencil, the stroke becomes a clean, ed",
+    "Group the drawings that are in no container yet, and fill th",
+    "Guide line (purple): not an edge, it steers the fill.",
+    "Imports the test scan shipped with PLASMA (a jerrycan, Poly ",
+    "Its points, curve and segments become editable again.",
+    "Lines follow the relief of the scan.",
+    "Lines lie on a flat plane fitted on a flat face of the scan",
+    "On, with a scan: one click takes the shape from the scan, li",
+    "On: a new drawing on the scan takes the side of the surface ",
+    "On: circles and curves keep exactly their points.",
+    "On: when a line is saved (Edit then W, Bevel point), the mes",
+    "Path Container: groups the selected drawings. Select the con",
+    "Path: joins the selected curves end to end (drawings or Maya",
+    "Pick another flat plane: the next click on a flat face of th",
+    "Polyline: one click per point. Click the first point to clos",
+    "Puts the plane through the middle of the selected lines",
+    "Rectangle: two opposite corners. Sand handle of the corner: ",
+    "Shortcuts, diagnostic",
+    "Shows the grid of the flat plane in the view (display only: ",
+    "Snap to grid: each point you place jumps to the nearest node",
+    "Snap to line points: a point placed near an end or a corner ",
+    "Step 1: support (ground, scan, plane), drawing tools, lines,",
+    "Step 2: Fill the lines with quads, and Update the meshes whe",
+    "Step 3: Thickness, Straighten, then Bake: one final Maya mes",
+    "Straighten: flattens the almost flat faces and straightens t",
+    "Thickness: links two fills facing each other (e.g. top and b",
+    "Turns the tool on or off in the 3D views.",
+    "Update: rebuilds the meshes from their lines, each with its "
+   ],
+   "segment_dans_les_boutons": [
+    "Closes the path with a straight segment if its two ends do n",
+    "Its points, curve and segments become editable again."
+   ],
+   "erreur": "Traceback (most recent call last):\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_scan_0270.py\", line 156, in run\n    d[\"taille\"] = [pal.width(), pal.height()]\n                                ~~~~~~~~~~^^\nTypeError: 'Spin' object is not callable\n"
+  },
+  {
+   "etape": "d1_onglet_quad_mesh_sans_dessin",
+   "avant": {
+    "actif": true,
+    "page": 0,
+    "pending": false
+   },
+   "apres": {
+    "actif": false,
+    "page": 1,
+    "message": ""
+   }
+  },
+  {
+   "etape": "d2_onglet_quad_mesh_polyline_en_cours",
+   "avant": {
+    "actif": true,
+    "page": 0,
+    "pending": true,
+    "points_en_cours": 3,
+    "dessins": 1
+   },
+   "apres": {
+    "actif": false,
+    "page": 1,
+    "pending": false,
+    "message": "Polyline validated",
+    "nouveaux_dessins": [
+     "|PLASMA_lines|plasma_trace_02"
+    ],
+    "points": [
+     3
+    ]
+   }
+  }
+ ],
+ "erreurs": [],
+ "termine": true
+}
