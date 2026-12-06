@@ -1,4 +1,11 @@
-# PLASMA · Force Lines (v0.32.0)
+# PLASMA · Force Lines (v0.32.1)
+
+Fait en v0.32.1 (retours de l'essai 0.32.0) :
+- Bevel Path : quand les lignes de plan sont rentrées, le bord intérieur des virages restait sous la face (0,6 cm), d'où des lignes rouges qui ne rejoignaient plus les jaunes et une bande à moitié cachée. La coupe tourne maintenant avec le virage : le bord reste à 0,15 cm de la face au pire (hors Maya, lignes rentrées de 1,2 cm).
+- Tube Path : Ctrl+Z au clavier pendant l'édition annule le dernier geste (poignées début / fin, rayon), au lieu de partir dans l'annulation de Maya.
+
+
+# Avant : v0.32.0
 
 Fait en v0.32.0 (Romain, 6 déc 2026 16 h 20 : « Pour les cylindre il faut un composant aussi [...] un click et détection autant avec des coupe end start qu'on peut ajuster », choix « Clic + détection ») : outil **Tube Path** (dernier bouton de DRAW LINES).
 - **Clic** sur un tube du scan (poignée, durite, barreau) : l'axe et le rayon sont lus sous le curseur, puis le tube est suivi dans les deux sens, une coupe en travers à chaque pas, jusqu'à ce qu'il ne soit plus un tube (il rejoint le corps, s'élargit ou n'est plus rond). Les coupes gardent la forme lue (rond ou ovale). **Glisser** le long du tube : seul ce morceau est gardé.

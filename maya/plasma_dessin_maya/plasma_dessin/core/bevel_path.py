@@ -718,7 +718,7 @@ def arc_row(a, na, b, nb, count, dense=48):
     return out
 
 
-def strip(surface, bp, rounding=4, size=0.0, offset=0.0, step=None):
+def strip(surface, bp, rounding=4, size=0.0, offset=0.0, step=None, lay=False):
     """Quads de l'arrondi : (sommets, faces, info). rounding : segments pour
     90 degrés en travers ; size : longueur des quads le long (0 = carrés)."""
     st = bp.stations
@@ -784,6 +784,19 @@ def strip(surface, bp, rounding=4, size=0.0, offset=0.0, step=None):
                     row.append((_lerp(a, b, f), _unit(_lerp(na, nb, f))))
             if path is None:
                 missed += 1
+        if row is not None and lay and width > 1e-9:
+            # v0.32.1 (PC test of 0.32.0: face edge moved in 1.2 cm, the strip went
+            # half under the scan): the regular arc only spaces the rows; each row
+            # is then laid on the scan under it (flat part on the face, the rest
+            # on the real rounding), not on a wider arc cutting into it.
+            reach = 0.6 * _len(_sub(b, a))
+            laid = []
+            for j, (p, up) in enumerate(row):
+                f = foot(surface, p, up, reach) if 0 < j < len(row) - 1 else None
+                # only the points under the scan (deeper than half the offset: they would
+                # not show) are brought up onto it
+                laid.append((f[0], up) if f is not None and _dot(_sub(p, f[0]), up) < -0.5 * offset else (p, up))
+            row = laid
         for p, up in row:
             verts.append(_add(p, _mul(up, offset)) if offset else p)
     rows = across + 1
@@ -1182,7 +1195,18 @@ def rebuild(force, ups=None):
                 if _dot(t, d1) + _dot(t, d2) < 0:
                     t = _mul(t, -1.0)
                 nxt = (k + 1) % runs
-                samples.append((_add(O, v), t, _sec_lerp(sections[k], sections[nxt], f)))
+                sec_ = _sec_lerp(sections[k], sections[nxt], f)
+                # v0.32.1 (PC test of 0.32.0: inner edge of the turns under the face,
+                # 0.6 cm, once the flat lines were moved in): the cut's "up" turns
+                # with the path (each run's up carried round the corner, then
+                # blended), a plain blend shrinks its lean in the middle of a turn.
+                def _rot(w, a_):
+                    c2, s2 = math.cos(a_), math.sin(a_)
+                    return _add(_add(_mul(w, c2), _mul(_cross(ax, w), s2)), _mul(ax, _dot(ax, w) * (1 - c2)))
+                u1 = _rot(_unit(tuple(sections[k]["up"])), ang)
+                u2 = _rot(_unit(tuple(sections[nxt]["up"])), ang - phi)
+                sec_["up"] = list(_unit(_lerp(u1, u2, f)))
+                samples.append((_add(O, v), t, sec_))
         i_start = len(stations)
         for i, (c, t, sec_) in enumerate(samples):
             if stations and i == 0:

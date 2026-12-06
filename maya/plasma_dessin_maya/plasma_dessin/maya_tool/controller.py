@@ -1220,7 +1220,8 @@ class Controller:
                 or _has(mods, QtCore.Qt.ShiftModifier):
             return False
         s = self.session
-        if s.pending is None and not s.pose_undo:
+        tube = s.tube_edit is not None and bool(s.tube_edit.get("undo"))   # v0.32.1: Tube Path being edited
+        if s.pending is None and not s.pose_undo and not tube:
             return False
         if t == Q.ShortcutOverride:
             event.accept()   # Maya's undo does not run

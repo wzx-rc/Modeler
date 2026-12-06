@@ -237,5 +237,23 @@ class TestTool(unittest.TestCase):
         self.assertIn("source mesh", s.message)
 
 
+class TestFixes0321(unittest.TestCase):
+    def test_tube_edit_ctrl_z_is_routed(self):
+        # the Maya layer sends Ctrl+Z to the session while a Tube Path has moves to undo
+        s = session()
+        s.on_press(ev(5.0, 0.0))
+        s.on_release(ev(5.0, 0.0))
+        s.edit("c0", s.scene.created[0])
+        tp = s.tube_edit["tp"]
+        h = dict(s._tube_handle_pos())["end"]
+        s.on_press(ev(h[0], h[1]))
+        s.on_move(ev(h[0], h[1] + 2.0))                 # up the leg of the U
+        s.on_release(ev(h[0], h[1] + 2.0))
+        self.assertTrue(s.tube_edit["undo"])
+        e1 = tp.end
+        self.assertTrue(s.on_key(UNDO))
+        self.assertGreater(tp.end, e1)
+
+
 if __name__ == "__main__":
     unittest.main()

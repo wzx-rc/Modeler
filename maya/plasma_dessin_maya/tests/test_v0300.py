@@ -148,6 +148,25 @@ class BevelPathStraight(unittest.TestCase):
         self.assertTrue(f)
         self.assertTrue(all(len(q) == 4 for q in f))
 
+    def test_edge_moved_in_stays_on_the_face_in_the_turns(self):
+        # v0.32.1 (PC test of 0.32.0): the face edge slid 1 in on every run, its
+        # turns stay on the face (z = 8), not under it
+        import copy
+        from plasma_dessin.core.session import Session as _S
+        nb = bpm.straighten(traced())
+        f2 = copy.deepcopy(nb.force)
+        for sec in f2["sections"]:
+            side = "a" if abs(sec["na"][1]) > abs(sec["nb"][1]) and False else None
+            # the face edge: its normal points to +Z once in 3D; pick the side whose
+            # stations lie on z ~ 8
+            st0 = nb.stations[0]
+            side = "a" if abs(st0.a[2] - 8.0) < abs(st0.b[2] - 8.0) else "b"
+            t = _S._edge_slide(sec, side)
+            sec[side] = [sec[side][0] + t[0], sec[side][1] + t[1]]
+        moved = bpm.rebuild(f2)
+        worst = max(abs(getattr(st, side)[2] - 8.0) for st in moved.stations)
+        self.assertLess(worst, 0.1)
+
     def test_round_all_along_is_kept_as_read(self):
         bp = traced()
         part = bpm.trim(bp, bp.stations[0].c, bp.stations[3].c)
