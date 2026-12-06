@@ -1,0 +1,36 @@
+{
+ "etapes": {
+  "fill": {
+   "mesh": [
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh"
+   ],
+   "message": "plasma_container_01 made with 2 drawings. 92 quads created (grid of 9 blocks, 1 hole, min angle 45 deg): Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": {
+     "faces": 92,
+     "bbox": [
+      0.0,
+      0.0,
+      0.0,
+      6.0,
+      0.0,
+      4.0
+     ],
+     "stamp": "155dd32d45959bd9"
+    }
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   }
+  },
+  "fill_annule": {
+   "maillages": {}
+  }
+ },
+ "erreurs": {
+  "run": "Traceback (most recent call last):\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts\\plasma_dessin\\maya_tool\\essai_deplacer.py\", line 93, in run\n    if mesh and cmds.objExists(mesh) else None}\n                ~~~~~~~~~~~~~~^^^^^^\nTypeError: Invalid argument 1, '['|PLASMA_lines|plasma_container_01|plasma_container_01_mesh']'. Expected arguments of type string\n"
+ },
+ "version": "0.22.0",
+ "date": "2026-12-06 11:34:43",
+ "derniere_etape": "fin"
+}
