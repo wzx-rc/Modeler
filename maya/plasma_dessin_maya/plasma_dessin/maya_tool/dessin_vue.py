@@ -52,12 +52,31 @@ def _prepare(text):
         nrm = cd.get("normals") or []
         dots = [[p[k] + (nrm[i][k] * off if i < len(nrm) else 0.0) for k in range(3)]
                 for i, p in enumerate(cd["points"])]
+    extra = []
+    closed = bool(d.get("closed"))
+    bp = d.get("bevel_path") if d.get("type") == "bevel_path" else None
+    if isinstance(bp, dict) and bp.get("stations"):
+        # Bevel Path (v0.26.0): both edges of the rounding, lifted by the offset,
+        # and a mark across at every corner start / end.
+        off = float(surf.get("offset") or 0.0)
+
+        def up(p, n):
+            return tuple(p[k] + n[k] * off for k in range(3))
+        st = bp["stations"]
+        line = [up(s["a"], s["na"]) for s in st]
+        extra.append(([up(s["b"], s["nb"]) for s in st], bool(bp.get("closed"))))
+        for i in bp.get("ticks") or []:
+            if 0 <= i < len(st):
+                extra.append(([up(st[i]["a"], st[i]["na"]), up(st[i]["b"], st[i]["nb"])], False))
+        closed = bool(bp.get("closed"))
+        dots = []
     return {
         "line": [tuple(p) for p in line],
         "dots": [tuple(p) for p in dots],
-        "closed": bool(d.get("closed")),
+        "closed": closed,
         "guide": d.get("role") == "guide",
         "type": d.get("type", ""),
+        "extra": extra,
     }
 
 
@@ -73,7 +92,7 @@ def bounds(text):
 
 def _bounds(text):
     pr = prepare(text) or {"line": [], "dots": []}
-    pts = pr["line"] + pr["dots"]
+    pts = pr["line"] + pr["dots"] + [q for ln, _c in pr.get("extra") or () for q in ln]
     if not pts:
         return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
     lo = [min(p[i] for p in pts) for i in range(3)]
@@ -119,13 +138,22 @@ def draw(dm, prepared, status, frameContext=None):
                 arr.append(om.MPoint(*line[0]))
         dots = prepared["dots"]
         darr = om.MPointArray([om.MPoint(*p) for p in dots]) if dots and len(dots) <= MAX_DOTS else None
-        arrays = prepared["_arrays"] = (arr, darr)
-    arr, darr = arrays
+        xarr = []
+        for ln, closed in prepared.get("extra") or ():
+            if len(ln) >= 2:
+                a = om.MPointArray([om.MPoint(*p) for p in ln])
+                if closed:
+                    a.append(om.MPoint(*ln[0]))
+                xarr.append(a)
+        arrays = prepared["_arrays"] = (arr, darr, xarr)
+    arr, darr, xarr = arrays
     if arr is not None:
         dm.setColor(om.MColor(st["color"] + (1.0,)))
         dm.setLineWidth(st["width"])
         dm.setLineStyle(omr.MUIDrawManager.kDashed if st["dashed"] else omr.MUIDrawManager.kSolid)
         dm.lineStrip(arr, False)
+        for a in xarr:
+            dm.lineStrip(a, False)
         dm.setLineStyle(omr.MUIDrawManager.kSolid)
     if darr is not None:
         dm.setColor(om.MColor(st["dot_color"] + (1.0,)))

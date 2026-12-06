@@ -453,7 +453,18 @@ def _shaped_rows(verts, faces, a, bidx, surface, offset, rung, edge, rounding, s
     plan = section.plan_rows(paths, edge, rounding, segments)
     if plan is None or plan.rows < 1:
         return None
-    us = [section.place_rows(plan, p) for p in paths]
+    placed = [section.place_rows(plan, p) for p in paths]
+    us = [u for u, _ok in placed]
+    # a section that does not read like the others (it climbs the foot of a
+    # handle, a spout set on the part) is left out: its column is laid between
+    # its neighbours, the join passes under that other piece.
+    good = [ok for _u, ok in placed]
+    if sum(good) < max(3, n // 2):
+        good = [p is not None for p in paths]
+    base = section.place_rows(plan, None)[0]
+    for i in range(n):
+        if not good[i]:
+            us[i] = list(base)
     # along the border: one odd column does not make a row zigzag
     for r in range(plan.rows):
         col = [us[i][r] for i in range(n)]
@@ -466,21 +477,21 @@ def _shaped_rows(verts, faces, a, bidx, surface, offset, rung, edge, rounding, s
         line = []
         for i in range(n):
             path = paths[i]
-            if path is None:
+            if not good[i]:
                 t = us[i][r]
                 line.append(_add(_mul(verts[a[i]], 1 - t), _mul(verts[bidx[i]], t)))
                 continue
             q, up = path.at(us[i][r] * path.length)
             line.append(_add(q, _mul(up, offset)))
         grid.append(line)
-    # a column without a section: between its neighbours that have one
-    bad = [i for i in range(n) if paths[i] is None]
+    # a column without a section of its own: between its neighbours that have one
+    bad = [i for i in range(n) if not good[i]]
     for i in bad:
         lo = hi = None
         for k in range(1, n):
-            if lo is None and paths[(i - k) % n] is not None:
+            if lo is None and good[(i - k) % n]:
                 lo = k
-            if hi is None and paths[(i + k) % n] is not None:
+            if hi is None and good[(i + k) % n]:
                 hi = k
             if lo is not None and hi is not None:
                 break
@@ -495,6 +506,7 @@ def _shaped_rows(verts, faces, a, bidx, surface, offset, rung, edge, rounding, s
             dh = _sub(grid[r][(i + hi) % n], straight((i + hi) % n))
             grid[r][i] = _add(straight(i), _add(_mul(dl, 1 - f), _mul(dh, f)))
     note = {"rows": plan.rows, "sections": n - len(bad), "failed": failed, "parts": list(zip(plan.kinds, plan.parts)),
+            "bridged": bad, "unread": sum(1 for p in paths if p is None),
             "features": [(round(u0 * plan.length, 4), round(u1 * plan.length, 4), round(t, 1), kind)
                          for u0, u1, t, kind in plan.feats],
             "length": plan.length}

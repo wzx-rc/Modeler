@@ -31,6 +31,7 @@ from . import spline as sp
 from . import geometry as geo
 from . import fit as fitmod
 from . import classic as cl
+from . import bevel_path as bpm
 
 SEGMENT = "segment"
 FREEHAND = "freehand"
@@ -43,9 +44,10 @@ KINDS = (SEGMENT, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL)
 PATH = "path"   # chemin : courbes jointes bout à bout (pas un outil de dessin)
 FILLET = "fillet"  # outil « Bevel point » : arrondit un coin d'un dessin déjà validé
 CLASSIC = "classic"  # v0.20: points placed like SplitIt V2 (core.classic)
+BEVEL_PATH = "bevel_path"  # v0.26.0: a rounding of the scan read by a click or a drag (core.bevel_path)
 LABELS = {SEGMENT: "Segment", FREEHAND: "Freehand", TRACE: "Polyline", RECT: "Rectangle",
           CIRCLE: "Circle", ARC: "Arc", BEVEL: "Bevel", PATH: "Path", FILLET: "Bevel point",
-          CLASSIC: "Classic"}
+          CLASSIC: "Classic", BEVEL_PATH: "Bevel Path"}
 
 
 def rect_corners(a, b):
@@ -61,6 +63,7 @@ ENTER = "enter"   # Enter: validates, like W (Classic: closes the loop first)
 DELETE = "delete"  # Delete (Classic only: removes the selected point)
 UNDO = "undo"     # Ctrl+Z while a Classic contour has steps to undo
 REDO = "redo"     # Ctrl+Shift+Z / Ctrl+Y
+BEVEL_PATH_KEYS = "Click: the whole rounding   Drag: a stretch of it   Esc: drop the drag   Ctrl+Z: undo"
 CLASSIC_KEYS = ("W validate   Enter close the loop   Esc clear (Ctrl+Z brings it back)   "
                 "Delete / Backspace: remove the point   Ctrl+Z: undo a point   G: guide line")
 
@@ -609,6 +612,10 @@ class Session:
         # Maya layer points `access.lifter` at the scene's lifter).
         self.classic = cl.Editor(self.settings.classic_mode)
         self.access = cl.Access(getattr(scene, "lifter", None))
+        # Bevel Path (v0.26.0): the stroke being dragged on the scan, and the
+        # last rounding read (for the message and the tests).
+        self.bevel_stroke = None
+        self.bevel_last = None
 
     # ------------------------------------------------------------ utilitaires
     def _changed(self):
@@ -644,6 +651,10 @@ class Session:
         """Reprend un dessin validé pour le modifier : W le réécrit, Échap le laisse."""
         if data.get("type") == CLASSIC:
             return self._classic_edit(comp_id, data)
+        if data.get("type") == BEVEL_PATH:
+            self._warn("A Bevel Path is read from the scan, it has no points to move: click the rounding "
+                       "again for a new one, Delete removes this one")
+            return False
         if self.tool == CLASSIC and not self.classic.empty():
             self._warn("Classic contour in progress: W to validate or Esc to clear it before editing")
             return False
@@ -937,6 +948,7 @@ class Session:
                 note = "Unfinished %s dropped. " % LABELS[p.kind].lower()
         self.tool = kind
         self.fit_a = None
+        self.bevel_stroke = None
         self.message = note.strip()
         self._changed()
         return True
@@ -1015,6 +1027,8 @@ class Session:
         self.gesture = None
         if self.tool == CLASSIC:
             return self._classic_press(ev)
+        if self.tool == BEVEL_PATH:
+            return self._bevel_press(ev)
         s = self.settings
         p = self.pending
         if ev.middle:
@@ -1115,6 +1129,8 @@ class Session:
     def on_move(self, ev):
         if self.tool == CLASSIC:
             return self._classic_move(ev)
+        if self.tool == BEVEL_PATH:
+            return self._bevel_move(ev)
         s = self.settings
         g = self.gesture
         p = self.pending
@@ -1377,6 +1393,8 @@ class Session:
     def on_release(self, ev):
         if self.tool == CLASSIC:
             return self._classic_release(ev)
+        if self.tool == BEVEL_PATH:
+            return self._bevel_release(ev)
         g = self.gesture
         self.gesture = None
         p = self.pending
@@ -1419,6 +1437,11 @@ class Session:
     def on_key(self, action):
         if self.tool == CLASSIC and action != GUIDE:
             return self._classic_key(action)
+        if self.tool == BEVEL_PATH and action == CANCEL and self.bevel_stroke is not None:
+            self.bevel_stroke = None
+            self.message = "Bevel Path: drag dropped"
+            self._changed()
+            return True
         if action == ENTER:
             action = VALIDATE
         if action in (DELETE, UNDO, REDO):
@@ -1545,6 +1568,113 @@ class Session:
                 "control_polygon": [list(q) for q in p.ctrl],
             })
         return data
+
+    # ------------------------------------------------------------ Bevel Path (v0.26.0)
+    def _bevel_surface(self):
+        """The scan the rounding is read on, or None (with the reason said)."""
+        lf = self.access.lifter
+        scan = None if lf is None else getattr(lf, "scan", None)
+        if scan is None:
+            self._warn("Bevel Path reads a rounding of a scan: pick a source mesh first (Support)")
+            return None
+        return scan
+
+    def _bevel_hit(self, ev, scan):
+        ray = getattr(ev, "ray", None)
+        if ray is None:
+            return None
+        o, d = ray
+        n = math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) or 1.0
+        d = (d[0] / n, d[1] / n, d[2] / n)
+        own = getattr(scan, "ray_hit", None)
+        if own is None:
+            return None
+        return own(o, d)
+
+    def _bevel_press(self, ev):
+        if ev.middle:
+            return
+        scan = self._bevel_surface()
+        if scan is None:
+            return
+        hit = self._bevel_hit(ev, scan)
+        if hit is None:
+            self._warn("Bevel Path: click on the scan, on a rounding")
+            return
+        self.bevel_stroke = {"pts": [hit], "screen": [tuple(ev.screen)], "view": tuple(ev.ray[1])}
+        self._changed()
+
+    def _bevel_move(self, ev):
+        st = self.bevel_stroke
+        if st is None:
+            return
+        last = st["screen"][-1]
+        if (ev.screen[0] - last[0]) ** 2 + (ev.screen[1] - last[1]) ** 2 < 16.0:
+            return
+        scan = self.access.lifter.scan if self.access.lifter is not None else None
+        hit = self._bevel_hit(ev, scan) if scan is not None else None
+        if hit is not None:
+            st["pts"].append(hit)
+            st["screen"].append(tuple(ev.screen))
+            self._changed()
+
+    def _bevel_release(self, ev):
+        st = self.bevel_stroke
+        self.bevel_stroke = None
+        if st is None:
+            self._changed()
+            return
+        scan = self._bevel_surface()
+        if scan is None:
+            return
+        pts = st["pts"]
+        s0, s1 = st["screen"][0], st["screen"][-1]
+        dragged = len(pts) >= 3 and math.hypot(s1[0] - s0[0], s1[1] - s0[1]) >= 12.0
+        p, n = pts[0]
+        try:
+            bp = bpm.trace(scan, p, n, view=st.get("view"))
+        except Exception as exc:  # noqa: BLE001 - said, nothing made
+            self._warn("Bevel Path: the scan could not be read here (%s)" % exc)
+            return
+        if bp is None:
+            self._warn("Bevel Path: %s. Click on the rounding itself, between its two flat sides" % bpm.trace.why)
+            return
+        if dragged:
+            part = bpm.trim(bp, pts[0][0], pts[-1][0], pts[len(pts) // 2][0])
+            if part is None:
+                self._warn("Bevel Path: drag along the rounding (the drag stayed on one spot of it)")
+                return
+            bp = part
+        data = self.export_bevel(bp)
+        self.scene.create(data)
+        self.bevel_last = bp
+        self.message = ("Bevel Path: rounding of %d deg, %.3g %s wide, read over %.3g %s%s, %d corner mark%s"
+                        "  ·  QUAD MESH > Fill makes its quads" % (
+                            round(bp.mean_turn()), bp.mean_width(), self.unit, bp.length(), self.unit,
+                            " (closed loop)" if bp.closed else "", len(bp.ticks), "s" * (len(bp.ticks) != 1)))
+        self._changed()
+
+    def export_bevel(self, bp):
+        """Data of a Bevel Path as a drawing: its stations (both edges, normals,
+        corner marks) and, as its points, the face-side edge at the corner marks
+        (snapping: a contour drawn on the face can start where a corner starts)."""
+        lf = self.access.lifter
+        if lf is not None and lf.surface is not None:
+            to2 = lf.frame.to2d
+        else:
+            def to2(q):
+                return (q[0], q[2])
+        rail = bp.rail_a
+        marks = [rail[i] for i in bp.ticks] or [rail[0], rail[len(rail) // 2]]
+        return {
+            "type": BEVEL_PATH,
+            "points": [[float(x) for x in to2(q)] for q in marks],
+            "closed": False,
+            "refs": {},
+            "bevel_path": bp.to_dict(),
+            "curve3d": [list(map(float, q)) for q in rail],
+            "points3d": [list(map(float, q)) for q in marks],
+        }
 
     # ------------------------------------------------------------ Classic (v0.20)
     def _p3(self, ev):
@@ -1774,6 +1904,11 @@ class Session:
     def _hint(self):
         if self.tool == CLASSIC:
             return self._classic_hint()
+        if self.tool == BEVEL_PATH:
+            if self.bevel_stroke is not None:
+                return "Bevel Path: drag along the rounding, release to read it between the two ends"
+            return ("Bevel Path: click a rounding of the scan, its two edges are read all along it  ·  "
+                    "drag along it: only that stretch")
         p = self.pending
         g = self.gesture
         if g is not None and g["mode"] == "segments":
@@ -1851,6 +1986,12 @@ class Session:
         if self.tool == CLASSIC:
             ov.keys = CLASSIC_KEYS
             ov.classic = self._classic_overlay()
+            return ov
+        if self.tool == BEVEL_PATH:
+            ov.keys = BEVEL_PATH_KEYS
+            st = self.bevel_stroke
+            if st is not None and len(st["pts"]) >= 2:
+                ov.classic = {"curve": [q for q, _n in st["pts"]], "closed": False, "handles": []}
             return ov
         ov.scene_points = [sp.pos for sp in self._snaps()]
         p = self.pending

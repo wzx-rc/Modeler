@@ -17,8 +17,8 @@ from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
 
 from .. import __version__ as VERSION
 from ..core.surface import AXES
-from ..core.session import (ARC, BEVEL, CANCEL, CIRCLE, CLASSIC, FILLET, FREEHAND, LABELS, RECT, SEGMENT,
-                            TRACE, VALIDATE)
+from ..core.session import (ARC, BEVEL, BEVEL_PATH, CANCEL, CIRCLE, CLASSIC, FILLET, FREEHAND, LABELS, RECT,
+                            SEGMENT, TRACE, VALIDATE)
 from ..core import classic as classic_core
 from . import controller as ctl
 from . import icones
@@ -692,8 +692,13 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                     "path, bevel or rectangle already validated, and drag for the radius.\n"
                     "Each corner gets its own radius. Releasing saves; the linked mesh is rebuilt.\n"
                     "Dragging the same corner again changes its radius (back onto the corner: sharp).",
+            BEVEL_PATH: "Bevel Path (scan): click a rounding of the scan. Its two edges, where the\n"
+                        "curvature starts and ends, are read all along it, round the corners, and a mark\n"
+                        "goes across where each corner starts and ends. Drag along it: only that stretch.\n"
+                        "QUAD MESH > Fill with the Bevel Path selected: the quads of the rounding\n"
+                        "(Rounding of the BAKE page: segments for 90 degrees).",
         }
-        for kind in (CLASSIC, SEGMENT, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL, FILLET):
+        for kind in (CLASSIC, SEGMENT, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL, FILLET, BEVEL_PATH):
             b = QtWidgets.QToolButton()
             b.setProperty("role", "tool")
             b.setProperty("kind", kind)
@@ -1380,8 +1385,9 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.classic_row.setVisible(classic)
         mode = s.classic.c.mode if (classic and not s.classic.empty()) else s.settings.classic_mode
         (self.classic_linear if mode == classic_core.LINEAR else self.classic_curve).setChecked(True)
-        self.seg_row.setVisible(not classic)
-        self.snap_row.setVisible(not classic)
+        bevel_path = tool == BEVEL_PATH
+        self.seg_row.setVisible(not classic and not bevel_path)
+        self.snap_row.setVisible(not classic and not bevel_path)
         self.from_row.setEnabled(not fit_on and not (p is not None and p.kind == CIRCLE and len(p.points) == 2))
         edge = s.settings.circle_from == "edge"
         (self.circle_edge if edge else self.circle_center).setChecked(True)

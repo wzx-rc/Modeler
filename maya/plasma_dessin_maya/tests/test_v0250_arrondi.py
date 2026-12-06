@@ -19,7 +19,7 @@ def comp(i, pts, closed=False, guide=False, kind="trace", data=None):
     return {"id": i, "type": kind, "closed": closed, "points": [tuple(map(float, p)) for p in pts], "data": d}
 
 
-def rounded_slab(width=30.0, height=40.0, depth=16.0, radius=1.5, facets=6, bump=None):
+def rounded_slab(width=30.0, height=40.0, depth=16.0, radius=1.5, facets=6, bump=None, side_points=0, foot=None):
     """A slab seen from +Z: flat front and back faces, a rounding of `radius`
     all around each, a flat flank. Triangles; the section across the flank is
     known: flat, 90 degrees over radius * pi / 2, flat, 90 degrees, flat."""
@@ -30,6 +30,11 @@ def rounded_slab(width=30.0, height=40.0, depth=16.0, radius=1.5, facets=6, bump
         prof.append((radius * math.sin(a), depth / 2 - radius + radius * math.cos(a)))
     if bump:
         prof += [(radius, bump), (radius - bump, 0.0), (radius, -bump)]
+    foot_rows = ()
+    if foot:
+        # a foot in the skin itself (a scan is one skin): these two rows are pushed out under it
+        foot_rows = (len(prof) + 1, len(prof) + 2)
+        prof += [(radius, 3.2), (radius, 3.0), (radius, -3.0), (radius, -3.2)]
     for k in range(facets + 1):
         a = 0.5 * math.pi * (facets - k) / facets
         prof.append((radius * math.sin(a), -(depth / 2 - radius + radius * math.cos(a))))
@@ -37,6 +42,16 @@ def rounded_slab(width=30.0, height=40.0, depth=16.0, radius=1.5, facets=6, bump
     # the border of the flat face: a rectangle with rounded corners (so the flank turns smoothly)
     w, h, rc = width / 2, height / 2, 4.0
     ring = geo.fillet_polygon([(-w, -h), (w, -h), (w, h), (-w, h)], rc, 8)
+    if side_points:
+        # points along the straight sides too (the same shape, more columns for a join)
+        dense = []
+        for i, p in enumerate(ring):
+            q = ring[(i + 1) % len(ring)]
+            dense.append(p)
+            if math.hypot(q[0] - p[0], q[1] - p[1]) > 2.0 * rc:
+                dense += [(p[0] + (q[0] - p[0]) * k / (side_points + 1.0), p[1] + (q[1] - p[1]) * k / (side_points + 1.0))
+                          for k in range(1, side_points + 1)]
+        ring = dense
     n = len(ring)
     normals = []
     for i in range(n):
@@ -45,9 +60,10 @@ def rounded_slab(width=30.0, height=40.0, depth=16.0, radius=1.5, facets=6, bump
         ln = math.hypot(*t)
         normals.append((t[1] / ln, -t[0] / ln))
     V, T = [], []
-    for d, z in prof:
-        for (x, y), (nx, ny) in zip(ring, normals):
-            V.append((x + nx * d, y + ny * d, z))
+    for r, (d, z) in enumerate(prof):
+        for i, ((x, y), (nx, ny)) in enumerate(zip(ring, normals)):
+            out = d + (foot[2] if foot and r in foot_rows and abs(i - foot[0]) <= foot[1] else 0.0)
+            V.append((x + nx * out, y + ny * out, z))
     for r in range(len(prof) - 1):
         for i in range(n):
             j = (i + 1) % n
@@ -164,7 +180,8 @@ class TestSection(unittest.TestCase):
         plan = section.plan_rows(paths, 2.0, rounding=4)
         signs = [f[2] > 0 for f in plan.feats]
         self.assertEqual(signs, [True, True, False, True, True])      # rounding, groove (in, bottom, out), rounding
-        us = section.place_rows(plan, paths[0])
+        us, regular = section.place_rows(plan, paths[0])
+        self.assertTrue(regular)
         self.assertEqual(len(us), plan.rows)
         self.assertEqual(us, sorted(us))
         # a row right at the bottom of the groove (z = 0)
@@ -231,6 +248,79 @@ class TestJoinFollowsTheScan(unittest.TestCase):
         _v, _f, info = assembly.connect_loops(V, F, segments=4, rounding=4)
         self.assertIsNone(info["bands"][0]["shape"])
         self.assertEqual(info["bands"][0]["segments"], 4)
+
+
+class TestJoinPassesUnderAnotherPiece(unittest.TestCase):
+    """v0.25.1 : une coupe qui monte sur une autre pièce (pied de poignée, bec)
+    est laissée de côté, sa colonne est posée entre ses voisines."""
+
+    FOOT = (40, 1, 3.0)        # ring point 40 is the middle of the right side; one column each side; 3 high
+
+    @classmethod
+    def setUpClass(cls):
+        # one skin, like a scan: the foot is a rise of the flank itself
+        cls.surf, cls.ring = rounded_slab(side_points=15, foot=cls.FOOT)
+
+    def join(self, surf):
+        V, F = TestJoinFollowsTheScan.faces(self)
+        verts, faces, info = assembly.connect_loops(V, F, surface=surf, offset=0.1, rounding=4)
+        n = len(self.ring)
+        front = [b for b in assembly.boundary_loops([tuple(f) for f in F]) if all(i < n + 1 for i in b)]
+        return V, verts, faces, info["bands"][0]["shape"], front
+
+    def test_the_section_climbs_the_foot(self):
+        # without this, the test below would prove nothing
+        i = self.FOOT[0]
+        x, y = self.ring[i]
+        a, b = self.ring[i + 1], self.ring[i - 1]
+        p = section.section(self.surf, (x, y, 8.1), (x, y, -8.1), section._unit((a[0] - b[0], a[1] - b[1], 0.0)),
+                            section._unit((x, y, 0.0)), 0.18, (0, 0, 1), (0, 0, -1))
+        self.assertIsNotNone(p)
+        self.assertGreater(max(q[0] for q in p.pts), 15.0 + 1.5 + 2.5)
+
+    def test_the_columns_on_the_foot_are_bridged(self):
+        V, verts, faces, shape, front = self.join(self.surf)
+        self.assertIsNotNone(shape)
+        i0, half, _h = self.FOOT
+        self.assertEqual(len(front), 1)
+        cols = sorted(front[0][k] for k in shape["bridged"])
+        self.assertEqual(cols, list(range(i0 - half, i0 + half + 1)))
+        # the join stays on the flank there: no vertex out on the foot
+        self.assertLess(max(v[0] for v in verts[len(V):]), 15.0 + 1.5 + 0.1 + 0.05)
+        self.assertTrue(assembly.mesh_report(verts, faces)["watertight"])
+
+    def test_a_separate_piece_through_the_flank_is_passed_under(self):
+        # another closed shell stuck through the flank (an assembled model, not
+        # one skin): the section stays on the skin of the part under it, so
+        # there is nothing to bridge and no vertex goes out on the piece.
+        surf, _ring = rounded_slab(side_points=15)
+        x0, x1, y0, y1, z0, z1 = 14.0, 19.0, -1.2, 1.2, -3.0, 3.0
+        c = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0), (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+        tris = list(surf.t)
+        k = len(surf.v)
+        for q in ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)):
+            tris += [(k + q[0], k + q[1], k + q[2]), (k + q[0], k + q[2], k + q[3])]
+        V, verts, faces, shape, _front = self.join(TriangleSurface(list(surf.v) + c, tris, cells=48))
+        self.assertEqual(shape["bridged"], [])
+        self.assertLess(max(v[0] for v in verts[len(V):]), 15.0 + 1.5 + 0.1 + 0.05)
+        self.assertTrue(assembly.mesh_report(verts, faces)["watertight"])
+
+    def test_a_regular_section_is_said_regular(self):
+        x, y = self.ring[len(self.ring) // 2]
+        nxt, prv = self.ring[len(self.ring) // 2 + 1], self.ring[len(self.ring) // 2 - 1]
+        tan = section._unit((nxt[0] - prv[0], nxt[1] - prv[1], 0.0))
+        paths = []
+        for i in range(0, len(self.ring), 2):
+            px, py = self.ring[i]
+            a, b = self.ring[(i + 1) % len(self.ring)], self.ring[i - 1]
+            t = section._unit((a[0] - b[0], a[1] - b[1], 0.0))
+            paths.append(section.section(self.surf, (px, py, 8.1), (px, py, -8.1), t, section._unit((px, py, 0.0)), 0.2,
+                                         (0, 0, 1), (0, 0, -1)))
+        plan = section.plan_rows(paths, 2.0, rounding=4)
+        far = section.section(self.surf, (x, y, 8.1), (x, y, -8.1), tan, section._unit((x, y, 0.0)), 0.2,
+                              (0, 0, 1), (0, 0, -1))
+        self.assertTrue(section.place_rows(plan, far)[1])
+        self.assertFalse(section.place_rows(plan, None)[1])
 
 
 if __name__ == "__main__":

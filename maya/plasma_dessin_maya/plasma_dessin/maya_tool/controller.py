@@ -21,7 +21,7 @@ import maya.api.OpenMayaUI as omui
 from maya import cmds
 
 from ..core import air as air_core
-from ..core import assembly, chemin, fill
+from ..core import assembly, bevel_path, chemin, fill
 from ..core import move as move_core
 from ..core import straighten as st
 from ..core import geometry as geo
@@ -1333,6 +1333,14 @@ class Controller:
         if chosen:
             # Des dessins sont sélectionnés : on ne remplit qu'entre eux.
             comps = [c for c in comps if c["id"] in chosen]
+        bevels = [c for c in comps if c.get("type") == "bevel_path"]
+        if bevels:
+            # v0.26.0: Bevel Paths are filled on their own, a strip of quads each.
+            if len(bevels) < len(comps):
+                self.session._warn("A Bevel Path is filled on its own: select only Bevel Paths, or only the "
+                                   "other lines (Ctrl+click in the Outliner)")
+                return None
+            return self._fill_bevels(bevels, only, name, container)
         if lifter.scan is None and (lifter.air or self._lines_in_air(comps)):
             # v0.23.0: lines on several planes (no scan): a 3D surface between them.
             return self._fill_air(comps, rings, respect_segments, only, name, container)
@@ -1579,6 +1587,66 @@ class Controller:
         self.session._warn("%d quads created between the lines (3D surface, %s, min angle %d deg seen "
                            "from the base plane)%s: Ctrl+Z to undo"
                            % (info.get("quads", len(faces)), shape, round(info.get("min_angle", 0.0)), apart))
+        return made
+
+    def _fill_bevels(self, bevels, only, name, container):
+        """Fill of Bevel Paths (Romain, 6 déc 13 h 23) : the quads of each
+        rounding, like a bevel modifier: Rounding segments for 90 degrees
+        across (BAKE page), quads about square along (or the Size of QUAD
+        MESH), a column on every corner mark. Laid on the scan, at the offset."""
+        lifter = self.scene.lifter
+        scan = lifter.scan
+        if scan is None:
+            self.session._warn("A Bevel Path is filled on its scan: pick the source mesh first (Support)")
+            return None
+        _support, size = getattr(self, "_fill_opts", (self.fill_support, self.fill_size))
+        rounding = self.join_rounding or 4
+        verts, faces, notes = [], [], []
+        for c in bevels:
+            found = self.scene.find(c["id"])
+            data = found[2] if found is not None else {}
+            try:
+                bp = bevel_path.BevelPath.from_dict(data.get("bevel_path") or {})
+            except (KeyError, TypeError, ValueError):
+                bp = None
+            if bp is None or len(bp.stations) < 2:
+                self.session._warn("Unreadable Bevel Path: click the rounding again")
+                return None
+            off = float((data.get("surface") or {}).get("offset", lifter.offset) or 0.0)
+            v, f, info = bevel_path.strip(scan, bp, rounding=rounding, size=size or 0.0, offset=off)
+            k = len(verts)
+            verts += v
+            faces += [tuple(i + k for i in q) for q in f]
+            notes.append(info)
+        if not faces:
+            self.session._warn("Nothing to fill on these Bevel Paths")
+            return None
+        n = len(verts)
+        planes = {"vertices": n, "groups": [{"start": 0, "end": n, "exact": False}]}
+        source = {"ids": [c["id"] for c in bevels], "rings": 0, "respect": True, "axis": "3d", "vertices": n,
+                  "size": size, "rounding": rounding, "bevel": True}
+        if container:
+            source["container"] = container
+        try:
+            source["stamp"] = self.scene.drawings_stamp(list(only) if only is not None else source["ids"])
+        except Exception:  # noqa: BLE001 - the mesh is made anyway, its state is "unknown"
+            log(traceback.format_exc())
+        made = self.scene.create_mesh([(q[0], q[2]) for q in verts], faces, planes=planes, source=source,
+                                      name=name, verts3d=verts)
+        if container:
+            try:
+                made = self.scene.put_in_container(made, container)
+            except Exception:  # noqa: BLE001 - the mesh stays at the root
+                log(traceback.format_exc())
+        rep = assembly.mesh_report(verts, faces)
+        cut = sum(i.get("scan_cut", 0) for i in notes)
+        self.session._warn("%d quads on the rounding%s (%s, %d segments across, min angle %d deg)%s: "
+                           "Ctrl+Z to undo" % (
+                               len(faces), "s" * (len(notes) > 1),
+                               ", ".join("%d columns%s" % (i["columns"], ", closed loop" if i["closed"] else "")
+                                         for i in notes),
+                               notes[0]["segments"], round(rep["min_angle"]),
+                               (", %d columns follow the cut of the scan" % cut) if cut else ""))
         return made
 
     AIR_AXES = (("+Y", "Top", "Y"), ("+Z", "Front", "Z"), ("+X", "Side", "X"))
@@ -2016,6 +2084,11 @@ class Controller:
             sharp = sum(1 for sh in shaped for f in sh["features"] if f[3] == "edge")
             extra += ", rows on the scan's shape (%d rounding%s, %d sharp edge%s)" % (
                 rounds, "s" * (rounds != 1), sharp, "s" * (sharp != 1))
+            # v0.25.1: columns whose cut ran over something else (a handle's foot, a spout)
+            bridged = sum(len(sh.get("bridged") or ()) for sh in shaped)
+            if bridged:
+                extra += ", %d column%s laid between their neighbours (the cut ran over something else)" % (
+                    bridged, "s" * (bridged != 1))
         self.session._warn("%d join%s (%s): %d quads in all, %s%s. Ctrl+Z to undo"
                            % (len(bands), "s" * (len(bands) > 1),
                               ", ".join("%d x %d" % (b["points"], b["segments"]) for b in bands),

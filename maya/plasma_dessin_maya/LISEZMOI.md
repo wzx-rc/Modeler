@@ -1,5 +1,22 @@
-# PLASMA · Force Lines (v0.25.0)
+# PLASMA · Force Lines (v0.26.0)
 
+Fait en v0.26.0 (Romain, 6 déc 2026 13 h 23 : « il faut des "Bevel Path", que l'utilisateur peut cliquer ou glisser directement pour identifier comme ça les courbures ») :
+- **Outil Bevel Path** (page DRAW LINES, dernier bouton des outils, sur un scan) : un clic sur un arrondi du scan lit ses deux bords, là où la courbure commence et où elle finit, tout le long de l'arrondi (`core/bevel_path.py`).
+  - Au point cliqué, la direction en travers est celle où le scan tourne le plus (12 coupes courtes). Une coupe en travers (rayons courts, même code hors Maya et dans Maya) donne l'angle tourné ; l'arrondi qui contient le clic donne les deux bords, relus sur le profil brut (le dernier point encore au niveau du plat de chaque côté).
+  - On avance le long de l'arrondi (à peu près la taille d'un quad), on refait la coupe, et ainsi de suite dans les deux sens, jusqu'à ce que l'arrondi disparaisse ou que la boucle se ferme. Un coin vif du chemin (coin rentrant de la face) est cherché sur les côtés ; un objet posé sur l'arrondi (pied de bec) est enjambé, jusqu'à 16 pas.
+  - L'arrondi peut changer doucement (88° sur les flancs du bidon, 45° sous le bec) : c'est le même bord.
+  - Les bords sont lissés (un scan léger a des facettes : le bord lu saute d'une facette à l'autre) puis recollés au scan.
+  - **Traits en travers** : là où le chemin commence et finit de tourner un coin, comme sur le dessin de Romain.
+  - **Glisser** le long de l'arrondi : seul ce morceau est gardé, entre les deux bouts du glissé.
+  - Le dessin s'affiche en deux traits (les deux bords) et les traits en travers. Ses points d'accroche sont le bord côté face aux traits en travers. Il ne s'édite pas : on reclique, Suppr l'enlève.
+- **Fill d'un Bevel Path** (QUAD MESH > Fill, Bevel Path seul sélectionné) : les quads de l'arrondi, comme un bevel : Rounding (page BAKE) segments pour 90°, des quads à peu près carrés le long (ou Size), une colonne sur chaque trait en travers. Chaque rangée en travers est un arc tangent aux deux faces (Bézier rationnelle, un arc de cercle quand l'arrondi est symétrique) partagé à longueurs égales ; si cet arc ne se construit pas, la coupe du scan sert. Maillage lié à son Bevel Path (Update, état périmé), rangé dans son container.
+- Un Bevel Path et d'autres traits sélectionnés ensemble : refusé, le message dit de les remplir séparément.
+- Banc `tests/banc_bevel_path.py` (hors Maya, planches `essais_hors_maya/bevel_path_v0260/`) : un clic sur l'arrondi du flanc gauche du bidon fait le tour de la face en 0,8 s, boucle fermée de 143 cm, arrondi de 88° sur 1,55 cm, 10 traits en travers ; Fill : 1 340 quads (335 colonnes x 4), angles de 73° à 106°, à 0,008 cm du scan en médiane, 0,08 au pire.
+- **Thickness : colonnes contournées** (`section.place_rows` rend aussi si la coupe est régulière) : une coupe qui passe sur autre chose (le pied de la poignée, le bec : un repère du plan sans réponse, ou une rotation de plus de 30° que le plan ne prévoit pas) n'est plus suivie, sa colonne est posée entre ses voisines régulières. Le message de Thickness compte ces colonnes.
+- Pas vu dans Maya au moment d'écrire ces lignes. Pas encore : raccorder la bande du Bevel Path au maillage de la face (mêmes sommets sur le bord) ; un Bevel Path qui sert de repère à Thickness.
+
+
+# Avant : v0.25.0
 Fait en v0.25.0 (Romain, 6 déc 2026 12 h 50 : « Il te manque de mettre des bevel vertex dans les angles pour épouser les arrondis dans les coins. Se posera ensuite le souci de comment on retopo le gros bevel ? Il va falloir développer un outil pour ça [...] Aussi aide-toi d'analyse IA pour driver l'outil ») :
 - **Les points des bevels restent des sommets du maillage** (`core/lignes.py`, `kept_points`). Avant, le Fill qui suit les traits rééchantillonnait chaque trait : un contour aux coins arrondis était coupé en ligne droite d'un coin de patch à l'autre. Maintenant tous les points d'une polyligne, d'un rectangle ou d'un path, et les sommets de leurs bevels, sont gardés ; avec Respect segments, les segments d'un cercle, d'un arc ou d'un Bevel aussi. Un trait à main levée ou Classic n'en garde aucun (ses points ne sont que des échantillons).
   - Un coude au milieu d'un trait est un sommet, pas un endroit où Support pose des arêtes de maintien.

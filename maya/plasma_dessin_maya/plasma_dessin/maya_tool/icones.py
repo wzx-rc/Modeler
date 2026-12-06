@@ -7,7 +7,8 @@ GREEN = "#63e2b0"
 VIOLET = "#ab8cff"
 SAND = "#f2bf73"
 BLUE = "#5c9dff"      # polygonal: the meshes PLASMA makes (Fill, Thickness), v0.20.4
-KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "fillet", "classic")
+KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "fillet", "classic",
+         "bevel_path")
 
 
 def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
@@ -99,6 +100,18 @@ def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
         g.drawEllipse(QtCore.QPointF(15, 9), 2.3 if minimal else 2.2 * weight, 2.3 if minimal else 2.2 * weight)
         g.setPen(pen)
         g.setBrush(QtCore.Qt.NoBrush)
+    elif kind == "bevel_path":
+        # Bevel Path (v0.26.0): the two edges of a rounding going round a corner,
+        # and a mark across where the corner starts.
+        for off in (0.0, 5.0):
+            path = QtGui.QPainterPath(QtCore.QPointF(3, 19 - off))
+            path.lineTo(13 - off * 0.2, 19 - off)
+            path.quadTo(22 - off, 19 - off, 22 - off, 10 - off * 0.2)
+            path.lineTo(22 - off, 2)
+            g.drawPath(path)
+        g.setPen(QtGui.QPen(QtGui.QColor(SAND), 1.6 * weight, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
+        g.drawLine(QtCore.QPointF(12, 12), QtCore.QPointF(13, 20.5))
+        g.setPen(pen)
     elif kind == "group":
         # Espace de rangement : un dossier avec un trait de dessin dedans.
         g.drawRoundedRect(QtCore.QRectF(4, 6, 22, 13), 2.5, 2.5)

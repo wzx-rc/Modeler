@@ -223,6 +223,7 @@ def section(surface, a, b, tangent, outward, step, normal_a=None, normal_b=None,
 # ------------------------------------------------------------ rangées communes
 SAMPLES = 240
 MIN_TURN = 12.0         # degrees: less than that is not a feature of the section
+ODD_TURN = 30.0         # degrees: a turn the other sections do not have, this section is on something else
 
 
 def _resample(path, count=SAMPLES):
@@ -247,7 +248,7 @@ def _box(values, half):
     return out
 
 
-def features(turn, length, window):
+def features(turn, length, window, floor=None):
     """Où la coupe tourne : [(u début, u fin, angle, "edge" | "round")], u de 0 à 1.
     turn : angle tourné à des abscisses régulières. Une rotation faite sur
     moins de ~2 fenêtres est une arête vive, sinon un arrondi."""
@@ -256,7 +257,8 @@ def features(turn, length, window):
     half = max(1, int(round(0.5 * window / ds)))
     sm = _box(_box(turn, half), half)
     rate = [(sm[i + 1] - sm[i]) / ds for i in range(n)]          # degrees per unit, per interval
-    floor = max(8.0 / max(window, 1e-9), 90.0 / (0.3 * length))
+    if floor is None:
+        floor = max(8.0 / max(window, 1e-9), 90.0 / (0.3 * length))
     runs, start = [], None
     for i in range(n + 1):
         on = i < n and abs(rate[i]) > floor
@@ -380,21 +382,32 @@ def plan_rows(paths, edge, rounding=4, segments=0):
 
 def place_rows(plan, path):
     """Abscisses des rangées intérieures sur une coupe : ses propres arêtes et
-    arrondis quand ils répondent à ceux du plan, sinon la même proportion."""
+    arrondis quand ils répondent à ceux du plan, sinon la même proportion.
+
+    Rend (abscisses, régulière). Une coupe n'est pas régulière quand un repère
+    du plan n'y a pas de réponse, ou quand elle tourne nettement à un endroit
+    où le plan ne prévoit rien : elle passe sur autre chose (le pied d'une
+    poignée, un bec posé sur la pièce)."""
     base = plan.anchors()
     mine = list(base)
+    regular = path is not None
     if path is not None:
         own = features(_resample(path), path.length, plan.window * path.length / plan.length)
+        used = set()
         k = 1
         for u0, u1, t, kind in plan.feats:
             width = max(u1 - u0, 2.5 * plan.window / plan.length)
             best = None
-            for v0, v1, t2, kind2 in own:
-                if (t2 > 0) != (t > 0) or abs(t2 - t) > 0.5 * abs(t) + 10.0:
+            for j, (v0, v1, t2, _kind2) in enumerate(own):
+                if j in used or (t2 > 0) != (t > 0) or abs(t2 - t) > 0.5 * abs(t) + 10.0:
                     continue
                 gap = abs(0.5 * (v0 + v1) - 0.5 * (u0 + u1))
                 if gap <= width and (best is None or gap < best[0]):
-                    best = (gap, v0, v1)
+                    best = (gap, v0, v1, j)
+            if best is None:
+                regular = False
+            else:
+                used.add(best[3])
             if kind == "edge":
                 if best is not None:
                     mine[k] = 0.5 * (best[1] + best[2])
@@ -406,14 +419,17 @@ def place_rows(plan, path):
                     if base[k + 1] < 1.0:
                         mine[k + 1] = best[2]
                 k += 2
+        if any(abs(t2) > ODD_TURN for j, (_v0, _v1, t2, _k) in enumerate(own) if j not in used):
+            regular = False
         # still in order
         for i in range(1, len(mine)):
             if mine[i] < mine[i - 1]:
                 mine = list(base)
+                regular = False
                 break
     out = []
     for i, n in enumerate(plan.parts):
         a, b = mine[i], mine[i + 1]
         for j in range(1, n + 1):
             out.append(a + (b - a) * j / float(n))
-    return out[:-1]         # the last one is the far border
+    return out[:-1], regular         # the last one is the far border
