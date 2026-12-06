@@ -1,0 +1,55 @@
+Windows fatal exception: access violation
+
+Thread 0x0000fb1c (most recent call first):
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 359 in wait
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\queue.py", line 199 in get
+  File "C:\Program Files\Autodesk\Bifrost\Maya2027\3.1.0.8\bifrost\python\site-packages\adsk\flowwedging\compute\graph_engine_ui\private\background_utils.py", line 73 in get
+  File "C:\Program Files\Autodesk\Bifrost\Maya2027\3.1.0.8\bifrost\python\site-packages\adsk\flowwedging\compute\graph_engine_ui\private\background_utils.py", line 119 in __process_logs
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 994 in run
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 1043 in _bootstrap_inner
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 1014 in _bootstrap
+
+Thread 0x000063a8 (most recent call first):
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\concurrent\futures\thread.py", line 90 in _worker
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 994 in run
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 1043 in _bootstrap_inner
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 1014 in _bootstrap
+
+Thread 0x000080b0 (most recent call first):
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\asyncio\windows_events.py", line 775 in _poll
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\asyncio\windows_events.py", line 446 in select
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\asyncio\base_events.py", line 2012 in _run_once
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\asyncio\base_events.py", line 683 in run_forever
+  File "C:\Program Files\Autodesk\Bifrost\Maya2027\3.1.0.8\bifrost\python\site-packages\adsk\flowwedging\compute\graph_engine_ui\private\background_utils.py", line 188 in __run_forever
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 994 in run
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 1043 in _bootstrap_inner
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 1014 in _bootstrap
+
+Thread 0x000105f0 (most recent call first):
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 359 in wait
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\queue.py", line 199 in get
+  File "C:\Program Files\Autodesk\ApplicationPlugins\FlowRetopologyMaya2027\Contents\site-packages\adsk\flow\compute\graph_engine_ui\private\background_utils.py", line 73 in get
+  File "C:\Program Files\Autodesk\ApplicationPlugins\FlowRetopologyMaya2027\Contents\site-packages\adsk\flow\compute\graph_engine_ui\private\background_utils.py", line 119 in __process_logs
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 994 in run
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 1043 in _bootstrap_inner
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 1014 in _bootstrap
+
+Thread 0x000148c0 (most recent call first):
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\concurrent\futures\thread.py", line 90 in _worker
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 994 in run
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 1043 in _bootstrap_inner
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 1014 in _bootstrap
+
+Thread 0x00009b30 (most recent call first):
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\asyncio\windows_events.py", line 775 in _poll
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\asyncio\windows_events.py", line 446 in select
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\asyncio\base_events.py", line 2012 in _run_once
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\asyncio\base_events.py", line 683 in run_forever
+  File "C:\Program Files\Autodesk\ApplicationPlugins\FlowRetopologyMaya2027\Contents\site-packages\adsk\flow\compute\graph_engine_ui\private\background_utils.py", line 188 in __run_forever
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 994 in run
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 1043 in _bootstrap_inner
+  File "C:\Program Files\Autodesk\Maya2027\Python\Lib\threading.py", line 1014 in _bootstrap
+
+Current thread 0x000076b8 (most recent call first):
+  File "C:\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/2027/scripts\plasma_dessin\maya_tool\essai_deplacer.py", line 94 in run
+  File "C:/Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts/userSetup.py", line 66 in _go
