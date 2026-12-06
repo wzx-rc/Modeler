@@ -1,0 +1,184 @@
+{
+ "version": "0.30.2",
+ "etapes": [
+  {
+   "etape": "import",
+   "import": "|scan_jerrycan",
+   "message": "Test scan imported: scan_jerrycan as the scan, seen from the front (+Z). Jerrycan, Poly Haven, CC0"
+  },
+  {
+   "etape": "scene",
+   "dessins": {
+    "curve_sol": {
+     "noeuds": [
+      "|PLASMA_lines|plasma_curve_01"
+     ],
+     "message": "Draw Curve validated"
+    },
+    "bevel_path_face": {
+     "noeuds": [
+      "|PLASMA_lines|plasma_bevel_path_02"
+     ],
+     "message": "Bevel Path: rounding of 88 deg, 1.55 cm wide, 143 cm (closed loop), 6 straight runs, 6 turns, 6 force points (edit: move them)  ·  QUAD MESH > Fill makes its quads"
+    },
+    "rect": {
+     "noeuds": [
+      "|PLASMA_lines|plasma_rect_03"
+     ],
+     "message": "Rectangle validated"
+    },
+    "cercle_z_1": {
+     "noeuds": [
+      "|PLASMA_lines|plasma_circle_04"
+     ],
+     "message": "Circle validated"
+    },
+    "cercle_z_2": {
+     "noeuds": [
+      "|PLASMA_lines|plasma_circle_05"
+     ],
+     "message": "Circle validated"
+    },
+    "bevel_path_cote": {
+     "noeuds": [
+      "|PLASMA_lines|plasma_bevel_path_06"
+     ],
+     "message": "Bevel Path: rounding of 60 deg, 0.523 cm wide, 119 cm, 4 straight runs, 3 turns, 5 force points (edit: move them)  ·  QUAD MESH > Fill makes its quads"
+    },
+    "cercle_x_1": {
+     "noeuds": [
+      "|PLASMA_lines|plasma_circle_07"
+     ],
+     "message": "Circle validated"
+    },
+    "cercle_x_2": {
+     "noeuds": [
+      "|PLASMA_lines|plasma_circle_08"
+     ],
+     "message": "Circle validated"
+    }
+   },
+   "composants": [
+    [
+     "plasma_bevel_path_02",
+     "bevel_path",
+     "+Z",
+     6
+    ],
+    [
+     "plasma_bevel_path_06",
+     "bevel_path",
+     "+X",
+     5
+    ],
+    [
+     "plasma_circle_04",
+     "circle",
+     "+Z",
+     9
+    ],
+    [
+     "plasma_circle_05",
+     "circle",
+     "+Z",
+     9
+    ],
+    [
+     "plasma_circle_07",
+     "circle",
+     "+X",
+     16
+    ],
+    [
+     "plasma_circle_08",
+     "circle",
+     "+X",
+     16
+    ],
+    [
+     "plasma_curve_01",
+     "curve",
+     "+Y",
+     41
+    ],
+    [
+     "plasma_rect_03",
+     "rect",
+     "+Z",
+     2
+    ]
+   ]
+  },
+  {
+   "etape": "accroches_sans_selection",
+   "frame": "+X",
+   "outil": "circle",
+   "accroches": 39,
+   "a_plus_de_0.5_cm": 5,
+   "par_dessin": {
+    "plasma_bevel_path_06": {
+     "n": 5,
+     "loin_0.5": 0,
+     "max": 0.1
+    },
+    "plasma_circle_05": {
+     "n": 2,
+     "loin_0.5": 0,
+     "max": 0.23
+    },
+    "plasma_circle_07": {
+     "n": 16,
+     "loin_0.5": 5,
+     "max": 2.81
+    },
+    "plasma_circle_08": {
+     "n": 16,
+     "loin_0.5": 0,
+     "max": 0.1
+    }
+   },
+   "selection": []
+  },
+  {
+   "etape": "selection_bevel_path",
+   "noeuds": [
+    "|PLASMA_lines|plasma_bevel_path_06",
+    "|PLASMA_lines|plasma_bevel_path_02"
+   ]
+  },
+  {
+   "etape": "accroches_bevel_path_selectionne",
+   "frame": "+X",
+   "outil": "circle",
+   "accroches": 39,
+   "a_plus_de_0.5_cm": 5,
+   "par_dessin": {
+    "plasma_bevel_path_06": {
+     "n": 5,
+     "loin_0.5": 0,
+     "max": 0.1
+    },
+    "plasma_circle_05": {
+     "n": 2,
+     "loin_0.5": 0,
+     "max": 0.23
+    },
+    "plasma_circle_07": {
+     "n": 16,
+     "loin_0.5": 5,
+     "max": 2.81
+    },
+    "plasma_circle_08": {
+     "n": 16,
+     "loin_0.5": 0,
+     "max": 0.1
+    }
+   },
+   "selection": [
+    "plasma_bevel_path_06"
+   ]
+  }
+ ],
+ "erreurs": [],
+ "termine": true
+}
