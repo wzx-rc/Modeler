@@ -233,6 +233,24 @@ class PreviewOverride(omr.MPxDrawOverride):
                 pass
             dm.endDrawable()
 
+        bev = getattr(ov, "bevel3d", None)
+        if bev:
+            # v0.31.0: the Bevel Path being edited, as it will be rebuilt: straight
+            # runs red, turns yellow, cuts across white.
+            begin()
+            try:
+                for line, kind in bev:
+                    if len(line) < 2:
+                        continue
+                    col = {"line": (0.92, 0.24, 0.20, 1.0), "turn": (0.98, 0.78, 0.16, 1.0)}.get(
+                        kind, (0.95, 0.95, 0.95, 1.0))
+                    dm.setColor(om.MColor(col))
+                    dm.setLineWidth(3.5 if kind != "cut" else 2.0)
+                    dm.lineStrip(om.MPointArray([om.MPoint(*q) for q in line]), False)
+            except Exception:
+                pass
+            dm.endDrawable()
+
         classic = getattr(ov, "classic", None)
         if classic and len(classic.get("curve") or ()) >= 2:
             begin()
@@ -657,7 +675,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.30.4", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.31.0", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

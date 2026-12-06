@@ -105,7 +105,7 @@ if __name__ == "__main__":
 
 # ------------------------------------------------------------ Bevel Path droit et éditable
 from plasma_dessin.core import bevel_path as bpm  # noqa: E402
-from plasma_dessin.core.session import BEVEL_PATH, FILLET  # noqa: E402
+from plasma_dessin.core.session import BEVEL_PATH, FILLET, _mid  # noqa: E402
 from test_v0260_bevel_path import on_rounding, session as bp_session, slab, traced  # noqa: E402
 from test_v0260_bevel_path import ev as bp_ev  # noqa: E402
 
@@ -316,3 +316,81 @@ class FlyingPoints0302(unittest.TestCase):
         self.assertTrue(s.overlay().scene_points)
         s.on_move(ev(105, 100, world=False))               # off the support
         self.assertEqual(s.overlay().scene_points, [])
+
+
+class BevelPathHandles0310(unittest.TestCase):
+    """v0.31.0 (Romain, 16 h 20): cuts, flat lines and radii edited with handles in the view."""
+
+    def edit(self):
+        s = bevel_session()
+        self.assertTrue(s.edit("c0", s.scene.created[0]))
+        return s
+
+    def handle(self, s, kind, *rest):
+        for ref, pos in s.pending.grab_points():
+            if isinstance(ref, tuple) and ref[0] == kind and ref[1:] == rest:
+                return pos
+        self.fail("no handle %s %s" % (kind, rest))
+
+    def drag(self, s, a, b):
+        s.on_move(bp_ev(*a)); s.on_press(bp_ev(*a))
+        for k in range(1, 6):
+            s.on_move(bp_ev(a[0] + (b[0] - a[0]) * k / 5.0, a[1] + (b[1] - a[1]) * k / 5.0))
+        s.on_release(bp_ev(*b))
+
+    def test_handles_are_there(self):
+        s = self.edit()
+        refs = [r for r, _p in s.pending.grab_points() if isinstance(r, tuple)]
+        self.assertEqual(sum(1 for r in refs if r[0] == "cut"), 8)       # 4 turns x start / end
+        self.assertEqual(sum(1 for r in refs if r[0] == "edge"), 8)      # 4 runs x 2 edges
+        ov = s.overlay()
+        self.assertTrue(ov.bevel3d)
+        self.assertEqual({k for _l, k in ov.bevel3d}, {"line", "turn", "cut"})
+
+    def test_sliding_a_cut_sets_the_radius(self):
+        s = self.edit()
+        r0 = s.pending.fillets[1]
+        a = self.handle(s, "cut", 1, 0)
+        P = s.pending.points[1]
+        b = (a[0] + (P[0] - a[0]) * 0.5, a[1] + (P[1] - a[1]) * 0.5)    # halfway to the corner
+        self.drag(s, a, b)
+        self.assertAlmostEqual(s.pending.fillets[1], 0.5 * r0, delta=0.05 * r0)
+        self.assertIn("turn radius", s.message)
+        self.assertTrue(s.on_key(VALIDATE))
+        self.assertAlmostEqual(s.scene.created[0]["bevel_path"]["force"]["radii"][1], 0.5 * r0, delta=0.05 * r0)
+
+    def test_moving_a_flat_line_moves_that_edge(self):
+        s = self.edit()
+        secs0 = json.loads(json.dumps(s.pending.bevel_edit["sections"]))
+        a = self.handle(s, "edge", 0, "a")
+        c = _mid(s.pending.points[0], s.pending.points[1])
+        b = (a[0] + (a[0] - c[0]) * 2.0, a[1] + (a[1] - c[1]) * 2.0)    # outward, wider rounding
+        self.drag(s, a, b)
+        secs = s.pending.bevel_edit["sections"]
+        self.assertNotEqual(secs[0]["a"], secs0[0]["a"])
+        self.assertEqual(secs[1]["a"], secs0[1]["a"])                    # other runs untouched
+        self.assertEqual(secs[0]["b"], secs0[0]["b"])
+        self.assertTrue(s.on_key(VALIDATE))
+        self.assertEqual(s.scene.updated, ["c0"])
+        self.assertEqual(s.scene.created[0]["bevel_path"]["force"]["sections"][0]["a"], secs[0]["a"])
+
+    def test_shift_moves_every_run(self):
+        s = self.edit()
+        secs0 = json.loads(json.dumps(s.pending.bevel_edit["sections"]))
+        a = self.handle(s, "edge", 0, "b")
+        b = (a[0] + 0.3, a[1] + 0.3)
+        s.on_move(bp_ev(*a)); s.on_press(bp_ev(*a))
+        ev2 = bp_ev(*b)
+        ev2.shift = True
+        s.on_move(bp_ev(a[0] + 0.1, a[1] + 0.1)); s.on_move(ev2)
+        s.on_release(bp_ev(*b))
+        secs = s.pending.bevel_edit["sections"]
+        moved = sum(1 for i in range(len(secs)) if secs[i]["b"] != secs0[i]["b"])
+        self.assertEqual(moved, len(secs))
+
+    def test_corners_move_off_the_grid(self):
+        s = self.edit()
+        s.settings.grid_snap = True
+        P = s.pending.points[0]
+        self.drag(s, P, (P[0] + 0.37, P[1] + 0.21))
+        self.assertAlmostEqual(s.pending.points[0][0], P[0] + 0.37, places=6)

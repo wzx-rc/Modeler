@@ -1,4 +1,13 @@
-# PLASMA · Force Lines (v0.30.4)
+# PLASMA · Force Lines (v0.31.0)
+
+Fait en v0.31.0 (Romain, 6 déc 2026 16 h 20 : « Descendre les point de coupe, ajuster les ligne de plan, régler les radius etc… avec des handle viewport ») : un Bevel Path en édition (Edit, ou glisser du milieu sur un coin quand il est sélectionné) a ses poignées dans la vue.
+- **Coins** (points de force) : on les glisse, et ils ne s'aimantent plus à la grille.
+- **Coupes** (poignées sable, au début et à la fin de chaque virage) : on les glisse le long du chemin. Le virage commence et finit là, ce qui règle son rayon.
+- **Lignes de plan** (poignées bleues, au milieu de chaque morceau droit, sur ses deux bords) : on les glisse en travers. Le bord de l'arrondi, là où la face plate s'arrête, bouge sur ce morceau, et les virages voisins font la transition. **Maj** : le même déplacement sur tous les morceaux.
+- Pendant l'édition, le Bevel Path tel qu'il sera refait est affiché en 3D : droites en rouge, virages en jaune, coupes en blanc. W l'enregistre et son maillage suit.
+
+
+# Avant : v0.30.4
 
 Fait en v0.30.4 : quand le curseur quitte le scan, ou quand on change de projection, aucune accroche ne reste affichée. Avant, elles restaient autour de la dernière position du curseur sur le scan.
 

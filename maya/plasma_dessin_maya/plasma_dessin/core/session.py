@@ -137,6 +137,18 @@ class Target:
     ref: object = None
 
 
+def _turn(a, p, b):
+    """Turn angle (radians) of a path a -> p -> b, None when a point is doubled."""
+    d1 = (p[0] - a[0], p[1] - a[1])
+    d2 = (b[0] - p[0], b[1] - p[1])
+    l1, l2 = math.hypot(*d1), math.hypot(*d2)
+    if l1 < 1e-9 or l2 < 1e-9:
+        return None
+    c = max(-1.0, min(1.0, (d1[0] * d2[0] + d1[1] * d2[1]) / (l1 * l2)))
+    phi = math.acos(c)
+    return phi if phi > 1e-3 else None
+
+
 def _mid(a, b):
     return ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5)
 
@@ -161,6 +173,7 @@ class Pending:
     edge_ref: object = None        # snap of that first point (it ends on the rim, index 1)
     tangents: dict = field(default_factory=dict)   # Draw Curve: point -> handle offset (else automatic)
     straight: set = field(default_factory=set)     # Draw Curve: i = the span ending at point i is straight
+    bevel_edit: Optional[dict] = None   # v0.31.0: Bevel Path being edited (sections, handles in view)
 
     # ------------------------------------------------------------ état
     def needs_more(self):
@@ -476,7 +489,8 @@ class Pending:
         if self.kind == CURVE:
             return list(enumerate(self.points)) + self.curve_handles()
         if not self.editable_curve():
-            return list(enumerate(self.points))
+            extra = list(self.bevel_edit.get("handles") or ()) if self.bevel_edit else []
+            return list(enumerate(self.points)) + extra
         out = [(("e", 0), self.ctrl[0]), (("e", 1), self.ctrl[-1])]
         if self.controls_visible():
             for i in range(1, len(self.ctrl) - 1):
@@ -607,6 +621,7 @@ class Overlay:
     fit_region: list = field(default_factory=list)  # 3D border of the scan region a fit captured
     mode: str = ""   # « DESSIN LIBRE » ou « PLAN NET : ON », affiché en grand dans la vue
     classic: Optional[dict] = None   # Classic tool: curve (3D), closed, handles
+    bevel3d: list = field(default_factory=list)   # v0.31.0: Bevel Path being edited, [(3D line, kind)]
 
 
 def _badge_anchor(p):
@@ -757,6 +772,11 @@ class Session:
 
     # ------------------------------------------------------------ utilitaires
     def _changed(self):
+        if self.pending is not None and self.pending.bevel_edit is not None:
+            try:
+                self._bevel_handles(self.pending)
+            except Exception:  # noqa: BLE001 - handles only, never blocks the edit
+                pass
         if self.pending is None and self.pose_undo:
             self.pose_undo = []     # validated, cancelled or fully undone: a new drawing starts clean
         if self.on_change:
@@ -846,6 +866,7 @@ class Session:
                    and (closed or 0 < j < len(pts) - 1)}
         p = Pending(TRACE, pts, closed=closed, fillets=fillets)
         p.fillet_segments = self.settings.fillet_segments
+        p.bevel_edit = {"sections": copy.deepcopy(force["sections"]), "handles": []}
         self._before_edit = (self.tool, self.guide)
         self._bevel_editing = {"force": force, "corners2d": list(pts),
                                "depths": [c[frame.k] if frame is not None else c[1] for c in corners]}
@@ -855,8 +876,9 @@ class Session:
         self.tool = TRACE
         self.guide = False
         self.gesture = None
-        self.message = ("Bevel Path: %d force points, move them (drag / middle drag), Bevel point sets a "
-                        "corner's radius, W rebuilds it, Esc leaves it" % len(pts))
+        self.message = ("Bevel Path: drag a corner to move it, a sand cut along the path for its turn's "
+                        "radius, a blue edge handle across for that flat line (Shift: every run). "
+                        "W rebuilds it, Esc leaves it")
         self._changed()
         return True
 
@@ -880,18 +902,149 @@ class Session:
             else:
                 corners.append((q[0], old3[j][1], q[1]))
         m = len(corners)
-        old_runs = len(force["sections"])
-        mids_old = [_mid(old2[k], old2[(k + 1) % len(old2)]) for k in range(old_runs)]
+        src = (p.bevel_edit or {}).get("sections") or force["sections"]
+        old_runs = len(src)
         runs = m if closed else m - 1
-        sections = []
-        for k in range(runs):
-            mid = _mid(p.points[k], p.points[(k + 1) % m])
-            j = min(range(old_runs), key=lambda i: geo.dist(mids_old[i], mid))
-            sections.append(force["sections"][j])
+        if runs == old_runs:
+            sections = [copy.deepcopy(x) for x in src]
+        else:
+            mids_old = [_mid(old2[k], old2[(k + 1) % len(old2)]) for k in range(old_runs)]
+            sections = []
+            for k in range(runs):
+                mid = _mid(p.points[k], p.points[(k + 1) % m])
+                j = min(range(old_runs), key=lambda i: geo.dist(mids_old[i], mid))
+                sections.append(copy.deepcopy(src[j]))
         radii = [float(p.fillets.get(j, 0.0)) for j in range(m)]
         new = dict(force, corners=[list(map(float, c)) for c in corners], radii=radii, sections=sections,
                    closed=closed)
         return bpm.rebuild(new)
+
+    def _bevel_frame3(self, p, k):
+        """3D of run k of the edited Bevel Path: (corner a, corner b, along, across, up)."""
+        ed = self._bevel_editing or {}
+        to2, frame = self._bevel_to2()
+        m = len(p.points)
+
+        def p3(i):
+            q = p.points[i % m]
+            old2, depths = ed["corners2d"], ed["depths"]
+            j = min(range(len(old2)), key=lambda t: geo.dist(old2[t], q))
+            return frame.to3d(q[0], q[1], depths[j]) if frame is not None else (q[0], depths[j], q[1])
+        a, b = p3(k), p3(k + 1)
+        d = bpm._unit(bpm._sub(b, a))
+        up0 = tuple(p.bevel_edit["sections"][k]["up"])
+        up = bpm._unit(bpm._sub(up0, bpm._mul(d, bpm._dot(up0, d))))
+        x = bpm._cross(up, d)
+        return a, b, d, x, up, to2
+
+    def _bevel_preview(self, p):
+        """Both edges of the Bevel Path as it would be rebuilt now (straight runs /
+        turns) and its cuts across, in 3D, for the view while editing."""
+        key = (tuple(p.points), tuple(sorted(p.fillets.items())), bool(p.closed),
+               repr((p.bevel_edit or {}).get("sections")))
+        cache = getattr(self, "_bevel_prev", None)
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        out = []
+        try:
+            bp = self._bevel_from_pending(p)
+        except Exception:  # noqa: BLE001
+            bp = None
+        if bp is not None:
+            st = bp.stations
+            n = len(st)
+            for i0, i1, kind in bp.pieces or ():
+                for side in ("a", "b"):
+                    out.append(([getattr(st[i % n], side) for i in range(i0, i1 + 1)], kind))
+            for i in bp.ticks:
+                out.append(([st[i % n].a, st[i % n].b], "cut"))
+        self._bevel_prev = (key, out)
+        return out
+
+    def _bevel_handles(self, p):
+        """v0.31.0 (Romain, 16 h 20: « Descendre les points de coupe, ajuster les
+        lignes de plan, régler les radius etc... avec des handle viewport »): the
+        handles of a Bevel Path being edited, besides its corners: on each side of
+        a rounded corner, the cut where its turn starts / ends (slides along the
+        path: the radius); in the middle of each straight run, both edges of the
+        rounding (moved across: where the flat sides stop)."""
+        out = []
+        pts = p.points
+        m = len(pts)
+        closed = p.closed
+        for j in range(m):
+            r = p.fillets.get(j, 0.0)
+            if r <= 1e-9 or (not closed and (j == 0 or j == m - 1)):
+                continue
+            P, A, B = pts[j], pts[(j - 1) % m], pts[(j + 1) % m]
+            phi = _turn(A, P, B)
+            if phi is None:
+                continue
+            T = r * math.tan(0.5 * phi)
+            for side, Q in ((0, A), (1, B)):
+                L = geo.dist(P, Q)
+                if L < 1e-9:
+                    continue
+                t = min(T, 0.98 * L)
+                out.append((("cut", j, side), (P[0] + (Q[0] - P[0]) * t / L, P[1] + (Q[1] - P[1]) * t / L)))
+        runs = m if closed else m - 1
+        secs = p.bevel_edit["sections"]
+        for k in range(min(runs, len(secs))):
+            a, b, d, x, up, to2 = self._bevel_frame3(p, k)
+            mid = bpm._mul(bpm._add(a, b), 0.5)
+            for side in ("a", "b"):
+                u, v = secs[k][side]
+                q = bpm._add(mid, bpm._add(bpm._mul(x, u), bpm._mul(up, v)))
+                out.append((("edge", k, side), tuple(float(c) for c in to2(q))))
+        p.bevel_edit["handles"] = out
+
+    def _bevel_handle_drag(self, p, ref, pos, shift=False):
+        if pos is None:
+            return
+        if ref[0] == "cut":
+            j, side = ref[1], ref[2]
+            m = len(p.points)
+            P = p.points[j]
+            Q = p.points[(j - 1) % m] if side == 0 else p.points[(j + 1) % m]
+            L = geo.dist(P, Q)
+            phi = _turn(p.points[(j - 1) % m], P, p.points[(j + 1) % m])
+            if L < 1e-9 or phi is None:
+                return
+            t = ((pos[0] - P[0]) * (Q[0] - P[0]) + (pos[1] - P[1]) * (Q[1] - P[1])) / L
+            t = max(0.0, min(0.98 * L, t))
+            p.fillets[j] = t / math.tan(0.5 * phi)
+            self.message = "Bevel Path: turn radius %s" % self._fmt(p.fillets[j])
+            return
+        k, side = ref[1], ref[2]
+        a, b, d, x, up, to2 = self._bevel_frame3(p, k)
+        secs = p.bevel_edit["sections"]
+        u, v = secs[k][side]
+        mid = bpm._mul(bpm._add(a, b), 0.5)
+        base = to2(bpm._add(mid, bpm._mul(up, v)))
+        o = to2(mid)
+        x2 = tuple(c1 - c0 for c1, c0 in zip(to2(bpm._add(mid, x)), o))
+        up2 = tuple(c1 - c0 for c1, c0 in zip(to2(bpm._add(mid, up)), o))
+        dx = (pos[0] - base[0], pos[1] - base[1])
+        n2x = x2[0] * x2[0] + x2[1] * x2[1]
+        n2u = up2[0] * up2[0] + up2[1] * up2[1]
+        if n2x >= n2u and n2x > 1e-6:
+            u = (dx[0] * x2[0] + dx[1] * x2[1]) / n2x
+        elif n2u > 1e-6:
+            base = to2(bpm._add(mid, bpm._mul(x, u)))
+            dx = (pos[0] - base[0], pos[1] - base[1])
+            v = (dx[0] * up2[0] + dx[1] * up2[1]) / n2u
+        other = secs[k]["b" if side == "a" else "a"]
+        if abs(u - other[0]) < 0.05 * max(abs(other[0]), 0.1) and abs(v - other[1]) < 0.05:
+            return          # the two edges cannot meet
+        for i in (range(len(secs)) if shift else (k,)):
+            if shift and i != k:
+                # every run: the same move as this one
+                du, dv = u - secs[k][side][0], v - secs[k][side][1]
+                secs[i][side] = [secs[i][side][0] + du, secs[i][side][1] + dv]
+        secs[k][side] = [u, v]
+        width = math.hypot(secs[k]["a"][0] - secs[k]["b"][0], secs[k]["a"][1] - secs[k]["b"][1])
+        self.message = "Bevel Path: %s edge moved, rounding %s wide%s" % (
+            "face" if side == "a" else "flank", self._fmt(width), " (every run)" if shift else "")
 
     def _update_note(self):
         """Ce que la scène a refait après la modification (maillages liés)."""
@@ -966,7 +1119,8 @@ class Session:
                 hit = p.curve_hit(ev.project, ev.screen, s.snap_px)
                 if hit is not None:
                     return Target(hit[1], "pending", ("curve", hit[2], hit[3]))
-            if s.grid_snap and s.grid_step > 0:
+            if s.grid_snap and s.grid_step > 0 and self._edit_type != BEVEL_PATH:
+                # (v0.31.0: the force points of a Bevel Path move freely, PC test of 0.30.4)
                 return Target(geo.snap_to_grid(ev.world, s.grid_step), "grid")
         return Target(ev.world, "free")
 
@@ -1594,6 +1748,8 @@ class Session:
                     a = g["anchor"]
                     p.move_from(g["origin"], g["ctrl"], (t.pos[0] - a[0], t.pos[1] - a[1]))
                     p.refs = {}
+                elif isinstance(ref, tuple) and ref[0] in ("cut", "edge") and p.bevel_edit is not None:
+                    self._bevel_handle_drag(p, ref, ev.world, ev.shift)
                 elif isinstance(ref, tuple) and ref[0] == "bevel":
                     p.set_bevel_from(ev.world)
                 elif isinstance(ref, tuple) and ref[0] == "t":
@@ -2014,7 +2170,8 @@ class Session:
                 if (bool(p.closed) == bool(force.get("closed")) and len(p.points) == len(ed.get("corners2d") or ())
                         and all(geo.dist(a, b) < 1e-9 for a, b in zip(p.points, ed["corners2d"]))
                         and {j: r for j, r in p.fillets.items() if r > 1e-9}.keys() == old_r.keys()
-                        and all(abs(p.fillets[j] - old_r[j]) < 1e-9 for j in old_r)):
+                        and all(abs(p.fillets[j] - old_r[j]) < 1e-9 for j in old_r)
+                        and (p.bevel_edit is None or p.bevel_edit.get("sections") == force.get("sections"))):
                     # v0.30.1 (PC test of 0.30.0): nothing moved, nothing saved
                     self.pending = None
                     self._end_edit()
@@ -2670,11 +2827,15 @@ class Session:
                     ov.cursor_label = "corner radius " + self._fmt(self._fillet_radius(g))
             else:
                 ov.handles = []
-                if (p.kind in (ARC, BEVEL) and len(p.points) == 3) or p.fillets:
+                if ((p.kind in (ARC, BEVEL) and len(p.points) == 3) or p.fillets) and p.bevel_edit is None:
                     # Sommets du futur maillage le long de l'arc / des bevels.
                     ov.handles = [(pt, "mobile") for pt in line
                                   if all(geo.dist(pt, q) > 1e-9 for q in p.points)]
                 ov.handles += [(pt, "hot" if i == hot else "point") for i, pt in enumerate(p.points)]
+                if p.bevel_edit is not None:
+                    for ref, pos in p.bevel_edit.get("handles") or ():
+                        ov.handles.append((pos, "hot" if hot == ref else ("tangent" if ref[0] == "cut" else "anchor")))
+                    ov.bevel3d = self._bevel_preview(p)
                 if p.kind == CURVE:
                     for ref, pos in p.curve_handles():
                         ov.control_lines.append((p.points[ref[1]], pos))
