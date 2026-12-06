@@ -1,0 +1,518 @@
+{
+ "etape": "a3_fin_dans_le_vide",
+ "message_a_l_appui": "",
+ "message_pendant": "Tube Path: end cut moved, 9.79 cm long (5.49 cm read on the scan, 4.29 cm carried on straight)",
+ "message": "Tube Path: end cut moved, 9.79 cm long (5.49 cm read on the scan, 4.29 cm carried on straight)",
+ "mouvements": [
+  {
+   "px": [
+    2703,
+    1235
+   ],
+   "on_move_s": 0.0215,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    12.11,
+    44.55,
+    6.51
+   ],
+   "start": -0.173,
+   "end": 22.059,
+   "lu": 7.992,
+   "coupes": 17
+  },
+  {
+   "px": [
+    2725,
+    1265
+   ],
+   "on_move_s": 0.0143,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    12.29,
+    45.16,
+    6.55
+   ],
+   "start": -0.173,
+   "end": 22.268,
+   "lu": 7.191,
+   "coupes": 15
+  },
+  {
+   "px": [
+    2746,
+    1296
+   ],
+   "on_move_s": 0.0126,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    12.64,
+    45.18,
+    6.55
+   ],
+   "start": -0.173,
+   "end": 22.615,
+   "lu": 7.172,
+   "coupes": 15
+  },
+  {
+   "px": [
+    2768,
+    1326
+   ],
+   "on_move_s": 0.0126,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    13.03,
+    45.21,
+    6.56
+   ],
+   "start": -0.173,
+   "end": 23.005,
+   "lu": 7.142,
+   "coupes": 15
+  },
+  {
+   "px": [
+    2789,
+    1357
+   ],
+   "on_move_s": 0.0122,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    13.13,
+    46.25,
+    6.68
+   ],
+   "start": -0.173,
+   "end": 23.21,
+   "lu": 6.29,
+   "coupes": 14
+  },
+  {
+   "px": [
+    2811,
+    1387
+   ],
+   "on_move_s": 0.0123,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    13.18,
+    46.3,
+    6.69
+   ],
+   "start": -0.173,
+   "end": 23.264,
+   "lu": 6.188,
+   "coupes": 14
+  },
+  {
+   "px": [
+    2832,
+    1418
+   ],
+   "on_move_s": 0.0135,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    13.39,
+    47.46,
+    6.84
+   ],
+   "start": -0.173,
+   "end": 23.65,
+   "lu": 5.964,
+   "coupes": 13
+  },
+  {
+   "px": [
+    2854,
+    1448
+   ],
+   "on_move_s": 0.0114,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    0.41,
+    44.99,
+    6.44
+   ],
+   "start": -0.173,
+   "end": 10.436,
+   "lu": 5.964,
+   "coupes": 13
+  },
+  {
+   "px": [
+    2876,
+    1479
+   ],
+   "on_move_s": 0.0111,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    0.41,
+    44.99,
+    6.44
+   ],
+   "start": -0.173,
+   "end": 10.436,
+   "lu": 5.964,
+   "coupes": 13
+  },
+  {
+   "px": [
+    2902,
+    1504
+   ],
+   "on_move_s": 0.0141,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    0.41,
+    44.99,
+    6.44
+   ],
+   "start": -0.173,
+   "end": 10.436,
+   "lu": 5.964,
+   "coupes": 13
+  },
+  {
+   "px": [
+    2931,
+    1528
+   ],
+   "on_move_s": 0.0109,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    14.34,
+    47.65,
+    6.87
+   ],
+   "start": -0.173,
+   "end": 24.626,
+   "lu": 5.91,
+   "coupes": 13
+  },
+  {
+   "px": [
+    2960,
+    1551
+   ],
+   "on_move_s": 0.0113,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    14.37,
+    49.63,
+    7.12
+   ],
+   "start": -0.173,
+   "end": 25.13,
+   "lu": 5.493,
+   "coupes": 12
+  },
+  {
+   "px": [
+    2990,
+    1574
+   ],
+   "on_move_s": 0.0113,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    -0.49,
+    45.23,
+    6.47
+   ],
+   "start": -0.173,
+   "end": 9.613,
+   "lu": 5.493,
+   "coupes": 12
+  },
+  {
+   "px": [
+    3019,
+    1597
+   ],
+   "on_move_s": 0.0096,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    -0.49,
+    45.23,
+    6.47
+   ],
+   "start": -0.173,
+   "end": 9.613,
+   "lu": 5.493,
+   "coupes": 12
+  },
+  {
+   "px": [
+    3048,
+    1621
+   ],
+   "on_move_s": 0.0099,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    -0.49,
+    45.23,
+    6.47
+   ],
+   "start": -0.173,
+   "end": 9.613,
+   "lu": 5.493,
+   "coupes": 12
+  },
+  {
+   "px": [
+    3077,
+    1644
+   ],
+   "on_move_s": 0.0091,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    -0.49,
+    45.23,
+    6.47
+   ],
+   "start": -0.173,
+   "end": 9.613,
+   "lu": 5.493,
+   "coupes": 12
+  },
+  {
+   "px": [
+    3106,
+    1667
+   ],
+   "on_move_s": 0.0093,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    -0.49,
+    45.23,
+    6.47
+   ],
+   "start": -0.173,
+   "end": 9.613,
+   "lu": 5.493,
+   "coupes": 12
+  },
+  {
+   "px": [
+    3135,
+    1691
+   ],
+   "on_move_s": 0.0094,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    -0.49,
+    45.23,
+    6.47
+   ],
+   "start": -0.173,
+   "end": 9.613,
+   "lu": 5.493,
+   "coupes": 12
+  }
+ ],
+ "on_move_max_s": 0.0215,
+ "apres": {
+  "start": -0.173,
+  "end": 9.613,
+  "lu": 5.493,
+  "coupes": 12,
+  "rayon": 1.129,
+  "joints": [],
+  "start_scale": 1.0,
+  "end_scale": 1.0,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -6.7,
+   39.5,
+   6.01
+  ],
+  "bout_fin": [
+   -0.49,
+   45.23,
+   6.47
+  ],
+  "axe_fin": [
+   0.96,
+   0.28,
+   0.04
+  ]
+ },
+ "piles": [
+  3,
+  0
+ ],
+ "undo_redo": {
+  "avant": {
+   "start": -0.173,
+   "end": 9.613,
+   "lu": 5.493,
+   "coupes": 12,
+   "rayon": 1.129,
+   "joints": [],
+   "start_scale": 1.0,
+   "end_scale": 1.0,
+   "around": null,
+   "along": 1.0,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    -0.49,
+    45.23,
+    6.47
+   ],
+   "axe_fin": [
+    0.96,
+    0.28,
+    0.04
+   ]
+  },
+  "ctrl_z_touche": {
+   "override": [
+    true,
+    true
+   ],
+   "press": [
+    true,
+    true
+   ],
+   "release": [
+    true,
+    true
+   ]
+  },
+  "message_ctrl_z": "Undo",
+  "ctrl_z_change": true,
+  "apres_ctrl_z": {
+   "start": -0.173,
+   "end": 21.961,
+   "joints": [],
+   "start_scale": 1.0,
+   "end_scale": 1.0,
+   "around": null,
+   "along": 1.0,
+   "lu": 5.493
+  },
+  "ctrl_y_touche": {
+   "override": [
+    true,
+    false
+   ],
+   "press": [
+    true,
+    true
+   ],
+   "release": [
+    false,
+    false
+   ]
+  },
+  "message_ctrl_y": "Undo",
+  "ctrl_y_touche_sans_effet": true,
+  "redo_par_la_session": true,
+  "ctrl_y_remet": true
+ },
+ "annule_pour_la_suite": {
+  "start": -0.173,
+  "end": 21.961,
+  "lu": 5.493,
+  "coupes": 12,
+  "rayon": 1.129,
+  "joints": [],
+  "start_scale": 1.0,
+  "end_scale": 1.0,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -6.7,
+   39.5,
+   6.01
+  ],
+  "bout_fin": [
+   11.34,
+   48.73,
+   6.99
+  ],
+  "axe_fin": [
+   0.96,
+   0.28,
+   0.04
+  ]
+ }
+}

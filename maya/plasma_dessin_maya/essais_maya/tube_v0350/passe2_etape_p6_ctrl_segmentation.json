@@ -1,0 +1,741 @@
+{
+ "etape": "p6_ctrl_segmentation",
+ "edit_selected": true,
+ "avant": {
+  "start": -0.173,
+  "end": 25.896,
+  "lu": 20.263,
+  "coupes": 40,
+  "rayon": 1.129,
+  "joints": [
+   [
+    17.475,
+    0.5
+   ]
+  ],
+  "start_scale": 1.0,
+  "end_scale": 0.251,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -6.7,
+   39.5,
+   6.01
+  ],
+  "bout_fin": [
+   10.36,
+   44.17,
+   -1.58
+  ],
+  "axe_fin": [
+   0.2,
+   -0.01,
+   -0.98
+  ]
+ },
+ "droite_100_px": {
+  "sous_le_curseur": {
+   "poignee": "None",
+   "anneau": "None"
+  },
+  "message_a_l_appui": "",
+  "prise": "{'ref': 'seg', 's0': (1669.0, 225.0), 'around0': 16, 'along0': 1.0}",
+  "message_pendant": "Tube Path: segmentation 24 around x 89 rings (quads x1.00 along)",
+  "message": "Tube Path: segmentation 24 around x 89 rings (quads x1.00 along)",
+  "mouvements": [
+   {
+    "px": [
+     1679,
+     1539
+    ],
+    "on_move_s": 0.0997,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1689,
+     1539
+    ],
+    "on_move_s": 0.1226,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1699,
+     1539
+    ],
+    "on_move_s": 0.1166,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1709,
+     1539
+    ],
+    "on_move_s": 0.1258,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1719,
+     1539
+    ],
+    "on_move_s": 0.1251,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1729,
+     1539
+    ],
+    "on_move_s": 0.1247,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1739,
+     1539
+    ],
+    "on_move_s": 0.1431,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1749,
+     1539
+    ],
+    "on_move_s": 0.1443,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1759,
+     1539
+    ],
+    "on_move_s": 0.1597,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1769,
+     1539
+    ],
+    "on_move_s": 0.1626,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   }
+  ],
+  "on_move_max_s": 0.1626,
+  "apres": {
+   "start": -0.173,
+   "end": 25.896,
+   "lu": 20.263,
+   "coupes": 40,
+   "rayon": 1.129,
+   "joints": [
+    [
+     17.475,
+     0.5
+    ]
+   ],
+   "start_scale": 1.0,
+   "end_scale": 0.251,
+   "around": 24,
+   "along": 1.0,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.36,
+    44.17,
+    -1.58
+   ],
+   "axe_fin": [
+    0.2,
+    -0.01,
+    -0.98
+   ]
+  },
+  "piles": [
+   1,
+   0
+  ],
+  "undo_redo": {
+   "avant": {
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40,
+    "rayon": 1.129,
+    "joints": [
+     [
+      17.475,
+      0.5
+     ]
+    ],
+    "start_scale": 1.0,
+    "end_scale": 0.251,
+    "around": 24,
+    "along": 1.0,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "axe_fin": [
+     0.2,
+     -0.01,
+     -0.98
+    ]
+   },
+   "ctrl_z_touche": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     false,
+     false
+    ]
+   },
+   "message_ctrl_z": "Undo",
+   "ctrl_z_change": true,
+   "apres_ctrl_z": {
+    "start": -0.173,
+    "end": 25.896,
+    "joints": [
+     [
+      17.475,
+      0.5
+     ]
+    ],
+    "start_scale": 1.0,
+    "end_scale": 0.251,
+    "around": null,
+    "along": 1.0,
+    "lu": 20.263
+   },
+   "ctrl_y_touche": {
+    "override": [
+     true,
+     false
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     false,
+     false
+    ]
+   },
+   "message_ctrl_y": "Undo",
+   "ctrl_y_touche_sans_effet": true,
+   "redo_par_la_session": true,
+   "ctrl_y_remet": true
+  }
+ },
+ "bas_120_px": {
+  "sous_le_curseur": {
+   "poignee": "None",
+   "anneau": "None"
+  },
+  "message_a_l_appui": "",
+  "prise": "{'ref': 'seg', 's0': (1669.0, 225.0), 'around0': 24, 'along0': 1.0}",
+  "message_pendant": "Tube Path: segmentation 24 around x 48 rings (quads x2.00 along)",
+  "message": "Tube Path: segmentation 24 around x 48 rings (quads x2.00 along)",
+  "mouvements": [
+   {
+    "px": [
+     1669,
+     1527
+    ],
+    "on_move_s": 0.1531,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1669,
+     1515
+    ],
+    "on_move_s": 0.1457,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1669,
+     1503
+    ],
+    "on_move_s": 0.1395,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1669,
+     1491
+    ],
+    "on_move_s": 0.1337,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1669,
+     1479
+    ],
+    "on_move_s": 0.1283,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1669,
+     1467
+    ],
+    "on_move_s": 0.1232,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1669,
+     1455
+    ],
+    "on_move_s": 0.1194,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1669,
+     1443
+    ],
+    "on_move_s": 0.1155,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1669,
+     1431
+    ],
+    "on_move_s": 0.1117,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   },
+   {
+    "px": [
+     1669,
+     1419
+    ],
+    "on_move_s": 0.1076,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40
+   }
+  ],
+  "on_move_max_s": 0.1531,
+  "apres": {
+   "start": -0.173,
+   "end": 25.896,
+   "lu": 20.263,
+   "coupes": 40,
+   "rayon": 1.129,
+   "joints": [
+    [
+     17.475,
+     0.5
+    ]
+   ],
+   "start_scale": 1.0,
+   "end_scale": 0.251,
+   "around": 24,
+   "along": 2.0,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.36,
+    44.17,
+    -1.58
+   ],
+   "axe_fin": [
+    0.2,
+    -0.01,
+    -0.98
+   ]
+  },
+  "piles": [
+   2,
+   0
+  ],
+  "undo_redo": {
+   "avant": {
+    "start": -0.173,
+    "end": 25.896,
+    "lu": 20.263,
+    "coupes": 40,
+    "rayon": 1.129,
+    "joints": [
+     [
+      17.475,
+      0.5
+     ]
+    ],
+    "start_scale": 1.0,
+    "end_scale": 0.251,
+    "around": 24,
+    "along": 2.0,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     10.36,
+     44.17,
+     -1.58
+    ],
+    "axe_fin": [
+     0.2,
+     -0.01,
+     -0.98
+    ]
+   },
+   "ctrl_z_touche": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "message_ctrl_z": "Undo",
+   "ctrl_z_change": true,
+   "apres_ctrl_z": {
+    "start": -0.173,
+    "end": 25.896,
+    "joints": [
+     [
+      17.475,
+      0.5
+     ]
+    ],
+    "start_scale": 1.0,
+    "end_scale": 0.251,
+    "around": 24,
+    "along": 1.0,
+    "lu": 20.263
+   },
+   "ctrl_y_touche": {
+    "override": [
+     true,
+     false
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     false,
+     false
+    ]
+   },
+   "message_ctrl_y": "Undo",
+   "ctrl_y_touche_sans_effet": true,
+   "redo_par_la_session": true,
+   "ctrl_y_remet": true
+  }
+ },
+ "W": true,
+ "message_W": "Tube Path modified: 26.07 cm long, radius 1.13 cm (Ctrl+Z to undo)",
+ "data": {
+  "closed": false,
+  "start": -0.17293,
+  "end": 25.89648,
+  "scale": 1.0,
+  "joints": [
+   [
+    17.47452,
+    0.5
+   ]
+  ],
+  "ring_scale": [
+   1.0,
+   0.25145
+  ],
+  "around": 24,
+  "along": 2.0,
+  "cuts": 40
+ }
+}

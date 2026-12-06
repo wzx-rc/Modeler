@@ -1,0 +1,70 @@
+{
+ "etape": "0_morceau_sur_la_barre",
+ "message": "Tube Path: 7.94 cm long, radius 1.13 cm, 38 cuts  ·  Edit: drag its start / end cuts  ·  QUAD MESH > Fill makes its quads",
+ "noeud": "|PLASMA_lines|plasma_tube_path_01",
+ "lu": {
+  "coupes": 38,
+  "longueur_lue": 19.224,
+  "start": 5.917,
+  "end": 13.859,
+  "rayon": 1.129,
+  "closed": false,
+  "axe_debut": [
+   1.0,
+   0.05,
+   0.01
+  ],
+  "axe_fin": [
+   1.0,
+   -0.01,
+   -0.03
+  ],
+  "bout_debut": [
+   -2.99,
+   44.23,
+   6.33
+  ],
+  "bout_fin": [
+   4.95,
+   44.24,
+   6.28
+  ],
+  "x": [
+   -6.63,
+   9.21
+  ],
+  "y": [
+   40.71,
+   44.27
+  ]
+ },
+ "edit_selected": true,
+ "message_edit": "Tube Path: drag a white cut along the tube (start / end), the sand handle for its radius. W saves, Esc leaves it",
+ "etat": {
+  "start": 5.917,
+  "end": 13.859,
+  "lu": 19.224,
+  "coupes": 38,
+  "rayon": 1.129,
+  "joints": [],
+  "start_scale": 1.0,
+  "end_scale": 1.0,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -2.99,
+   44.23,
+   6.33
+  ],
+  "bout_fin": [
+   4.95,
+   44.24,
+   6.28
+  ],
+  "axe_fin": [
+   1.0,
+   -0.01,
+   -0.03
+  ]
+ }
+}

@@ -1,0 +1,406 @@
+{
+ "etape": "p2_maj_cercle_avant_extension",
+ "rayon_px": 114.0,
+ "avant": {
+  "start": -0.173,
+  "end": 17.475,
+  "lu": 20.263,
+  "coupes": 40,
+  "rayon": 1.129,
+  "joints": [],
+  "start_scale": 1.0,
+  "end_scale": 1.0,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -6.7,
+   39.5,
+   6.01
+  ],
+  "bout_fin": [
+   7.5,
+   44.23,
+   5.94
+  ],
+  "axe_fin": [
+   0.95,
+   0.0,
+   -0.31
+  ]
+ },
+ "centre_px": [
+  2225,
+  1208
+ ],
+ "appui_px": [
+  2225,
+  1322
+ ],
+ "sous_le_curseur": {
+  "poignee": "None",
+  "anneau": "'end'"
+ },
+ "message_a_l_appui": "",
+ "prise": "{'ref': 'wall', 'ring': 'end'}",
+ "message_pendant": "Tube Path: ring radius 0.56 cm (x0.50)",
+ "message": "Tube Path: ring radius 0.56 cm (x0.50)",
+ "mouvements": [
+  {
+   "px": [
+    2225,
+    1317
+   ],
+   "on_move_s": 0.0104,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2225,
+    1312
+   ],
+   "on_move_s": 0.0102,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2225,
+    1308
+   ],
+   "on_move_s": 0.01,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2225,
+    1303
+   ],
+   "on_move_s": 0.0098,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2225,
+    1298
+   ],
+   "on_move_s": 0.0102,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2225,
+    1294
+   ],
+   "on_move_s": 0.0099,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2225,
+    1289
+   ],
+   "on_move_s": 0.0098,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2225,
+    1284
+   ],
+   "on_move_s": 0.0101,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2225,
+    1279
+   ],
+   "on_move_s": 0.0107,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2225,
+    1274
+   ],
+   "on_move_s": 0.0106,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2225,
+    1270
+   ],
+   "on_move_s": 0.0104,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2225,
+    1265
+   ],
+   "on_move_s": 0.011,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40
+  }
+ ],
+ "on_move_max_s": 0.011,
+ "apres": {
+  "start": -0.173,
+  "end": 17.475,
+  "lu": 20.263,
+  "coupes": 40,
+  "rayon": 1.129,
+  "joints": [],
+  "start_scale": 1.0,
+  "end_scale": 0.5,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -6.7,
+   39.5,
+   6.01
+  ],
+  "bout_fin": [
+   7.5,
+   44.23,
+   5.94
+  ],
+  "axe_fin": [
+   0.95,
+   0.0,
+   -0.31
+  ]
+ },
+ "piles": [
+  3,
+  0
+ ],
+ "undo_redo": {
+  "avant": {
+   "start": -0.173,
+   "end": 17.475,
+   "lu": 20.263,
+   "coupes": 40,
+   "rayon": 1.129,
+   "joints": [],
+   "start_scale": 1.0,
+   "end_scale": 0.5,
+   "around": null,
+   "along": 1.0,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.5,
+    44.23,
+    5.94
+   ],
+   "axe_fin": [
+    0.95,
+    0.0,
+    -0.31
+   ]
+  },
+  "ctrl_z_touche": {
+   "override": [
+    true,
+    true
+   ],
+   "press": [
+    true,
+    true
+   ],
+   "release": [
+    true,
+    true
+   ]
+  },
+  "message_ctrl_z": "Undo",
+  "ctrl_z_change": true,
+  "apres_ctrl_z": {
+   "start": -0.173,
+   "end": 17.475,
+   "joints": [],
+   "start_scale": 1.0,
+   "end_scale": 1.0,
+   "around": null,
+   "along": 1.0,
+   "lu": 20.263
+  },
+  "ctrl_y_touche": {
+   "override": [
+    true,
+    false
+   ],
+   "press": [
+    true,
+    true
+   ],
+   "release": [
+    false,
+    false
+   ]
+  },
+  "message_ctrl_y": "Undo",
+  "ctrl_y_touche_sans_effet": true,
+  "redo_par_la_session": true,
+  "ctrl_y_remet": true
+ }
+}

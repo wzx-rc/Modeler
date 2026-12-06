@@ -1,0 +1,85 @@
+{
+ "etape": "p4_maj_clic_sans_glisser",
+ "avant": {
+  "start": -0.173,
+  "end": 25.896,
+  "lu": 20.263,
+  "coupes": 40,
+  "rayon": 1.129,
+  "joints": [
+   [
+    17.475,
+    0.5
+   ]
+  ],
+  "start_scale": 1.0,
+  "end_scale": 0.5,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -6.7,
+   39.5,
+   6.01
+  ],
+  "bout_fin": [
+   10.36,
+   44.17,
+   -1.58
+  ],
+  "axe_fin": [
+   0.2,
+   -0.01,
+   -0.98
+  ]
+ },
+ "sous_le_curseur": {
+  "poignee": "'end'",
+  "anneau": "None"
+ },
+ "message_a_l_appui": "Tube Path: new extension, drag it out (the ring left behind is a joint)",
+ "prise": "{'ref': 'end', 'scale0': 1.0, 'shift': True}",
+ "message_pendant": "Tube Path: new extension, drag it out (the ring left behind is a joint)",
+ "message": "Tube Path: new extension, drag it out (the ring left behind is a joint)",
+ "mouvements": [],
+ "apres": {
+  "start": -0.173,
+  "end": 25.896,
+  "lu": 20.263,
+  "coupes": 40,
+  "rayon": 1.129,
+  "joints": [
+   [
+    17.475,
+    0.5
+   ]
+  ],
+  "start_scale": 1.0,
+  "end_scale": 0.5,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -6.7,
+   39.5,
+   6.01
+  ],
+  "bout_fin": [
+   10.36,
+   44.17,
+   -1.58
+  ],
+  "axe_fin": [
+   0.2,
+   -0.01,
+   -0.98
+  ]
+ },
+ "piles": [
+  4,
+  0
+ ],
+ "piles_avant": [
+  4,
+  0
+ ],
+ "inchange": true
+}

@@ -1,0 +1,617 @@
+{
+ "etape": "a2_fin_au_dela_du_raccord",
+ "message_a_l_appui": "",
+ "message_pendant": "Tube Path: end cut moved, 22.13 cm long (11.89 cm read on the scan, 10.24 cm carried on straight)",
+ "message": "Tube Path: end cut moved, 22.13 cm long (11.89 cm read on the scan, 10.24 cm carried on straight)",
+ "mouvements": [
+  {
+   "px": [
+    1997,
+    1208
+   ],
+   "on_move_s": 0.0235,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    5.25,
+    44.24,
+    6.27
+   ],
+   "start": -0.173,
+   "end": 15.196,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2026,
+    1208
+   ],
+   "on_move_s": 0.0236,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    5.53,
+    44.23,
+    6.26
+   ],
+   "start": -0.173,
+   "end": 15.479,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2056,
+    1207
+   ],
+   "on_move_s": 0.0237,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    5.83,
+    44.23,
+    6.24
+   ],
+   "start": -0.173,
+   "end": 15.783,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2086,
+    1207
+   ],
+   "on_move_s": 0.0244,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    6.12,
+    44.23,
+    6.21
+   ],
+   "start": -0.173,
+   "end": 16.075,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2116,
+    1206
+   ],
+   "on_move_s": 0.0241,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    6.42,
+    44.23,
+    6.17
+   ],
+   "start": -0.173,
+   "end": 16.377,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2145,
+    1206
+   ],
+   "on_move_s": 0.0239,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    6.71,
+    44.23,
+    6.13
+   ],
+   "start": -0.173,
+   "end": 16.67,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2175,
+    1205
+   ],
+   "on_move_s": 0.0239,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.0,
+    44.23,
+    6.07
+   ],
+   "start": -0.173,
+   "end": 16.967,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2205,
+    1204
+   ],
+   "on_move_s": 0.0239,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.31,
+    44.23,
+    6.0
+   ],
+   "start": -0.173,
+   "end": 17.273,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2234,
+    1204
+   ],
+   "on_move_s": 0.0244,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.59,
+    44.23,
+    5.91
+   ],
+   "start": -0.173,
+   "end": 17.57,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2264,
+    1203
+   ],
+   "on_move_s": 0.0246,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    7.89,
+    44.23,
+    5.77
+   ],
+   "start": -0.173,
+   "end": 17.898,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2294,
+    1203
+   ],
+   "on_move_s": 0.0239,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    8.18,
+    44.23,
+    5.59
+   ],
+   "start": -0.173,
+   "end": 18.24,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2324,
+    1202
+   ],
+   "on_move_s": 0.0254,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    8.48,
+    44.23,
+    5.38
+   ],
+   "start": -0.173,
+   "end": 18.613,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2353,
+    1201
+   ],
+   "on_move_s": 0.0245,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    8.77,
+    44.23,
+    5.08
+   ],
+   "start": -0.173,
+   "end": 19.019,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2383,
+    1201
+   ],
+   "on_move_s": 0.024,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    9.08,
+    44.22,
+    4.48
+   ],
+   "start": -0.173,
+   "end": 19.703,
+   "lu": 20.263,
+   "coupes": 40
+  },
+  {
+   "px": [
+    2413,
+    1200
+   ],
+   "on_move_s": 0.0998,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    9.28,
+    44.23,
+    3.26
+   ],
+   "start": -0.173,
+   "end": 20.928,
+   "lu": 23.608,
+   "coupes": 47
+  },
+  {
+   "px": [
+    2442,
+    1200
+   ],
+   "on_move_s": 0.043,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    9.64,
+    44.21,
+    6.0
+   ],
+   "start": -0.173,
+   "end": 19.602,
+   "lu": 15.779,
+   "coupes": 31
+  },
+  {
+   "px": [
+    2472,
+    1199
+   ],
+   "on_move_s": 0.0326,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    9.95,
+    44.21,
+    5.98
+   ],
+   "start": -0.173,
+   "end": 19.902,
+   "lu": 15.743,
+   "coupes": 31
+  },
+  {
+   "px": [
+    2502,
+    1199
+   ],
+   "on_move_s": 0.0326,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.24,
+    44.21,
+    5.96
+   ],
+   "start": -0.173,
+   "end": 20.193,
+   "lu": 15.708,
+   "coupes": 31
+  },
+  {
+   "px": [
+    2532,
+    1198
+   ],
+   "on_move_s": 0.0327,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.54,
+    44.2,
+    6.05
+   ],
+   "start": -0.173,
+   "end": 20.489,
+   "lu": 15.429,
+   "coupes": 30
+  },
+  {
+   "px": [
+    2561,
+    1197
+   ],
+   "on_move_s": 0.0317,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    10.83,
+    44.2,
+    6.12
+   ],
+   "start": -0.173,
+   "end": 20.78,
+   "lu": 14.71,
+   "coupes": 29
+  },
+  {
+   "px": [
+    2591,
+    1197
+   ],
+   "on_move_s": 0.0292,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    11.13,
+    44.19,
+    6.11
+   ],
+   "start": -0.173,
+   "end": 21.078,
+   "lu": 14.672,
+   "coupes": 29
+  },
+  {
+   "px": [
+    2621,
+    1196
+   ],
+   "on_move_s": 0.0304,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    11.42,
+    44.19,
+    6.18
+   ],
+   "start": -0.173,
+   "end": 21.374,
+   "lu": 13.314,
+   "coupes": 26
+  },
+  {
+   "px": [
+    2650,
+    1196
+   ],
+   "on_move_s": 0.0255,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    11.71,
+    44.19,
+    6.18
+   ],
+   "start": -0.173,
+   "end": 21.661,
+   "lu": 13.275,
+   "coupes": 26
+  },
+  {
+   "px": [
+    2680,
+    1195
+   ],
+   "on_move_s": 0.0278,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    12.01,
+    44.19,
+    6.24
+   ],
+   "start": -0.173,
+   "end": 21.961,
+   "lu": 11.891,
+   "coupes": 24
+  }
+ ],
+ "on_move_max_s": 0.0998,
+ "apres": {
+  "start": -0.173,
+  "end": 21.961,
+  "lu": 11.891,
+  "coupes": 24,
+  "rayon": 1.127,
+  "joints": [],
+  "start_scale": 1.0,
+  "end_scale": 1.0,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -6.7,
+   39.5,
+   6.01
+  ],
+  "bout_fin": [
+   12.01,
+   44.19,
+   6.24
+  ],
+  "axe_fin": [
+   1.0,
+   -0.01,
+   -0.01
+  ]
+ },
+ "piles": [
+  2,
+  0
+ ],
+ "undo_redo": {
+  "avant": {
+   "start": -0.173,
+   "end": 21.961,
+   "lu": 11.891,
+   "coupes": 24,
+   "rayon": 1.127,
+   "joints": [],
+   "start_scale": 1.0,
+   "end_scale": 1.0,
+   "around": null,
+   "along": 1.0,
+   "bout_debut": [
+    -6.7,
+    39.5,
+    6.01
+   ],
+   "bout_fin": [
+    12.01,
+    44.19,
+    6.24
+   ],
+   "axe_fin": [
+    1.0,
+    -0.01,
+    -0.01
+   ]
+  },
+  "ctrl_z_touche": {
+   "override": [
+    true,
+    true
+   ],
+   "press": [
+    true,
+    true
+   ],
+   "release": [
+    true,
+    true
+   ]
+  },
+  "message_ctrl_z": "Undo",
+  "ctrl_z_change": true,
+  "apres_ctrl_z": {
+   "start": -0.173,
+   "end": 14.899,
+   "joints": [],
+   "start_scale": 1.0,
+   "end_scale": 1.0,
+   "around": null,
+   "along": 1.0,
+   "lu": 11.891
+  },
+  "ctrl_y_touche": {
+   "override": [
+    true,
+    false
+   ],
+   "press": [
+    true,
+    true
+   ],
+   "release": [
+    false,
+    false
+   ]
+  },
+  "message_ctrl_y": "Undo",
+  "ctrl_y_touche_sans_effet": true,
+  "redo_par_la_session": true,
+  "ctrl_y_remet": true
+ }
+}
