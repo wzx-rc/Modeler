@@ -1,4 +1,15 @@
-# PLASMA · Force Lines (v0.37.0)
+# PLASMA · Force Lines (v0.38.0)
+
+Fait en v0.38.0 (Romain, 6 déc 2026 21 h 46 : « Tout les tracé sont totalement trop perturbé par le scan [...] entre deux point le trait doit rester stable [...] Reprend tout de zero niveau detection », « Option pour le circle de ne pas draw par le centre mais par le point de départ », « Change tout le color scheme, UI comme curve en rouge », 21 h 47 : « Enlève import scan test : à la place mets un slot où on doit pick le mesh input ») :
+- **Pose des traits refaite (core/pose3d.py)** : chaque point cliqué garde l'endroit du scan sous la souris (point 3D et normale, devant comme derrière). Entre deux points, le trait part du segment 3D qui les joint et n'est poussé sur le scan que le long de la ligne de vue : à l'écran il reste exactement là où on l'a tracé (droit entre deux clics d'une Polyline), seule sa profondeur suit le scan, lissée sur une bonne partie du morceau. Les petites bosses, fentes et pointes du scan ne sont plus suivies ; le trait ne reste jamais caché sous le scan. Plus de projection le long de l'axe du côté : un trait peut faire le tour du modèle. Les points gardent leur place dans le nœud (`surface.anchors3d`).
+- **Circle « Start »** : à côté de Center / Edge, le cercle se trace depuis son point de départ comme le rectangle (un coin de son carré, puis le coin opposé ; cliquer-glisser marche aussi).
+- **Couleurs** : accent de la palette et lignes en rouge (au lieu du vert).
+- **Input mesh** : le bouton « Import ScanTest » est remplacé par un champ « Input mesh » et un bouton **Pick** (le mesh sélectionné devient le mesh d'entrée).
+- Essai 0.37.0 : avec Bevel Path / Tube Path, un clic ailleurs enregistre le dessin édité et ne lit plus le scan sous le clic (faux tube sur une face plate, message « modified » écrasé). Reste : un Bevel Path lu sans morceau droit n'a pas de poignées.
+- 440 tests.
+
+
+# Avant : v0.37.0
 
 Fait en v0.37.0 (Romain, 6 déc 2026 21 h 32 : « Les draw doivent être selectionnable en click dessus (comme ds outliner) / Aussi auto edit mode après creation », « pour tube shift perd la trajectoire du scan », « Tu as pas laissé l'option auto path sur Draw Curve ») :
 - **Clic sur un dessin = édition** : avec l'outil PLASMA, un clic sur la ligne d'un dessin (à 8 pixels près) le met en édition, ses poignées affichées. Avec les outils de trait, un clic sur un de ses points reste une accroche (un nouveau trait part de là). Avec Bevel Path et Tube Path, un clic sur un dessin existant l'édite au lieu d'en lire un nouveau.

@@ -7,10 +7,10 @@ dessins sans décharger le plug-in. `prepare` et `bounds` sont du Python pur
 """
 import json
 
-BORD = (0.27, 0.77, 0.55)     # vert (v0.19 : un peu plus foncé) : lignes de bord
+BORD = (0.95, 0.27, 0.32)     # v0.38.0 : rouge (Romain : « UI comme curve en rouge ») : lignes de bord
 GUIDE = (0.67, 0.55, 1.0)     # violet : lignes guides internes
 LEAD = (0.97, 0.98, 1.0)      # sélection principale
-ACTIVE = (0.80, 1.0, 0.92)    # sélection
+ACTIVE = (1.0, 0.82, 0.84)    # sélection
 TEMPLATE = (0.45, 0.48, 0.52)
 STRAIGHT = (0.92, 0.24, 0.20)  # v0.30.0 Bevel Path : morceau droit (rouge)
 TURN = (0.98, 0.78, 0.16)      # v0.30.0 Bevel Path : virage (jaune)

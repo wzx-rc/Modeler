@@ -23,8 +23,8 @@ DB_CLASS = "drawdb/geometry/plasmaDessinPreview"
 REGISTRANT = "plasmaDessinPreviewOverride"
 
 # v0.19: the edge-line green a little darker, lines twice as thick.
-ACCENT = om.MColor((0.27, 0.77, 0.55, 1.0))
-ACCENT_DIM = om.MColor((0.27, 0.77, 0.55, 0.55))
+ACCENT = om.MColor((0.95, 0.27, 0.32, 1.0))
+ACCENT_DIM = om.MColor((0.95, 0.27, 0.32, 0.55))
 SAND = om.MColor((0.95, 0.75, 0.45, 1.0))
 WHITE = om.MColor((0.95, 0.96, 0.97, 1.0))
 GREY = om.MColor((0.62, 0.66, 0.70, 0.9))
@@ -41,7 +41,7 @@ PLANE_GLOW = om.MColor((0.30, 0.32, 0.35, 0.12))   # wide soft band under the bo
 PLANE_HALO = om.MColor((0.45, 0.47, 0.50, 0.30))
 PLANE_EDGE = om.MColor((0.72, 0.74, 0.77, 0.95))
 MODE_PLANE = om.MColor((0.66, 0.68, 0.71, 0.92))   # "FLAT PLANE" banner, grey like the plane
-MODE_FREE = om.MColor((0.27, 0.77, 0.55, 1.0))
+MODE_FREE = om.MColor((0.95, 0.27, 0.32, 1.0))
 MODE_FREE_BACK = om.MColor((0.08, 0.10, 0.12, 0.85))
 FIT_REGION = om.MColor((0.95, 0.75, 0.45, 0.8))   # scan region a fit captured (sand)
 # Classic tool (v0.20): handles drawn like SplitIt V2's (screen pixels, dark ring).
@@ -244,7 +244,7 @@ class PreviewOverride(omr.MPxDrawOverride):
                     if len(line) < 2 or kind in ("ring", "joint", "assist"):
                         continue
                     col = {"line": (0.92, 0.24, 0.20, 1.0), "turn": (0.98, 0.78, 0.16, 1.0),
-                           "tube": (0.27, 0.77, 0.55, 1.0),              # v0.32.0 Tube Path wall
+                           "tube": (0.95, 0.27, 0.32, 1.0),              # v0.32.0 Tube Path wall
                            "trace": (0.55, 0.58, 0.62, 1.0)}.get(        # read, not kept
                         kind, (0.95, 0.95, 0.95, 1.0))
                     dm.setColor(om.MColor(col))
@@ -712,7 +712,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.37.0", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.38.0", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

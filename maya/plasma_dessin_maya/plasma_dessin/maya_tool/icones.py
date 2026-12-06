@@ -3,7 +3,7 @@ de rangement dans l'Outliner. Un seul tracé par forme, à n'importe quelle
 taille : la palette le peint en direct, `tools/faire_icones.py` en fait des PNG."""
 from .qt import QtCore, QtGui
 
-GREEN = "#63e2b0"
+GREEN = "#ff5560"
 VIOLET = "#ab8cff"
 SAND = "#f2bf73"
 BLUE = "#5c9dff"      # polygonal: the meshes PLASMA makes (Fill, Thickness), v0.20.4
@@ -179,7 +179,7 @@ def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
     g.restore()
 
 
-DARK = "#10241d"
+DARK = "#2a0d10"
 
 
 def _force_lines(g, x0, y0, size, color, width):

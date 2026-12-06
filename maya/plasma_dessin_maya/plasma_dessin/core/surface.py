@@ -731,6 +731,24 @@ def scan_clip(scan, margin=0.3):
     return (tuple(lo[i] - m for i in range(3)), tuple(hi[i] + m for i in range(3)))
 
 
+class UV(tuple):
+    """v0.38.0: (u, v) of the drawing frame that remembers where it was taken on
+    the scan (its anchor: 3D point and normal), front or back, whatever lies in
+    front of it along the axis. Behaves as the plain tuple everywhere else."""
+
+    def __new__(cls, uv, p3=None, n=None):
+        self = tuple.__new__(cls, (float(uv[0]), float(uv[1])))
+        self.p3, self.n = p3, n
+        return self
+
+    def __getnewargs__(self):
+        return (tuple(self), self.p3, self.n)
+
+
+def _akey(p):
+    return (round(float(p[0]), 5), round(float(p[1]), 5))
+
+
 class Lifter:
     """(u, v) du dessin -> point 3D posé sur le mesh source, décalé de `offset`.
 
@@ -749,6 +767,61 @@ class Lifter:
         self._cache = {}
         self._drapes = {}   # aperçu : lignes déjà relevées
         self._prims = {}    # circles / rectangles kept flat (scene.primitive)
+        self._anchors = {}  # v0.38.0: (u, v) -> (3D point on the scan, normal) where it was taken
+        self._near = {}     # cell -> keys of _anchors (near_anchor)
+        # v0.38.0: (eye, view direction, ortho) of the view the cursor is in:
+        # lines are pressed on the scan along the line of sight (pose3d.lay)
+        self.view = None
+
+    # ---- v0.38.0: anchors (the place a point was taken on the scan)
+    def remember(self, p, p3, n):
+        if len(self._anchors) > 200000:
+            self._anchors.clear()
+            self._near.clear()
+        k = _akey(p)
+        if k not in self._anchors:
+            c = self._near_cell(p)
+            self._near.setdefault(c, []).append(k)
+        self._anchors[k] = (tuple(p3), tuple(n))
+
+    def _near_cell(self, p):
+        h = max(self.drape_step() * 2.0, 1e-6)
+        return (int(math.floor(p[0] / h)), int(math.floor(p[1] / h)))
+
+    def near_anchor(self, p):
+        """The anchor remembered nearest to p within two drape steps (the
+        cursor went there): its depth guides a point that has none."""
+        if self.scan is None or self.plane is not None or not self._anchors:
+            return None
+        cx, cy = self._near_cell(p)
+        best = None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for k in self._near.get((cx + dx, cy + dy), ()):
+                    d = (k[0] - p[0]) ** 2 + (k[1] - p[1]) ** 2
+                    if best is None or d < best[0]:
+                        best = (d, k)
+        return None if best is None else self._anchors.get(best[1])
+
+    def anchor(self, p):
+        """(3D point, normal) where p was taken on the scan, or None."""
+        if self.scan is None or self.plane is not None:
+            return None
+        p3 = getattr(p, "p3", None)
+        if p3 is not None:
+            return (p3, p.n)
+        return self._anchors.get(_akey(p))
+
+    def remember_data(self, data):
+        """Anchors of a saved drawing (surface.anchors3d), for its edit and its
+        snaps."""
+        surf = (data or {}).get("surface") or {}
+        if surf.get("axis") != self.frame.name or self.plane is not None:
+            return
+        pts, an = data.get("points") or [], surf.get("anchors3d") or []
+        for q, a in zip(pts, an):
+            if a and len(a) >= 6:
+                self.remember(q, a[:3], a[3:6])
 
     @property
     def active(self):
@@ -775,6 +848,8 @@ class Lifter:
         self._cache.clear()
         self._drapes.clear()
         self._prims.clear()
+        self._anchors.clear()
+        self._near.clear()
 
     def set_plane(self, plane):
         """Plan de dessin : le dessin se pose sur ce plan, plus sur le scan."""
@@ -785,12 +860,16 @@ class Lifter:
         self._cache.clear()
         self._drapes.clear()
         self._prims.clear()
+        self._anchors.clear()
+        self._near.clear()
 
     def forget(self):
         """Lifted points kept so far: dropped (the scan moved)."""
         self._cache.clear()
         self._drapes.clear()
         self._prims.clear()
+        self._anchors.clear()
+        self._near.clear()
 
     def set_offset(self, offset):
         self.offset = max(0.0, float(offset))
@@ -803,6 +882,8 @@ class Lifter:
         self._cache.clear()
         self._drapes.clear()
         self._prims.clear()
+        self._anchors.clear()
+        self._near.clear()
 
     def sample(self, p):
         """(point du scan, normale) sous p, ou None hors du mesh."""
@@ -881,7 +962,9 @@ class Lifter:
                 out[i] = self.to3d(p)
                 known.append(i)
                 continue
-            hit = self.sample_near(p) if near else self.sample(p)
+            hit = self.anchor(p)
+            if hit is None:
+                hit = self.sample_near(p) if near else self.sample(p)
             if hit is not None:
                 q, n = hit
                 d = self.lift_offset
@@ -945,6 +1028,14 @@ class Lifter:
         if self.plane is not None:
             # Sur un plan net, une ligne droite reste droite : rien à redécouper.
             return self.lift_all(points, near=False)
+        anchors = [self.anchor(p) for p in points]
+        if any(a is not None for a in anchors):
+            return self._lay(points, anchors, closed, coarse)
+        hints = [self.near_anchor(p) for p in points]
+        if sum(1 for h in hints if h is not None) >= max(1, len(points) // 4):
+            # a stroke whose points are new (vectorized): the depths where the
+            # cursor went guide it, nothing is fixed
+            return self._lay(points, anchors, closed, coarse, hints)
         step = self.drape_step() * coarse
         pts = list(points) + ([points[0]] if closed else [])
         dense = [pts[0]]
@@ -955,6 +1046,42 @@ class Lifter:
         if closed:
             dense.pop()
         return self.smooth_over(self.lift_all(dense, near=near), closed, passes=passes)
+
+    def _lay(self, points, anchors, closed, coarse, hints=None):
+        """v0.38.0 (Romain, 21 h 46: « entre deux point le trait doit rester
+        stable [...] Reprend tout de zero niveau detection »): the line in 3D
+        between the places its points were taken (core/pose3d), not dropped
+        along the axis point by point. A point without an anchor (grid snap,
+        points between those of a curve) gets the depth of its anchored
+        neighbours, blended along the line."""
+        from . import pose3d
+        fr = self.frame
+        acc = [0.0]
+        for i in range(1, len(points)):
+            acc.append(acc[-1] + math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]))
+        guide = [a if a is not None else (hints[i] if hints else None) for i, a in enumerate(anchors)]
+        known = [i for i, a in enumerate(guide) if a is not None]
+        base = []
+        normals = []
+        for i, p in enumerate(points):
+            if anchors[i] is not None:
+                base.append(tuple(anchors[i][0]))
+                continue
+            a = max((k for k in known if k < i), default=None)
+            b = min((k for k in known if k > i), default=None)
+            if a is None or b is None:
+                w = guide[a if b is None else b][0][fr.k]
+            else:
+                t = (acc[i] - acc[a]) / max(acc[b] - acc[a], 1e-12)
+                w = guide[a][0][fr.k] + (guide[b][0][fr.k] - guide[a][0][fr.k]) * t
+            base.append(fr.to3d(p[0], p[1], w))
+        if hints:
+            # nothing fixed: the normals of the hints guide the pressing
+            nrm = [None if g is None else (None, g[1]) for g in guide]
+            return pose3d.lay(self.scan, [None] * len(points), self.drape_step() * coarse,
+                              offset=self.lift_offset, closed=closed, base=base, normals=nrm, view=self.view)
+        return pose3d.lay(self.scan, anchors, self.drape_step() * coarse, offset=self.lift_offset,
+                          closed=closed, base=base, view=self.view)
 
     def drape_preview(self, points, closed=False, moving=False):
         """Ligne relevée pour l'aperçu de la vue, redemandée à chaque image.
@@ -1070,6 +1197,19 @@ def mouse_ground(lifter: Lifter, origin: Vec3, direction: Vec3,
     (premier point touché), sinon sur le sol Y = 0 via `plane`."""
     if lifter.surface is None:
         return plane(origin, direction)
+    if lifter.plane is None and getattr(lifter.surface, "ray_hit", None) is not None:
+        # v0.38.0: the place on the scan is kept with the point (its anchor)
+        got = lifter.surface.ray_hit(origin, direction)
+        if got is None:
+            return beside_scan(lifter, origin, direction)
+        q, n = got
+        if lifter.view is None:
+            lifter.view = (tuple(origin), tuple(direction), False)
+        if n[0] * direction[0] + n[1] * direction[1] + n[2] * direction[2] > 0:
+            n = (-n[0], -n[1], -n[2])        # toward the eye
+        uv = UV(lifter.frame.to2d(q), tuple(q), tuple(n))
+        lifter.remember(uv, uv.p3, uv.n)
+        return uv
     hit = lifter.surface.ray(origin, direction)
     if hit is None:
         return beside_scan(lifter, origin, direction)

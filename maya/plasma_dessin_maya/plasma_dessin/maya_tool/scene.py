@@ -30,7 +30,7 @@ NODE_TYPE = "plasmaDessin"
 LOCKED = ("rotate", "scale", "shear")
 NODES_PLUGIN = "plasma_dessin_noeuds"
 NODES_PLUGIN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), NODES_PLUGIN + ".py")
-COLOR = (0.27, 0.77, 0.55)  # vert des lignes de bord (v0.19 : un peu plus foncé)
+COLOR = (0.95, 0.27, 0.32)  # v0.38.0 : rouge des lignes de bord (vert avant)
 GUIDE_COLOR = (0.67, 0.55, 1.0)  # violet : lignes guides internes
 LABELS = dict(LABELS, path="Path")
 ICONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icons")
@@ -306,6 +306,7 @@ class MayaScene:
             try:
                 uuid = cmds.ls(node, uuid=True)[0]
                 data = self._data(holder)
+                self.lifter.remember_data(data)     # v0.38.0: snaps keep their place on the scan
                 keep = self._seen_here(data)
                 for i, q in enumerate(self._drawn(node, data)[0]):
                     if keep is None or keep(q):
@@ -968,6 +969,10 @@ class MayaScene:
                 draw = self.lifter.drape(pts2, closed=data["closed"])
                 surf = {"mesh": self.lifter.name, "offset": self.lifter.offset, "axis": self.lifter.frame.name,
                         "points3d": [list(q) for q in self.lifter.lift_all(pts2)]}
+                # v0.38.0: where each point was taken on the scan (front or back)
+                an = [self.lifter.anchor(q) for q in pts2]
+                if any(a is not None for a in an):
+                    surf["anchors3d"] = [list(a[0]) + list(a[1]) if a is not None else None for a in an]
             if self.lifter.plane is not None:
                 surf["plane"] = self.lifter.plane.to_dict()  # tracé sur le plan de dessin
             if self.lifter.air:

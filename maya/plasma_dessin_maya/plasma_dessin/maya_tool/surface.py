@@ -128,6 +128,19 @@ class MayaMeshSurface:
             n = w
         return ((p.x, p.y, p.z), n)
 
+    def ray_hit_near(self, origin, direction, reach):
+        """v0.38.0 (core/pose3d): (point, normal) of the scan within reach
+        along the ray (unit direction), or None. Short rays: fast."""
+        hit = self._hit(origin, direction, float(reach))
+        if hit is None:
+            return None
+        p, face = hit
+        try:
+            n = self._face_normal(face, p)
+        except Exception:  # noqa: BLE001
+            n = (-direction[0], -direction[1], -direction[2])
+        return ((p.x, p.y, p.z), n)
+
     def ray(self, origin, direction):
         self._sync()
         hit = self._hit(origin, direction, self.far)

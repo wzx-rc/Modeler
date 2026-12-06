@@ -139,7 +139,8 @@ class Settings:
     fit_angle: float = 18.0                # plasma_retopo "region angle" (deg)
     fit_tolerance: float = 0.0             # fit tolerance in scene units, 0 = Auto
     fit_phase: float = 0.0                 # turns the fitted circle / arc (deg)
-    circle_from: str = "center"            # Circle by hand: "center" (center, radius) or "edge" (across)
+    circle_from: str = "center"            # Circle by hand: "center" (center, radius), "edge" (across) or
+    #                                        "corner" (v0.38.0: from the start point, like the rectangle)
     min_length: float = 1e-4
     classic_mode: str = "smooth"           # Classic tool: "smooth" (Curve) or "linear"
 
@@ -211,6 +212,7 @@ class Pending:
     fillet_segments: int = 6
     edge: Optional[Vec2] = None    # circle drawn across (from its edge): the first point, while placing
     edge_ref: object = None        # snap of that first point (it ends on the rim, index 1)
+    corner: bool = False           # v0.38.0: edge is a corner of the circle's square (like a rectangle)
     tangents: dict = field(default_factory=dict)   # Draw Curve: point -> handle offset (else automatic)
     straight: set = field(default_factory=set)     # Draw Curve: i = the span ending at point i is straight
     bevel_edit: Optional[dict] = None   # v0.31.0: Bevel Path being edited (sections, handles in view)
@@ -1209,6 +1211,24 @@ class Session:
                     return False
         return True
 
+    def _press_after_save(self, ev):
+        """v0.37.0: the click that saved the edited drawing is then a new click.
+        v0.38.0 (PC test of 0.37.0): with Bevel Path / Tube Path, it only picks
+        another drawing to edit; it does not read the scan under it (a click on
+        a flat face made a false tube, and « no rounding under the cursor »
+        hid « modified »): the next click reads."""
+        said = self.message
+        if self.tool in (BEVEL_PATH, TUBE_PATH):
+            cid = self._pick_saved(ev) if self.begin_edit is not None else None
+            if cid is not None and self.begin_edit(cid):
+                return
+            self.message = said
+            self._changed()
+            return
+        self.on_press(ev)
+        if not self.message:
+            self.message = said
+
     def resolve_pending_near(self, ev):
         """A point or handle of the drawing in progress within 1.5 x snap_px."""
         p = self.pending
@@ -1326,13 +1346,28 @@ class Session:
         self._changed()
 
     def set_circle_from(self, mode):
-        """Circle by hand: from its center (center, then radius) or from its edge
-        (a point of the edge, then the opposite one: the diameter)."""
-        mode = "edge" if mode == "edge" else "center"
+        """Circle by hand: from its center (center, then radius), from its edge
+        (a point of the edge, then the opposite one: the diameter) or, v0.38.0
+        (Romain, 21 h 46: « ne pas draw par le centre mais par le point de
+        départ (comme pour le rectangle) »), from a corner of its square."""
+        mode = mode if mode in ("edge", "corner") else "center"
         self.settings.circle_from = mode
-        self.message = ("Circle from the edge: click a point of the edge, then the opposite one"
-                        if mode == "edge" else "Circle from the center: click the center, then the radius")
+        self.message = {
+            "edge": "Circle from the edge: click a point of the edge, then the opposite one",
+            "corner": "Circle from the start point: click a corner, then the opposite corner (like a rectangle)",
+            "center": "Circle from the center: click the center, then the radius",
+        }[mode]
         self._changed()
+
+    @staticmethod
+    def corner_circle(a, b):
+        """v0.38.0: circle in the square from corner a toward b (side: the larger
+        of the two spans, like a rectangle with Shift). (center, rim point)."""
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        side = max(abs(dx), abs(dy))
+        cx = a[0] + math.copysign(side * 0.5, dx if dx else 1.0)
+        cy = a[1] + math.copysign(side * 0.5, dy if dy else 1.0)
+        return (cx, cy), (cx, a[1])
 
     def _edge_circle(self, p, target):
         """Circle drawn across: the point just placed is the opposite side of the
@@ -1340,9 +1375,13 @@ class Session:
         if p.kind != CIRCLE or p.edge is None or len(p.points) != 2:
             return
         a, b = p.edge, target.pos
-        p.points = [((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5), a]
         p.refs.pop(0, None)
         p.refs.pop(1, None)
+        if p.corner:
+            c, rim = self.corner_circle(a, b)
+            p.points = [c, rim]
+            return
+        p.points = [((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5), a]
         if p.edge_ref is not None:
             p.refs[1] = p.edge_ref
 
@@ -1594,10 +1633,7 @@ class Session:
                 # changed) and the click starts the next drawing
                 self.on_key(VALIDATE)
                 if self.editing is None:
-                    said = self.message
-                    self.on_press(ev)
-                    if not self.message:
-                        self.message = said
+                    self._press_after_save(ev)
                 return
             if (self.pending is None and self.editing is None and self.tube_edit is None
                     and self.begin_edit is not None and self.tool != FILLET
@@ -1689,9 +1725,10 @@ class Session:
             p = self.pending = Pending(self.tool, [t.pos], segments=(
                 s.circle_segments if self.tool == CIRCLE else 4 if self.tool in (RECT, BEVEL)
                 else s.arc_segments if self.tool in (ARC, CURVE) else s.curve_min))
-            if self.tool == CIRCLE and s.circle_from == "edge":
+            if self.tool == CIRCLE and s.circle_from in ("edge", "corner"):
                 p.edge = t.pos
-                p.edge_ref = t.ref if t.kind == "point" else None
+                p.corner = s.circle_from == "corner"
+                p.edge_ref = t.ref if (t.kind == "point" and not p.corner) else None
             elif t.kind == "point":
                 p.refs[0] = t.ref
             self.gesture = {"mode": "place", "index": 0, "first": True,
@@ -2348,7 +2385,7 @@ class Session:
                 self._warn("Point on top of the previous one")
                 return
             if p.kind == CIRCLE and len(p.points) == 2:
-                p.edge, p.edge_ref = None, None   # from now on: center + rim, like any circle
+                p.edge, p.edge_ref, p.corner = None, None, False   # from now on: center + rim
             p.default_bevel()
             if not p.needs_more() and p.kind in (CIRCLE, ARC, BEVEL, RECT, SEGMENT):
                 # v0.30.1 (PC test of 0.30.0): the second click of a circle said nothing
@@ -2836,10 +2873,7 @@ class Session:
                 # v0.37.0: a click away from the tube being edited saves it, then
                 # is a new click (another tube, or another drawing to edit)
                 self._tube_key(VALIDATE)
-                said = self.message
-                self.on_press(ev)
-                if not self.message:
-                    self.message = said
+                self._press_after_save(ev)
                 return
             if ref is None and ring is None:
                 self.message = ("Tube Path: drag a white ring (start / end), the sand handle (radius); "
@@ -3783,9 +3817,9 @@ class Session:
                 FREEHAND: "Freehand: press and draw like a pencil",
                 TRACE: "Polyline: click for the first point",
                 CURVE: "Draw Curve: click a point (click-drag: pull its handles)",
-                CIRCLE: ("Circle: click a point of its edge (or click-drag across)"
-                         if self.settings.circle_from == "edge" else
-                         "Circle: click for the center (or click-drag)"),
+                CIRCLE: {"edge": "Circle: click a point of its edge (or click-drag across)",
+                         "corner": "Circle: click for a corner of its square (or click-drag), like a rectangle"
+                         }.get(self.settings.circle_from, "Circle: click for the center (or click-drag)"),
                 RECT: "Rectangle: click for a corner (or click-drag)",
             }[self.tool]
         if p.kind == SEGMENT and p.editable_curve() and self.editing is None:
@@ -3808,7 +3842,8 @@ class Session:
             return "Rectangle ready: pull the sand handle of the corner to round it (bevel), W to validate"
         if p.kind == CIRCLE:
             if len(p.points) < 2:
-                return ("Circle: click the opposite side of the edge" if p.edge is not None
+                return (("Circle: click the opposite corner" if p.corner else
+                         "Circle: click the opposite side of the edge") if p.edge is not None
                         else "Circle: click for the radius")
             return "Circle %d segments: Shift + middle drag to adjust, W to validate" % p.segments
         if p.kind == ARC:
@@ -3966,6 +4001,11 @@ class Session:
                     ov.ghost_lines = [(c[k], c[(k + 1) % 4]) for k in range(4)]
                     ov.cursor_label = "%s x %s" % (self._fmt(abs(ghost_target[0] - last[0])),
                                                    self._fmt(abs(ghost_target[1] - last[1])))
+                elif p.kind == CIRCLE and p.edge is not None and p.corner:
+                    c, rim = self.corner_circle(p.edge, ghost_target)
+                    r = geo.dist(c, rim)
+                    ov.ghost_circle = (c, r)
+                    ov.cursor_label = "diameter " + self._fmt(2 * r)
                 elif p.kind == CIRCLE and p.edge is not None:
                     a = p.edge
                     mid = ((a[0] + ghost_target[0]) * 0.5, (a[1] + ghost_target[1]) * 0.5)

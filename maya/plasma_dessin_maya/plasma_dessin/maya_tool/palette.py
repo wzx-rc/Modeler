@@ -32,7 +32,7 @@ _PALETTE = [None]
 # Colours (mockup v2): Maya greys, one accent per kind of line.
 PANEL, STRIP, CTRL, FIELD = "#2b2b2b", "#232323", "#3a3a3a", "#1f1f1f"
 LINE, LINE_SOFT, TEXT, LABEL, MUTED, DIM = "#555555", "#3d3d3d", "#e4e4e4", "#b4b4b4", "#a8a8a8", "#7a7a7a"
-GREEN, VIOLET, SAND, ORANGE, DARK = "#63e2b0", "#b79cff", "#e2c078", "#ffb27a", "#10241d"
+GREEN, VIOLET, SAND, ORANGE, DARK = "#ff5560", "#b79cff", "#e2c078", "#ffb27a", "#2a0d10"
 BLUE = "#8fdcff"   # flat plane: same light blue as the plane drawn in the view
 LABEL_W = 58        # label column, right aligned
 ROW_H = 20
@@ -58,7 +58,7 @@ QToolButton[role="header"][current="true"] { color: %(GREEN)s; }
 QToolButton[role="tool"] { background: #333333; border: 1px solid #4a4a4a; border-radius: 2px;
                            min-height: 24px; max-height: 24px; padding: 0; }
 QToolButton[role="tool"]:hover { background: #3d3d3d; border-color: #7a7a7a; }
-QToolButton[role="tool"]:checked { background: #2f3a36; border-color: %(GREEN)s; }
+QToolButton[role="tool"]:checked { background: #3d2a2c; border-color: %(GREEN)s; }
 QToolButton[role="tool"][kind="fillet"]:checked { border-color: %(SAND)s; }
 QToolButton[role="menu"] { background: %(CTRL)s; border: 1px solid %(LINE)s; border-radius: 2px;
                            min-width: 18px; max-width: 18px; min-height: 16px; max-height: 16px; padding: 0; }
@@ -71,17 +71,17 @@ QPushButton:hover { border-color: #7a7a7a; }
 QPushButton:disabled { background: #2f2f2f; border-color: %(LINE_SOFT)s; color: #8c8c8c; }
 QPushButton[next="true"], QPushButton[role="primary"] { background: %(GREEN)s; border: 1px solid %(GREEN)s;
                                                         color: %(DARK)s; font-weight: 700; }
-QPushButton[next="true"]:hover, QPushButton[role="primary"]:hover { background: #7df0c2; }
-QPushButton[role="primary"]:disabled { background: #2c3a36; border-color: #2c3a36; color: #6b7a74; }
+QPushButton[next="true"]:hover, QPushButton[role="primary"]:hover { background: #ff8a92; }
+QPushButton[role="primary"]:disabled { background: #3d2c2e; border-color: #3d2c2e; color: #7d6a6c; }
 QPushButton[role="pill"] { min-height: 16px; max-height: 16px; padding: 0 7px; border-radius: 9px;
                            color: #c8c8c8; }
-QPushButton[role="pill"]:checked { background: #2f3a36; border-color: %(GREEN)s; color: %(GREEN)s; }
+QPushButton[role="pill"]:checked { background: #3d2a2c; border-color: %(GREEN)s; color: %(GREEN)s; }
 
 QPushButton[role="seg"] { min-height: 18px; max-height: 18px; padding: 0 4px; border-radius: 0; }
 QPushButton[role="seg"][side="left"] { border-top-left-radius: 2px; border-bottom-left-radius: 2px; }
 QPushButton[role="seg"][side="right"] { border-top-right-radius: 2px; border-bottom-right-radius: 2px; }
 QPushButton[role="seg"][side="mid"], QPushButton[role="seg"][side="right"] { border-left: none; }
-QPushButton[role="seg"]:checked { background: #2f3a36; border: 1px solid %(GREEN)s; color: %(GREEN)s;
+QPushButton[role="seg"]:checked { background: #3d2a2c; border: 1px solid %(GREEN)s; color: %(GREEN)s;
                                   font-weight: 700; }
 QPushButton[role="seg"][tone="violet"]:checked { background: #2f2a3a; border-color: %(VIOLET)s;
                                                  color: %(VIOLET)s; }
@@ -92,7 +92,7 @@ QPushButton[role="seg"][next="true"] { background: %(CTRL)s; border: 1px solid %
 QPushButton[role="seg"]:disabled { background: #2f2f2f; border-color: %(LINE_SOFT)s; color: #6e6e6e; }
 
 QAbstractSpinBox { background: %(FIELD)s; border: 1px solid #4d4d4d; border-radius: 2px; padding: 0 3px;
-                   min-height: 16px; max-height: 16px; selection-background-color: #2f3a36;
+                   min-height: 16px; max-height: 16px; selection-background-color: #3d2a2c;
                    selection-color: %(GREEN)s; }
 QAbstractSpinBox:focus { border-color: %(GREEN)s; }
 QAbstractSpinBox:disabled { color: %(DIM)s; border-color: %(LINE_SOFT)s; }
@@ -103,7 +103,7 @@ QComboBox:disabled { color: %(DIM)s; background: #2f2f2f; border-color: %(LINE_S
 QComboBox::drop-down { border: none; width: 14px; }
 QComboBox::down-arrow { image: none; width: 0; height: 0; }
 QComboBox QAbstractItemView { background: %(PANEL)s; border: 1px solid %(LINE)s; outline: 0;
-                              selection-background-color: #2f3a36; selection-color: %(GREEN)s; }
+                              selection-background-color: #3d2a2c; selection-color: %(GREEN)s; }
 QSlider { min-height: 14px; max-height: 14px; background: transparent; }
 QSlider::groove:horizontal { height: 3px; background: %(FIELD)s; border-radius: 1px; }
 QSlider::sub-page:horizontal { background: %(GREEN)s; border-radius: 1px; }
@@ -122,14 +122,14 @@ QPushButton[role="step"] { background: transparent; border: none; border-bottom:
                            color: %(MUTED)s; font-weight: 700; letter-spacing: 0.5px; }
 QPushButton[role="step"]:hover { color: #ffffff; }
 QPushButton[role="step"][next="true"] { background: transparent; color: %(TEXT)s;
-                                        border: none; border-bottom: 2px solid #3f6f5d; }
+                                        border: none; border-bottom: 2px solid #8a3a40; }
 QPushButton[role="step"][stale="true"] { color: %(ORANGE)s; }
 QPushButton[role="step"]:checked { background: %(PANEL)s; color: %(GREEN)s; border: none;
                                    border-bottom: 2px solid %(GREEN)s; }
 QMenu { background: %(PANEL)s; border: 1px solid %(LINE)s; padding: 3px 0; font-size: 11px; }
 QMenu::item { padding: 3px 16px; color: %(TEXT)s; }
 QMenu::item:disabled { color: %(LABEL)s; }
-QMenu::item:selected { background: #2f3a36; color: %(GREEN)s; }
+QMenu::item:selected { background: #3d2a2c; color: %(GREEN)s; }
 QMenu::separator { height: 1px; background: %(LINE_SOFT)s; margin: 3px 6px; }
 """ % dict(PANEL=PANEL, STRIP=STRIP, CTRL=CTRL, FIELD=FIELD, LINE=LINE, LINE_SOFT=LINE_SOFT, TEXT=TEXT,
            LABEL=LABEL, MUTED=MUTED, DIM=DIM, GREEN=GREEN, VIOLET=VIOLET, SAND=SAND, ORANGE=ORANGE, DARK=DARK,
@@ -254,7 +254,7 @@ class Check(QtWidgets.QCheckBox):
         b = float(self.BOX)
         box = QtCore.QRectF(0.5, (self.height() - b) / 2.0 + 0.5, b - 1, b - 1)
         if on:
-            fill = border = GREEN if en else "#4a5a54"
+            fill = border = GREEN if en else "#5e4a4c"
         else:
             fill, border = FIELD, ("#7a7a7a" if hover else (LINE if en else LINE_SOFT))
         g.setPen(QtGui.QPen(QtGui.QColor(border), 1))
@@ -580,13 +580,22 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.source.setWordWrap(True)
         self.plane_label = self.source
         c.addWidget(self.source)
-        # v0.24.0 (Romain, 6 déc : « un bouton "Import ScanTest" qui l'importe directement »).
-        self.scan_test = QtWidgets.QPushButton("Import ScanTest")
-        self.scan_test.setToolTip("Imports the test scan shipped with PLASMA (a jerrycan, Poly Haven, CC0)\n"
-                                  "and takes it as the scan, seen from the front (+Z).\n"
-                                  "Already in the scene: it is taken as the scan again.")
-        self.scan_test.clicked.connect(self._import_scan_test)
-        c.addWidget(self.scan_test)
+        # v0.38.0 (Romain, 21 h 47: « Enlève import scan test : à la place mets un
+        # slot où on doit pick le mesh input »).
+        slot = QtWidgets.QHBoxLayout()
+        slot.setContentsMargins(0, 0, 0, 0)
+        slot.setSpacing(4)
+        self.input_mesh = QtWidgets.QLineEdit()
+        self.input_mesh.setReadOnly(True)
+        self.input_mesh.setPlaceholderText("no input mesh")
+        self.input_mesh.setToolTip("The input mesh (scan) the lines are drawn on. It is never modified.")
+        self.input_pick = QtWidgets.QPushButton("Pick")
+        self.input_pick.setToolTip("Takes the mesh selected in the view or the Outliner as the input mesh.")
+        self.input_pick.clicked.connect(self._pick_input)
+        slot.addWidget(_label("Input mesh", "muted"))
+        slot.addWidget(self.input_mesh, 1)
+        slot.addWidget(self.input_pick)
+        c.addLayout(slot)
         # v0.36.0 (Romain, 6 déc 2026 : crédit API de l'abonnement Max, carte « Bouton Assist »).
         assist_row = QtWidgets.QHBoxLayout()
         assist_row.setContentsMargins(0, 0, 0, 0)
@@ -764,13 +773,16 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.guide.toggled.connect(self.session.set_guide)
         self.border.clicked.connect(lambda: self.session.set_guide(False))
         c.addWidget(_row("Line", (line, 1)))
-        frm, (self.circle_center, self.circle_edge) = _segmented((
+        frm, (self.circle_center, self.circle_edge, self.circle_corner) = _segmented((
             ("Center", "green", "Circle from its center: click the center, then the radius (or click-drag)"),
             ("Edge", "green", "Circle from its edge: click a point of the edge, then the opposite one\n"
                               "(the diameter), or click-drag across"),
+            ("Start", "green", "Circle from its start point, like the rectangle: click a corner of its square,\n"
+                               "then the opposite corner (or click-drag)"),
         ), self)
         self.circle_center.clicked.connect(lambda: self.session.set_circle_from("center"))
         self.circle_edge.clicked.connect(lambda: self.session.set_circle_from("edge"))
+        self.circle_corner.clicked.connect(lambda: self.session.set_circle_from("corner"))
         self.from_row = _row("From", (frm, 1))
         c.addWidget(self.from_row)
         self.auto_path = Check("Auto Path")
@@ -1103,6 +1115,11 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     def _import_scan_test(self):
         self.ctrl.import_scan_test()
+
+    def _pick_input(self):
+        """v0.38.0: the selected mesh becomes the input mesh (the scan)."""
+        self.ctrl.set_source()
+        self.refresh_selection()
         self.refresh_selection()
 
     def _support_scan(self):
@@ -1398,6 +1415,8 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         lifter = self.ctrl.scene.lifter
         plane_on = self.ctrl.plane_mode
         scan_name = lifter.name.split("|")[-1] if lifter.active else ""
+        if self.input_mesh.text() != scan_name:
+            self.input_mesh.setText(scan_name)
         if not lifter.active:
             src, summary = ("Ground Y = 0 (no scan). Plane: draw on a plane in the air (Front, Side...): "
                             "Fill then makes a 3D surface through lines on several planes"), "Ground Y = 0"
@@ -1508,8 +1527,8 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.seg_row.setVisible(not classic and not bevel_path)
         self.snap_row.setVisible(not classic and not bevel_path)
         self.from_row.setEnabled(not fit_on and not (p is not None and p.kind == CIRCLE and len(p.points) == 2))
-        edge = s.settings.circle_from == "edge"
-        (self.circle_edge if edge else self.circle_center).setChecked(True)
+        {"edge": self.circle_edge, "corner": self.circle_corner}.get(
+            s.settings.circle_from, self.circle_center).setChecked(True)
         n = s.current_segments()
         seg_tip = ("Segments of the bevel made by the Bevel point tool (1 = chamfer)." if s.tool == FILLET else
                    "Segments of the current drawing (curve, circle, arc, bevel), else of the next circle or arc.\n"
@@ -1524,7 +1543,8 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.seg_row._from_spin(n)
         what = ("Editing · " if s.editing is not None else "") + LABELS.get(shown, "")
         if shown == CIRCLE and not fit_on and s.editing is None:
-            what += " · from its edge" if edge else " · from its center"
+            what += {"edge": " · from its edge", "corner": " · from its start point"}.get(
+                s.settings.circle_from, " · from its center")
         if shown == CLASSIC:
             what += " · Linear" if mode == classic_core.LINEAR else " · Curve"
         self.sec_draw.set_summary((what + (" · guide" if s.guide else "")) if active else "")
@@ -1544,7 +1564,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self._enable(self.edit_btn, one,
                      "Its points, curve and segments become editable again.\n"
                      "W saves, Esc leaves it as it was.",
-                     "Select a single PLASMA drawing (green or purple) in the view or the Outliner.")
+                     "Select a single PLASMA drawing (red or purple) in the view or the Outliner.")
 
         # Lines (page 1)
         loose = sel["open"] + len(sel["curves"])

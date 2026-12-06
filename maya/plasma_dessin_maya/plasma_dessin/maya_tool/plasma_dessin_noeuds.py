@@ -189,7 +189,7 @@ class DessinOverride(omr.MPxDrawOverride):
                     arr = om.MPointArray([om.MPoint(*p) for p in pts])
                     if closed:
                         arr.append(om.MPoint(*pts[0]))
-                    dm.setColor(om.MColor((0.27, 0.77, 0.55, 1.0)))
+                    dm.setColor(om.MColor((0.95, 0.27, 0.32, 1.0)))
                     dm.setLineWidth(2.8)  # v0.29.0: 30 % thinner
                     dm.lineStrip(arr, False)
         finally:
@@ -236,7 +236,7 @@ def _decorate(*_args):
 def initializePlugin(obj):
     _icons_on_path()
     _ae_template()
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.37.0", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.38.0", "Any")
     plugin.registerNode(NODE_NAME, NODE_ID, DessinNode.creator, DessinNode.initialize,
                         om.MPxNode.kLocatorNode, DB_CLASS)
     omr.MDrawRegistry.registerDrawOverrideCreator(DB_CLASS, REGISTRANT, DessinOverride.creator)

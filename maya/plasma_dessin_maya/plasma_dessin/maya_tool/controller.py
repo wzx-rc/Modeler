@@ -837,6 +837,13 @@ class Controller:
         cam = om.MFnCamera(view.getCamera())
         ortho = cam.isOrtho()
         lifter = self.scene.lifter
+        try:
+            # v0.38.0: lines are pressed on the scan along the line of sight
+            eye = cam.eyePoint(om.MSpace.kWorld)
+            look = cam.viewDirection(om.MSpace.kWorld)
+            lifter.view = ((eye.x, eye.y, eye.z), tuple(om.MVector(look).normal()), bool(ortho))
+        except Exception:  # noqa: BLE001
+            lifter.view = None
         world = mouse_ground(
             lifter, (origin.x, origin.y, origin.z), (direction.x, direction.y, direction.z),
             lambda o, d: geo.ray_plane_y0(o, d, max_distance=None if ortho else cam.farClippingPlane,
@@ -1750,7 +1757,7 @@ class Controller:
             ses._warn("Drawing in progress: W or Esc before asking Assist")
             return False
         if self.scene.lifter.scan is None:
-            ses._warn("Assist reads a scan: pick a source mesh first (Support > Scan, or Import ScanTest)")
+            ses._warn("Assist reads a scan: pick the input mesh first (Support > Input mesh: Pick)")
             return False
         if not self.active and not self.activate():
             return False
@@ -2693,7 +2700,7 @@ class Controller:
         self.apply_moves()   # lines moved with Maya's Move tool: written first (v0.21.1)
         sel = self.selection_info()
         if len(sel["drawings"]) != 1:
-            self.session._warn("Select a single PLASMA drawing (green or purple) to edit")
+            self.session._warn("Select a single PLASMA drawing (red or purple) to edit")
             return False
         if not self._begin_edit(sel["drawings"][0]):
             return False
@@ -2751,6 +2758,7 @@ class Controller:
                 lifter.set_plane(plane)
                 self._show_plane(plane)
                 self.scene.invalidate()
+            lifter.remember_data(data)      # v0.38.0: its points keep their place on the scan
         return bool(self.session.edit(comp_id, data))
 
     def make_path_selected(self, close=False):

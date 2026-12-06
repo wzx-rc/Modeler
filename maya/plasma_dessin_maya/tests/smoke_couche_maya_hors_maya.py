@@ -274,10 +274,10 @@ import math as _m
 nrm = (-0.5 / _m.sqrt(1.25), 1 / _m.sqrt(1.25))
 assert len(pts3) > len(recorded[-1]["points"])  # la courbe épouse le scan (redécoupée)
 for x, y, z in pts3:
-    x0 = x - nrm[0] * 0.5
-    assert abs(y - (0.5 * x0 + 1.0 + nrm[1] * 0.5)) < 1e-9, (x, y, z)
+    # v0.38.0: pressed along the line of sight, still 0.5 off the scan (along its normal)
+    assert abs((y - (0.5 * x + 1.0)) * nrm[1] - 0.5) < 1e-6, (x, y, z)
 a0 = recorded[-1]["points"][0]
-assert abs(pts3[0][0] - (a0[0] + nrm[0] * 0.5)) < 1e-9 and abs(pts3[0][2] - a0[1]) < 1e-9
+assert abs(pts3[0][2] - a0[1]) < 1e-6
 _select(containers=["K0"]); pal.refresh_selection()
 pal.fill_btn.click()
 c.scene.selection = _sel0; pal.refresh_selection()
