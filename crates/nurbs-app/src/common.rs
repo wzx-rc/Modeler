@@ -212,7 +212,7 @@ impl AppState {
     /// A change of a Poly object's history made in Forme Poly's editor
     /// (brought up to date with the document first), then written back as
     /// one undo step of the document.
-    fn with_poly(&mut self, f: impl FnOnce(&mut crate::fpoly::AppState)) {
+    pub(crate) fn with_poly(&mut self, f: impl FnOnce(&mut crate::fpoly::AppState)) {
         crate::fpoly::host::sync_in(self);
         let Some(p) = self.fpoly.as_mut() else { return };
         f(p);

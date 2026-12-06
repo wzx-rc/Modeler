@@ -333,6 +333,8 @@ struct LOut {
     @location(0) col: vec4<f32>,
     // signed distance across the line (px), half width
     @location(1) @interpolate(linear) across: vec2<f32>,
+    // 1: drawn where it is seen only (never through the part)
+    @location(2) @interpolate(flat) front: f32,
 };
 
 // pulled a little towards the eye so a line wins over the faces it lies on:
@@ -367,6 +369,7 @@ fn pulled(p: vec3<f32>) -> vec4<f32> {
     o.clip = vec4<f32>(a.xy + off * a.w, a.z, a.w);
     o.col = i.col;
     o.across = vec2<f32>(reach, half);
+    o.front = i.flags.w;
     return o;
 }
 
@@ -377,6 +380,9 @@ fn pulled(p: vec3<f32>) -> vec4<f32> {
 
 // the hidden part of an outline, seen through the part
 @fragment fn fs_line_hidden(i: LOut) -> @location(0) vec4<f32> {
+    if (i.front > 0.5) {
+        discard;
+    }
     let cover = clamp(i.across.y + 0.5 - abs(i.across.x), 0.0, 1.0);
     return vec4<f32>(i.col.rgb, i.col.a * cover * 0.32);
 }
@@ -402,8 +408,18 @@ pub struct LineVertex {
     pub pos: [f32; 3],
     pub other: [f32; 3],
     pub col: [u8; 4],
-    /// side, far end, width (× 1/4 of the base width: 64 = base), unused
+    /// side, far end, width (× 1/4 of the base width: 64 = base), 255:
+    /// drawn where it is seen only (`front_only`)
     pub flags: [u8; 4],
+}
+
+/// Lines drawn where they are seen only, never through the part (the
+/// Poly tab's wires and picked edges, Softimage's look: an object is not
+/// see-through).
+pub fn front_only(v: &mut [LineVertex]) {
+    for x in v {
+        x.flags[3] = 255;
+    }
 }
 
 /// Quads of the polylines (`col` sRGB + opacity, `width` × the base width).

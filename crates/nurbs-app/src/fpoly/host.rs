@@ -436,7 +436,10 @@ pub fn frame(ctx: &egui::Context, st: &mut AppState) {
         st.fpoly_host.ed_sel = ids;
     }
     let (camera, light, principal, view_rect, snap) = (st.camera, st.settings.light, st.principal(), st.view_rect, st.settings.snap);
+    // the document's closed groups: a click or a rectangle takes them whole
+    let groups: Vec<Vec<u32>> = st.doc.groups.iter().filter(|g| !g.open).map(|g| g.members.clone()).collect();
     let p = editor(st);
+    p.groups = groups;
     p.camera = camera;
     p.principal = Some(principal);
     p.view_rect = Some(view_rect);

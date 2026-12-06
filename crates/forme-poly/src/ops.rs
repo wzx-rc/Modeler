@@ -165,6 +165,79 @@ pub fn extrude(m: &Mesh, faces: &[usize], d: f64) -> ExtrudeOut {
     extrude_plain(m, faces, d)
 }
 
+/// Maya's Extrude Offset (Forme's inset dot): the region's border points
+/// moved in along its faces by `w` mm, each by the mitre of its two border
+/// edges (the faces kept together: the points inside stay), so the top is
+/// made smaller and the walls lean in. Clamped where a border edge would
+/// turn over or a point pass the next one inside; returns the width made.
+pub fn offset_region(m: &mut Mesh, faces: &[usize], w: f64) -> f64 {
+    if faces.is_empty() || w <= 0.0 {
+        return 0.0;
+    }
+    let border = region_border(m, faces);
+    let face_of: HashMap<(u32, u32), usize> = faces
+        .iter()
+        .flat_map(|&f| m.faces[f].loops.iter().flat_map(move |l| (0..l.len()).map(move |i| ((l[i], l[(i + 1) % l.len()]), f))))
+        .collect();
+    let mut inc: HashMap<u32, Vec<u32>> = HashMap::default();
+    let mut out: HashMap<u32, Vec<u32>> = HashMap::default();
+    for &(a, b) in &border {
+        out.entry(a).or_default().push(b);
+        inc.entry(b).or_default().push(a);
+    }
+    let on_border: HashSet<u32> = border.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let mut dirs: HashMap<u32, DVec3> = HashMap::default();
+    let mut vs: Vec<u32> = out.keys().copied().collect();
+    vs.sort_unstable();
+    for v in vs {
+        // a point the border passes twice (a pinch) stays
+        let (Some([a]), Some([b])) = (inc.get(&v).map(|x| x.as_slice()), out.get(&v).map(|x| x.as_slice())) else { continue };
+        let (a, b) = (*a, *b);
+        let p = |x: u32| m.pos[x as usize];
+        let na = face_of.get(&(a, v)).map(|&f| m.face_normal(f)).unwrap_or(DVec3::Z);
+        let nb = face_of.get(&(v, b)).map(|&f| m.face_normal(f)).unwrap_or(na);
+        let n1 = na.cross(p(v) - p(a)).normalize_or_zero();
+        let n2 = nb.cross(p(b) - p(v)).normalize_or_zero();
+        let mi = (n1 + n2).normalize_or(n1);
+        let c = mi.dot(n1).max(0.2);
+        dirs.insert(v, mi / c);
+    }
+    // the clamp
+    let mut tmax = f64::MAX;
+    for &(a, b) in &border {
+        let (Some(da), Some(db)) = (dirs.get(&a), dirs.get(&b)) else { continue };
+        let e = m.pos[b as usize] - m.pos[a as usize];
+        let s = -(*db - *da).dot(e);
+        if s > 1e-12 {
+            tmax = tmax.min(0.98 * e.length_squared() / s);
+        }
+    }
+    for &f in faces {
+        for l in &m.faces[f].loops {
+            let k = l.len();
+            for i in 0..k {
+                let v = l[i];
+                let Some(d) = dirs.get(&v) else { continue };
+                for u in [l[(i + 1) % k], l[(i + k - 1) % k]] {
+                    if on_border.contains(&u) {
+                        continue;
+                    }
+                    // a point inside: not passed
+                    let reach = (m.pos[u as usize] - m.pos[v as usize]).dot(*d) / d.length_squared().max(1e-12);
+                    if reach > 1e-9 {
+                        tmax = tmax.min(0.9 * reach);
+                    }
+                }
+            }
+        }
+    }
+    let w = w.min(tmax);
+    for (v, d) in dirs {
+        m.pos[v as usize] += d * w;
+    }
+    w
+}
+
 pub struct InsetOut {
     pub mesh: Mesh,
     /// The inner faces (same ids) and the rings' faces.

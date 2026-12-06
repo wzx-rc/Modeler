@@ -364,12 +364,20 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 let shell = st.fpoly_editor().is_some();
                 crate::tab_anim::enter(ui, vec2(0.0, -6.0), |ui| match st.workspace {
                     Workspace::Sculpt => marked(ui, "Sculpt controls", |ui| sculpt_controls(ui, st)),
-                    Workspace::Poly if shell => marked(ui, "Poly symmetry", |ui| {
-                        island_sep(ui);
-                        if let Some(p) = poly_ed(st) {
-                            crate::fpoly::ui::sym_controls(ui, p);
-                        }
-                    }),
+                    Workspace::Poly if shell => {
+                        marked(ui, "Poly selection", |ui| {
+                            island_sep(ui);
+                            if let Some(p) = poly_ed(st) {
+                                crate::fpoly::ui::select_controls(ui, p);
+                            }
+                        });
+                        marked(ui, "Poly symmetry", |ui| {
+                            island_sep(ui);
+                            if let Some(p) = poly_ed(st) {
+                                crate::fpoly::ui::sym_controls(ui, p);
+                            }
+                        })
+                    }
                     Workspace::Poly => marked(ui, "Linked surface", |ui| poly_controls(ui, st)),
                     Workspace::Sdf => marked(ui, "SDF controls", |ui| sdf_controls(ui, st)),
                     Workspace::Forme => marked(ui, "Forme controls", |ui| forme_controls(ui, st)),
@@ -1111,7 +1119,7 @@ fn fpoly_rail(ui: &mut Ui, st: &mut AppState) {
         p.place_cancel();
         p.start_cut();
     }
-    if card(ui, Some(Icon::EdgePoint), "CONNECT", "SHIFT+C", matches!(p.last, Some(Last::Connect { .. })), EDGE_SEL, "Connect (Shift + C): the picked edges' middles joined across their faces (an edge ring: a loop); faces: a cross in each; two points of a face: an edge; middle drag: slide, Shift + middle drag: segments").clicked() {
+    if card(ui, Some(Icon::EdgePoint), "CONNECT", "SHIFT+C", matches!(p.last, Some(Last::Connect { .. })), EDGE_SEL, "Connect (Shift + C): the picked edges' middles joined across their faces (an edge ring: a loop); faces: a cross in each; two points of a face: an edge; middle drag: its segments").clicked() {
         p.connect();
     }
     if card(ui, Some(Icon::EdgeLoop), "BRIDGE", "SHIFT+B", matches!(p.last, Some(Last::Bridge { .. })), FACE_SEL, "Bridge (Shift + B): two faces or two groups of faces (any counts; facing the same way it arches), or two runs of border edges, joined by quads; middle drag: divisions").clicked() {
@@ -1461,7 +1469,15 @@ fn rail(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             divider(ui);
             // tab_anim: the tab's own cards come in from the right
             let shell = st.fpoly_editor().is_some();
-            crate::tab_anim::enter(ui, vec2(14.0, 0.0), |ui| match st.workspace {
+            // the tab's cards scroll when they do not fit above the
+            // materials island (the Poly tab's 15 cards, a short window):
+            // only then, so a rail that fits is drawn as it always was
+            let mat_h = ui.ctx().memory(|m| m.area_rect(Id::new("materials"))).map(|r| r.height()).unwrap_or(0.0);
+            let room = screen.max.y - EDGE - mat_h - 8.0 - 8.0 - ui.cursor().min.y;
+            let key = Id::new("rail-cards-h").with(st.workspace as i32).with(shell);
+            let need: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(0.0);
+            let scroll = need > room + 1.0 && room > 120.0;
+            let mut cards = |ui: &mut Ui| crate::tab_anim::enter(ui, vec2(14.0, 0.0), |ui| match st.workspace {
                 Workspace::Sculpt => marked(ui, "Sculpt tools", |ui| sculpt_rail(ui, st)),
                 Workspace::Poly if shell => marked(ui, "Poly tools", |ui| fpoly_rail(ui, st)),
                 Workspace::Poly => marked(ui, "Linked surface", |ui| poly_rail(ui, st)),
@@ -1554,16 +1570,22 @@ fn rail(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                         }
                     }
                     divider(ui);
-                    for (t, icon, name, key, tip) in [
+                    for (t, icon, name, k, tip) in [
                         (Tool::Knife, Icon::Knife, "KNIFE", "S", "Knife (S), like Maya's Multi-Cut: click points on the part's edges; each one after the first is joined to the one before across their face (flat or curved). Ctrl + click: a cut across the face; Ctrl + Shift + click: a loop round the part. Enter, Esc or a right click ends the cut"),
                         (Tool::Point, Icon::EdgePoint, "POINT", "J", "Point on edge (J): click on an edge to cut a point into it (the middle catches the pointer)"),
                     ] {
-                        if card(ui, Some(icon), name, &format!("EDGE · {key}"), st.tool == t, EDGE_SEL, tip).clicked() {
+                        if card(ui, Some(icon), name, &format!("EDGE · {k}"), st.tool == t, EDGE_SEL, tip).clicked() {
                             st.arm_knife(t);
                         }
                     }
                 }),
             });
+            let h = if scroll {
+                egui::ScrollArea::vertical().id_salt("rail-cards").max_height(room).auto_shrink([false, true]).show(ui, |ui| ui.scope(|ui| cards(ui)).response.rect.height()).inner
+            } else {
+                ui.scope(|ui| cards(ui)).response.rect.height()
+            };
+            ui.ctx().data_mut(|d| d.insert_temp(key, h));
             // (Duplicate, Ctrl + D, is in the selection's bar: its card made
             // room for the Cable's; the Library is in the top bar)
         });
@@ -2790,7 +2812,17 @@ fn context_bar(ctx: &egui::Context, st: &mut AppState) {
         island().inner_margin(Margin::same(3)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let solids = st.selection.iter().any(|id| st.doc.feature(*id).map(|f| f.is_solid()).unwrap_or(false));
+                // Poly objects (Forme Poly's) take the Poly tab's own tools
+                // here; the NURBS steps (Add / Sub, Align, Symmetry, Array,
+                // Shell, Delete History) are not theirs (Romain 6 Dec.: the
+                // Array clicked here made the Forme tab's, which repeats
+                // nothing of a mesh)
+                let meshes = st.selection.iter().all(|id| st.doc.feature(*id).map(|f| f.is_mesh()).unwrap_or(false));
+                if meshes {
+                    poly_bar(ui, st);
+                    return;
+                }
+                let solids = st.selection.iter().any(|id| st.doc.feature(*id).map(|f| f.is_solid() && !f.is_mesh()).unwrap_or(false));
                 if solids {
                     let op = shown_op(st);
                     let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
@@ -2838,6 +2870,50 @@ fn context_bar(ctx: &egui::Context, st: &mut AppState) {
             });
         });
     });
+}
+
+/// The selection's bar on meshes: in the Poly tab its own tools (made by
+/// Forme Poly's editor, one undo step each), elsewhere what every element
+/// takes (Duplicate, Group, Frame, Delete).
+fn poly_bar(ui: &mut egui::Ui, st: &mut AppState) {
+    let poly = st.fpoly_editor().is_some();
+    if icon_btn(ui, Icon::Duplicate, false, "Duplicate (Ctrl+D)", 28.0).clicked() {
+        if poly {
+            st.with_poly(|p| p.duplicate());
+        } else {
+            st.duplicate_selected();
+        }
+    }
+    if st.can_group() && st.selection.len() > 1 {
+        let r = icon_btn(ui, Icon::Group, false, "Group (Ctrl+G): these objects in one group with its own transform, closed (a click takes them all)", 28.0);
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("ctx-group"), r.rect.center()));
+        if r.clicked() {
+            st.group_selection();
+        }
+    }
+    if poly {
+        if icon_btn(ui, Icon::Mirror, false, "Mirror (Alt+M): each object made symmetric across X", 28.0).clicked() {
+            st.with_poly(|p| p.mirror());
+        }
+        let r = icon_btn(ui, Icon::Array, false, "Array (Ctrl+Shift+D, Blender's): each object repeated along an axis or round it, live; an edit on any copy is made on the source", 28.0);
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("ctx-array"), r.rect.center()));
+        if r.clicked() {
+            st.with_poly(|p| p.array());
+        }
+        if icon_btn(ui, Icon::Shell, false, "Solidify (Alt+S, Blender's): each object's surface given a thickness", 28.0).clicked() {
+            st.with_poly(|p| p.solidify());
+        }
+    }
+    if icon_btn(ui, Icon::Frame, false, "Frame (F)", 28.0).clicked() {
+        st.frame_selection();
+    }
+    if icon_btn(ui, Icon::Trash, false, "Delete (Del)", 28.0).clicked() {
+        if poly {
+            st.with_poly(|p| p.delete());
+        } else {
+            st.delete_selected();
+        }
+    }
 }
 
 /// A group's small bar above it in the view (Romain 21 nov., 12 h 37:
@@ -6659,6 +6735,15 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
         if ctrl && pressed(Key::S) && !shift {
             st.files_open = true;
         }
+        // Ctrl + G: group, Ctrl + Shift + G: ungroup (common to every tab,
+        // Romain 6 Dec.: "CTRL + G pour Group / Ctrl + Shift + G Ungroup")
+        if ctrl && pressed(Key::G) {
+            if shift {
+                st.ungroup_selection();
+            } else {
+                st.group_selection();
+            }
+        }
         return;
     }
     // Align (3ds Max's Alt + A); its window: Enter OK, Esc Cancel
@@ -6814,8 +6899,9 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
         if pressed(Key::S) {
             st.files_open = true;
         }
-        // Ctrl + G: group (Maya, 3ds Max); Ctrl + Shift + G: ungroup
-        if pressed(Key::G) && space == Workspace::Forme {
+        // Ctrl + G: group (Maya, 3ds Max); Ctrl + Shift + G: ungroup, in
+        // every tab (common)
+        if pressed(Key::G) {
             if shift {
                 st.ungroup_selection();
             } else {

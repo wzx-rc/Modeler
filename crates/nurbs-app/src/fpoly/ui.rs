@@ -153,7 +153,10 @@ fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
             }
             0 => {
                 if st.tool != Tool::Cut {
-                    if st.extrude_arrow_at(p) && st.begin_arrow(p) {
+                    if st.extrude_dot_at(p) && st.begin_offset(p) {
+                        // the extrusion's inset dot (Forme NURBS's): its offset
+                        gesture = Gesture::Gizmo;
+                    } else if st.extrude_arrow_at(p) && st.begin_arrow(p) {
                         // the extrusion's arrow (Forme NURBS's): its depth
                         gesture = Gesture::Gizmo;
                     } else if let Some(ax) = st.gizmo_handle_at(p) {
@@ -185,8 +188,17 @@ fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
                 gesture = Gesture::Marking;
             }
             2 => {
+                // the middle button on a handle takes that axis, as the
+                // left one does (it stays picked for the next middle drags)
+                let on_handle = if m.shift || st.tool == Tool::Cut { None } else { st.gizmo_handle_at(p).filter(|&a| handle_fits(st.tool, a)) };
+                if let Some(ax) = on_handle {
+                    st.gizmo_pick = Some(ax);
+                    st.begin_gizmo(ax, p);
+                    gesture = Gesture::Gizmo;
+                } else if st.extrude_arrow_at(p) && !m.shift && st.begin_arrow(p) {
+                    gesture = Gesture::Gizmo;
                 // Maya's Slide: Shift + middle drag on picked edges or points
-                if m.shift && st.slide_ready() {
+                } else if m.shift && st.slide_ready() {
                     st.begin_slide_drag(p);
                     gesture = Gesture::Mid;
                 } else if st.begin_mid_edit(p, m.shift) {
@@ -249,8 +261,18 @@ fn moved(st: &mut AppState, pr: Press, delta: Vec2, mods: egui::Modifiers) {
         if let Some(x) = &mut st.press {
             x.moved = true;
             if x.gesture == Gesture::Pending && x.button == 0 {
-                x.gesture = if st.tool == Tool::Cut { Gesture::None } else { Gesture::Marquee };
+                x.gesture = if st.tool == Tool::Cut {
+                    Gesture::None
+                } else if st.raycast {
+                    Gesture::Paint
+                } else {
+                    Gesture::Marquee
+                };
             }
+        }
+        // Softimage's Raycast (Tab): the drag paints the selection
+        if st.press.as_ref().is_some_and(|x| x.gesture == Gesture::Paint) && st.paint.is_none() {
+            st.begin_paint(pr.at, pr.shift, pr.ctrl);
         }
     }
     match pr.gesture {
@@ -269,6 +291,8 @@ fn moved(st: &mut AppState, pr: Press, delta: Vec2, mods: egui::Modifiers) {
             let snap = if st.embedded { st.snap_default != pr.ctrl } else { pr.ctrl };
             if st.drag_is_arrow() {
                 st.update_arrow(p, snap)
+            } else if st.drag_is_offset() {
+                st.update_offset(p, snap)
             } else {
                 st.update_gizmo(p, snap)
             }
@@ -278,6 +302,9 @@ fn moved(st: &mut AppState, pr: Press, delta: Vec2, mods: egui::Modifiers) {
         Gesture::Place => st.place_move(p, mods.ctrl || mods.command),
         Gesture::Weld => st.hover_at(p),
         _ => {}
+    }
+    if st.paint.is_some() {
+        st.update_paint(p);
     }
 }
 
@@ -294,6 +321,10 @@ fn released(st: &mut AppState, p: Vec2, m: egui::Modifiers) {
             }
         }
         Gesture::Marquee => st.marquee(pr.at, p, shift, ctrl),
+        Gesture::Paint => {
+            st.update_paint(p);
+            st.end_paint();
+        }
         Gesture::Gizmo | Gesture::Extrude | Gesture::Mid => st.end_drag(),
         Gesture::Place => st.place_commit(),
         Gesture::Weld => st.finish_weld(p),
@@ -312,6 +343,18 @@ fn released(st: &mut AppState, p: Vec2, m: egui::Modifiers) {
 // ---- keys ----------------------------------------------------------------
 
 fn keys(ctx: &egui::Context, st: &mut AppState) {
+    // Tab (Softimage's Raycast): egui's focus moving to a widget undone,
+    // unless a text field is being typed in
+    if !ctx.text_edit_focused() && ctx.input(|i| i.key_pressed(Key::Tab) && !i.modifiers.any()) {
+        ctx.memory_mut(|m| {
+            m.move_focus(egui::FocusDirection::None);
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        crate::fpoly::journal::note("key Tab".to_string());
+        st.toggle_raycast();
+    }
     if ctx.egui_wants_keyboard_input() {
         return;
     }
@@ -662,7 +705,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 if widgets::icon_btn(ui, Icon::Extrude, matches!(st.last, Some(Last::Extrude { .. } | Last::EdgeExtrude { .. })), "Extrude (Ctrl + E): faces, or border edges · Shift + drag a face, a border edge or the move gizmo · in: it cuts", 28.0).clicked() {
                     st.extrude();
                 }
-                if widgets::icon_btn(ui, Icon::EdgePoint, matches!(st.last, Some(Last::Connect { .. })), "Connect (Shift + C): an edge ring's middles joined, a face's edges crossed, two points of a face joined · middle drag: slide · Shift + middle drag: segments", 28.0).clicked() {
+                if widgets::icon_btn(ui, Icon::EdgePoint, matches!(st.last, Some(Last::Connect { .. })), "Connect (Shift + C): an edge ring's middles joined, a face's edges crossed, two points of a face joined · middle drag: its segments", 28.0).clicked() {
                     st.connect();
                 }
                 if widgets::icon_btn(ui, Icon::EdgeLoop, matches!(st.last, Some(Last::Bridge { .. })), "Bridge (Shift + B): two faces or two groups of faces, or two runs of border edges · middle drag: divisions", 28.0).clicked() {
@@ -687,6 +730,8 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     st.array();
                 }
                 widgets::island_sep(ui);
+                select_controls(ui, st);
+                widgets::island_sep(ui);
                 sym_controls(ui, st);
                 widgets::island_sep(ui);
                 if widgets::icon_btn(ui, Icon::Undo, false, "Undo (Ctrl + Z)", 28.0).clicked() {
@@ -706,6 +751,17 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
 /// The live symmetry (Maya's): Off, X, Y, Z, and World / Object (the
 /// plane through the world's origin or the object's middle). Drawn in the
 /// app's centre island (Poly tab) and in the standalone top bar.
+/// The selection tool (the centre island, Poly's own): the rectangle or
+/// Softimage's Raycast (Tab).
+pub fn select_controls(ui: &mut egui::Ui, st: &mut AppState) {
+    let items = [(false, "RECT", ""), (true, "RAYCAST", "TAB")];
+    if let Some(r) = widgets::seg_inline(ui, "poly-raycast", &items, st.raycast) {
+        if r != st.raycast {
+            st.toggle_raycast();
+        }
+    }
+}
+
 pub fn sym_controls(ui: &mut egui::Ui, st: &mut AppState) {
     use crate::fpoly::sym::{SymSpace, Symmetry};
     let small = |ui: &mut egui::Ui, t: &str| {
@@ -1193,6 +1249,13 @@ fn last_card(ui: &mut egui::Ui, st: &mut AppState) {
             if pslider(ui, "Offset", &mut a, Scale::Log(0.01, 500.0), "mm").0 {
                 st.redo_last(a * if d < 0.0 { -1.0 } else { 1.0 }, 0);
             }
+            // Maya's Extrude Offset: the top made smaller (its dot in the view)
+            if let Last::Extrude { off, .. } = last {
+                let mut o = off;
+                if pslider(ui, "Inset", &mut o, Scale::Lin(0.0, 50.0), "mm").0 {
+                    st.set_extrude_offset(o.max(0.0));
+                }
+            }
             if matches!(last, Last::Extrude { .. }) && widgets::chip(ui, None, if d < 0.0 { "In (cuts)" } else { "Out" }, false, "Out adds, in cuts").clicked() {
                 st.redo_last(-d, 0);
             }
@@ -1210,10 +1273,6 @@ fn last_card(ui: &mut egui::Ui, st: &mut AppState) {
         }
         Last::Connect { segs, slide, .. } => {
             widgets::section(ui, "Connect");
-            let mut sl = slide;
-            if pslider(ui, "Slide", &mut sl, Scale::Lin(0.0, 1.0), "").0 {
-                st.redo_last(sl, 0);
-            }
             let mut sg = segs as f64;
             if pslider(ui, "Segments", &mut sg, Scale::Int(1.0, 16.0, 14.0), "").0 {
                 st.redo_last(slide, sg.round().max(1.0) as usize);
@@ -1555,7 +1614,8 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 let picked = st.sel_verts.contains(&v);
                 let hov = st.hover == Hover::Vertex(st.active.unwrap(), v);
                 let seen = crate::fpoly::pick::visible(&st.picks, &view, m.pos[v as usize].as_vec3());
-                if !seen && !picked {
+                // XSI: nothing seen through the part (X-ray: the picked ones)
+                if !seen && !(picked && st.xray) {
                     continue;
                 }
                 let c = if picked { crate::fpoly::draw::XSI_SEL } else if hov { crate::fpoly::draw::XSI_HOT } else { Color32::from_rgb(0x9A, 0xC8, 0xFF) };
@@ -1652,6 +1712,21 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 }
             }
         }
+        // its inset dot (Forme NURBS's): the top made smaller
+        if let Some((q, _, k)) = st.extrude_dot() {
+            if let (Some(sq), Some(sk)) = (proj(q), proj(k)) {
+                let on = st.drag_is_offset() || (st.press.is_none() && st.extrude_dot_at(st.pointer));
+                crate::gizmo::draw_inset(&painter, sq, sk, theme::accent(), PANEL(), on);
+                if on {
+                    if let Some(Last::Extrude { off, .. }) = &st.last {
+                        let away = (sk - sq).normalized();
+                        let at = sk + if away.x.is_finite() { away * 16.0 } else { vec2(14.0, 0.0) };
+                        let anchor = if away.x >= 0.0 { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER };
+                        painter.text(at, anchor, format!("Inset {} mm", fmt(*off)), medium(12.0), theme::HOT);
+                    }
+                }
+            }
+        }
     }
     match st.tool {
         _ if arrow.is_some() => {}
@@ -1685,6 +1760,17 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             let r = Rect::from_two_pos(p2(pr.at), p2(st.pointer));
             painter.rect(r, 0.0, theme::tint(theme::accent(), 0.08), Stroke::new(1.0, theme::tint(theme::accent(), 0.8)), StrokeKind::Middle);
         }
+    }
+    // the Raycast stroke (Tab): its trail, and a small ring at the
+    // pointer while Raycast is on
+    if let Some(s) = &st.paint {
+        let pts: Vec<Pos2> = s.trail.iter().map(|v| p2(*v)).collect();
+        if pts.len() > 1 {
+            painter.add(egui::Shape::line(pts, Stroke::new(1.5, theme::tint(crate::fpoly::draw::XSI_SEL, 0.75))));
+        }
+    }
+    if st.raycast && st.tool != Tool::Cut && !matches!(st.tool, Tool::Create(_)) && st.press.as_ref().is_none_or(|p| p.gesture == Gesture::Paint) && st.view_rect.is_none_or(|v| st.pointer.x > v[0] && st.pointer.x < v[2] && st.pointer.y > v[1] && st.pointer.y < v[3]) {
+        painter.circle_stroke(p2(st.pointer), 4.0, Stroke::new(1.2, theme::tint(crate::fpoly::draw::XSI_SEL, 0.9)));
     }
     // the readout by the pointer
     if let Some(t) = st.shown_readout().map(str::to_string) {

@@ -2018,7 +2018,8 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
     // replacements of corners, and each bevelled half-edge's profile at its start
     let mut repl: HashMap<Corner, Vec<u32>> = HashMap::default();
     let mut prof: HashMap<(u32, u32), Vec<u32>> = HashMap::default();
-    let mut patches: Vec<(Vec<u32>, DVec3, u16, u32, Option<Vec<Vec<u32>>>, Vec<DVec3>)> = Vec::new();
+    #[allow(clippy::type_complexity)]
+    let mut patches: Vec<(Vec<u32>, DVec3, u16, u32, Option<(Vec<Vec<u32>>, Vec<(DVec3, DVec3)>, bool)>, Vec<DVec3>)> = Vec::new();
     // the pieces of support strips' corners (`support_pass`), turned once
     // the strips round them are made
     let mut support_faces: Vec<usize> = Vec::new();
@@ -2097,6 +2098,80 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
             };
             prof.insert((v, fan.ends[i]), ids);
         }
+        // the corner's outline: the bevelled edges' profiles in order, a
+        // point slid along each edge not bevelled, a q between two
+        // bevelled edges side by side
+        let mut lp: Vec<u32> = Vec::new();
+        for i in 0..k {
+            if p.bev[i] {
+                let pf = &prof[&(v, fan.ends[i])];
+                lp.extend_from_slice(&pf[1..pf.len() - 1]);
+            } else {
+                lp.push(slot[i]);
+            }
+            if p.bev[i] && p.bev[nx(i)] {
+                lp.push(q[i]);
+            }
+        }
+        lp.dedup();
+        while lp.len() > 1 && lp.first() == lp.last() {
+            lp.pop();
+        }
+        // the corner filled as Maya and Blender fill it (Romain's img2
+        // against Maya's img3, 6 Dec.): every side of the outline `seg`
+        // segments, a bevelled edge's profile or, across a face between
+        // two edges not bevelled, the straight line from one slid point
+        // to the next cut in `seg` (its points put in that face too, a
+        // T there), then the regular grid of quads round a pole. Where
+        // edges not bevelled come between the rounds it was a fan of
+        // triangles round the middle. Not when the outline is four
+        // points or fewer (one face), nor flat (one face, whatever it is)
+        let mut cuts: HashMap<usize, Vec<u32>> = HashMap::default();
+        let mut grid: Option<(Vec<Vec<u32>>, Vec<(DVec3, DVec3)>, bool)> = None;
+        if !mitre && !endcap && !support_pass() && seg >= 2 && lp.len() >= 3 {
+            let pts: Vec<DVec3> = lp.iter().map(|&i| out.pos[i as usize]).collect();
+            let n = out.loop_normal(&lp);
+            let span = pts.iter().map(|x| (*x - pts[0]).length()).fold(0.0, f64::max);
+            let flat = n.try_normalize().is_some_and(|nn| pts.iter().all(|x| (*x - pts[0]).dot(nn).abs() <= 1e-7 * span.max(1e-9)));
+            let all = nb == k && k >= 3;
+            if all || (lp.len() >= 5 && !flat) {
+                let mut sides: Vec<Vec<u32>> = Vec::new();
+                let mut nrms: Vec<(DVec3, DVec3)> = Vec::new();
+                let mut lines: Vec<(usize, Vec<u32>)> = Vec::new();
+                let before = out.pos.len();
+                for i in 0..k {
+                    if p.bev[i] {
+                        sides.push(prof[&(v, fan.ends[i])].clone());
+                        nrms.push((fan.normals[pr(i)], fan.normals[i]));
+                    } else if !p.bev[nx(i)] && slot[i] != slot[nx(i)] {
+                        // across face corner i, from slot i to slot i+1
+                        let (a, b) = (out.pos[slot[i] as usize], out.pos[slot[nx(i)] as usize]);
+                        let mut ids = vec![slot[i]];
+                        let mut inner = Vec::new();
+                        for j in 1..seg {
+                            let id = out.add_vert(a.lerp(b, j as f64 / seg as f64));
+                            ids.push(id);
+                            inner.push(id);
+                        }
+                        ids.push(slot[nx(i)]);
+                        sides.push(ids);
+                        nrms.push((fan.normals[i], fan.normals[i]));
+                        lines.push((i, inner));
+                    }
+                }
+                let chained = sides.len() >= 3
+                    && sides.iter().all(|x| x.len() == seg + 1)
+                    && (0..sides.len()).all(|s| sides[s].last() == sides[(s + 1) % sides.len()].first());
+                if chained {
+                    let straight = !lines.is_empty();
+                    cuts.extend(lines);
+                    grid = Some((sides, nrms, straight));
+                } else {
+                    // left unused: the points made for the lines go
+                    out.pos.truncate(before);
+                }
+            }
+        }
         // the faces' corners
         for i in 0..k {
             let seq: Vec<u32> = match (p.bev[i], p.bev[nx(i)]) {
@@ -2114,6 +2189,9 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
                             s.push(x);
                         }
                     }
+                    if let Some(c) = cuts.get(&i) {
+                        s.extend_from_slice(c);
+                    }
                     if slot[nx(i)] != slot[i] {
                         s.push(slot[nx(i)]);
                     }
@@ -2124,22 +2202,7 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
         }
         // the corner face
         if !mitre && !endcap {
-            let mut lp: Vec<u32> = Vec::new();
-            for i in 0..k {
-                if p.bev[i] {
-                    let pf = &prof[&(v, fan.ends[i])];
-                    lp.extend_from_slice(&pf[1..pf.len() - 1]);
-                } else {
-                    lp.push(slot[i]);
-                }
-                if p.bev[i] && p.bev[nx(i)] {
-                    lp.push(q[i]);
-                }
-            }
-            lp.dedup();
-            while lp.len() > 1 && lp.first() == lp.last() {
-                lp.pop();
-            }
+            let lp = lp.clone();
             let _ = &items;
             let _ = vid;
             if support_pass() {
@@ -2175,10 +2238,7 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
             } else if lp.len() >= 3 {
                 let around: DVec3 = fan.normals.iter().sum();
                 let mat = m.faces[fan.corners[0].face as usize].mat;
-                // every edge there bevelled: the patch's sides are the
-                // profiles, side i from q[i-1] to q[i]
-                let sides = (nb == k && k >= 3).then(|| (0..k).map(|i| prof[&(v, fan.ends[i])].clone()).collect::<Vec<_>>());
-                patches.push((lp, around, mat, v, sides, fan.normals.clone()));
+                patches.push((lp, around, mat, v, grid.take(), fan.normals.clone()));
             }
         }
     }
@@ -2295,8 +2355,23 @@ fn bevel_pass(m: &Mesh, sel: &HashSet<(u32, u32)>, opt: BevelOptions, seg: usize
         last_v = v;
         let pv = m.pos[v as usize];
         let w = width_at(v);
-        if let Some(sides) = sides.filter(|s| seg >= 2 && s.iter().all(|x| x.len() == seg + 1)) {
-            corner_grid(&mut out, &sides, seg, around, mat, if opt.chamfer { None } else { round_centre(&normals_of(m, v), pv, w) }, (!opt.chamfer).then_some(&fnrm[..]), &mut new_faces);
+        if let Some((sides, nrms, straight)) = sides {
+            // turned the way the faces round it go (the strips, and the
+            // faces a straight side runs through)
+            let ring: Vec<u32> = sides.iter().flat_map(|x| x[..seg].iter().copied()).collect();
+            let (same, other) = (0..ring.len()).fold((0, 0), |(a, b), i| {
+                let e = (ring[i], ring[(i + 1) % ring.len()]);
+                (a + dirs_out.contains(&e) as usize, b + dirs_out.contains(&(e.1, e.0)) as usize)
+            });
+            let flip = same > other || (same == other && out.loop_normal(&ring).dot(around) < 0.0);
+            let nc = fnrm.iter().copied().sum::<DVec3>().try_normalize();
+            // a straight side (a face between two edges not bevelled): the
+            // flat Coons patch of the sides round the outline's middle; a
+            // round's pole there, between a convex round and a concave one
+            // (an upright edge rounded down onto a foot rounded on one
+            // side only, Romain's cube of 6 Dec.), fell on the foot's strip
+            let round = !opt.chamfer && !straight;
+            corner_grid(&mut out, &sides, seg, flip, mat, if round { round_centre(&normals_of(m, v), pv, w) } else { None }, round.then_some(&nrms[..]), nc, &mut new_faces);
             continue;
         }
         let n = out.loop_normal(&lp);
@@ -2414,12 +2489,15 @@ fn arc_at(p0: DVec3, n0: DVec3, p1: DVec3, n1: DVec3, t: f64) -> (DVec3, DVec3) 
     (eval((j as f64 + f) / N as f64), nrm)
 }
 
-/// A corner where k bevelled edges meet, filled as Maya does: n even, k
-/// grids of (n / 2)² quads round a pole in the middle; n odd, k grids of
-/// ((n - 1) / 2)², a strip between each two and a k-sided face in the
-/// middle. `sides[i]` runs from corner q(i-1) to q(i), n segments.
+/// A corner of k sides, filled as Maya does: n even, k grids of (n / 2)²
+/// quads round a pole in the middle; n odd, k grids of ((n - 1) / 2)², a
+/// strip between each two and a k-sided face in the middle. `sides[i]`
+/// runs from corner q(i-1) to q(i), n segments: a bevelled edge's
+/// profile, or a straight line across a face between two edges not
+/// bevelled.
 ///
-/// A round's (`nrm`: the face each corner q(i) lies in, its normal out):
+/// A round's (`nrm`: each side's normals out at its start and its end,
+/// the faces it runs from and to; `nc` the faces' mean round the point):
 /// every point of the sides has the round's normal there (turned evenly
 /// from one face's to the next's), the pole is where an arc from each
 /// side's middle can arrive square to the mean of the faces' normals, and
@@ -2429,7 +2507,7 @@ fn arc_at(p0: DVec3, n0: DVec3, p1: DVec3, n1: DVec3, t: f64) -> (DVec3, DVec3) 
 /// turns 45° and the two others 90°: put on one sphere it stood out as a
 /// bump), and on three equal edges it is the sphere's eighth (`o`: then
 /// put exactly on it). A chamfer's: the flat Coons patch of the sides.
-fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat: u16, o: Option<DVec3>, nrm: Option<&[DVec3]>, new_faces: &mut Vec<u32>) {
+fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, flip: bool, mat: u16, o: Option<DVec3>, nrm: Option<&[(DVec3, DVec3)]>, nc: Option<DVec3>, new_faces: &mut Vec<u32>) {
     let k = sides.len();
     let bpts: Vec<DVec3> = sides.iter().flatten().map(|&i| out.pos[i as usize]).collect();
     let mid = bpts.iter().copied().sum::<DVec3>() / bpts.len() as f64;
@@ -2442,7 +2520,7 @@ fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat:
     let mut vn: HashMap<u32, DVec3> = HashMap::default();
     if let Some(nr) = nrm {
         for i in 0..k {
-            let (a, b) = (nr[(i + k - 1) % k], nr[i]);
+            let (a, b) = nr[i];
             for j in 0..=n {
                 vn.insert(sides[i][j], slerp(a, b, j as f64 / n as f64));
             }
@@ -2496,12 +2574,10 @@ fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat:
             c0
         }
     };
-    let nc = nrm.and_then(|nr| nr.iter().copied().sum::<DVec3>().try_normalize());
+    let nc = nc.filter(|_| nrm.is_some());
     // every face below runs the sides' way round; turned over all
-    // together when that loop faces in (one by one, a saddle's would not
-    // agree)
-    let lp: Vec<u32> = sides.iter().flat_map(|x| x[..n].iter().copied()).collect();
-    let flip = out.loop_normal(&lp).dot(around) < 0.0;
+    // together (`flip`) when that loop faces in (one by one, a saddle's
+    // would not agree)
     let mut face = |out: &mut Mesh, mut l: Vec<u32>| {
         l.dedup();
         if l.len() > 1 && l.first() == l.last() {
@@ -2593,7 +2669,7 @@ fn corner_grid(out: &mut Mesh, sides: &[Vec<u32>], n: usize, around: DVec3, mat:
                 let cp = pole(out, &mids, nc);
                 (0..k)
                     .map(|i| {
-                        let (p, nn) = arc_at(cp, nc, pos(out, sides[i][n]), nr[i], f);
+                        let (p, nn) = arc_at(cp, nc, pos(out, sides[i][n]), nr[i].1, f);
                         let id = out.add_vert(p);
                         vn.insert(id, nn);
                         id

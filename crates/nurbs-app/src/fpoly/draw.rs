@@ -68,9 +68,10 @@ impl Drawer {
 /// The selection's and pre-selection's tints for this mode.
 pub fn tints(st: &AppState) -> (([f32; 3], f32), ([f32; 3], f32)) {
     // Softimage XSI's codes (Romain 5 Dec., 18 h 37): components picked in
-    // red, an object picked in white
+    // red, an object picked by its yellow wire (6 Dec., his img1: the
+    // shading barely tinted)
     if st.mode == Mode::Object {
-        ([1.0, 1.0, 1.0], 0.16)
+        (rgb(XSI_OBJ), 0.05)
     } else {
         (rgb(XSI_SEL), 0.55)
     }
@@ -79,11 +80,13 @@ pub fn tints(st: &AppState) -> (([f32; 3], f32), ([f32; 3], f32)) {
 
 /// Softimage XSI's selection colours: picked points, edges and faces red,
 /// their pre-selection (under the pointer) a light red; an object picked
-/// white (its wire), pre-selected light grey.
+/// by its yellow wire (Romain 6 Dec., his img1), pre-selected a pale one.
+/// The wires and edges are drawn where they are seen only (the part is
+/// not see-through, X-ray aside).
 pub const XSI_SEL: egui::Color32 = egui::Color32::from_rgb(0xF2, 0x2E, 0x26);
 pub const XSI_HOT: egui::Color32 = egui::Color32::from_rgb(0xFF, 0x96, 0x8A);
-pub const XSI_OBJ: egui::Color32 = egui::Color32::from_rgb(0xFF, 0xFF, 0xFF);
-pub const XSI_OBJ_HOT: egui::Color32 = egui::Color32::from_rgb(0xC8, 0xCC, 0xD2);
+pub const XSI_OBJ: egui::Color32 = egui::Color32::from_rgb(0xFF, 0xD8, 0x3C);
+pub const XSI_OBJ_HOT: egui::Color32 = egui::Color32::from_rgb(0xE6, 0xDC, 0xA8);
 
 fn rgb(c: egui::Color32) -> [f32; 3] {
     [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0]
@@ -95,7 +98,7 @@ trait ThenHover {
 
 impl ThenHover for ([f32; 3], f32) {
     fn then_hover(self, st: &AppState) -> (([f32; 3], f32), ([f32; 3], f32)) {
-        let hover = if st.mode == Mode::Object { (rgb(XSI_OBJ_HOT), 0.08) } else { (rgb(XSI_HOT), 0.28) };
+        let hover = if st.mode == Mode::Object { (rgb(XSI_OBJ_HOT), 0.05) } else { (rgb(XSI_HOT), 0.28) };
         (self, hover)
     }
 }
@@ -177,8 +180,11 @@ pub fn overlay(st: &AppState, over: &mut Vec<LineVertex>) {
         let c = if picked { XSI_OBJ } else if hov { XSI_OBJ_HOT } else { egui::Color32::from_rgb(0xE8, 0x8A, 0x4A) };
         line_vertices(&wire(m), [c.r(), c.g(), c.b(), 230], if picked || hov { 1.6 } else { 1.2 }, over);
     }
-    // Object mode: the objects picked drawn with a white wire, the one
-    // under the pointer a grey one (XSI)
+    // what follows is drawn where it is seen only (XSI: the part is not
+    // see-through), X-ray aside
+    let k = over.len();
+    // Object mode: the objects picked drawn with a yellow wire, the one
+    // under the pointer a pale one (XSI)
     if st.mode == Mode::Object {
         for o in st.scene.objects.iter().filter(|o| st.shown(o) && o.tool_of.is_none()) {
             let picked = st.sel_objs.contains(&o.id);
@@ -207,6 +213,9 @@ pub fn overlay(st: &AppState, over: &mut Vec<LineVertex>) {
             let c = XSI_HOT;
             line_vertices(&[seg(m, a, b)], [c.r(), c.g(), c.b(), 230], 1.8, over);
         }
+    }
+    if !st.xray {
+        crate::render::front_only(&mut over[k..]);
     }
 }
 

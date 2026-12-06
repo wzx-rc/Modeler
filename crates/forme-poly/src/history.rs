@@ -74,7 +74,16 @@ pub enum EditOp {
     /// `plain`: the points moved with walls along the border (the gizmo's
     /// extrusion, made at 0 then moved), else through a boolean on a
     /// closed part.
-    Extrude { faces: Vec<FRef>, d: f64, #[serde(default)] plain: bool },
+    /// `offset`: Maya's Extrude Offset, the top made smaller by that much
+    /// (mm, its border moved in along it; the walls lean in).
+    Extrude {
+        faces: Vec<FRef>,
+        d: f64,
+        #[serde(default)]
+        plain: bool,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        offset: f64,
+    },
     ExtrudeEdges { edges: Vec<ERef>, d: f64 },
     Connect { edges: Vec<ERef>, verts: Vec<VRef>, only: Option<Vec<FRef>>, segs: usize, slide: f64 },
     Bridge { faces: Vec<FRef>, edges: Vec<ERef>, div: usize },
@@ -596,13 +605,19 @@ pub fn apply(m: &mut Mesh, op: &EditOp) -> Result<Made, String> {
             made.clamped = r.clamped;
             made.missing = miss;
         }
-        EditOp::Extrude { faces, d, plain } => {
+        EditOp::Extrude { faces, d, plain, offset } => {
             let (fs, miss) = Finder::new(m).faces(faces);
             if fs.is_empty() {
                 return Err(gone("faces"));
             }
             let r = if *plain { crate::ops::extrude_plain(m, &fs, *d) } else { crate::ops::extrude(m, &fs, *d) };
             *m = r.mesh;
+            if *offset > 0.0 {
+                let tops: Vec<usize> = r.tops.iter().filter_map(|id| m.faces.iter().position(|f| f.id == *id)).collect();
+                let w = crate::ops::offset_region(m, &tops, *offset);
+                made.width = Some(w);
+                made.clamped = w < *offset - 1e-9;
+            }
             made.faces = r.tops;
             made.missing = miss;
         }
@@ -919,4 +934,8 @@ mod tests {
         assert!(check(&r).closed());
         assert!((r.volume() - 2000.0).abs() < 1e-6, "{}", r.volume());
     }
+}
+
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
 }

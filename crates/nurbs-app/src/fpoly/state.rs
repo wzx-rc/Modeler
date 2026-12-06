@@ -165,7 +165,9 @@ pub enum Hover {
 pub enum Last {
     Bevel { obj: u32 },
     Inset { obj: u32, key: u32, t: f64 },
-    Extrude { obj: u32, key: u32, d: f64 },
+    /// `off`: its top made smaller by that much (Maya's Extrude Offset,
+    /// the inset dot on its manipulator, Forme's).
+    Extrude { obj: u32, key: u32, d: f64, off: f64 },
     /// Border edges extruded (Ctrl + E or Shift + drag in Edge mode).
     EdgeExtrude { obj: u32, key: u32, d: f64 },
     /// Connect (Shift + C): the picked edges (or points: `vertex`) joined
@@ -184,8 +186,9 @@ pub enum Last {
     Solidify { obj: u32, key: u32, t: f64, offset: f64 },
     /// Circularize (Maya's): the circle's radius against the loop's own.
     Circularize { obj: u32, key: u32, scale: f64 },
-    /// Array (Blender's): its settings.
-    Array { obj: u32, key: u32, a: forme_poly::tools::Array },
+    /// Array (Blender's): its settings; `more`: the other objects picked
+    /// with it, each its own Array step set the same way.
+    Array { obj: u32, key: u32, a: forme_poly::tools::Array, more: Vec<(u32, u32)> },
 }
 
 impl Last {
@@ -215,6 +218,9 @@ pub enum Drag {
     /// The extrusion's arrow (Forme's) dragged: its depth from `d0`, the
     /// pointer's travel along the arrow on screen (`per_mm` points a mm).
     Arrow { start: Vec2, d0: f64, per_mm: Vec2, scene_before: Scene },
+    /// The extrusion's inset dot dragged: its offset from `off0`, the
+    /// pointer's travel along the dot's line on screen.
+    Offset { start: Vec2, off0: f64, per_mm: Vec2, scene_before: Scene },
     /// The middle button on the last operation.
     MidEdit { start: Vec2, width0: f64, seg0: usize, scene_before: Scene, shift: bool },
     /// Shift + middle press on picked points or edges: a Slide once the
@@ -268,6 +274,8 @@ pub enum Gesture {
     Place,
     /// Target Weld: a point or an edge dragged onto another.
     Weld,
+    /// Softimage's Raycast (Tab on): the drag paints the selection.
+    Paint,
     None,
 }
 
@@ -420,6 +428,27 @@ pub struct AppState {
     pub sym_lead: i8,
     /// The symmetry's space, kept while it is off.
     pub sym_space: crate::fpoly::sym::SymSpace,
+    /// The closed groups' objects (the app's groups, `crate::groups`): a
+    /// click on one of them takes them all, as in the other tabs.
+    pub groups: Vec<Vec<u32>>,
+    /// Softimage XSI's Raycast selection (Tab): a drag paints what the
+    /// pointer passes over, only what is seen; off: the rectangle.
+    pub raycast: bool,
+    /// A Raycast stroke under way: what it has touched already (each
+    /// element toggled once by Shift), and whether it cleared first.
+    pub paint: Option<PaintStroke>,
+}
+
+/// A Raycast stroke (Softimage XSI): the pointer drags over the
+/// components (or objects) seen, each one taken once.
+#[derive(Clone, Debug, Default)]
+pub struct PaintStroke {
+    pub seen: Vec<Hover>,
+    pub shift: bool,
+    pub ctrl: bool,
+    pub before: Option<Picked>,
+    /// The points the pointer went through (the stroke drawn).
+    pub trail: Vec<Vec2>,
 }
 
 impl AppState {
@@ -480,6 +509,9 @@ impl AppState {
             symmetry: None,
             sym_lead: 1,
             sym_space: crate::fpoly::sym::SymSpace::Object,
+            groups: Vec::new(),
+            raycast: false,
+            paint: None,
         };
         st.refresh();
         st
@@ -1407,7 +1439,7 @@ impl AppState {
         let size = fs.iter().map(|&f| m.face_area(f).sqrt()).fold(f64::MAX, f64::min);
         let d = nice((size * 0.25).max(0.1));
         let faces = self.fref_ids(obj, &self.sel_faces);
-        self.make_step(obj, "Extrude", EditOp::Extrude { faces, d, plain: false }, |key| Some(Last::Extrude { obj, key, d }));
+        self.make_step(obj, "Extrude", EditOp::Extrude { faces, d, plain: false, offset: 0.0 }, |key| Some(Last::Extrude { obj, key, d, off: 0.0 }));
     }
 
     /// Ctrl + E in Edge mode: the picked border edges copied out.
@@ -1645,11 +1677,15 @@ impl AppState {
     /// the middle button the count. An edit made since on a copy is made
     /// on the source, so every copy follows.
     pub fn array(&mut self) {
-        let Some(obj) = self.active.or_else(|| self.sel_objs.first().copied()) else {
+        // every object picked (Object mode), else the one worked on
+        let ids: Vec<u32> = if self.mode == Mode::Object && !self.sel_objs.is_empty() { self.sel_objs.clone() } else { self.active.or_else(|| self.sel_objs.first().copied()).into_iter().collect() };
+        if ids.is_empty() {
             self.toast("Array: pick an object", true);
             return;
-        };
-        let Some((l, h)) = self.mesh_of(obj).and_then(|m| m.bounds()) else { return };
+        }
+        // the settings from the first one's size: the others take the same
+        // (one card sets them all)
+        let Some((l, h)) = self.mesh_of(ids[0]).and_then(|m| m.bounds()) else { return };
         let size = h - l;
         let c = (l + h) * 0.5;
         let a = forme_poly::tools::Array {
@@ -1662,17 +1698,43 @@ impl AppState {
             centre: (c - DVec3::X * size.x.max(size.z).max(1.0)).to_array(),
             merge: false,
         };
-        self.make_step(obj, "Array", EditOp::Array(a.clone()), |key| Some(Last::Array { obj, key, a }));
+        let before = self.scene.clone();
+        let mut made_all: Vec<(u32, u32, Made)> = Vec::new();
+        for id in ids {
+            match self.push_edit(id, EditOp::Array(a.clone())) {
+                Ok((key, made)) => made_all.push((id, key, made)),
+                Err(e) => self.tell_failed("Array", &e),
+            }
+        }
+        if made_all.is_empty() {
+            return;
+        }
+        self.push_undo("Array", before);
+        let more: Vec<(u32, u32)> = made_all[1..].iter().map(|(o, k, _)| (*o, *k)).collect();
+        let (obj, key, made) = made_all.swap_remove(0);
+        self.took(Last::Array { obj, key, a, more }, &made);
+        self.last_picked = Some(self.picked());
     }
 
     /// The open Array set again from its card.
     pub fn set_array(&mut self, a: forme_poly::tools::Array) {
-        let Some(Last::Array { obj, key, .. }) = self.last.clone() else { return };
+        let Some(Last::Array { obj, key, more, .. }) = self.last.clone() else { return };
+        self.set_arrays(obj, key, &more, a);
+        self.last_picked = Some(self.picked());
+    }
+
+    /// The Array step of the object worked on and of the others picked
+    /// with it, all set to `a`.
+    fn set_arrays(&mut self, obj: u32, key: u32, more: &[(u32, u32)], a: forme_poly::tools::Array) {
+        for &(o, k) in more {
+            if let Err(e) = self.set_edit(o, k, EditOp::Array(a.clone())) {
+                self.tell_failed("Array", &e);
+            }
+        }
         match self.set_edit(obj, key, EditOp::Array(a.clone())) {
-            Ok(made) => self.took(Last::Array { obj, key, a }, &made),
+            Ok(made) => self.took(Last::Array { obj, key, a, more: more.to_vec() }, &made),
             Err(e) => self.tell_failed("Array", &e),
         }
-        self.last_picked = Some(self.picked());
     }
 
     /// The open Solidify's side (−1 in, 0 across, 1 out).
@@ -1734,11 +1796,13 @@ impl AppState {
                 self.readout = Some(format!("Inset {} mm{}{missing}", fmt(t), if made.clamped { " (clamped)" } else { "" }));
                 Last::Inset { obj, key, t }
             }
-            Last::Extrude { obj, key, d } => {
+            Last::Extrude { obj, key, d, off } => {
+                let off = if off > 0.0 { made.width.unwrap_or(off) } else { 0.0 };
                 self.set_mode(Mode::Face);
                 self.sel_faces = made.faces.clone();
-                self.readout = Some(format!("Extrude {} mm{}{missing}", fmt(d), if d < 0.0 { " · into the part" } else { "" }));
-                Last::Extrude { obj, key, d }
+                let inset = if off > 0.0 { format!(" · inset {} mm{}", fmt(off), if made.clamped { " (clamped)" } else { "" }) } else { String::new() };
+                self.readout = Some(format!("Extrude {} mm{}{inset}{missing}", fmt(d), if d < 0.0 { " · into the part" } else { "" }));
+                Last::Extrude { obj, key, d, off }
             }
             Last::EdgeExtrude { obj, key, d } => {
                 self.set_mode(Mode::Edge);
@@ -1756,7 +1820,7 @@ impl AppState {
                 self.readout = Some(if vertex {
                     format!("Connect · {n} between the points{missing}")
                 } else {
-                    format!("Connect · {n} · {} segment{} · slide {}{missing}", segs, if segs > 1 { "s" } else { "" }, fmt(slide))
+                    format!("Connect · {n} · {} segment{}{missing}", segs, if segs > 1 { "s" } else { "" })
                 });
                 Last::Connect { obj, key, vertex, segs, slide }
             }
@@ -1804,13 +1868,14 @@ impl AppState {
                 self.readout = Some(format!("Circularize · radius {} %{missing}", fmt((scale * 100.0).round())));
                 Last::Circularize { obj, key, scale }
             }
-            Last::Array { obj, key, a } => {
+            Last::Array { obj, key, a, more } => {
                 let way = match a.kind {
                     forme_poly::tools::ArrayKind::Linear => format!("along {}", axis_name(a.axis)),
                     forme_poly::tools::ArrayKind::Radial => format!("round {}, {}°", axis_name(a.axis), fmt(a.angle)),
                 };
-                self.readout = Some(format!("Array · {} in all · {way}{}{missing}", a.count, if a.merge { " · merged" } else { "" }));
-                Last::Array { obj, key, a }
+                let objs = if more.is_empty() { String::new() } else { format!(" · {} objects", more.len() + 1) };
+                self.readout = Some(format!("Array · {} in all · {way}{}{objs}{missing}", a.count, if a.merge { " · merged" } else { "" }));
+                Last::Array { obj, key, a, more }
             }
             Last::Bevel { obj } => Last::Bevel { obj },
         };
@@ -1858,7 +1923,7 @@ impl AppState {
         };
         let (op, last, what) = match (op, last) {
             (EditOp::Inset { faces, .. }, Last::Inset { .. }) => (EditOp::Inset { faces, t: v }, Last::Inset { obj, key, t: v }, "Inset"),
-            (EditOp::Extrude { faces, plain, .. }, Last::Extrude { .. }) => (EditOp::Extrude { faces, d: v, plain }, Last::Extrude { obj, key, d: v }, "Extrude"),
+            (EditOp::Extrude { faces, plain, offset, .. }, Last::Extrude { off, .. }) => (EditOp::Extrude { faces, d: v, plain, offset }, Last::Extrude { obj, key, d: v, off }, "Extrude"),
             (EditOp::ExtrudeEdges { edges, .. }, Last::EdgeExtrude { .. }) => (EditOp::ExtrudeEdges { edges, d: v }, Last::EdgeExtrude { obj, key, d: v }, "Extrude edges"),
             (EditOp::Connect { edges, verts, only, segs, .. }, Last::Connect { vertex, .. }) => {
                 let segs = if seg == 0 { segs } else { seg };
@@ -1885,9 +1950,10 @@ impl AppState {
                 let scale = v.clamp(0.05, 10.0);
                 (EditOp::Circularize { loops, inner, scale }, Last::Circularize { obj, key, scale }, "Circularize")
             }
-            (EditOp::Array(_), Last::Array { mut a, .. }) => {
+            (EditOp::Array(_), Last::Array { mut a, more, .. }) => {
                 a.count = (v.round() as usize).clamp(1, forme_poly::tools::ARRAY_MAX);
-                (EditOp::Array(a.clone()), Last::Array { obj, key, a }, "Array")
+                self.set_arrays(obj, key, &more, a);
+                return;
             }
             _ => return,
         };
@@ -2408,14 +2474,32 @@ impl AppState {
                 _ => Hover::None,
             },
             Mode::Edge => {
+                // as in Vertex mode (Romain 6 Dec.): over a face, its edge
+                // nearest the pointer, however far; off the part, the
+                // nearest one seen within 30 points
                 let Some(obj) = self.active else { return Hover::None };
                 let Some(m) = self.mesh_of(obj) else { return Hover::None };
                 let mut best: Option<(f32, u32, u32, f32)> = None;
+                if let Some((o, f, ..)) = hit {
+                    if o == obj {
+                        for l in &m.faces[f].loops {
+                            for i in 0..l.len() {
+                                let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                                let (Some(sa), Some(sb)) = (self.screen_of(m.pos[a as usize]), self.screen_of(m.pos[b as usize])) else { continue };
+                                let (dd, t) = seg_dist(p, sa, sb);
+                                if best.map(|x| dd < x.0).unwrap_or(true) {
+                                    best = Some((dd, a, b, t));
+                                }
+                            }
+                        }
+                        return best.map(|b| Hover::Edge(obj, b.1, b.2, b.3)).unwrap_or(Hover::None);
+                    }
+                }
                 for (a, b) in m.edges() {
                     let (pa, pb) = (m.pos[a as usize], m.pos[b as usize]);
                     let (Some(sa), Some(sb)) = (self.screen_of(pa), self.screen_of(pb)) else { continue };
                     let (dd, t) = seg_dist(p, sa, sb);
-                    if dd < 12.0 && best.map(|x| dd < x.0).unwrap_or(true) {
+                    if dd < 30.0 && best.map(|x| dd < x.0).unwrap_or(true) {
                         let q = pa.lerp(pb, t as f64).as_vec3();
                         if visible(&self.picks, &view, q) {
                             best = Some((dd, a, b, t));
@@ -2506,6 +2590,14 @@ impl AppState {
         match h {
             Hover::Object(o) => {
                 combo(&mut self.sel_objs, o, shift, ctrl);
+                // a closed group: its objects go with it
+                if let Some(g) = self.groups.iter().find(|g| g.contains(&o)).cloned() {
+                    let on = self.sel_objs.contains(&o);
+                    self.sel_objs.retain(|x| *x == o || !g.contains(x));
+                    if on {
+                        self.sel_objs.extend(g.iter().copied().filter(|&m| m != o));
+                    }
+                }
                 self.active = self.sel_objs.first().copied();
             }
             Hover::Face(o, f) => {
@@ -2641,9 +2733,135 @@ impl AppState {
         self.sym_follow(&before);
     }
 
+    /// Object mode: a closed group touched is taken (or let go, with
+    /// Ctrl) whole.
+    fn whole_groups(&mut self, ctrl: bool) {
+        if self.mode != Mode::Object {
+            return;
+        }
+        for g in self.groups.clone() {
+            let some = g.iter().any(|m| self.sel_objs.contains(m));
+            let all = g.iter().all(|m| self.sel_objs.contains(m));
+            if ctrl && !all {
+                self.sel_objs.retain(|x| !g.contains(x));
+            } else if some && !all {
+                self.sel_objs.extend(g.iter().copied().filter(|m| !self.sel_objs.contains(m)).collect::<Vec<_>>());
+            }
+        }
+        self.active = self.sel_objs.first().copied();
+    }
+
+    // ---- Raycast selection (Softimage XSI) ---------------------------------
+
+    /// Tab: the Raycast selection on or off (XSI's F10): a drag then
+    /// takes what the pointer passes over, seen only, in place of the
+    /// rectangle.
+    pub fn toggle_raycast(&mut self) {
+        self.raycast = !self.raycast;
+        let t = if self.raycast { "Raycast selection: drag over what to pick (Tab: the rectangle)" } else { "Rectangle selection (Tab: Raycast)" };
+        self.toast(t.to_string(), false);
+    }
+
+    /// A Raycast stroke begins at `at` (the press): with no Shift nor Ctrl
+    /// what was picked in the mode is let go first, as a click does.
+    pub fn begin_paint(&mut self, at: Vec2, shift: bool, ctrl: bool) {
+        let before = self.picked();
+        if !shift && !ctrl {
+            match self.mode {
+                Mode::Object => self.sel_objs.clear(),
+                Mode::Face => self.sel_faces.clear(),
+                Mode::Edge => self.sel_edges.clear(),
+                Mode::Vertex => self.sel_verts.clear(),
+            }
+        }
+        self.paint = Some(PaintStroke { seen: Vec::new(), shift, ctrl, before: Some(before), trail: vec![at] });
+        self.paint_at(at);
+    }
+
+    /// The pointer moved during a stroke: every 3 points along its way
+    /// read (a quick sweep skips nothing).
+    pub fn update_paint(&mut self, p: Vec2) {
+        let Some(last) = self.paint.as_ref().and_then(|s| s.trail.last().copied()) else { return };
+        let n = ((p - last).length() / 3.0).ceil().max(1.0) as usize;
+        for i in 1..=n {
+            self.paint_at(last.lerp(p, i as f32 / n as f32));
+        }
+        if let Some(s) = self.paint.as_mut() {
+            s.trail.push(p);
+        }
+    }
+
+    /// What lies under one point of a stroke, taken once: a face or an
+    /// object as the ray meets it, an edge or a point within 10 points of
+    /// the pointer (seen). Shift toggles it, Ctrl takes it away, Ctrl +
+    /// Shift or nothing adds it.
+    fn paint_at(&mut self, p: Vec2) {
+        let h = self.pick(p);
+        let key = match h {
+            Hover::None => return,
+            Hover::Edge(o, a, b, _) => {
+                let Some(m) = self.mesh_of(o) else { return };
+                let (Some(sa), Some(sb)) = (self.screen_of(m.pos[a as usize]), self.screen_of(m.pos[b as usize])) else { return };
+                if seg_dist(p, sa, sb).0 > 10.0 {
+                    return;
+                }
+                let (a, b) = ekey(a, b);
+                Hover::Edge(o, a, b, 0.0)
+            }
+            Hover::Vertex(o, v) => {
+                let Some(m) = self.mesh_of(o) else { return };
+                if self.screen_of(m.pos[v as usize]).map(|s| (s - p).length() > 10.0).unwrap_or(true) {
+                    return;
+                }
+                h
+            }
+            _ => h,
+        };
+        let Some(s) = self.paint.as_mut() else { return };
+        if s.seen.contains(&key) {
+            return;
+        }
+        s.seen.push(key);
+        let (shift, ctrl) = (s.shift, s.ctrl);
+        match key {
+            Hover::Object(o) => {
+                combo(&mut self.sel_objs, o, shift, ctrl);
+                self.active = self.sel_objs.first().copied();
+            }
+            Hover::Face(o, f) => {
+                self.active = Some(o);
+                if let Some(id) = self.mesh_of(o).map(|m| m.faces[f].id) {
+                    combo(&mut self.sel_faces, id, shift, ctrl);
+                }
+            }
+            Hover::Edge(o, a, b, _) => {
+                self.active = Some(o);
+                combo(&mut self.sel_edges, (a, b), shift, ctrl);
+            }
+            Hover::Vertex(o, v) => {
+                self.active = Some(o);
+                combo(&mut self.sel_verts, v, shift, ctrl);
+            }
+            Hover::None => {}
+        }
+    }
+
+    /// The stroke let go: closed groups whole, the symmetry's twins.
+    pub fn end_paint(&mut self) {
+        let Some(s) = self.paint.take() else { return };
+        self.whole_groups(s.ctrl && !s.shift);
+        if let Some(h) = s.seen.first() {
+            self.sym_lead_at(*h);
+        }
+        if let Some(b) = s.before {
+            self.sym_follow(&b);
+        }
+    }
+
     pub fn marquee(&mut self, a: Vec2, b: Vec2, shift: bool, ctrl: bool) {
         let before = self.picked();
         self.marquee_inner(a, b, shift, ctrl);
+        self.whole_groups(ctrl);
         self.sym_follow(&before);
     }
 
@@ -3062,6 +3280,79 @@ impl AppState {
         matches!(self.drag, Some(Drag::Arrow { .. }))
     }
 
+    /// The last extrusion's inset dot (Forme NURBS's, Maya's Extrude
+    /// Offset): on its top's border nearest the arrow, across it inwards;
+    /// the border without the offset (`q`), the way in (`w`), the dot.
+    pub fn extrude_dot(&self) -> Option<(DVec3, DVec3, DVec3)> {
+        let (base, _) = self.extrude_arrow()?;
+        let Some(Last::Extrude { obj, key, off, .. }) = &self.last else { return None };
+        let made = self.evals.get(obj)?.edit_made.get(key)?;
+        let m = self.mesh_of(*obj)?;
+        let fs = m.faces_of(&made.faces);
+        let set: HashSet<usize> = fs.iter().copied().collect();
+        let t = m.topo();
+        let mut best: Option<(f64, DVec3, DVec3)> = None;
+        for &f in &fs {
+            let n = m.face_normal(f);
+            for l in &m.faces[f].loops {
+                for i in 0..l.len() {
+                    let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                    if t.half.get(&(b, a)).map(|c| set.contains(&(c.face as usize))).unwrap_or(false) {
+                        continue;
+                    }
+                    let (pa, pb) = (m.pos[a as usize], m.pos[b as usize]);
+                    let mid = (pa + pb) * 0.5;
+                    let dist = mid.distance(base);
+                    if best.map(|x| dist < x.0).unwrap_or(true) {
+                        best = Some((dist, mid, n.cross(pb - pa).normalize_or_zero()));
+                    }
+                }
+            }
+        }
+        let (_, k, w) = best?;
+        if w.length_squared() < 0.5 {
+            return None;
+        }
+        Some((k - w * *off, w, k))
+    }
+
+    /// The inset dot under the pointer.
+    pub fn extrude_dot_at(&self, p: Vec2) -> bool {
+        let Some((_, _, k)) = self.extrude_dot() else { return false };
+        self.screen_of(k).map(|s| (s - p).length() < 10.0).unwrap_or(false)
+    }
+
+    pub fn begin_offset(&mut self, start: Vec2) -> bool {
+        let Some((_, w, k)) = self.extrude_dot() else { return false };
+        let Some(Last::Extrude { off, .. }) = &self.last else { return false };
+        let (Some(sa), Some(sb)) = (self.screen_of(k), self.screen_of(k + w)) else { return false };
+        self.drag = Some(Drag::Offset { start, off0: *off, per_mm: sb - sa, scene_before: self.scene.clone() });
+        true
+    }
+
+    /// The dot dragged: the offset along its line (Snap: tenths of a mm),
+    /// never out past the border.
+    pub fn update_offset(&mut self, p: Vec2, snap: bool) {
+        let Some(Drag::Offset { start, off0, per_mm, .. }) = self.drag.clone() else { return };
+        let mut o = off0 + ((p - start).dot(per_mm) / per_mm.length_squared().max(1e-9)) as f64;
+        o = if snap { (o * 10.0).round() / 10.0 } else { (o * 100.0).round() / 100.0 };
+        self.set_extrude_offset(o.max(0.0));
+    }
+
+    pub fn drag_is_offset(&self) -> bool {
+        matches!(self.drag, Some(Drag::Offset { .. }))
+    }
+
+    /// The last extrusion's offset set (its step made again).
+    pub fn set_extrude_offset(&mut self, o: f64) {
+        let Some(Last::Extrude { obj, key, d, .. }) = self.last.clone() else { return };
+        let Some(EditOp::Extrude { faces, plain, .. }) = self.edit_op(obj, key).cloned() else { return };
+        match self.set_edit(obj, key, EditOp::Extrude { faces, d, plain, offset: o }) {
+            Ok(made) => self.took(Last::Extrude { obj, key, d, off: o }, &made),
+            Err(e) => self.tell_failed("Extrude", &e),
+        }
+    }
+
     /// The handle a drag holds.
     pub fn drag_handle(&self) -> Option<usize> {
         match &self.drag {
@@ -3388,8 +3679,8 @@ impl AppState {
                     self.last_picked = Some(self.picked());
                 }
             }
-            Some(Drag::Arrow { scene_before, .. }) => {
-                // the extrusion's own step holds its depth
+            Some(Drag::Arrow { scene_before, .. }) | Some(Drag::Offset { scene_before, .. }) => {
+                // the extrusion's own step holds its depth and offset
                 let _ = scene_before;
             }
             Some(Drag::MidEdit { scene_before, .. }) => {
@@ -3438,7 +3729,7 @@ impl AppState {
         let scene_before = self.scene.clone();
         let picked = self.picked();
         // its step, off until the pointer leaves where it began
-        let op = if edges { EditOp::ExtrudeEdges { edges: self.eref_pairs(obj, &self.sel_edges), d: 0.0 } } else { EditOp::Extrude { faces: self.fref_ids(obj, &self.sel_faces), d: 0.0, plain: false } };
+        let op = if edges { EditOp::ExtrudeEdges { edges: self.eref_pairs(obj, &self.sel_edges), d: 0.0 } } else { EditOp::Extrude { faces: self.fref_ids(obj, &self.sel_faces), d: 0.0, plain: false, offset: 0.0 } };
         let Some(o) = self.scene.get_mut(obj) else { return false };
         let key = o.add_edit(op);
         if let Some(i) = o.edit_at(key) {
@@ -3447,7 +3738,7 @@ impl AppState {
         self.changed();
         self.refresh();
         self.drag = Some(Drag::Extrude { obj, key, start, per_mm, scene_before, picked });
-        self.last = Some(if edges { Last::EdgeExtrude { obj, key, d: 0.0 } } else { Last::Extrude { obj, key, d: 0.0 } });
+        self.last = Some(if edges { Last::EdgeExtrude { obj, key, d: 0.0 } } else { Last::Extrude { obj, key, d: 0.0, off: 0.0 } });
         true
     }
 
@@ -3468,7 +3759,7 @@ impl AppState {
         let before = self.scene.clone();
         let rot = self.gizmo_rot();
         // extruded in place (a step), then the copy moved (a Move step)
-        let op = if faces { EditOp::Extrude { faces: self.fref_ids(obj, &self.sel_faces), d: 0.0, plain: true } } else { EditOp::ExtrudeEdges { edges: self.eref_pairs(obj, &self.sel_edges), d: 0.0 } };
+        let op = if faces { EditOp::Extrude { faces: self.fref_ids(obj, &self.sel_faces), d: 0.0, plain: true, offset: 0.0 } } else { EditOp::ExtrudeEdges { edges: self.eref_pairs(obj, &self.sel_edges), d: 0.0 } };
         let (_, made) = match self.push_edit(obj, op) {
             Ok(x) => x,
             Err(e) => {
@@ -3567,10 +3858,13 @@ impl AppState {
         }
         let v = match &self.last {
             Some(Last::Extrude { .. }) | Some(Last::EdgeExtrude { .. }) => width0 + dx * 0.05 * width0.abs().max(1.0) / 5.0,
-            // the slide: across the edge in 300 points
+            // its segments, one per 24 points (Romain 6 Dec.: no slide
+            // with Connect; the points stay evenly spread)
             Some(Last::Connect { .. }) => {
-                let v = (width0 + dx as f64 / 300.0).clamp(0.0, 1.0);
-                self.redo_last((v * 100.0).round() / 100.0, 0);
+                if seg0 > 0 {
+                    let seg = ((seg0 as f64) + dx / 24.0).round().clamp(1.0, 32.0) as usize;
+                    self.redo_last(width0, seg);
+                }
                 return;
             }
             // the copies: one per 24 points
@@ -3778,7 +4072,7 @@ mod tests {
         let step = 12.5;
         // the third copy's top extruded 4 mm
         let f = top_at(&m, 2.0 * step);
-        let (key, _) = st.push_edit(id, EditOp::Extrude { faces: hist::frefs(&m, &[f]), d: 4.0, plain: false }).unwrap();
+        let (key, _) = st.push_edit(id, EditOp::Extrude { faces: hist::frefs(&m, &[f]), d: 4.0, plain: false, offset: 0.0 }).unwrap();
         let o = st.scene.get(id).unwrap();
         assert!(matches!(o.edits.last().unwrap().op, EditOp::Array(_)), "the Array stays last");
         assert_eq!(o.edits[0].key, key);
@@ -3830,10 +4124,10 @@ mod tests {
         let (mut st, id) = arrayed_cube();
         let m = st.mesh_of(id).unwrap().clone();
         let f = top_at(&m, 12.5);
-        st.push_edit(id, EditOp::Extrude { faces: hist::frefs(&m, &[f]), d: 2.0, plain: false }).unwrap();
+        st.push_edit(id, EditOp::Extrude { faces: hist::frefs(&m, &[f]), d: 2.0, plain: false, offset: 0.0 }).unwrap();
         let key = st.scene.get(id).unwrap().edits.last().unwrap().key;
         let EditOp::Array(a) = st.edit_op(id, key).unwrap().clone() else { panic!() };
-        st.last = Some(Last::Array { obj: id, key, a });
+        st.last = Some(Last::Array { obj: id, key, a, more: vec![] });
         st.redo_last(5.0, 0);
         let m2 = st.mesh_of(id).unwrap();
         assert!((m2.volume() - 5.0 * 1200.0).abs() < 1e-6, "{}", m2.volume());

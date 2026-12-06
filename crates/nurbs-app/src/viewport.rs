@@ -2175,9 +2175,7 @@ fn draw_push(p: &Painter, st: &AppState) {
     if let Some((q, _, k)) = hs.inset {
         if let (Some(a), Some(b)) = (world(st, q), world(st, k)) {
             let on = lit(Handle::PushInset);
-            p.line_segment([a, b], Stroke::new(if on { 2.2 } else { 1.6 }, col));
-            p.circle(a, 1.5, col, Stroke::NONE);
-            p.circle(b, if on { 4.0 } else { 3.0 }, if on { HOT } else { chip_bg() }, Stroke::new(1.2, col));
+            crate::gizmo::draw_inset(p, a, b, col, chip_bg(), on);
             if on {
                 // on the far side of the dot from its line, clear of the arrow
                 let away = (b - a).normalized();

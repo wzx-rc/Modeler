@@ -46,7 +46,7 @@ fn an_extrusion_after_a_boolean_follows_the_tool() {
     let m = &ev[&part].mesh;
     let top = top_face(m);
     assert_eq!(m.faces[top].loops.len(), 2, "the top has the hole");
-    let k = add_edit(&mut sc, part, EditOp::Extrude { faces: frefs(m, &[top]), d: 5.0, plain: false });
+    let k = add_edit(&mut sc, part, EditOp::Extrude { faces: frefs(m, &[top]), d: 5.0, plain: false, offset: 0.0 });
     let ev = sc.evaluate();
     let e = &ev[&part];
     assert!(e.failed.is_empty(), "{:?}", e.failed);
@@ -107,7 +107,7 @@ fn a_bevel_resized_under_an_extrusion() {
     let ev = sc.evaluate();
     let m = &ev[&part].mesh;
     let top = top_face(m);
-    let k = add_edit(&mut sc, part, EditOp::Extrude { faces: frefs(m, &[top]), d: 4.0, plain: false });
+    let k = add_edit(&mut sc, part, EditOp::Extrude { faces: frefs(m, &[top]), d: 4.0, plain: false, offset: 0.0 });
     let ev1 = sc.evaluate();
     let walls1: Vec<u32> = ev1[&part].mesh.faces.iter().map(|f| f.id).filter(|&id| id >= forme_poly::history::band(k)).collect();
     assert!(!walls1.is_empty());
@@ -164,7 +164,7 @@ fn the_marker_and_steps_turned_off() {
     let ev = sc.evaluate();
     let m = &ev[&part].mesh;
     let top = top_face(m);
-    add_edit(&mut sc, part, EditOp::Extrude { faces: frefs(m, &[top]), d: 5.0, plain: false });
+    add_edit(&mut sc, part, EditOp::Extrude { faces: frefs(m, &[top]), d: 5.0, plain: false, offset: 0.0 });
     let with = sc.evaluate()[&part].mesh.volume();
     let o = sc.get(part).unwrap();
     assert_eq!(o.steps(), vec![Step::Bool(0), Step::Edit(0)]);
@@ -191,7 +191,7 @@ fn an_edit_whose_faces_are_gone_is_left_out() {
     // a wall of the hole, extruded inwards
     let wall = (0..m.faces.len()).find(|&f| ev[&part].origin.get(&m.faces[f].id) == Some(&tool)).unwrap();
     add_edit(&mut sc, part, EditOp::Inset { faces: frefs(m, &[wall]), t: 0.3 });
-    let k2 = add_edit(&mut sc, part, EditOp::Extrude { faces: frefs(m, &[top_face(m)]), d: 2.0, plain: false });
+    let k2 = add_edit(&mut sc, part, EditOp::Extrude { faces: frefs(m, &[top_face(m)]), d: 2.0, plain: false, offset: 0.0 });
     // the tool moved out of the block: the hole is gone, the inset with it,
     // the extrusion still made
     move_tool(&mut sc, tool, DVec3::new(200.0, 0.0, 0.0));
@@ -233,7 +233,7 @@ fn a_step_made_with_the_marker_back_goes_in_there() {
     let (mut sc, part, _) = holed_block();
     let m = sc.evaluate()[&part].mesh.clone();
     let top = top_face(&m);
-    let k1 = sc.get_mut(part).unwrap().add_edit(EditOp::Extrude { faces: frefs(&m, &[top]), d: 5.0, plain: false });
+    let k1 = sc.get_mut(part).unwrap().add_edit(EditOp::Extrude { faces: frefs(&m, &[top]), d: 5.0, plain: false, offset: 0.0 });
     let m1 = sc.evaluate()[&part].mesh.clone();
     let top1 = top_face(&m1);
     let k2 = sc.get_mut(part).unwrap().add_edit(EditOp::Inset { faces: frefs(&m1, &[top1]), t: 2.0 });
@@ -254,5 +254,39 @@ fn a_step_made_with_the_marker_back_goes_in_there() {
     let e = &ev[&part];
     assert!(e.failed.is_empty(), "{:?}", e.failed);
     assert!([k1, k2, k3].iter().all(|k| e.edit_made.contains_key(k)));
+    assert!(check(&e.mesh).closed());
+}
+
+/// The Extrude's inset (6 Dec., "Extrude gizmo propose aussi l'inset
+/// comme dans NURBS"): the top pulled up and drawn in by its offset; the
+/// offset kept as a step's setting, clamped where the top runs out.
+#[test]
+fn an_extrusion_drawn_in_by_its_offset() {
+    let mut sc = Scene::default();
+    let part = sc.add("Block", cube(20.0, 20.0, 20.0));
+    let m0 = sc.get(part).unwrap().base.clone();
+    let top = top_face(&m0);
+    let k = add_edit(&mut sc, part, EditOp::Extrude { faces: frefs(&m0, &[top]), d: 5.0, plain: false, offset: 2.0 });
+    let ev = sc.evaluate();
+    let e = &ev[&part];
+    assert!(e.failed.is_empty(), "{:?}", e.failed);
+    assert!(check(&e.mesh).closed());
+    let m = &e.mesh;
+    let t = top_face(m);
+    assert!((m.face_area(t) - 16.0 * 16.0).abs() < 1e-6, "{}", m.face_area(t));
+    assert!((m.face_centre(t).y - 25.0).abs() < 1e-9);
+    // a frustum of 20² below, 16² above, 5 high, on the box
+    let v = 20.0 * 20.0 * 20.0 + 5.0 / 3.0 * (400.0 + 256.0 + (400.0f64 * 256.0).sqrt());
+    assert!((m.volume() - v).abs() < 1e-6, "{} vs {v}", m.volume());
+    assert_eq!(e.edit_made[&k].width, Some(2.0));
+    assert!(!e.edit_made[&k].clamped);
+    // too wide: held where the top would close
+    if let EditOp::Extrude { offset, .. } = &mut sc.get_mut(part).unwrap().edits[0].op {
+        *offset = 30.0;
+    }
+    let ev = sc.evaluate();
+    let e = &ev[&part];
+    assert!(e.edit_made[&k].clamped);
+    assert!(e.edit_made[&k].width.unwrap() < 10.0);
     assert!(check(&e.mesh).closed());
 }

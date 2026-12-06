@@ -295,6 +295,14 @@ pub fn push_at(a: Pos2, b: Pos2, p: Pos2) -> bool {
     dist_seg(p, a + (b - a) * 0.25, b + (b - a).normalized() * 10.0) < 8.0
 }
 
+/// An inset's dot (Forme's Inset and Extrude, the same in every tab): a
+/// line from the border `a` in to the dot `b`.
+pub fn draw_inset(p: &Painter, a: Pos2, b: Pos2, col: Color32, bg: Color32, on: bool) {
+    p.line_segment([a, b], Stroke::new(if on { 2.2 } else { 1.6 }, col));
+    p.circle(a, 1.5, col, Stroke::NONE);
+    p.circle(b, if on { 4.0 } else { 3.0 }, if on { HOT } else { bg }, Stroke::new(1.2, col));
+}
+
 pub fn draw_push(p: &Painter, a: Pos2, b: Pos2, col: Color32, bg: Color32, on: bool) {
     p.circle(a, 2.0, bg, Stroke::new(1.0, col));
     arrow(p, a, b, if on { HOT } else { col }, if on { 3.0 } else { 2.2 });

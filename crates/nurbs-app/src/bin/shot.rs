@@ -2040,6 +2040,9 @@ fn main() {
     if want("p5tools") {
         poly_five(&mut h);
     }
+    if want("p6list") {
+        poly_six(&mut h);
+    }
     if want("pbevel") {
         poly_bevel(&mut h);
     }
@@ -14495,7 +14498,7 @@ fn poly_five(h: &mut Harness) {
             Some(forme_poly::history::EditOp::Array(a)) => a.clone(),
             _ => unreachable!(),
         };
-        p.last = Some(nurbs_app::fpoly::state::Last::Array { obj: o, key, a: a.clone() });
+        p.last = Some(nurbs_app::fpoly::state::Last::Array { obj: o, key, a: a.clone(), more: vec![] });
         p.last_picked = Some(p.picked());
         let (mid, size) = p.array_source().unwrap();
         p.set_array(Array { kind: ArrayKind::Radial, count: 8, axis: [0.0, 1.0, 0.0], centre: (mid - x * size.x.max(size.z) * 1.6).to_array(), angle: 360.0, ..a });
@@ -14511,6 +14514,260 @@ fn poly_five(h: &mut Harness) {
     let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
     let _ = std::fs::write(format!("{}/p5tools.txt", h.out), text);
     eprintln!("p5tools: {} problem line(s)", log.bad);
+}
+
+// ---- p6list: Romain's list of 6 Dec., 12 h 53 ---------------------------
+
+/// Romain, 6 Dec., 12 h 53: Tab Raycast (Softimage's), the middle button
+/// taking a gizmo's axis, XSI's look, the Extrude's inset dot, Connect
+/// without its slide, Edge mode's pre-selection from afar, the bevel's
+/// corners as Maya's (his cube), Ctrl + G / Ctrl + Shift + G, the Array
+/// from the selection bar. By keys and pointer, each gesture logged with
+/// the mesh's check in `p6list.txt`, shots `p6list/NN-…`.
+fn poly_six(h: &mut Harness) {
+    use egui::Key;
+    use nurbs_app::fpoly::state::{Hover, Last};
+    h.reset(Doc::default(), "Poly list of 6 Dec.");
+    h.key(Key::F3);
+    h.steps(30);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "p6list" };
+    let (x, y, z) = (DVec3::X, DVec3::Y, DVec3::Z);
+    let bad = |log: &mut PtLog, ok: bool, what: &str| {
+        if !ok {
+            log.bad += 1;
+            log.lines.push(format!("!! {what}"));
+            eprintln!("p6list: !! {what}");
+        }
+    };
+
+    // 1. Tab: Raycast, the selection painted under a stroke (faces, then
+    // edges); Tab again: the rectangle
+    let o = pt_cube(h, 0.0);
+    h.key_now(Key::Num3);
+    h.key_now(Key::Tab);
+    h.steps(2);
+    let on = h.st.fpoly.as_ref().unwrap().raycast;
+    bad(&mut log, on, "Tab did not turn Raycast on");
+    let m = pt_obj(h, o);
+    let (a, b, c) = (pt_screen(h, m.face_centre(pt_face(&m, y))), pt_screen(h, m.face_centre(pt_face(&m, z))), pt_screen(h, m.face_centre(pt_face(&m, x))));
+    h.press(a, true);
+    for i in 1..=12 {
+        h.move_to(a + (b - a) * (i as f32 / 12.0));
+    }
+    for i in 1..=12 {
+        h.move_to(b + (c - b) * (i as f32 / 12.0));
+    }
+    h.shot("p6list/01-raycast-stroke");
+    h.press(c, false);
+    h.steps(2);
+    let n = h.st.fpoly.as_ref().unwrap().sel_faces.len();
+    bad(&mut log, n == 3, &format!("the stroke over the top, front and right faces picked {n} faces"));
+    log.note(h, &format!("Tab (Raycast on: {on}), a stroke over the top, the front and the right faces: {n} faces picked"), o, Some(true), "02-raycast-faces");
+    h.key_now(Key::Num2);
+    let top_front = pt_edge(&m, DVec3::new(m.face_centre(pt_face(&m, z)).x, m.bounds().unwrap().1.y, m.bounds().unwrap().1.z));
+    let (p0, p1) = (pt_screen(h, m.pos[top_front.0 as usize]), pt_screen(h, m.pos[top_front.1 as usize]));
+    let (s0, s1) = (p0 + (p1 - p0) * 0.15, p0 + (p1 - p0) * 0.85);
+    h.drag(s0, s1, 14, true);
+    h.steps(2);
+    let es = h.st.fpoly.as_ref().unwrap().sel_edges.clone();
+    let has = es.iter().any(|&(a, b)| forme_poly::mesh::ekey(a, b) == forme_poly::mesh::ekey(top_front.0, top_front.1));
+    bad(&mut log, has, "the stroke along the top front edge did not pick it");
+    log.note(h, &format!("Edge mode, a stroke along the top front edge: {} edges picked (that one: {has})", es.len()), o, Some(true), "03-raycast-edges");
+    h.key_now(Key::Tab);
+    h.steps(2);
+    let off = !h.st.fpoly.as_ref().unwrap().raycast;
+    bad(&mut log, off, "Tab again did not turn Raycast off");
+
+    // 2. The middle button on a gizmo's arrow: that axis taken (yellow),
+    // the drag moves along it only
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    h.key(Key::W);
+    h.steps(2);
+    let top0 = pt_obj(h, o).face_centre(pt_face(&pt_obj(h, o), y));
+    if let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let d = (ends[1] - c).normalize();
+        let a = c + (ends[1] - c) * 0.8;
+        let a = pos2(a.x, a.y);
+        h.mpress(a, true);
+        for i in 1..=10 {
+            h.move_to(a + egui::vec2(d.x, d.y) * (4.0 * i as f32) + egui::vec2(12.0 * i as f32 / 10.0, 0.0));
+        }
+        h.shot("p6list/04-mmb-axis");
+        h.mpress(a + egui::vec2(d.x, d.y) * 40.0 + egui::vec2(12.0, 0.0), false);
+        h.steps(2);
+    } else {
+        bad(&mut log, false, "no gizmo for the middle button");
+    }
+    let top1 = pt_obj(h, o).face_centre(pt_face(&pt_obj(h, o), y));
+    let dv = top1 - top0;
+    bad(&mut log, dv.y > 0.5 && dv.x.abs() < 1e-6 && dv.z.abs() < 1e-6, &format!("the middle drag on the Y arrow moved the top by {dv:?}"));
+    log.note(h, &format!("W, the middle button pressed on the Y arrow and dragged (a little sideways too): the top moved ({:+.2}, {:+.2}, {:+.2})", dv.x, dv.y, dv.z), o, Some(true), "05-mmb-moved");
+    h.key(Key::Q);
+
+    // 3. XSI's look: Object mode, a white-yellow wire on the object picked,
+    // the edges behind it hidden
+    h.key_now(Key::Num4);
+    let m = pt_obj(h, o);
+    let at = pt_screen(h, m.face_centre(pt_face(&m, z)));
+    h.move_to(at + egui::vec2(300.0, 0.0));
+    h.click(at);
+    h.move_to(at + egui::vec2(300.0, 200.0));
+    h.steps(2);
+    log.note(h, "Object mode, the cube clicked: its wire yellow, no edge seen through it", o, Some(true), "06-xsi-object");
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, o);
+    pt_click_edge(h, o, pt_edge(&m, DVec3::new(m.bounds().unwrap().1.x, m.face_centre(pt_face(&m, x)).y, m.bounds().unwrap().1.z)), false);
+    let hov = pt_screen(h, m.face_centre(pt_face(&m, z)));
+    h.move_to(hov);
+    h.steps(2);
+    let hv = h.st.fpoly.as_ref().unwrap().hover.clone();
+    bad(&mut log, matches!(hv, Hover::Edge(..)), &format!("Edge mode, the pointer in the middle of the front face: hover {hv:?}"));
+    log.note(h, &format!("Edge mode, an edge picked (red), the pointer in the middle of the front face, far from its edges: pre-selected {}", if matches!(hv, Hover::Edge(..)) { "its nearest edge (light red)" } else { "nothing" }), o, Some(true), "07-edge-preselect");
+
+    // 4. The Extrude's inset dot: Ctrl + E on the top, pulled up, then the
+    // dot dragged in
+    h.key_now(Key::Num3);
+    let o = pt_cube(h, 60.0);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 60.0, false);
+    h.steps(2);
+    let dot = h.st.fpoly.as_ref().unwrap().extrude_dot();
+    bad(&mut log, dot.is_some(), "no inset dot on the extrusion");
+    if let Some((_, w, k)) = dot {
+        let a = pt_screen(h, k);
+        h.move_to(a);
+        h.steps(2);
+        log.note(h, "Ctrl + E on the top, the middle button: pulled up; the pointer on the inset dot", o, Some(true), "08-extrude-dot");
+        let b = pt_screen(h, k + w * 4.0);
+        h.drag(a, b, 12, false);
+        h.shot("p6list/09-inset-drag");
+        h.press(b, false);
+        h.steps(2);
+    }
+    let off = match &h.st.fpoly.as_ref().unwrap().last {
+        Some(Last::Extrude { off, .. }) => *off,
+        _ => -1.0,
+    };
+    let m = pt_obj(h, o);
+    let t = pt_face(&m, y);
+    bad(&mut log, off > 1.0, &format!("the dot dragged in: inset {off:.2}"));
+    log.note(h, &format!("the dot dragged 4 mm in: inset {off:.2} mm, the top {:.2} mm² (20 × 20 before)", m.face_area(t)), o, Some(true), "10-extrude-inset");
+    h.key(Key::Enter);
+
+    // 5. Connect with no slide: two opposite edges of the front, Shift + C,
+    // the middle button: more segments, evenly spaced
+    let o = pt_cube(h, 120.0);
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let cx = (lo.x + hi.x) * 0.5;
+    let e1 = pt_edge(&m, DVec3::new(cx, hi.y, hi.z));
+    let e2 = pt_edge(&m, DVec3::new(cx, lo.y, hi.z));
+    pt_click_edge(h, o, e1, false);
+    pt_click_edge(h, o, e2, true);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    log.note(h, "Edge mode, the front's top and bottom edges, Shift + C: one line across", o, Some(true), "11-connect");
+    pt_mid(h, 50.0, false);
+    let segs = match &h.st.fpoly.as_ref().unwrap().last {
+        Some(Last::Connect { segs, .. }) => *segs,
+        _ => 0,
+    };
+    let m = pt_obj(h, o);
+    let mut xs: Vec<f64> = m.pos.iter().filter(|p| (p.y - hi.y).abs() < 1e-6 && (p.z - hi.z).abs() < 1e-6).map(|p| p.x).collect();
+    xs.sort_by(|a, b| a.total_cmp(b));
+    let gaps: Vec<String> = xs.windows(2).map(|w| format!("{:.2}", w[1] - w[0])).collect();
+    bad(&mut log, segs >= 3, &format!("the middle drag gave {segs} segments"));
+    log.note(h, &format!("the middle button right: {segs} segments, the top edge's pieces {} mm (even: no slide)", gaps.join(" ")), o, Some(true), "12-connect-segments");
+    h.key(Key::Enter);
+
+    // 6. His cube of 6 Dec.: the corners where the rounds meet edges not
+    // bevelled, quads round a pole as Maya's
+    let his: forme_poly::scene::Object = serde_json::from_str(include_str!("../../../forme-poly/tests/data/cube-6dec.json")).unwrap();
+    // a cube made by the app (its id the document's), then given his
+    // cube's base and steps, moved as a whole 420 mm along X
+    let o = pt_cube(h, 420.0);
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.checkpoint("His cube");
+        let ob = p.scene.get_mut(o).unwrap();
+        ob.name = his.name.clone();
+        ob.base = his.base.clone();
+        ob.bools = his.bools.clone();
+        ob.bevels = his.bevels.clone();
+        ob.edits = his.edits.clone();
+        ob.next_key = his.next_key;
+        ob.marker = None;
+        ob.transform(&|q| q + DVec3::new(420.0, 0.0, 0.0), glam::DMat3::IDENTITY);
+        p.changed();
+        p.refresh();
+        p.active = Some(o);
+        p.sel_objs = vec![o];
+    }
+    h.key_now(Key::Num4);
+    let m = pt_obj(h, o);
+    let tris = m.faces.iter().filter(|f| f.loops[0].len() == 3).count();
+    bad(&mut log, tris == 0, &format!("his cube has {tris} triangles"));
+    let (lo, hi) = m.bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 230.0, 0.6, 0.45);
+    log.note(h, &format!("his cube of 6 Dec. (19 edges bevelled at 2.09 in 2 segments): {tris} triangles"), o, Some(true), "13-his-cube");
+    pt_look(h, Vec3::new(21.2 + 420.0, 70.3, 5.9), 9.0, 0.75, 0.6);
+    h.shot("p6list/14-corner-t");
+    pt_look(h, Vec3::new(-21.2 + 420.0, 50.6, 5.9), 9.0, -0.75, 0.6);
+    h.shot("p6list/15-corner-foot");
+
+    // 7. Ctrl + G: two cubes grouped (closed: a click takes both), then
+    // Ctrl + Shift + G
+    let a = pt_cube(h, 180.0);
+    let b = pt_cube(h, 215.0);
+    pt_look(h, Vec3::new(197.5, 10.0, 0.0), 200.0, 0.6, 0.5);
+    h.key_now(Key::Num4);
+    let (ma, mb) = (pt_obj(h, a), pt_obj(h, b));
+    let (qa, qb) = (pt_screen(h, ma.face_centre(pt_face(&ma, z))), pt_screen(h, mb.face_centre(pt_face(&mb, z))));
+    h.click(qa);
+    h.hold(Modifiers::SHIFT);
+    h.click(qb);
+    h.hold(Modifiers::NONE);
+    pt_keys(h, Modifiers::CTRL, Key::G);
+    let groups = h.st.doc.groups.len();
+    h.click(pos2(1300.0, 820.0));
+    h.steps(2);
+    h.click(qa);
+    h.steps(2);
+    let both = h.st.fpoly.as_ref().unwrap().sel_objs.len();
+    bad(&mut log, groups == 1 && both == 2, &format!("Ctrl + G: {groups} groups, a click took {both} objects"));
+    log.note(h, &format!("two cubes picked, Ctrl + G: {groups} group; a click on one takes {both}"), a, Some(true), "16-group");
+    pt_keys(h, Modifiers::CTRL | Modifiers::SHIFT, Key::G);
+    let groups = h.st.doc.groups.len();
+    bad(&mut log, groups == 0, "Ctrl + Shift + G left a group");
+    log.note(h, &format!("Ctrl + Shift + G: {groups} group"), a, Some(true), "17-ungroup");
+
+    // 8. The Array from the selection bar's button
+    h.click(pos2(1300.0, 820.0));
+    h.click(qb);
+    h.steps(3);
+    let btn = h.ctx.data(|d| d.get_temp::<Pos2>(egui::Id::new("ctx-array")));
+    bad(&mut log, btn.is_some(), "no Array button in the selection bar");
+    if let Some(at) = btn {
+        h.move_to(at);
+        h.steps(2);
+        h.shot("p6list/18-bar-array-button");
+        h.click(at);
+        h.steps(3);
+    }
+    let arr = h.st.fpoly.as_ref().unwrap().scene.get(b).map(|o| o.edits.iter().any(|e| matches!(e.op, forme_poly::history::EditOp::Array(_)))).unwrap_or(false);
+    bad(&mut log, arr, "the bar's Array button made no Array");
+    let (lo, hi) = pt_obj(h, b).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 220.0, 0.5, 0.45);
+    log.note(h, &format!("the second cube, the bar's Array button: an Array {arr}, x from {:.1} to {:.1}", lo.x, hi.x), b, Some(true), "19-bar-array");
+
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/p6list.txt", h.out), text);
+    eprintln!("p6list: {} problem line(s)", log.bad);
 }
 
 fn o_steps_len(p: &nurbs_app::fpoly::AppState, obj: u32) -> usize {
@@ -14624,7 +14881,7 @@ fn poly_tools(h: &mut Harness) {
     pt_mid(h, 48.0, true);
     log.note(h, "Shift + middle drag (segments)", o, Some(true), "13-connect-segs");
     pt_mid(h, -60.0, false);
-    log.note(h, "middle drag left (slide)", o, Some(true), "14-connect-slide");
+    log.note(h, "middle drag left (no slide since 6 Dec.: nothing changes)", o, Some(true), "14-connect-slide");
     // the card's sliders: the same operation
     h.st.settings.show_scopes = true;
     h.steps(2);
