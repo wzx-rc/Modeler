@@ -1,0 +1,67 @@
+{
+ "etape": "a_x_5",
+ "clic_monde": [
+  5.0,
+  44.2
+ ],
+ "message": "Tube Path: 19.3 cm long, radius 1.13 cm, 37 cuts  ·  Edit: drag its start / end cuts  ·  QUAD MESH > Fill makes its quads",
+ "noeuds": [
+  "|PLASMA_lines|plasma_tube_path_06"
+ ],
+ "lu": {
+  "coupes": 37,
+  "longueur_lue": 19.326,
+  "start": 0.0,
+  "end": 19.326,
+  "rayon": 1.129,
+  "closed": false,
+  "axe_debut": [
+   0.06,
+   1.0,
+   0.07
+  ],
+  "axe_fin": [
+   0.97,
+   -0.12,
+   0.19
+  ],
+  "bout_debut": [
+   -6.67,
+   40.07,
+   6.05
+  ],
+  "bout_fin": [
+   9.6,
+   44.03,
+   5.72
+  ],
+  "x": [
+   -6.67,
+   9.6
+  ],
+  "y": [
+   40.07,
+   44.27
+  ]
+ },
+ "fill_retour": "['|PLASMA_lines|plasma_container_06|plasma_container_06_mesh']",
+ "fill_message": "plasma_container_06 made with 1 drawing. 704 quads on the tube (45 rings, 16 around, min angle 81 deg): Ctrl+Z to undo",
+ "maillage": {
+  "plasma_container_06_meshShape": {
+   "faces": 704,
+   "quads": 704,
+   "tris": 0,
+   "sommets": 720,
+   "angle_min": 81.2,
+   "angle_max": 99.7,
+   "bbox": [
+    -8.114,
+    39.936,
+    4.101,
+    9.96,
+    45.739,
+    7.573
+   ]
+  }
+ }
+}
