@@ -1,0 +1,24 @@
+{
+ "etape": "c_fill_plus_long",
+ "tube": "|PLASMA_lines|plasma_tube_path_03",
+ "retour": "['|PLASMA_lines|plasma_container_01|plasma_container_01_mesh']",
+ "message": "plasma_container_01 made with 1 drawing. 592 quads on the tube (38 rings, 16 around, min angle 37 deg): Ctrl+Z to undo",
+ "maillages": {
+  "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+   "faces": 592,
+   "quads": 592,
+   "tris": 0,
+   "sommets": 608,
+   "angle_min": 36.6,
+   "angle_max": 140.2,
+   "bbox": [
+    -5.704,
+    42.685,
+    4.242,
+    11.877,
+    45.711,
+    7.581
+   ]
+  }
+ }
+}

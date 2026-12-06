@@ -1,0 +1,37 @@
+{
+ "etape": "a_clic_x_-2",
+ "clic_monde": [
+  -2.0,
+  44.2
+ ],
+ "message": "Tube Path: 15.8 cm long, radius 1.13 cm, 31 cuts  ·  Edit: drag its start / end cuts  ·  QUAD MESH > Fill makes its quads",
+ "noeuds": [
+  "|PLASMA_lines|plasma_tube_path_01"
+ ],
+ "lu": {
+  "coupes": 31,
+  "longueur_lue": 15.774,
+  "start": 0.0,
+  "end": 15.774,
+  "rayon": 1.129,
+  "closed": false,
+  "bout_debut": [
+   -5.02,
+   43.96,
+   6.28
+  ],
+  "bout_fin": [
+   10.63,
+   44.14,
+   6.0
+  ],
+  "x": [
+   -5.02,
+   10.63
+  ],
+  "y": [
+   43.96,
+   44.27
+  ]
+ }
+}

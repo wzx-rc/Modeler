@@ -1,0 +1,10 @@
+{
+ "etape": "a_resume",
+ "plus_long": 5.0,
+ "plus_court": 0.0,
+ "noeuds": {
+  "-2.0": "|PLASMA_lines|plasma_tube_path_01",
+  "0.0": "|PLASMA_lines|plasma_tube_path_02",
+  "5.0": "|PLASMA_lines|plasma_tube_path_03"
+ }
+}

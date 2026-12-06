@@ -1,0 +1,86 @@
+{
+ "etape": "b_coupe_de_fin_au_dela",
+ "tube": "|PLASMA_lines|plasma_tube_path_02",
+ "edit_selected": true,
+ "message_edit": "Tube Path: drag a white cut along the tube (start / end), the sand handle for its radius. W saves, Esc leaves it",
+ "avant": {
+  "coupes": 29,
+  "longueur_lue": 14.82,
+  "start": 0.0,
+  "end": 14.82,
+  "rayon": 1.128,
+  "closed": false,
+  "bout_debut": [
+   -6.1,
+   43.31,
+   6.22
+  ],
+  "bout_fin": [
+   8.47,
+   44.23,
+   5.7
+  ],
+  "x": [
+   -6.1,
+   8.47
+  ],
+  "y": [
+   43.31,
+   44.27
+  ]
+ },
+ "bout_fin_avant": [
+  8.468,
+  44.231,
+  5.697
+ ],
+ "axe_au_bout": [
+  0.974,
+  -0.001,
+  -0.225
+ ],
+ "glisser_fin_3_cm": {
+  "message_pendant": "Tube Path: end cut moved, 17.83 cm long (14.82 cm read, 3.01 cm carried on straight)",
+  "message": "Tube Path: end cut moved, 17.83 cm long (14.82 cm read, 3.01 cm carried on straight)"
+ },
+ "apres": {
+  "coupes": 29,
+  "longueur_lue": 14.82,
+  "start": 0.0,
+  "end": 17.826,
+  "rayon": 1.128,
+  "closed": false,
+  "bout_debut": [
+   -6.1,
+   43.31,
+   6.22
+  ],
+  "bout_fin": [
+   11.4,
+   44.23,
+   5.02
+  ],
+  "x": [
+   -6.1,
+   8.47
+  ],
+  "y": [
+   43.31,
+   44.27
+  ]
+ },
+ "bout_fin_apres": [
+  11.397,
+  44.227,
+  5.02
+ ],
+ "validate": true,
+ "message_W": "Tube Path modified: 17.83 cm long, radius 1.13 cm (Ctrl+Z to undo)",
+ "donnees_apres_W": {
+  "closed": false,
+  "start": 0.0,
+  "end": 17.8259,
+  "scale": 1.0,
+  "cuts": 29
+ }
+}
