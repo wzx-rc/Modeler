@@ -1,0 +1,246 @@
+{
+ "etape": "b_x_5_coupe_de_fin_au_dela",
+ "clic_monde": [
+  5.0,
+  44.2
+ ],
+ "message_clic": "Tube Path: 16.9 cm long, radius 1.13 cm, 32 cuts  ·  Edit: drag its start / end cuts  ·  QUAD MESH > Fill makes its quads",
+ "tube": "|PLASMA_lines|plasma_tube_path_07",
+ "edit_selected": true,
+ "message_edit": "Tube Path: drag a white cut along the tube (start / end), the sand handle for its radius. W saves, Esc leaves it",
+ "avant": {
+  "coupes": 32,
+  "longueur_lue": 16.87,
+  "start": 0.0,
+  "end": 16.87,
+  "rayon": 1.129,
+  "closed": false,
+  "bout_debut": [
+   -6.8,
+   40.29,
+   6.59
+  ],
+  "bout_fin": [
+   7.42,
+   44.23,
+   5.98
+  ],
+  "x": [
+   -6.84,
+   7.42
+  ],
+  "y": [
+   40.29,
+   44.27
+  ]
+ },
+ "bout_fin_avant": [
+  7.423,
+  44.232,
+  5.978
+ ],
+ "axe_au_bout": [
+  0.975,
+  0.002,
+  -0.222
+ ],
+ "glisser_fin_3_cm": {
+  "message_pendant": "Tube Path: end cut moved, 19.87 cm long (16.87 cm read, 3.00 cm carried on straight)",
+  "message": "Tube Path: end cut moved, 19.87 cm long (16.87 cm read, 3.00 cm carried on straight)"
+ },
+ "apres": {
+  "coupes": 32,
+  "longueur_lue": 16.87,
+  "start": 0.0,
+  "end": 19.871,
+  "rayon": 1.129,
+  "closed": false,
+  "bout_debut": [
+   -6.8,
+   40.29,
+   6.59
+  ],
+  "bout_fin": [
+   10.35,
+   44.24,
+   5.31
+  ],
+  "x": [
+   -6.84,
+   7.42
+  ],
+  "y": [
+   40.29,
+   44.27
+  ]
+ },
+ "bout_fin_apres": [
+  10.349,
+  44.238,
+  5.312
+ ],
+ "autour_du_bout_lu__dx_cx_cy_cz_r": [
+  [
+   -1.5,
+   5.944,
+   44.233,
+   6.224,
+   1.128
+  ],
+  [
+   -1.25,
+   6.193,
+   44.232,
+   6.198,
+   1.13
+  ],
+  [
+   -1.0,
+   6.441,
+   44.231,
+   6.165,
+   1.134
+  ],
+  [
+   -0.75,
+   6.688,
+   44.231,
+   6.129,
+   1.137
+  ],
+  [
+   -0.5,
+   6.934,
+   44.231,
+   6.083,
+   1.137
+  ],
+  [
+   -0.25,
+   7.179,
+   44.231,
+   6.034,
+   1.147
+  ],
+  [
+   0.0,
+   7.423,
+   44.232,
+   5.978,
+   1.189
+  ],
+  [
+   0.25,
+   7.666,
+   44.232,
+   5.923,
+   1.189
+  ],
+  [
+   0.5,
+   7.91,
+   44.233,
+   5.867,
+   1.189
+  ],
+  [
+   0.75,
+   8.154,
+   44.233,
+   5.812,
+   1.189
+  ],
+  [
+   1.0,
+   8.398,
+   44.234,
+   5.756,
+   1.189
+  ],
+  [
+   1.25,
+   8.641,
+   44.234,
+   5.701,
+   1.189
+  ],
+  [
+   1.5,
+   8.885,
+   44.235,
+   5.645,
+   1.189
+  ],
+  [
+   1.75,
+   9.129,
+   44.235,
+   5.59,
+   1.189
+  ],
+  [
+   2.0,
+   9.373,
+   44.236,
+   5.534,
+   1.189
+  ],
+  [
+   2.25,
+   9.616,
+   44.236,
+   5.479,
+   1.189
+  ],
+  [
+   2.5,
+   9.86,
+   44.237,
+   5.423,
+   1.189
+  ],
+  [
+   2.75,
+   10.104,
+   44.237,
+   5.367,
+   1.189
+  ],
+  [
+   3.0,
+   10.348,
+   44.238,
+   5.312,
+   1.189
+  ]
+ ],
+ "validate": true,
+ "message_W": "Tube Path modified: 19.87 cm long, radius 1.13 cm (Ctrl+Z to undo)",
+ "donnees_apres_W": {
+  "closed": false,
+  "start": 0.0,
+  "end": 19.8707,
+  "scale": 1.0,
+  "cuts": 32
+ },
+ "fill_retour": "['|PLASMA_lines|plasma_container_07|plasma_container_07_mesh']",
+ "fill_message": "plasma_container_07 made with 1 drawing. 720 quads on the tube (46 rings, 16 around, min angle 83 deg): Ctrl+Z to undo",
+ "maillage": {
+  "plasma_container_07_meshShape": {
+   "faces": 720,
+   "quads": 720,
+   "tris": 0,
+   "sommets": 736,
+   "angle_min": 82.7,
+   "angle_max": 97.8,
+   "bbox": [
+    -8.226,
+    40.192,
+    3.962,
+    10.648,
+    45.51,
+    7.98
+   ]
+  }
+ }
+}
