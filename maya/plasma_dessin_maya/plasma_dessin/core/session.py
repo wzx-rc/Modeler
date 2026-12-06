@@ -720,6 +720,7 @@ class Session:
         self.tool = SEGMENT
         self.pending: Optional[Pending] = None
         self.hover: Optional[Target] = None
+        self.cursor_world = None     # where the cursor is now on the support (None: off it)
         self.gesture: Optional[dict] = None
         self.message = ""
         self.shift_held = False
@@ -1499,6 +1500,7 @@ class Session:
         s = self.settings
         g = self.gesture
         p = self.pending
+        self.cursor_world = ev.world      # v0.30.4: None off the scan (no snaps shown then)
         if ev.shift != self.shift_held:
             self.shift_held = ev.shift
         if g is not None and g["mode"] == "segments":
@@ -2614,7 +2616,7 @@ class Session:
         # v0.30.2 (PC test, Romain 15 h 44 « points volants »): the snap points are
         # drawn through the scan (x-ray), those of the far side too; only the ones
         # around the cursor are shown, where a snap can happen.
-        near = self.hover.pos if self.hover is not None else None
+        near = self.cursor_world
         reach = max(6.0 * self.settings.grid_step, 3.0)
         ov.scene_points = [sp.pos for sp in self._snaps()
                            if near is not None and geo.dist(sp.pos, near) <= reach]

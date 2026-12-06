@@ -1,4 +1,9 @@
-# PLASMA · Force Lines (v0.30.3)
+# PLASMA · Force Lines (v0.30.4)
+
+Fait en v0.30.4 : quand le curseur quitte le scan, ou quand on change de projection, aucune accroche ne reste affichée. Avant, elles restaient autour de la dernière position du curseur sur le scan.
+
+
+# Avant : v0.30.3
 
 Fait en v0.30.3 (suite des points volants) : les points d'accroche des traits sont dessinés à travers le scan, y compris ceux de la face cachée. Seuls ceux à moins de 6 cm du curseur s'affichent, là où une accroche peut se faire.
 

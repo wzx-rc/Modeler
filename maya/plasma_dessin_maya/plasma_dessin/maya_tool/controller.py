@@ -2389,6 +2389,7 @@ class Controller:
             self.scene.lifter.set_plane(None)  # plan posé pour l'ancien axe
             self._grid, self._quad, self._cells = [], [], []
         self.scene.lifter.set_frame(name)
+        self.session.cursor_world = None     # its (u, v) belonged to the old axis
         self.scene.invalidate()
         self.session._warn("Projection: %s. Draw in a view looking along this axis"
                            % self.scene.lifter.frame.label)
