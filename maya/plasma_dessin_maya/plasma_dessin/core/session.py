@@ -77,6 +77,7 @@ class _NoChunk:
         return False
 
 
+ASSIST_TRIES = 25     # v0.36.1: a one-click proposal: its pixel, then up to 24 around it
 ASSIST_KEYS = "Assist: W keeps the proposals (purple)   Esc drops them"
 TUBE_PATH_KEYS = "Click: the whole tube   Drag along it: a stretch   Esc: drop the drag   Ctrl+Z: undo"
 TUBE_EDIT_KEYS = ("Drag a white ring: start / end   Shift + drag a ring: new extension (centre) / its radius "
@@ -2569,25 +2570,28 @@ class Session:
 
     def _assist_item(self, prop, hits, scan, view):
         kind = prop["kind"]
-        if kind == "tube":
-            if not hits:
-                return None
-            p, n = hits[0]
-            tp = tpm.trace(scan, p, n)
-            if tp is None:
-                raise ValueError(tpm.trace.why)
-            a, b = tp.span()
-            lines = [tp.centre_line(), tp.ring(a, 24, 0.06), tp.ring(b, 24, 0.06)]
-            return {"data": self.export_tube(tp), "lines": lines, "label": "Tube Path"}
-        if kind == "bevel":
-            if not hits:
-                return None
-            p, n = hits[0]
-            bp = bpm.trace(scan, p, n, view=view)
-            if bp is None:
-                raise ValueError(bpm.trace.why)
-            bp = bpm.straighten(bp)
-            return {"data": self.export_bevel(bp), "lines": [bp.rail_a, bp.rail_b], "label": "Bevel Path"}
+        if kind in ("tube", "bevel"):
+            # v0.36.1: the click, then the hits around it (the Maya layer gives
+            # them nearest first) until one is read on the scan
+            why = None
+            for p, n in hits[:ASSIST_TRIES]:
+                if kind == "tube":
+                    tp = tpm.trace(scan, p, n)
+                    if tp is None:
+                        why = why or tpm.trace.why
+                        continue
+                    a, b = tp.span()
+                    lines = [tp.centre_line(), tp.ring(a, 24, 0.06), tp.ring(b, 24, 0.06)]
+                    return {"data": self.export_tube(tp), "lines": lines, "label": "Tube Path"}
+                bp = bpm.trace(scan, p, n, view=view)
+                if bp is None:
+                    why = why or bpm.trace.why
+                    continue
+                bp = bpm.straighten(bp)
+                return {"data": self.export_bevel(bp), "lines": [bp.rail_a, bp.rail_b], "label": "Bevel Path"}
+            if why:
+                raise ValueError(why)
+            return None
         if len(hits) < 2:
             return None
         ed = cl.Editor(cl.LINEAR)

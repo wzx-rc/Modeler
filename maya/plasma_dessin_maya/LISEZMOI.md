@@ -1,4 +1,13 @@
-# PLASMA · Force Lines (v0.36.0)
+# PLASMA · Force Lines (v0.36.1)
+
+Fait en v0.36.1 (essai de la 0.36.0 dans Maya : capture à l'endroit, rayons justes à 0,01° près, W / Échap / un seul Ctrl+Z OK) :
+- Sans clé API, la palette dit « Assist: no API key (set ANTHROPIC_API_KEY, then restart Maya) » au lieu du long texte coupé du paquet.
+- L'image envoyée à Claude ne montre plus les textes de l'outil (FREE DRAW, messages, aide) : seulement le scan et les dessins.
+- Un Tube Path ou un Bevel Path proposé un peu à côté de l'arrondi est cherché autour du point (6, 12 et 18 pixels de la capture, le plus proche d'abord). Avant, de face, un seul clic sur six tombait sur l'arrondi.
+- 424 tests.
+
+
+# Avant : v0.36.0
 
 Fait en v0.36.0 (Romain, 6 déc 2026 19 h 04 : « l'abonnement Claude Max dispose maintenant de 100$ de crédit API [...] comment les lier dans le script pour assister » ; carte de 20 h 13 : « Bouton Assist ») :
 - **Bouton Assist** (DRAW LINES, sous Import ScanTest) : Claude regarde la vue 3D active et le scan, et propose des Tube Path (un clic sur un tube), des Bevel Path (un clic sur un arrondi) et des traits (contours de faces, guides). Les propositions s'affichent en violet par-dessus le scan : **W** les garde (un seul Ctrl+Z les retire), **Échap** les retire. Le champ à côté du bouton est facultatif : ce que Claude doit regarder, avec tes mots (« la poignée », « les arrondis de la face avant »).

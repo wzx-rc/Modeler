@@ -156,6 +156,25 @@ def _assist_dir():
     return d
 
 
+def _assist_pixels(prop, size):
+    """v0.36.1 (PC test of 0.36.0: a Bevel Path was read on 1 click in 6, the
+    others a few pixels off the rounding): a one-click proposal is tried at its
+    pixel first, then around it (6, 12, 18 px of the capture), nearest first."""
+    if prop["kind"] == "line":
+        return prop["px"]
+    import math
+    u0, v0 = prop["px"][0]
+    w, h = size
+    out = [(u0, v0)]
+    for r in (6.0, 12.0, 18.0):
+        for k in range(8):
+            a = math.pi * 2.0 * (k + 0.5 * (r == 12.0)) / 8.0
+            u, v = u0 + r * math.cos(a), v0 + r * math.sin(a)
+            if 0 <= u < w and 0 <= v < h:
+                out.append((u, v))
+    return out
+
+
 def _assist_done():
     """v0.36.0: Claude's answer is back (the request ran in a thread)."""
     if _controller is not None:
@@ -235,6 +254,10 @@ def current_overlay():
     """Appelé par le plug-in d'aperçu à chaque rafraîchissement."""
     c = _controller
     if c is None or not c.active or _EXITING[0]:
+        return None
+    if c._assist_capturing:
+        # v0.36.1 (PC test of 0.36.0: the capture showed FREE DRAW, messages, help):
+        # Claude sees the scan and the drawings, not the tool's texts
         return None
     t0 = time.perf_counter()
     c._check_source()
@@ -435,6 +458,7 @@ class Controller:
         self._passive = None
         self._mmb_filter = None
         self._assist_job = None       # v0.36.0: the request running (dict), None when idle
+        self._assist_capturing = False   # v0.36.1: no overlay while the view is captured
 
     # ---------------------------------------------------------- écouteurs UI
     def add_listener(self, fn):
@@ -1781,7 +1805,7 @@ class Controller:
         if ses.pending is not None or ses.editing is not None:
             ses._warn("Assist: answer dropped, a drawing was in progress (ask again)")
             return
-        rays = [[job["unproject"](u, v) for (u, v) in p["px"]] for p in props]
+        rays = [[job["unproject"](u, v) for (u, v) in _assist_pixels(p, job["size"])] for p in props]
         if self.scene.lifter.scan is None:
             ses._warn("Assist: the scan was put away meanwhile")
             return
@@ -1795,7 +1819,13 @@ class Controller:
         view. The rays come from the view's matrices at the capture."""
         pw, ph = view.portWidth(), view.portHeight()
         img = om.MImage()
-        view.readColorBuffer(img, True)
+        self._assist_capturing = True
+        try:
+            view.refresh(False, True)
+            view.readColorBuffer(img, True)
+        finally:
+            self._assist_capturing = False
+            view.scheduleRefresh()
         k = min(1.0, self.ASSIST_LONG_SIDE / float(max(pw, ph)),
                 (self.ASSIST_AREA / float(max(1, pw * ph))) ** 0.5)
         w, h = max(1, int(round(pw * k))), max(1, int(round(ph * k)))

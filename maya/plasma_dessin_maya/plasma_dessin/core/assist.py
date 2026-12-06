@@ -28,6 +28,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # Maya sets HOME to Documents on Windows: the user's folder is USERPROFILE there.
 VENDOR = os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), ".plasma_dessin", "vendor")
 MAX_PROPOSALS = 12
+NO_KEY = "Assist: no API key (set ANTHROPIC_API_KEY, then restart Maya: see LISEZMOI)"
 
 SYSTEM = """You assist a 3D artist doing hard-surface retopology in Maya with PLASMA, a tool where the artist \
 draws force lines on a 3D scan and PLASMA fills them with clean quads.
@@ -219,8 +220,8 @@ def make_client():
         raise AssistError("Assist: the anthropic package is not installed for Maya (%s)" % VENDOR)
     try:
         return anthropic.Anthropic()
-    except Exception as exc:  # noqa: BLE001 - no credentials: said plainly
-        raise AssistError("Assist: no API key found (set ANTHROPIC_API_KEY, then restart Maya): %s" % exc)
+    except Exception:  # noqa: BLE001 - no credentials: said plainly
+        raise AssistError(NO_KEY)
 
 
 def ask(png, size, ctx, instruction="", client=None):
@@ -241,6 +242,10 @@ def ask(png, size, ctx, instruction="", client=None):
 
 def _why(exc, anthropic):
     """A short message for a failed request (typed SDK errors first)."""
+    # v0.36.1 (PC test of 0.36.0): without a key the SDK makes the client and
+    # fails at the request, with a long text the palette cut
+    if "authentication method" in str(exc) or "api_key" in str(exc):
+        return NO_KEY
     if anthropic is not None:
         if isinstance(exc, anthropic.AuthenticationError):
             return "Assist: the API key was refused (check ANTHROPIC_API_KEY)"

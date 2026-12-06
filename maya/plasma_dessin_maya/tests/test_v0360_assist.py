@@ -149,3 +149,21 @@ class TestSession(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFixes0361(unittest.TestCase):
+    """v0.36.1 (essai PC de la 0.36.0)."""
+
+    def test_no_key_said_plainly(self):
+        err = TypeError('"Could not resolve authentication method. Expected one of api_key, auth_token, '
+                        'or credentials to be set."')
+        with self.assertRaises(assist.AssistError) as cm:
+            assist.ask(b"png", SIZE, {}, "", client=FakeClient(error=err))
+        self.assertEqual(str(cm.exception), assist.NO_KEY)
+
+    def test_click_beside_the_tube_tried_around(self):
+        s = session()
+        # the click itself off the scan, the rays around it on the tube
+        n = s.assist_build([{"kind": "tube", "px": [(0, 0)], "closed": False, "why": ""}],
+                           [[down(5.0, 3.0), down(5.0, 2.5), down(5.0, 0.4)]], view=(0.0, 0.0, -1.0))
+        self.assertEqual(n, 1)
