@@ -1,0 +1,880 @@
+{
+ "version": "0.38.0",
+ "etapes": [
+  {
+   "etape": "a_input_mesh",
+   "bouton_import_scantest": [],
+   "attribut_scan_test": false,
+   "slot_au_depart": {
+    "texte": "",
+    "placeholder": "no input mesh",
+    "bouton": "Pick",
+    "visible": true
+   },
+   "pick_sans_selection": {
+    "texte": "",
+    "message": "Select the scan mesh in the scene first, then \"Scan\""
+   },
+   "import_s": 5.3,
+   "tete": "|HEAD_GPT_Origin1",
+   "sommets": 1190698,
+   "shading_avant": [
+    "tripo_convert_37f38baa_9aa1_4d75_a5bc_14c4d3bf1c33_shd_SG",
+    "tripo_convert_37f38baa_9aa1_4d75_a5bc_14c4d3bf1c33_shd_SG"
+   ],
+   "visible": true,
+   "pick_s": 0.0,
+   "slot_apres_pick": "HEAD_GPT_Origin1",
+   "message": "Source mesh: HEAD_GPT_Origin1. Drawings lie on it, offset by 0.1",
+   "lifter": {
+    "nom": "|HEAD_GPT_Origin1",
+    "actif": true,
+    "cote": "+Y"
+   },
+   "offset": 0.24,
+   "auto_side_au_depart": true,
+   "auto_side": false,
+   "set_projection": "True",
+   "cote": "+Z",
+   "bbox": [
+    -27.1,
+    60.3,
+    -36.9,
+    27.1,
+    134.1,
+    36.9
+   ],
+   "port": [
+    3237,
+    1764
+   ]
+  },
+  {
+   "etape": "b_polyline_romain",
+   "purge": [],
+   "clics": [
+    {
+     "px": [
+      1594,
+      440
+     ],
+     "ancre": [
+      -8.001,
+      101.984,
+      20.928
+     ],
+     "uv": [
+      -8.001,
+      101.984
+     ],
+     "clic_s": 0.021,
+     "points": 1,
+     "message": ""
+    },
+    {
+     "px": [
+      1703,
+      543
+     ],
+     "ancre": [
+      -4.096,
+      104.524,
+      23.874
+     ],
+     "uv": [
+      -4.096,
+      104.524
+     ],
+     "clic_s": 0.018,
+     "points": 2,
+     "message": ""
+    },
+    {
+     "px": [
+      1756,
+      699
+     ],
+     "ancre": [
+      -9.378,
+      113.394,
+      26.949
+     ],
+     "uv": [
+      -9.378,
+      113.394
+     ],
+     "clic_s": 0.009,
+     "points": 3,
+     "message": ""
+    },
+    {
+     "px": [
+      1779,
+      634
+     ],
+     "ancre": [
+      0.121,
+      106.412,
+      25.656
+     ],
+     "uv": [
+      0.121,
+      106.412
+     ],
+     "clic_s": 0.017,
+     "points": 4,
+     "message": ""
+    },
+    {
+     "px": [
+      1736,
+      627
+     ],
+     "ancre": [
+      -9.887,
+      110.92,
+      26.427
+     ],
+     "uv": [
+      -9.887,
+      110.92
+     ],
+     "clic_s": 0.012,
+     "points": 5,
+     "message": ""
+    }
+   ],
+   "avant_W": {
+    "outil": "trace",
+    "pending": "trace",
+    "points": 5,
+    "editing": null,
+    "message": "",
+    "actif": true
+   },
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_trace_01"
+   ],
+   "apres_W": {
+    "outil": "trace",
+    "pending": "trace",
+    "points": 5,
+    "editing": "0025A3C6-4F21-3A3F-F466-D881E059C25B",
+    "message": "Polyline validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+    "actif": true
+   },
+   "cote": "+Z",
+   "ancres_enregistrees": 0,
+   "points_de_courbe": null,
+   "ecart_points_enregistres_aux_ancres_cm": [
+    0.243,
+    0.695,
+    0.706,
+    0.53,
+    0.282
+   ],
+   "mesure": {
+    "points": 104,
+    "longueur_3d_cm": 48.409,
+    "pas_3d_max_cm": 2.618,
+    "saut_profondeur_max_cm": 2.594,
+    "profondeur_min_max": [
+     101.7,
+     116.37
+    ],
+    "z_min_max": [
+     23.25,
+     26.65
+    ],
+    "points_caches_derriere_le_scan": 16,
+    "points_hors_du_scan_a_l_ecran": 0,
+    "devant_le_scan_cm_min_median_max": [
+     -2.277,
+     0.6,
+     5.499
+    ],
+    "angle_max_entre_segments_deg": 167.3,
+    "angles_de_plus_de_45_deg": 7,
+    "somme_des_segments_entre_clics_cm": 38.491,
+    "rapport_longueur_sur_segments": 1.258,
+    "ecart_max_a_la_droite_a_l_ecran_px": 74.5,
+    "ecart_moyen_px": 24.2
+   },
+   "edition_auto": true
+  },
+  {
+   "etape": "b_polyline_face",
+   "purge": [],
+   "clics": [
+    {
+     "px": [
+      1298,
+      812
+     ],
+     "ancre": [
+      -8.002,
+      101.971,
+      20.882
+     ],
+     "uv": [
+      -8.002,
+      101.971
+     ],
+     "clic_s": 0.009,
+     "points": 1,
+     "message": ""
+    },
+    {
+     "px": [
+      1468,
+      898
+     ],
+     "ancre": [
+      -4.032,
+      104.494,
+      23.888
+     ],
+     "uv": [
+      -4.032,
+      104.494
+     ],
+     "clic_s": 0.006,
+     "points": 2,
+     "message": ""
+    },
+    {
+     "px": [
+      1615,
+      1062
+     ],
+     "ancre": [
+      0.024,
+      108.978,
+      24.695
+     ],
+     "uv": [
+      0.024,
+      108.978
+     ],
+     "clic_s": 0.009,
+     "points": 3,
+     "message": ""
+    },
+    {
+     "px": [
+      1746,
+      905
+     ],
+     "ancre": [
+      3.987,
+      104.495,
+      24.833
+     ],
+     "uv": [
+      3.987,
+      104.495
+     ],
+     "clic_s": 0.011,
+     "points": 4,
+     "message": ""
+    },
+    {
+     "px": [
+      1830,
+      832
+     ],
+     "ancre": [
+      7.129,
+      102.195,
+      23.902
+     ],
+     "uv": [
+      7.129,
+      102.195
+     ],
+     "clic_s": 0.007,
+     "points": 5,
+     "message": ""
+    }
+   ],
+   "avant_W": {
+    "outil": "trace",
+    "pending": "trace",
+    "points": 5,
+    "editing": null,
+    "message": "",
+    "actif": true
+   },
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_trace_01"
+   ],
+   "apres_W": {
+    "outil": "trace",
+    "pending": "trace",
+    "points": 5,
+    "editing": "04F54733-4653-AF78-8106-4DBD50A5A875",
+    "message": "Polyline validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+    "actif": true
+   },
+   "cote": "+Z",
+   "ancres_enregistrees": 0,
+   "points_de_courbe": null,
+   "ecart_points_enregistres_aux_ancres_cm": [
+    0.255,
+    0.709,
+    0.277,
+    0.638,
+    0.398
+   ],
+   "mesure": {
+    "points": 61,
+    "longueur_3d_cm": 22.267,
+    "pas_3d_max_cm": 0.83,
+    "saut_profondeur_max_cm": 0.76,
+    "profondeur_min_max": [
+     84.72,
+     89.88
+    ],
+    "z_min_max": [
+     23.75,
+     26.39
+    ],
+    "points_caches_derriere_le_scan": 0,
+    "points_hors_du_scan_a_l_ecran": 0,
+    "devant_le_scan_cm_min_median_max": [
+     0.077,
+     0.506,
+     3.769
+    ],
+    "angle_max_entre_segments_deg": 103.1,
+    "angles_de_plus_de_45_deg": 4,
+    "somme_des_segments_entre_clics_cm": 22.132,
+    "rapport_longueur_sur_segments": 1.006,
+    "ecart_max_a_la_droite_a_l_ecran_px": 22.7,
+    "ecart_moyen_px": 9.78
+   },
+   "edition_auto": true
+  },
+  {
+   "etape": "c1_draw_curve_5_clics_romain",
+   "purge": [],
+   "clics": [
+    {
+     "px": [
+      1594,
+      440
+     ],
+     "ancre": [
+      -8.001,
+      101.984,
+      20.928
+     ],
+     "uv": [
+      -8.001,
+      101.984
+     ],
+     "clic_s": 0.013,
+     "points": 1,
+     "message": "Draw Curve: 1 point"
+    },
+    {
+     "px": [
+      1703,
+      543
+     ],
+     "ancre": [
+      -4.096,
+      104.524,
+      23.874
+     ],
+     "uv": [
+      -4.096,
+      104.524
+     ],
+     "clic_s": 0.008,
+     "points": 2,
+     "message": "Draw Curve: 2 points"
+    },
+    {
+     "px": [
+      1756,
+      699
+     ],
+     "ancre": [
+      -9.378,
+      113.394,
+      26.949
+     ],
+     "uv": [
+      -9.378,
+      113.394
+     ],
+     "clic_s": 0.01,
+     "points": 3,
+     "message": "Draw Curve: 3 points"
+    },
+    {
+     "px": [
+      1779,
+      634
+     ],
+     "ancre": [
+      0.121,
+      106.412,
+      25.656
+     ],
+     "uv": [
+      0.121,
+      106.412
+     ],
+     "clic_s": 0.012,
+     "points": 4,
+     "message": "Draw Curve: 4 points"
+    },
+    {
+     "px": [
+      1736,
+      627
+     ],
+     "ancre": [
+      -9.887,
+      110.92,
+      26.427
+     ],
+     "uv": [
+      -9.887,
+      110.92
+     ],
+     "clic_s": 0.033,
+     "points": 5,
+     "message": "Draw Curve: 5 points"
+    }
+   ],
+   "avant_W": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 5,
+    "editing": null,
+    "message": "Draw Curve: 5 points",
+    "actif": true
+   },
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 5,
+    "editing": "48F032DF-4E5D-A464-7F46-6999DBB236AF",
+    "message": "Draw Curve validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+    "actif": true
+   },
+   "cote": "+Z",
+   "ancres_enregistrees": 0,
+   "points_de_courbe": 5,
+   "mesure": {
+    "points": 120,
+    "longueur_3d_cm": 47.514,
+    "pas_3d_max_cm": 1.833,
+    "saut_profondeur_max_cm": 1.81,
+    "profondeur_min_max": [
+     103.24,
+     115.23
+    ],
+    "z_min_max": [
+     21.0,
+     27.28
+    ],
+    "points_caches_derriere_le_scan": 15,
+    "points_hors_du_scan_a_l_ecran": 0,
+    "devant_le_scan_cm_min_median_max": [
+     -2.98,
+     0.599,
+     5.503
+    ],
+    "angle_max_entre_segments_deg": 149.9,
+    "angles_de_plus_de_45_deg": 13,
+    "somme_des_segments_entre_clics_cm": 39.146,
+    "rapport_longueur_sur_segments": 1.214
+   },
+   "edition_auto": true
+  },
+  {
+   "etape": "c2_draw_curve_auto_path_romain",
+   "purge": [],
+   "curve_auto": true,
+   "trait_ecran_px": 427.2,
+   "trait_3d_sous_le_curseur_cm": 46.81,
+   "trait_saut_max_sous_le_curseur_cm": 8.7,
+   "trait_corde_cm": 10.66,
+   "message_pendant": "",
+   "trait_s": 0.29,
+   "apres_le_trait": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 10,
+    "editing": null,
+    "message": "Draw Curve, Auto Path: 10 points  ·  click: next point  ·  drag a point or its handles to correct  ·  W",
+    "actif": true
+   },
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 10,
+    "editing": "A078CAD0-4712-C7A1-6089-CE94F567F64E",
+    "message": "Draw Curve validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+    "actif": true
+   },
+   "cote": "+Z",
+   "ancres_enregistrees": 2,
+   "points_de_courbe": 10,
+   "mesure": {
+    "points": 138,
+    "longueur_3d_cm": 48.188,
+    "pas_3d_max_cm": 3.978,
+    "saut_profondeur_max_cm": 3.96,
+    "profondeur_min_max": [
+     101.55,
+     112.79
+    ],
+    "z_min_max": [
+     21.0,
+     26.67
+    ],
+    "points_caches_derriere_le_scan": 72,
+    "points_hors_du_scan_a_l_ecran": 0,
+    "devant_le_scan_cm_min_median_max": [
+     -7.717,
+     -0.13,
+     0.604
+    ],
+    "angle_max_entre_segments_deg": 159.3,
+    "angles_de_plus_de_45_deg": 11,
+    "somme_des_segments_entre_clics_cm": 46.806,
+    "rapport_longueur_sur_segments": 1.03
+   },
+   "edition_auto": true,
+   "reference_0370": "trait de 18 cm : ligne de 62,08 cm, saut 10,21 cm"
+  },
+  {
+   "etape": "c1_draw_curve_5_clics_face",
+   "purge": [],
+   "clics": [
+    {
+     "px": [
+      1298,
+      812
+     ],
+     "ancre": [
+      -8.002,
+      101.971,
+      20.882
+     ],
+     "uv": [
+      -8.002,
+      101.971
+     ],
+     "clic_s": 0.012,
+     "points": 1,
+     "message": "Draw Curve: 1 point"
+    },
+    {
+     "px": [
+      1468,
+      898
+     ],
+     "ancre": [
+      -4.032,
+      104.494,
+      23.888
+     ],
+     "uv": [
+      -4.032,
+      104.494
+     ],
+     "clic_s": 0.01,
+     "points": 2,
+     "message": "Draw Curve: 2 points"
+    },
+    {
+     "px": [
+      1615,
+      1062
+     ],
+     "ancre": [
+      0.024,
+      108.978,
+      24.695
+     ],
+     "uv": [
+      0.024,
+      108.978
+     ],
+     "clic_s": 0.008,
+     "points": 3,
+     "message": "Draw Curve: 3 points"
+    },
+    {
+     "px": [
+      1746,
+      905
+     ],
+     "ancre": [
+      3.987,
+      104.495,
+      24.833
+     ],
+     "uv": [
+      3.987,
+      104.495
+     ],
+     "clic_s": 0.015,
+     "points": 4,
+     "message": "Draw Curve: 4 points"
+    },
+    {
+     "px": [
+      1830,
+      832
+     ],
+     "ancre": [
+      7.129,
+      102.195,
+      23.902
+     ],
+     "uv": [
+      7.129,
+      102.195
+     ],
+     "clic_s": 0.022,
+     "points": 5,
+     "message": "Draw Curve: 5 points"
+    }
+   ],
+   "avant_W": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 5,
+    "editing": null,
+    "message": "Draw Curve: 5 points",
+    "actif": true
+   },
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 5,
+    "editing": "BACD0AC9-489D-1A81-8155-7D91072AEFFC",
+    "message": "Draw Curve validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+    "actif": true
+   },
+   "cote": "+Z",
+   "ancres_enregistrees": 0,
+   "points_de_courbe": 5,
+   "mesure": {
+    "points": 77,
+    "longueur_3d_cm": 24.57,
+    "pas_3d_max_cm": 0.808,
+    "saut_profondeur_max_cm": 0.75,
+    "profondeur_min_max": [
+     85.61,
+     90.36
+    ],
+    "z_min_max": [
+     21.79,
+     26.45
+    ],
+    "points_caches_derriere_le_scan": 0,
+    "points_hors_du_scan_a_l_ecran": 0,
+    "devant_le_scan_cm_min_median_max": [
+     0.038,
+     0.477,
+     2.129
+    ],
+    "angle_max_entre_segments_deg": 74.0,
+    "angles_de_plus_de_45_deg": 5,
+    "somme_des_segments_entre_clics_cm": 21.672,
+    "rapport_longueur_sur_segments": 1.134
+   },
+   "edition_auto": true
+  },
+  {
+   "etape": "c2_draw_curve_auto_path_face",
+   "purge": [],
+   "curve_auto": true,
+   "trait_ecran_px": 726.5,
+   "trait_3d_sous_le_curseur_cm": 29.78,
+   "trait_saut_max_sous_le_curseur_cm": 2.7,
+   "trait_corde_cm": 15.43,
+   "message_pendant": "",
+   "trait_s": 0.15,
+   "apres_le_trait": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 16,
+    "editing": null,
+    "message": "Draw Curve, Auto Path: 16 points  ·  click: next point  ·  drag a point or its handles to correct  ·  W",
+    "actif": true
+   },
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 16,
+    "editing": "5F4584E7-4FF0-AC08-6A55-E693AAFD48E1",
+    "message": "Draw Curve validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+    "actif": true
+   },
+   "cote": "+Z",
+   "ancres_enregistrees": 2,
+   "points_de_courbe": 16,
+   "mesure": {
+    "points": 121,
+    "longueur_3d_cm": 24.694,
+    "pas_3d_max_cm": 1.306,
+    "saut_profondeur_max_cm": 1.292,
+    "profondeur_min_max": [
+     85.96,
+     90.76
+    ],
+    "z_min_max": [
+     21.53,
+     26.55
+    ],
+    "points_caches_derriere_le_scan": 2,
+    "points_hors_du_scan_a_l_ecran": 0,
+    "devant_le_scan_cm_min_median_max": [
+     -1.1,
+     0.319,
+     1.247
+    ],
+    "angle_max_entre_segments_deg": 71.3,
+    "angles_de_plus_de_45_deg": 2,
+    "somme_des_segments_entre_clics_cm": 29.785,
+    "rapport_longueur_sur_segments": 0.829
+   },
+   "edition_auto": true,
+   "reference_0370": "trait de 18 cm : ligne de 62,08 cm, saut 10,21 cm"
+  }
+ ],
+ "erreurs": [],
+ "cibles_zone": [
+  [
+   -8.0,
+   102.0,
+   20.959
+  ],
+  [
+   -4.0,
+   104.5,
+   23.864
+  ],
+  [
+   -0.0,
+   109.0,
+   24.811
+  ],
+  [
+   4.0,
+   104.5,
+   24.825
+  ],
+  [
+   8.0,
+   102.0,
+   22.188
+  ]
+ ],
+ "termine": true
+}
