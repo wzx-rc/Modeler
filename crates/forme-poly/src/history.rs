@@ -90,6 +90,25 @@ pub enum EditOp {
     Mirror { p: [f64; 3], n: [f64; 3] },
     LoopCut { edge: ERef, t: f64 },
     Cut { pts: Vec<CutPt> },
+    /// Maya's Slide: each point towards `plus` (t > 0) or `minus` (t < 0)
+    /// by that share of the way (t in [-1, 1]).
+    Slide { rails: Vec<SlideRef>, t: f64 },
+    /// Blender's Solidify: the whole surface given a thickness `t`, its
+    /// faces where `offset` says (−1 behind them, 1 in front).
+    Solidify { t: f64, offset: f64 },
+    /// Maya's Circularize: each loop of points on a circle (`scale` times
+    /// their mean distance), the points inside following.
+    Circularize { loops: Vec<Vec<VRef>>, inner: Vec<VRef>, scale: f64 },
+    /// Blender's Array: copies of what the steps before it made.
+    Array(crate::tools::Array),
+}
+
+/// A point's rails for Slide.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SlideRef {
+    pub v: VRef,
+    pub plus: Option<VRef>,
+    pub minus: Option<VRef>,
 }
 
 impl EditOp {
@@ -110,6 +129,10 @@ impl EditOp {
             EditOp::Mirror { .. } => "Mirror",
             EditOp::LoopCut { .. } => "Edge loop",
             EditOp::Cut { .. } => "Multi-Cut",
+            EditOp::Slide { .. } => "Slide",
+            EditOp::Solidify { .. } => "Solidify",
+            EditOp::Circularize { .. } => "Circularize",
+            EditOp::Array(_) => "Array",
         }
     }
 
@@ -175,7 +198,92 @@ impl EditOp {
                     }
                 }
             }
+            EditOp::Slide { rails, .. } => {
+                for r in rails {
+                    v(&mut r.v);
+                    r.plus.iter_mut().for_each(v);
+                    r.minus.iter_mut().for_each(v);
+                }
+            }
+            EditOp::Solidify { .. } => {}
+            EditOp::Circularize { loops, inner, .. } => {
+                loops.iter_mut().flatten().for_each(v);
+                inner.iter_mut().for_each(v);
+            }
+            EditOp::Array(a) => {
+                let ax = lin * DVec3::from_array(a.axis);
+                let k = ax.length();
+                if k > 1e-12 {
+                    a.axis = (ax / k).to_array();
+                    a.gap *= k;
+                }
+                p(&mut a.centre);
+            }
         }
+    }
+
+    /// Its points, edges and faces named, each given to `f` (the app takes
+    /// what was named on an Array's copy back onto its source).
+    pub fn refs_mut(&mut self, v: &mut dyn FnMut(&mut VRef), e: &mut dyn FnMut(&mut ERef), fr: &mut dyn FnMut(&mut FRef)) {
+        match self {
+            EditOp::Move { pts } => pts.iter_mut().for_each(|(r, _)| v(r)),
+            EditOp::Inset { faces, .. } | EditOp::Extrude { faces, .. } | EditOp::DeleteFaces { faces } => faces.iter_mut().for_each(fr),
+            EditOp::ExtrudeEdges { edges, .. } | EditOp::DeleteEdges { edges } => edges.iter_mut().for_each(e),
+            EditOp::Connect { edges, verts, only, .. } => {
+                edges.iter_mut().for_each(&mut *e);
+                verts.iter_mut().for_each(&mut *v);
+                if let Some(o) = only {
+                    o.iter_mut().for_each(fr);
+                }
+            }
+            EditOp::Bridge { faces, edges, .. } => {
+                faces.iter_mut().for_each(fr);
+                edges.iter_mut().for_each(e);
+            }
+            EditOp::Merge { verts, pieces, .. } => {
+                verts.iter_mut().for_each(&mut *v);
+                pieces.iter_mut().flatten().for_each(v);
+            }
+            EditOp::Weld { pairs } => {
+                for (a, b) in pairs {
+                    v(a);
+                    v(b);
+                }
+            }
+            EditOp::DeleteVerts { verts } => verts.iter_mut().for_each(v),
+            EditOp::FillHole { only } => {
+                if let Some(o) = only {
+                    o.iter_mut().for_each(e);
+                }
+            }
+            EditOp::LoopCut { edge, .. } => e(edge),
+            EditOp::Cut { pts } => {
+                for c in pts {
+                    match c {
+                        CutPt::Vertex(r) => v(r),
+                        CutPt::Edge(r, _) => e(r),
+                    }
+                }
+            }
+            EditOp::Slide { rails, .. } => {
+                for r in rails {
+                    v(&mut r.v);
+                    r.plus.iter_mut().for_each(&mut *v);
+                    r.minus.iter_mut().for_each(&mut *v);
+                }
+            }
+            EditOp::Circularize { loops, inner, .. } => {
+                loops.iter_mut().flatten().for_each(&mut *v);
+                inner.iter_mut().for_each(v);
+            }
+            EditOp::Mirror { .. } | EditOp::Solidify { .. } | EditOp::Array(_) => {}
+        }
+    }
+
+    /// Whether it acts on components it names (else on the whole object:
+    /// a Mirror, a Solidify, an Array, a Fill Hole of every border).
+    pub fn names_components(&self) -> bool {
+        !matches!(self, EditOp::Mirror { .. } | EditOp::Solidify { .. } | EditOp::Array(_) | EditOp::FillHole { only: None })
     }
 }
 
@@ -216,6 +324,8 @@ pub struct Made {
     pub missing: usize,
     /// The part was closed before and is open after (a merge, a weld).
     pub opened: bool,
+    /// An Array's copies (their moves, the source's faces).
+    pub array: Option<crate::tools::ArrayMade>,
 }
 
 // ---- naming ------------------------------------------------------------
@@ -642,6 +752,47 @@ pub fn apply(m: &mut Mesh, op: &EditOp) -> Result<Made, String> {
             made.edges = crate::ops::loop_cut(m, (a, b), *t);
         }
         EditOp::Cut { pts } => cut(m, pts, &mut made)?,
+        EditOp::Slide { rails, t } => {
+            let mut fd = Finder::new(m);
+            let mut rs = Vec::new();
+            for r in rails {
+                match fd.vert(&r.v) {
+                    Some(x) => rs.push(crate::tools::Rail { v: x, plus: r.plus.as_ref().and_then(|p| fd.vert(p)), minus: r.minus.as_ref().and_then(|p| fd.vert(p)) }),
+                    None => made.missing += 1,
+                }
+            }
+            if rs.is_empty() {
+                return Err(gone("points"));
+            }
+            crate::tools::slide(m, &rs, *t);
+            made.verts = rs.iter().map(|r| r.v).collect();
+            let on: HashSet<u32> = made.verts.iter().copied().collect();
+            made.edges = m.edges().into_iter().filter(|(a, b)| on.contains(a) && on.contains(b)).collect();
+        }
+        EditOp::Solidify { t, offset } => {
+            let r = crate::tools::solidify(m, *t, *offset)?;
+            made.faces = r.inner.into_iter().chain(r.rims).collect();
+        }
+        EditOp::Circularize { loops, inner, scale } => {
+            let mut fd = Finder::new(m);
+            let mut ls = Vec::new();
+            for l in loops {
+                let (vs, miss) = fd.verts(l);
+                made.missing += miss;
+                if vs.len() >= 3 {
+                    ls.push(vs);
+                }
+            }
+            if ls.is_empty() {
+                return Err(gone("points"));
+            }
+            let (ins, _) = fd.verts(inner);
+            crate::tools::circularize(m, &ls, &ins, *scale)?;
+            made.verts = ls.into_iter().flatten().collect();
+        }
+        EditOp::Array(a) => {
+            made.array = Some(crate::tools::array(m, a)?);
+        }
     }
     Ok(made)
 }

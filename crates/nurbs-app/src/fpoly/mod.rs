@@ -17,6 +17,7 @@ pub mod samples;
 pub use forme_poly::scene;
 pub mod select;
 pub mod state;
+pub mod sym;
 pub mod ui;
 
 pub use state::AppState;

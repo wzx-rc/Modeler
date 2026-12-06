@@ -18,6 +18,7 @@ pub mod bevel;
 pub mod ops;
 pub mod edit;
 pub mod maya;
+pub mod tools;
 pub mod history;
 pub mod scene;
 

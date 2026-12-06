@@ -2037,6 +2037,9 @@ fn main() {
     if want("popen") {
         poly_open(&mut h);
     }
+    if want("p5tools") {
+        poly_five(&mut h);
+    }
     if want("pbevel") {
         poly_bevel(&mut h);
     }
@@ -13523,14 +13526,19 @@ fn pm_mark(h: &mut Harness, at: Pos2, m: Modifiers, k: usize, shot: Option<&str>
     h.hold(m);
     h.rpress(at, true);
     h.steps(18);
-    let a = k as f32 * std::f32::consts::FRAC_PI_4;
-    let to = at + egui::vec2(a.sin(), -a.cos()) * 80.0;
+    // k + 8: shown towards octant k, let go back in the middle (nothing run)
+    let a = (k % 8) as f32 * std::f32::consts::FRAC_PI_4;
+    let mut to = at + egui::vec2(a.sin(), -a.cos()) * 80.0;
     for i in 1..=6 {
         h.move_to(at + (to - at) * (i as f32 / 6.0));
     }
     if let Some(s) = shot {
         h.steps(2);
         h.shot(s);
+    }
+    if k >= 8 {
+        to = at;
+        h.move_to(to);
     }
     h.rpress(to, false);
     h.hold(Modifiers::NONE);
@@ -13636,7 +13644,7 @@ fn poly_maya(h: &mut Harness) {
     pm_mark(h, at, Modifiers::NONE, 4, Some("pmaya/07-menu-select"));
     log.note(h, "the right button held on the cube, let go down (Face)", o, Some(true), "08-menu-face");
     pt_click_face(h, o, top, false);
-    pm_mark(h, at, Modifiers::SHIFT, 5, Some("pmaya/09-menu-tools"));
+    pm_mark(h, at, Modifiers::SHIFT, 5 + 8, Some("pmaya/09-menu-tools"));
     pm_mark(h, at, Modifiers::CTRL, 0, Some("pmaya/10-menu-convert"));
     log.note(h, "Ctrl + right button, let go up (To Edges)", o, Some(true), "11-menu-to-edges");
 
@@ -14242,6 +14250,267 @@ fn poly_open(h: &mut Harness) {
     let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
     let _ = std::fs::write(format!("{}/popen.txt", h.out), text);
     eprintln!("popen: {} problem line(s)", log.bad);
+}
+
+// ---- p5tools: Live symmetry, Slide, Solidify, Circularize, Array ---------
+
+/// The middle button dragged by `d` points from the view's lower middle
+/// (Shift held: a Slide on picked points or edges).
+fn p5_mid(h: &mut Harness, d: egui::Vec2, shift: bool) {
+    let a = pos2(700.0, 650.0);
+    h.hold(if shift { Modifiers::SHIFT } else { Modifiers::NONE });
+    h.mpress(a, true);
+    for i in 1..=12 {
+        h.move_to(a + d * (i as f32 / 12.0));
+    }
+    h.mpress(a + d, false);
+    h.hold(Modifiers::NONE);
+    h.steps(1);
+}
+
+/// The move gizmo's arrow `axis` dragged `px` points along it.
+fn p5_arrow(h: &mut Harness, axis: usize, px: f32) -> bool {
+    h.key(egui::Key::W);
+    h.steps(2);
+    let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() else {
+        eprintln!("p5tools: !! no gizmo");
+        return false;
+    };
+    let d = (ends[axis] - c).normalize();
+    let a = c + (ends[axis] - c) * 0.8;
+    h.drag(pos2(a.x, a.y), pos2(a.x + d.x * px, a.y + d.y * px), 12, true);
+    h.steps(2);
+    true
+}
+
+/// A fresh primitive at x, picked, the camera on it.
+fn p5_prim(h: &mut Harness, prim: nurbs_app::fpoly::state::Prim, x: f64) -> u32 {
+    h.key(egui::Key::Num4);
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.create_at_origin(prim);
+    let id = p.sel_objs[0];
+    p.checkpoint("Move");
+    p.scene.get_mut(id).unwrap().base.translate(DVec3::new(x, 0.0, 0.0));
+    p.changed();
+    p.refresh();
+    p.active = Some(id);
+    let (lo, hi) = p.mesh_of(id).and_then(|m| m.bounds()).unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 150.0, 0.6, 0.5);
+    id
+}
+
+/// Romain, 6 Dec., 8 h 39: "Ok pour : Symétrie Live / Slide à la Maya /
+/// Solidify / Circulize / Array à la Blender". Each in the Poly tab by
+/// keys and pointer (the symmetry switched on and an Array made Radial
+/// through the calls their controls make); each gesture logged with the
+/// mesh's check in `p5tools.txt`, shots `p5tools/NN-…`.
+fn poly_five(h: &mut Harness) {
+    use egui::Key;
+    use nurbs_app::fpoly::state::Prim;
+    use nurbs_app::fpoly::sym::{SymSpace, Symmetry};
+    h.reset(Doc::default(), "Poly five tools");
+    h.key(Key::F3);
+    h.steps(3);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "p5tools" };
+    let (x, y, z) = (DVec3::X, DVec3::Y, DVec3::Z);
+
+    // 1. Live symmetry across the object's X: a face picked brings its
+    // twin, the gizmo moves both the mirrored way; points likewise
+    let o = pt_cube(h, 0.0);
+    h.st.fpoly.as_mut().unwrap().set_symmetry(Some(Symmetry { axis: 0, space: SymSpace::Object }));
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, x), false);
+    let n = h.st.fpoly.as_ref().unwrap().sel_faces.len();
+    log.note(h, &format!("symmetry X (Object) on, a click on the +X face: {n} faces picked (its twin)"), o, Some(true), "01-sym-faces");
+    p5_arrow(h, 0, 40.0);
+    let (lo, hi) = pt_obj(h, o).bounds().unwrap();
+    log.note(h, &format!("the X arrow dragged out: x from {:.2} to {:.2} (both sides)", lo.x, hi.x), o, Some(true), "02-sym-move");
+    if (lo.x + hi.x).abs() > 1e-6 || hi.x < 10.5 {
+        log.bad += 1;
+        log.lines.push("!! the two sides did not move the mirrored way".into());
+    }
+    h.key(Key::Q);
+    h.key_now(Key::Num1);
+    let m = pt_obj(h, o);
+    let (_, hi) = m.bounds().unwrap();
+    let corner = (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - DVec3::new(hi.x, hi.y, hi.z)).length().total_cmp(&(m.pos[b as usize] - DVec3::new(hi.x, hi.y, hi.z)).length())).unwrap();
+    pt_click_vert(h, o, corner, false);
+    let n = h.st.fpoly.as_ref().unwrap().sel_verts.len();
+    p5_arrow(h, 1, 30.0);
+    let m = pt_obj(h, o);
+    let up: Vec<String> = m.pos.iter().filter(|p| p.y > hi.y + 0.1).map(|p| format!("({:.2}, {:.2}, {:.2})", p.x, p.y, p.z)).collect();
+    log.note(h, &format!("a top corner clicked ({n} points picked), the Y arrow dragged up: {} up {}", up.len(), up.join(" ")), o, Some(true), "03-sym-points");
+    h.key(Key::Q);
+    h.st.fpoly.as_mut().unwrap().set_symmetry(None);
+
+    // 2. Slide: a loop round the sides (S, Ctrl + click), picked by a
+    // double-click; Shift + right: the list under the menu, Slide; the
+    // middle button slides it; Shift + middle drag slides a point
+    let o = pt_cube(h, 60.0);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    h.key(Key::S);
+    h.steps(1);
+    let at = pt_screen(h, DVec3::new(hi.x - 1.0, c.y, hi.z));
+    h.hold(Modifiers::CTRL);
+    h.move_to(at);
+    h.click(at);
+    h.hold(Modifiers::NONE);
+    h.key(Key::Enter);
+    h.key_now(Key::Num2);
+    let e = pt_screen(h, DVec3::new(c.x, c.y, hi.z));
+    // half a second after the Knife's click (else egui counts a triple click)
+    h.steps(30);
+    h.click(e);
+    h.click(e);
+    h.steps(2);
+    let n = h.st.fpoly.as_ref().unwrap().sel_edges.len();
+    log.note(h, &format!("a loop cut round the sides, double-clicked: {n} edges picked"), o, Some(true), "04-loop");
+    h.hold(Modifiers::SHIFT);
+    h.rpress(e, true);
+    h.steps(18);
+    let to = e + egui::vec2(0.0, 117.0);
+    for i in 1..=8 {
+        h.move_to(e + (to - e) * (i as f32 / 8.0));
+    }
+    h.steps(2);
+    h.shot("p5tools/05-menu-list");
+    h.rpress(to, false);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    p5_mid(h, egui::vec2(0.0, -50.0), false);
+    let ys: Vec<String> = {
+        let m = pt_obj(h, o);
+        let p = h.st.fpoly.as_ref().unwrap();
+        p.sel_edges.iter().flat_map(|&(a, b)| [a, b]).map(|v| format!("{:.2}", m.pos[v as usize].y)).collect()
+    };
+    log.note(h, &format!("Shift + right, Slide in the list, then the middle button up: the loop at y {}", ys.join(" ")), o, Some(true), "06-slide-edges");
+    p5_mid(h, egui::vec2(0.0, 30.0), true);
+    log.note(h, "Shift + middle drag down: a second Slide, back a little", o, Some(true), "07-slide-again");
+    // a point of the front face's loop edge slid along the edge going right
+    h.key_now(Key::Num1);
+    let m = pt_obj(h, o);
+    let (_, hi) = m.bounds().unwrap();
+    let pts: Vec<u32> = (0..m.pos.len() as u32).filter(|&v| (m.pos[v as usize].z - hi.z).abs() < 1e-6 && m.pos[v as usize].y > lo.y + 1e-6 && m.pos[v as usize].y < hi.y - 1e-6).collect();
+    let left = pts.iter().copied().min_by(|&a, &b| m.pos[a as usize].x.total_cmp(&m.pos[b as usize].x)).unwrap();
+    pt_click_vert(h, o, left, false);
+    let before = pt_obj(h, o).pos[left as usize];
+    p5_mid(h, egui::vec2(0.0, -40.0), true);
+    let after = pt_obj(h, o).pos[left as usize];
+    log.note(h, &format!("Vertex mode, the loop's front left point, Shift + middle drag up: moved ({:+.2}, {:+.2}, {:+.2}) along its edge", after.x - before.x, after.y - before.y, after.z - before.z), o, Some(true), "08-slide-point");
+
+    // 3. Circularize: the top inset, crossed (Shift + C), its four quads
+    // made round (Alt + C), smaller by the middle button, pulled up
+    let o = pt_cube(h, 120.0);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    h.key(Key::I);
+    pt_mid(h, -20.0, false);
+    h.key(Key::Enter);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let top = m.bounds().unwrap().1.y;
+    let mut tops: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.99 && (m.face_centre(f).y - top).abs() < 1e-6).collect();
+    // the four nearest the top's middle (the ring's quads lie round them)
+    let (lo, hi) = m.bounds().unwrap();
+    let mid = (lo + hi) * 0.5;
+    let off = |f: usize| {
+        let c = m.face_centre(f);
+        (c.x - mid.x).hypot(c.z - mid.z)
+    };
+    tops.sort_by(|&a, &b| off(a).total_cmp(&off(b)));
+    for (i, &f) in tops.iter().take(4).enumerate() {
+        pt_click_face(h, o, f, i > 0);
+    }
+    log.note(h, &format!("the top inset and crossed (I, Shift + C), its {} middle quads picked", h.st.fpoly.as_ref().unwrap().sel_faces.len()), o, Some(true), "09-crossed");
+    pt_keys(h, Modifiers::ALT, Key::C);
+    log.note(h, "Alt + C: their border on a circle", o, Some(true), "10-circularize");
+    pt_mid(h, -40.0, false);
+    log.note(h, "the middle button: a smaller circle", o, Some(true), "11-circle-smaller");
+    h.key(Key::Enter);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 70.0, false);
+    h.key(Key::Enter);
+    log.note(h, "Ctrl + E, the middle button: a round boss", o, Some(true), "12-boss");
+
+    // 4. Solidify: a plane given a thickness (Alt + S), thicker by the
+    // middle button; a box whose top was deleted, hollow with even walls
+    let o = p5_prim(h, Prim::Plane, 180.0);
+    pt_keys(h, Modifiers::ALT, Key::S);
+    log.note(h, "a plane, Alt + S", o, Some(true), "13-solidify-plane");
+    pt_mid(h, 60.0, false);
+    log.note(h, "the middle button: thicker", o, Some(true), "14-solidify-thicker");
+    h.key(Key::Enter);
+    let o = pt_cube(h, 240.0);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    h.key(Key::Delete);
+    h.steps(2);
+    h.key_now(Key::Num4);
+    pt_keys(h, Modifiers::ALT, Key::S);
+    let v = pt_obj(h, o).volume();
+    log.note(h, &format!("a cube's top deleted, Alt + S: volume {v:.1} mm³ (walls all round)"), o, Some(true), "15-solidify-box");
+    let (lo, hi) = pt_obj(h, o).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 110.0, 0.6, 1.0);
+    h.shot("p5tools/16-solidify-box-above");
+
+    // 5. Array: Ctrl + Shift + D, more copies by the middle button, a face
+    // of the fourth copy inset and pushed in (made on the source: every
+    // copy has it), then made Radial
+    let o = pt_cube(h, 320.0);
+    pt_keys(h, Modifiers::CTRL | Modifiers::SHIFT, Key::D);
+    log.note(h, "Ctrl + Shift + D: an Array of 3", o, Some(true), "17-array");
+    pt_mid(h, 48.0, false);
+    let (lo, hi) = pt_obj(h, o).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 240.0, 0.35, 0.45);
+    log.note(h, &format!("the middle button: x from {:.1} to {:.1}", lo.x, hi.x), o, Some(true), "18-array-more");
+    h.key(Key::Enter);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let fronts: Vec<usize> = {
+        let mut f: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).z > 0.99).collect();
+        f.sort_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x));
+        f
+    };
+    let fourth = fronts[3.min(fronts.len() - 1)];
+    pt_click_face(h, o, fourth, false);
+    h.key(Key::I);
+    h.key(Key::Enter);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, -50.0, false);
+    h.key(Key::Enter);
+    let p = h.st.fpoly.as_ref().unwrap();
+    let steps: Vec<String> = p.scene.get(o).unwrap().edits.iter().map(|e| e.op.name().to_string()).collect();
+    log.note(h, &format!("the fourth copy's front inset and pushed in: made on the source (steps {})", steps.join(", ")), o, Some(true), "19-array-edit");
+    {
+        use forme_poly::tools::{Array, ArrayKind};
+        let p = h.st.fpoly.as_mut().unwrap();
+        let key = p.scene.get(o).unwrap().edits.iter().find(|e| matches!(e.op, forme_poly::history::EditOp::Array(_))).unwrap().key;
+        let a = match p.edit_op(o, key) {
+            Some(forme_poly::history::EditOp::Array(a)) => a.clone(),
+            _ => unreachable!(),
+        };
+        p.last = Some(nurbs_app::fpoly::state::Last::Array { obj: o, key, a: a.clone() });
+        p.last_picked = Some(p.picked());
+        let (mid, size) = p.array_source().unwrap();
+        p.set_array(Array { kind: ArrayKind::Radial, count: 8, axis: [0.0, 1.0, 0.0], centre: (mid - x * size.x.max(size.z) * 1.6).to_array(), angle: 360.0, ..a });
+    }
+    let (lo, hi) = pt_obj(h, o).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 220.0, 0.6, 0.9);
+    log.note(h, "its card: Radial, 8 round Y", o, Some(true), "20-array-radial");
+    let _ = z;
+
+    pt_look(h, Vec3::new(180.0, 10.0, 0.0), 420.0, 0.5, 0.6);
+    h.key_now(Key::Num4);
+    h.shot("p5tools/21-all");
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/p5tools.txt", h.out), text);
+    eprintln!("p5tools: {} problem line(s)", log.bad);
 }
 
 fn o_steps_len(p: &nurbs_app::fpoly::AppState, obj: u32) -> usize {

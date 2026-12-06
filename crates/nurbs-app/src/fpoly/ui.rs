@@ -5,7 +5,7 @@
 use crate::fpoly::state::{fmt, AppState, Gesture, Hover, Last, MarkKind, Marking, Mode, Orient, Press, Prim, Tool, H_FREE};
 use egui::{pos2, vec2, Align2, Color32, Event, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind};
 use forme_poly::Op;
-use glam::Vec2;
+use glam::{DVec3, Vec2};
 use crate::icons::Icon;
 use crate::theme::{self, medium, regular, semibold, DIVIDER, LABEL, PANEL, PANEL_BORDER, TEXT, TEXT2, TEXT_STRONG};
 use crate::widgets;
@@ -185,7 +185,11 @@ fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
                 gesture = Gesture::Marking;
             }
             2 => {
-                if st.begin_mid_edit(p, m.shift) {
+                // Maya's Slide: Shift + middle drag on picked edges or points
+                if m.shift && st.slide_ready() {
+                    st.begin_slide_drag(p);
+                    gesture = Gesture::Mid;
+                } else if st.begin_mid_edit(p, m.shift) {
                     gesture = Gesture::Mid;
                 } else if let Some(ax) = st.gizmo_pick.filter(|&a| st.pivot().is_some() && handle_fits(st.tool, a)) {
                     // Maya: the middle button drags the handle picked last,
@@ -366,16 +370,21 @@ fn keys(ctx: &egui::Context, st: &mut AppState) {
             (Key::B, _, _) => st.bevel(),
             (Key::M, false, _) if m.alt => st.mirror(),
             (Key::M, false, _) => st.merge(),
+            (Key::C, false, _) if m.alt => st.circularize(),
             (Key::C, false, true) => st.connect(),
             (Key::A, false, true) => st.fill_hole(),
             (Key::I, true, _) => st.toggle_isolate(),
             (Key::I, false, _) => st.inset(),
             (Key::E, true, _) => st.extrude(),
             // the Knife on K or S, as in the Forme tab
+            // Solidify (Alt + S, as the Forme tab's Shell)
+            (Key::S, false, _) if m.alt => st.solidify(),
             (Key::K, false, _) | (Key::S, false, false) => st.start_cut(),
             (Key::C, false, _) => st.toggle_chamfer(),
             (Key::Z, true, false) => st.undo(),
             (Key::Z, true, true) | (Key::Y, true, _) => st.redo(),
+            // Array (Ctrl + Shift + D, as the Forme tab's)
+            (Key::D, true, true) => st.array(),
             (Key::D, true, _) => st.duplicate(),
             (Key::Backspace, _, _) if st.tool == Tool::Cut && st.cut.is_some() => {
                 st.cut_back();
@@ -439,6 +448,10 @@ enum Item {
     FillHole,
     Merge,
     TargetWeld,
+    Slide,
+    Circularize,
+    Solidify,
+    Array,
     OrientWorld,
     OrientObject,
     OrientComponent,
@@ -465,15 +478,33 @@ fn items(kind: MarkKind, mode: Mode) -> [Slot; 8] {
             None,
         ],
         MarkKind::Tools => match mode {
-            Mode::Object => [Some((Cut, "Multi-Cut")), None, Some((Bevel, "Bevel")), None, Some((Sub, "Boolean Sub")), None, Some((Union, "Boolean Union")), None],
+            Mode::Object => [Some((Cut, "Multi-Cut")), Some((Solidify, "Solidify")), Some((Bevel, "Bevel")), Some((Array, "Array")), Some((Sub, "Boolean Sub")), None, Some((Union, "Boolean Union")), None],
             Mode::Edge => [Some((Connect, "Connect")), Some((Cut, "Multi-Cut")), Some((Bevel, "Bevel")), Some((FillHole, "Fill Hole")), Some((Bridge, "Bridge")), Some((Merge, "Merge")), Some((Extrude, "Extrude")), Some((TargetWeld, "Target Weld"))],
-            Mode::Face => [Some((Extrude, "Extrude")), Some((Cut, "Multi-Cut")), Some((Inset, "Inset")), Some((Bevel, "Bevel")), Some((Bridge, "Bridge")), None, Some((Connect, "Connect")), None],
-            Mode::Vertex => [Some((Connect, "Connect")), Some((Cut, "Multi-Cut")), Some((Merge, "Merge")), None, Some((TargetWeld, "Target Weld")), None, Some((FillHole, "Fill Hole")), None],
+            Mode::Face => [Some((Extrude, "Extrude")), Some((Cut, "Multi-Cut")), Some((Inset, "Inset")), Some((Bevel, "Bevel")), Some((Bridge, "Bridge")), Some((Circularize, "Circularize")), Some((Connect, "Connect")), Some((Solidify, "Solidify"))],
+            Mode::Vertex => [Some((Connect, "Connect")), Some((Cut, "Multi-Cut")), Some((Merge, "Merge")), Some((Slide, "Slide")), Some((TargetWeld, "Target Weld")), Some((Circularize, "Circularize")), Some((FillHole, "Fill Hole")), None],
         },
     }
 }
 
+/// Maya's list under a full marking menu (its eight places taken): Shift +
+/// right in Edge mode, Slide and Circularize.
+fn more(kind: MarkKind, mode: Mode) -> &'static [(Item, &'static str)] {
+    match (kind, mode) {
+        (MarkKind::Tools, Mode::Edge) => &[(Item::Slide, "Slide"), (Item::Circularize, "Circularize")],
+        _ => &[],
+    }
+}
+
+/// Where the list's rows lie, under the south item.
+fn more_rects(at: Vec2, n: usize) -> Vec<Rect> {
+    (0..n).map(|i| Rect::from_min_size(pos2(at.x - 70.0, at.y + 104.0 + i as f32 * 28.0), vec2(140.0, 26.0))).collect()
+}
+
 fn marking_item(kind: MarkKind, mode: Mode, at: Vec2, p: Vec2) -> Option<Item> {
+    let list = more(kind, mode);
+    if let Some(i) = more_rects(at, list.len()).iter().position(|r| r.contains(pos2(p.x, p.y))) {
+        return Some(list[i].0);
+    }
     let d = p - at;
     if d.length() < 22.0 {
         return None;
@@ -518,6 +549,12 @@ fn run_item(st: &mut AppState, item: Item, over: Option<u32>) {
         Item::FillHole => st.fill_hole(),
         Item::Merge => st.merge(),
         Item::TargetWeld => st.start_weld(),
+        Item::Slide => {
+            st.slide(None);
+        }
+        Item::Circularize => st.circularize(),
+        Item::Solidify => st.solidify(),
+        Item::Array => st.array(),
         Item::OrientWorld => set_orient(st, Orient::World),
         Item::OrientObject => set_orient(st, Orient::Object),
         Item::OrientComponent => set_orient(st, Orient::Component),
@@ -560,6 +597,13 @@ fn marking_menu(ui: &egui::Painter, st: &AppState) {
         let rect = Rect::from_center_size(at + lean * size, size);
         ui.rect(rect, 8.0, if on { theme::accent_bg() } else { PANEL() }, Stroke::new(1.0, if on { theme::accent_border() } else { PANEL_BORDER() }), StrokeKind::Inside);
         ui.galley(rect.center() - g.size() / 2.0, g, TEXT_STRONG());
+    }
+    // Maya's list under it
+    let list = more(mk.kind, st.mode);
+    for ((item, label), rect) in list.iter().zip(more_rects(mk.at, list.len())) {
+        let on = sel == Some(*item);
+        ui.rect(rect, 6.0, if on { theme::accent_bg() } else { PANEL() }, Stroke::new(1.0, if on { theme::accent_border() } else { PANEL_BORDER() }), StrokeKind::Inside);
+        ui.text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, *label, medium(13.0), if on { theme::accent_text() } else { TEXT_STRONG() });
     }
 }
 
@@ -630,6 +674,20 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 if widgets::icon_btn(ui, Icon::ModeFace, false, "Fill Hole (Shift + A): the open border closed by one face", 28.0).clicked() {
                     st.fill_hole();
                 }
+                if widgets::icon_btn(ui, Icon::PolySlide, matches!(st.last, Some(Last::Slide { .. })), "Slide (Maya's): picked edges across their faces, picked points along their edges · Shift + middle drag: it follows the pointer", 28.0).clicked() {
+                    st.slide(None);
+                }
+                if widgets::icon_btn(ui, Icon::Circularize, matches!(st.last, Some(Last::Circularize { .. })), "Circularize (Alt + C): a loop of edges, the faces' border or the points put on a circle · middle drag: its radius", 28.0).clicked() {
+                    st.circularize();
+                }
+                if widgets::icon_btn(ui, Icon::Shell, matches!(st.last, Some(Last::Solidify { .. })), "Solidify (Alt + S): the surface given a thickness · middle drag: the thickness", 28.0).clicked() {
+                    st.solidify();
+                }
+                if widgets::icon_btn(ui, Icon::Array, matches!(st.last, Some(Last::Array { .. })), "Array (Ctrl + Shift + D): the object repeated along an axis or round it, live · middle drag: the count", 28.0).clicked() {
+                    st.array();
+                }
+                widgets::island_sep(ui);
+                sym_controls(ui, st);
                 widgets::island_sep(ui);
                 if widgets::icon_btn(ui, Icon::Undo, false, "Undo (Ctrl + Z)", 28.0).clicked() {
                     st.undo();
@@ -643,6 +701,33 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             });
         });
     });
+}
+
+/// The live symmetry (Maya's): Off, X, Y, Z, and World / Object (the
+/// plane through the world's origin or the object's middle). Drawn in the
+/// app's centre island (Poly tab) and in the standalone top bar.
+pub fn sym_controls(ui: &mut egui::Ui, st: &mut AppState) {
+    use crate::fpoly::sym::{SymSpace, Symmetry};
+    let small = |ui: &mut egui::Ui, t: &str| {
+        let g = ui.painter().layout_no_wrap(t.to_string(), theme::mono(10.0), TEXT2());
+        let (r, _) = ui.allocate_exact_size(vec2(g.size().x + 2.0, 28.0), Sense::hover());
+        ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+    };
+    small(ui, "SYM");
+    let cur = st.symmetry.map(|s| s.axis as i32).unwrap_or(-1);
+    let items: [(i32, &str, &str); 4] = [(-1, "OFF", ""), (0, "X", ""), (1, "Y", ""), (2, "Z", "")];
+    if let Some(a) = widgets::seg_inline_tinted(ui, "poly-sym", &items, cur, &[TEXT2(), theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z]) {
+        let s = (a >= 0).then(|| Symmetry { axis: a as usize, space: st.sym_space });
+        st.set_symmetry(s);
+    }
+    if st.symmetry.is_some() {
+        let items = [(SymSpace::World, "WORLD", ""), (SymSpace::Object, "OBJECT", "")];
+        if let Some(sp) = widgets::seg_inline(ui, "poly-sym-space", &items, st.sym_space) {
+            st.sym_space = sp;
+            let axis = st.symmetry.map(|s| s.axis).unwrap_or(0);
+            st.set_symmetry(Some(Symmetry { axis, space: sp }));
+        }
+    }
 }
 
 fn left_panel(ctx: &egui::Context, st: &mut AppState) {
@@ -1069,11 +1154,12 @@ pub fn dock_kind(st: &AppState) -> Option<&'static str> {
     if popup_subject(st).is_some() {
         return Some("Poly modifiers");
     }
-    if st.mode == Mode::Object && st.sel_objs.len() == 1 && st.scene.get(st.sel_objs[0]).is_some_and(|o| o.has_history()) {
-        return Some("Poly modifiers");
-    }
+    // the operation just made first (a Solidify or an Array in Object mode)
     if st.last_open() && !matches!(st.last, Some(Last::Bevel { .. })) {
         return Some("Poly operation");
+    }
+    if st.mode == Mode::Object && st.sel_objs.len() == 1 && st.scene.get(st.sel_objs[0]).is_some_and(|o| o.has_history()) {
+        return Some("Poly modifiers");
     }
     if st.mode == Mode::Edge {
         return Some("Poly edges");
@@ -1085,11 +1171,11 @@ pub fn dock_kind(st: &AppState) -> Option<&'static str> {
 pub fn dock_card(ui: &mut egui::Ui, st: &mut AppState) {
     if let Some((bool_of, bevels)) = popup_subject(st) {
         popup_body(ui, st, bool_of, &bevels);
+    } else if st.last_open() && !matches!(st.last, Some(Last::Bevel { .. })) {
+        last_card(ui, st);
     } else if st.mode == Mode::Object && st.sel_objs.len() == 1 {
         let obj = st.sel_objs[0];
         modifiers(ui, st, obj);
-    } else if st.last_open() && !matches!(st.last, Some(Last::Bevel { .. })) {
-        last_card(ui, st);
     } else if st.mode == Mode::Edge {
         select_edges(ui, st);
     }
@@ -1149,10 +1235,111 @@ fn last_card(ui: &mut egui::Ui, st: &mut AppState) {
                 }
             }
         }
+        Last::Slide { t, .. } => {
+            widgets::section(ui, "Slide");
+            let mut pc = t * 100.0;
+            if pslider(ui, "Slide", &mut pc, Scale::Lin(-100.0, 100.0), "%").0 {
+                st.redo_last((pc.round() / 100.0).clamp(-1.0, 1.0), 0);
+            }
+        }
+        Last::Solidify { t, offset, .. } => {
+            widgets::section(ui, "Solidify");
+            let mut a = t.max(0.01);
+            if pslider(ui, "Thickness", &mut a, Scale::Log(0.01, 500.0), "mm").0 {
+                st.redo_last(a, 0);
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (o, name, tip) in [(-1.0, "In", "The thickness behind the faces (the surface stays where it is)"), (0.0, "Across", "Half on each side of the surface"), (1.0, "Out", "The thickness in front of the faces")] {
+                    if widgets::chip(ui, None, name, (offset - o).abs() < 1e-9, tip).clicked() && (offset - o).abs() > 1e-9 {
+                        st.set_solidify_offset(o);
+                    }
+                }
+            });
+        }
+        Last::Circularize { scale, .. } => {
+            widgets::section(ui, "Circularize");
+            let mut pc = scale * 100.0;
+            if pslider(ui, "Radius", &mut pc, Scale::Lin(10.0, 300.0), "%").0 {
+                st.redo_last((pc.round() / 100.0).max(0.05), 0);
+            }
+        }
+        Last::Array { a, .. } => array_card(ui, st, a),
         Last::Bevel { .. } => {}
     }
     if let Some(r) = &st.readout {
         ui.label(egui::RichText::new(r.clone()).font(regular(12.0)).color(TEXT2()));
+    }
+}
+
+/// Blender's Array, set from its card: Linear or Radial, the count, the
+/// axis, the offsets (relative to the source's size, and a gap in mm) or
+/// the angle and the radius round the axis, Merge.
+fn array_card(ui: &mut egui::Ui, st: &mut AppState, a: forme_poly::tools::Array) {
+    use forme_poly::tools::ArrayKind;
+    widgets::section(ui, "Array");
+    let (mid, size) = st.array_source().unwrap_or((DVec3::ZERO, DVec3::splat(10.0)));
+    let mut b = a.clone();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if widgets::chip(ui, None, "Linear", a.kind == ArrayKind::Linear, "Each copy moved along the axis from the one before").clicked() {
+            b.kind = ArrayKind::Linear;
+        }
+        if widgets::chip(ui, None, "Radial", a.kind == ArrayKind::Radial, "The copies turned round the axis through a centre beside the source").clicked() && a.kind != ArrayKind::Radial {
+            b.kind = ArrayKind::Radial;
+            // round the up axis, through a point beside the source
+            b.axis = [0.0, 1.0, 0.0];
+            b.centre = (mid - DVec3::X * size.x.max(size.z).max(1.0)).to_array();
+            b.angle = 360.0;
+            b.count = b.count.max(6);
+        }
+        ui.add_space(8.0);
+        for (k, name) in ["X", "Y", "Z"].iter().enumerate() {
+            let mut ax = [0.0; 3];
+            ax[k] = 1.0;
+            let on = DVec3::from_array(a.axis).normalize_or(DVec3::X).dot(DVec3::from_array(ax)).abs() > 0.9999;
+            if widgets::chip(ui, None, name, on, "The axis: along it (Linear), round it (Radial)").clicked() && !on {
+                b.axis = ax;
+            }
+        }
+    });
+    let mut n = a.count as f64;
+    if pslider(ui, "Count", &mut n, Scale::Int(2.0, 64.0, 14.0), "").0 {
+        b.count = n.round().clamp(1.0, forme_poly::tools::ARRAY_MAX as f64) as usize;
+    }
+    let ax = DVec3::from_array(a.axis).normalize_or(DVec3::X);
+    match a.kind {
+        ArrayKind::Linear => {
+            let mut r = a.rel;
+            if pslider(ui, "Relative", &mut r, Scale::Lin(0.0, 3.0), "×").0 {
+                b.rel = (r * 100.0).round() / 100.0;
+            }
+            let ext = size.dot(ax).abs().max(1.0);
+            let mut g = a.gap;
+            if pslider(ui, "Gap", &mut g, Scale::Lin(-ext, ext * 2.0), "mm").0 {
+                b.gap = round_sig(g);
+            }
+        }
+        ArrayKind::Radial => {
+            let mut an = a.angle;
+            if pslider(ui, "Angle", &mut an, Scale::Lin(0.0, 360.0), "°").0 {
+                b.angle = an.round();
+            }
+            // the centre's distance from the source's middle, across the axis
+            let c = DVec3::from_array(a.centre);
+            let off = (c - mid) - ax * (c - mid).dot(ax);
+            let mut rad = off.length().max(0.01);
+            if pslider(ui, "Radius", &mut rad, Scale::Log(0.01, 1000.0), "mm").0 {
+                let way = if off.length() > 1e-9 { off / off.length() } else { ax.any_orthonormal_vector() };
+                b.centre = (mid + ax * (c - mid).dot(ax) + way * rad).to_array();
+            }
+        }
+    }
+    if widgets::chip(ui, None, "Merge", a.merge, "The points the copies share made one").clicked() {
+        b.merge = !a.merge;
+    }
+    if b != a {
+        st.set_array(b);
     }
 }
 
@@ -1310,10 +1497,10 @@ pub fn help_lines(st: &AppState) -> (&'static str, Vec<(&'static str, &'static s
     let lines: &[(&str, &str)] = match (st.tool, st.mode) {
         (Tool::Create(_), _) => &[("Move", "it follows the pointer: on a face (its middle catches), else the ground"), ("Click", "put there"), ("Ctrl", "no catch"), ("Esc / right click", "cancel")],
         (Tool::Cut, _) => &[("S / K", "Multi-Cut (Maya's Knife)"), ("Click", "a point on an edge (a corner catches), joined to the one before"), ("Shift", "steps of 25 %"), ("Ctrl + click", "an edge loop (shown first)"), ("First point", "closes the chain"), ("Backspace", "the last point back"), ("Enter / Esc / Q / W", "done")],
-        (_, Mode::Object) => &[("1 2 3", "Vertex, Edge, Face"), ("Right drag", "marking menu"), ("Pick 2+", "Union / Sub: live, the cutters stay movable"), ("Q W E R", "select, move, rotate, scale"), ("Alt + drag", "orbit, pan, zoom"), ("Ctrl + I", "isolate"), ("Alt + M", "mirror across X"), ("Ctrl + D", "duplicate")],
-        (_, Mode::Face) => &[("Ctrl + E", "extrude, in: it cuts"), ("Shift + drag", "extrude (on the gizmo: along its arrow)"), ("I", "inset"), ("B / Ctrl + B", "bevel its border"), ("Shift + B", "bridge two faces"), ("Shift + C", "connect: a cross in each"), ("S", "Multi-Cut"), ("Shift + A", "fill hole"), ("Ctrl + D", "copy the faces apart"), ("Del", "delete"), ("Middle drag", "the last operation's size"), ("Double-click", "the faces joined")],
-        (_, Mode::Edge) => &[("Shift + C", "connect: the ring's middles joined"), ("Ctrl + E", "extrude border edges"), ("Shift + drag", "quick edge extrude (on the gizmo: along its arrow)"), ("Shift + B", "bridge two runs of border edges"), ("Shift + M", "merge each piece to one point"), ("Shift + A", "fill the hole"), ("B / Ctrl + B", "bevel"), ("S", "Multi-Cut"), ("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("Del", "delete edge: its faces made one"), ("Middle drag", "the last operation's size"), ("Shift + middle drag", "its segments")],
-        (_, Mode::Vertex) => &[("Click", "the point nearest the pointer, even from the middle of a face"), ("W E R", "move, rotate, scale"), ("Shift + M", "merge (middle drag: the threshold)"), ("Shift + C", "connect two points of a face"), ("B", "bevel the edges between them"), ("S", "Multi-Cut"), ("Del", "delete: the faces round made one"), ("4", "Object mode")],
+        (_, Mode::Object) => &[("1 2 3", "Vertex, Edge, Face"), ("Right drag", "marking menu"), ("Pick 2+", "Union / Sub: live, the cutters stay movable"), ("Q W E R", "select, move, rotate, scale"), ("Alt + drag", "orbit, pan, zoom"), ("Ctrl + I", "isolate"), ("Alt + M", "mirror across X"), ("Alt + S", "solidify"), ("Ctrl + Shift + D", "array"), ("Ctrl + D", "duplicate")],
+        (_, Mode::Face) => &[("Ctrl + E", "extrude, in: it cuts"), ("Shift + drag", "extrude (on the gizmo: along its arrow)"), ("I", "inset"), ("B / Ctrl + B", "bevel its border"), ("Shift + B", "bridge two faces"), ("Shift + C", "connect: a cross in each"), ("S", "Multi-Cut"), ("Shift + A", "fill hole"), ("Alt + C", "circularize the border"), ("Alt + S", "solidify"), ("Ctrl + D", "copy the faces apart"), ("Del", "delete"), ("Middle drag", "the last operation's size"), ("Double-click", "the faces joined")],
+        (_, Mode::Edge) => &[("Shift + C", "connect: the ring's middles joined"), ("Ctrl + E", "extrude border edges"), ("Shift + drag", "quick edge extrude (on the gizmo: along its arrow)"), ("Shift + B", "bridge two runs of border edges"), ("Shift + M", "merge each piece to one point"), ("Shift + A", "fill the hole"), ("Alt + C", "circularize a loop"), ("B / Ctrl + B", "bevel"), ("S", "Multi-Cut"), ("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("Del", "delete edge: its faces made one"), ("Middle drag", "the last operation's size"), ("Shift + middle drag", "slide the edges (a bevel or Connect open: its segments)")],
+        (_, Mode::Vertex) => &[("Click", "the point nearest the pointer, even from the middle of a face"), ("W E R", "move, rotate, scale"), ("Shift + M", "merge (middle drag: the threshold)"), ("Shift + C", "connect two points of a face"), ("Shift + middle drag", "slide along an edge"), ("Alt + C", "circularize"), ("B", "bevel the edges between them"), ("S", "Multi-Cut"), ("Del", "delete: the faces round made one"), ("4", "Object mode")],
     };
     let title = match (st.tool, st.mode) {
         (Tool::Create(k), _) => k.name(),

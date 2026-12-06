@@ -176,6 +176,16 @@ pub enum Last {
     /// Merge (Shift + M): points within `tol` made one (Vertex mode), or
     /// each connected piece of the picked edges or faces.
     Merge { obj: u32, key: u32, tol: f64, span: f64, pieces: bool },
+    /// Slide (Maya's): `t` of the way to the next point (−1 to 1); `dir`
+    /// the way on screen a slide of +1 goes, `len` how many points.
+    Slide { obj: u32, key: u32, t: f64, dir: [f32; 2], len: f32 },
+    /// Solidify (Blender's): the thickness and where it lies (−1 in, 0
+    /// across, 1 out).
+    Solidify { obj: u32, key: u32, t: f64, offset: f64 },
+    /// Circularize (Maya's): the circle's radius against the loop's own.
+    Circularize { obj: u32, key: u32, scale: f64 },
+    /// Array (Blender's): its settings.
+    Array { obj: u32, key: u32, a: forme_poly::tools::Array },
 }
 
 impl Last {
@@ -184,6 +194,7 @@ impl Last {
         match *self {
             Last::Bevel { .. } => None,
             Last::Inset { obj, key, .. } | Last::Extrude { obj, key, .. } | Last::EdgeExtrude { obj, key, .. } | Last::Connect { obj, key, .. } | Last::Bridge { obj, key, .. } | Last::Merge { obj, key, .. } => Some((obj, key)),
+            Last::Slide { obj, key, .. } | Last::Solidify { obj, key, .. } | Last::Circularize { obj, key, .. } | Last::Array { obj, key, .. } => Some((obj, key)),
         }
     }
 }
@@ -206,6 +217,9 @@ pub enum Drag {
     Arrow { start: Vec2, d0: f64, per_mm: Vec2, scene_before: Scene },
     /// The middle button on the last operation.
     MidEdit { start: Vec2, width0: f64, seg0: usize, scene_before: Scene, shift: bool },
+    /// Shift + middle press on picked points or edges: a Slide once the
+    /// pointer has moved (its way picks the points' edges).
+    SlidePending { start: Vec2 },
 }
 
 pub struct Marking {
@@ -398,6 +412,14 @@ pub struct AppState {
     /// Embedded: the app's Snap (the top bar's magnet) on: the gizmo snaps
     /// without Ctrl and Ctrl frees it, as in the other tabs.
     pub snap_default: bool,
+    /// Live symmetry (Maya's): what is picked on one side picks its twin,
+    /// the gizmo moves both sides (`crate::fpoly::sym`).
+    pub symmetry: Option<crate::fpoly::sym::Symmetry>,
+    /// The side the components were last clicked on (1 in front of the
+    /// plane, -1 behind): the gizmo sits there and that side leads.
+    pub sym_lead: i8,
+    /// The symmetry's space, kept while it is off.
+    pub sym_space: crate::fpoly::sym::SymSpace,
 }
 
 impl AppState {
@@ -455,6 +477,9 @@ impl AppState {
             principal: None,
             view_rect: None,
             snap_default: false,
+            symmetry: None,
+            sym_lead: 1,
+            sym_space: crate::fpoly::sym::SymSpace::Object,
         };
         st.refresh();
         st
@@ -909,8 +934,13 @@ impl AppState {
     /// A step added to the object's history and made; taken back when it
     /// fails (its reason given).
     fn push_edit(&mut self, obj: u32, op: EditOp) -> Result<(u32, Made), String> {
+        // on an Array's copy: made on the source, before the Array
+        let (op, before) = self.route(obj, op);
         let Some(o) = self.scene.get_mut(obj) else { return Err("no object".into()) };
-        let key = o.add_edit(op);
+        let key = match before {
+            Some(i) => o.add_edit_before(op, i),
+            None => o.add_edit(op),
+        };
         self.changed();
         self.refresh();
         match self.edit_made(obj, key) {
@@ -919,6 +949,136 @@ impl AppState {
                 self.drop_edit(obj, key);
                 Err(e)
             }
+        }
+    }
+
+    // ---- an Array's copies (Blender's: the source edited, the copies follow)
+
+    /// The Arrays (on) after the edit at `idx` of the object's history,
+    /// first to last, each with what it made.
+    fn arrays_after(&self, obj: u32, idx: usize) -> Vec<(usize, forme_poly::tools::ArrayMade)> {
+        let (Some(o), Some(e)) = (self.scene.get(obj), self.evals.get(&obj)) else { return vec![] };
+        o.edits
+            .iter()
+            .enumerate()
+            .skip(idx)
+            .filter(|(_, x)| x.on && matches!(x.op, EditOp::Array(_)))
+            .filter_map(|(i, x)| e.edit_made.get(&x.key).and_then(|m| m.array.clone()).map(|a| (i, a)))
+            .collect()
+    }
+
+    /// The op of a step set again by the app from what the step already
+    /// holds (the middle button, the card): already named on the source.
+    fn is_source_op(&self, obj: u32, key: u32, op: &EditOp) -> bool {
+        let Some(old) = self.edit_op(obj, key) else { return false };
+        let mut a = old.clone();
+        let mut b = op.clone();
+        let refs = |op: &mut EditOp| {
+            let r = std::cell::RefCell::new(Vec::<String>::new());
+            op.refs_mut(&mut |v| r.borrow_mut().push(format!("{v:?}")), &mut |e| r.borrow_mut().push(format!("{e:?}")), &mut |f| r.borrow_mut().push(format!("{f:?}")));
+            r.into_inner()
+        };
+        refs(&mut a) == refs(&mut b)
+    }
+
+    /// What the op names on the mesh shown taken back through the Arrays
+    /// after the edit at `idx` (the last first), each onto its source; a
+    /// Move's moves turned back with them. With whether its points and
+    /// edges were all on one copy of each Array (Err: no Array there).
+    fn map_back(&self, obj: u32, mut op: EditOp, idx: usize) -> Result<(EditOp, bool), EditOp> {
+        let arrays = self.arrays_after(obj, idx);
+        if arrays.is_empty() {
+            return Err(op);
+        }
+        let mut copies: Vec<Vec<usize>> = Vec::new();
+        let one = std::cell::RefCell::new(&mut copies);
+        let back = |q: DVec3, faces: &[u32]| -> (DVec3, Vec<usize>) {
+            let mut q = q;
+            let mut ks = Vec::new();
+            for (_, a) in arrays.iter().rev() {
+                let k = a.copy_of(q, faces);
+                q = a.back(k, q);
+                ks.push(k);
+            }
+            (q, ks)
+        };
+        if let EditOp::Move { pts } = &mut op {
+            for (r, d) in pts.iter_mut() {
+                let at = DVec3::from_array(r.at);
+                let mut q = at;
+                let mut dd = DVec3::from_array(*d);
+                let mut ks = Vec::new();
+                for (_, a) in arrays.iter().rev() {
+                    let k = a.copy_of(q, &r.faces);
+                    q = a.back(k, q);
+                    dd = a.back_vec(k, dd);
+                    ks.push(k);
+                }
+                r.at = q.to_array();
+                *d = dd.to_array();
+                one.borrow_mut().push(ks);
+            }
+        } else {
+            op.refs_mut(
+                &mut |v: &mut hist::VRef| {
+                    let (q, ks) = back(DVec3::from_array(v.at), &v.faces);
+                    v.at = q.to_array();
+                    one.borrow_mut().push(ks);
+                },
+                &mut |e: &mut hist::ERef| {
+                    let ids: Vec<u32> = [e.a, e.b].into_iter().filter(|&x| x != hist::BORDER).collect();
+                    let mid = (DVec3::from_array(e.ends[0]) + DVec3::from_array(e.ends[1])) * 0.5;
+                    let (_, ks) = back(mid, &ids);
+                    for end in e.ends.iter_mut() {
+                        let mut q = DVec3::from_array(*end);
+                        for ((_, a), &k) in arrays.iter().rev().zip(&ks) {
+                            q = a.back(k, q);
+                        }
+                        *end = q.to_array();
+                    }
+                    one.borrow_mut().push(ks);
+                },
+                &mut |f: &mut hist::FRef| {
+                    let (q, _) = back(DVec3::from_array(f.at), &[f.id]);
+                    f.at = q.to_array();
+                    f.all = false;
+                },
+            );
+        }
+        // a face picked shows on every copy (one id): named once
+        let dedup = |fs: &mut Vec<hist::FRef>| {
+            let mut seen: Vec<(u32, [i64; 3])> = Vec::new();
+            fs.retain(|f| {
+                let k = (f.id, f.at.map(|x| (x * 1e3).round() as i64));
+                if seen.contains(&k) {
+                    false
+                } else {
+                    seen.push(k);
+                    true
+                }
+            });
+        };
+        match &mut op {
+            EditOp::Inset { faces, .. } | EditOp::Extrude { faces, .. } | EditOp::DeleteFaces { faces } | EditOp::Bridge { faces, .. } => dedup(faces),
+            EditOp::Connect { only: Some(o), .. } => dedup(o),
+            _ => {}
+        }
+        let single = copies.windows(2).all(|w| w[0] == w[1]);
+        Ok((op, single))
+    }
+
+    /// Where a new edit goes: an object with an Array, an edit whose points
+    /// and edges are on one copy (faces show on every copy) is made on the
+    /// source, just before the first Array; else at the end, as named.
+    fn route(&self, obj: u32, op: EditOp) -> (EditOp, Option<usize>) {
+        let Some(o) = self.scene.get(obj) else { return (op, None) };
+        if o.marker.is_some() || !op.names_components() {
+            return (op, None);
+        }
+        let Some(first) = self.arrays_after(obj, 0).first().map(|x| x.0) else { return (op, None) };
+        match self.map_back(obj, op.clone(), first) {
+            Ok((mapped, true)) => (mapped, Some(first)),
+            _ => (op, None),
         }
     }
 
@@ -936,6 +1096,12 @@ impl AppState {
     /// A step set again (the last operation's size, a drag); left as it
     /// was when the new one fails.
     fn set_edit(&mut self, obj: u32, key: u32, op: EditOp) -> Result<Made, String> {
+        // a step before an Array names its source (what the op names on
+        // the mesh shown taken back there)
+        let op = match self.scene.get(obj).and_then(|o| o.edit_at(key)) {
+            Some(i) if self.arrays_after(obj, i).len() > 0 && !self.is_source_op(obj, key, &op) => self.map_back(obj, op, i).map(|x| x.0).unwrap_or_else(|o| o),
+            _ => op,
+        };
         let old = {
             let Some(o) = self.scene.get_mut(obj) else { return Err("no object".into()) };
             let Some(i) = o.edit_at(key) else { return Err("its step is gone".into()) };
@@ -1343,6 +1509,194 @@ impl AppState {
         self.make_step(obj, "Merge", op, |key| Some(Last::Merge { obj, key, tol, span: span.max(1e-6), pieces: by_pieces }));
     }
 
+    // ---- Slide, Solidify, Circularize, Array (Romain, 6 Dec.) ----------
+
+    /// Whether a Shift + middle drag slides (Maya's Slide): points or
+    /// edges picked, and no operation open whose Shift + middle drag is its
+    /// own (a bevel's or a Connect's segments).
+    pub fn slide_ready(&self) -> bool {
+        let picked = match self.mode {
+            Mode::Vertex => !self.sel_verts.is_empty(),
+            Mode::Edge => !self.sel_edges.is_empty(),
+            _ => false,
+        };
+        let own = self.last_open() && matches!(self.last, Some(Last::Bevel { .. }) | Some(Last::Connect { vertex: false, .. }));
+        picked && self.active.is_some() && !own
+    }
+
+    pub fn begin_slide_drag(&mut self, start: Vec2) {
+        self.drag = Some(Drag::SlidePending { start });
+    }
+
+    /// Maya's Slide: the picked edges (Edge mode) moved across their
+    /// faces along the edges leaving their ends, the picked points (Vertex
+    /// mode) each along one of its edges, at most to the next point; the
+    /// shape stays as it is. A Shift + middle drag makes it follow the
+    /// pointer (`dir`: its way on screen, which picks each point's edge);
+    /// the card or the menu make it at 0, the middle button then slides it.
+    pub fn slide(&mut self, dir: Option<Vec2>) -> bool {
+        let Some(obj) = self.active.filter(|_| matches!(self.mode, Mode::Vertex | Mode::Edge)) else {
+            self.toast("Slide: pick edges (Edge mode) or points (Vertex mode)", true);
+            return false;
+        };
+        let Some(m) = self.mesh_of(obj) else { return false };
+        let rails: Vec<forme_poly::tools::Rail> = match self.mode {
+            Mode::Edge => forme_poly::tools::edge_rails(m, &self.sel_edges),
+            _ => {
+                let d = dir.unwrap_or(Vec2::X).normalize_or_zero();
+                self.sel_verts.iter().map(|&v| self.vertex_rail(m, v, d)).collect()
+            }
+        };
+        if rails.iter().all(|r| r.plus.is_none() && r.minus.is_none()) {
+            self.toast("Slide: no edge to slide along", true);
+            return false;
+        }
+        let (sdir, len) = self.rail_screen(m, &rails);
+        let one = |v: u32| hist::vrefs(m, &[v]).pop();
+        let refs: Vec<hist::SlideRef> = rails.iter().filter_map(|r| Some(hist::SlideRef { v: one(r.v)?, plus: r.plus.and_then(one), minus: r.minus.and_then(one) })).collect();
+        let dir = sdir.to_array();
+        self.make_step(obj, "Slide", EditOp::Slide { rails: refs, t: 0.0 }, |key| Some(Last::Slide { obj, key, t: 0.0, dir, len })).is_some()
+    }
+
+    /// A point's two edges for a Slide in Vertex mode: the one going most
+    /// the way `d` on screen, and the one going most the other way.
+    fn vertex_rail(&self, m: &Mesh, v: u32, d: Vec2) -> forme_poly::tools::Rail {
+        let at = self.screen_of(m.pos[v as usize]);
+        let mut ways: Vec<(f32, u32)> = forme_poly::tools::neighbours(m, v)
+            .into_iter()
+            .filter_map(|w| {
+                let s = self.screen_of(m.pos[w as usize])? - at?;
+                Some((s.normalize_or_zero().dot(d), w))
+            })
+            .collect();
+        ways.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let plus = ways.first().map(|x| x.1);
+        let minus = ways.last().filter(|x| Some(x.1) != plus).map(|x| x.1);
+        forme_poly::tools::Rail { v, plus, minus }
+    }
+
+    /// The way a slide of +1 goes on screen and how many points it is
+    /// (the rails' mean).
+    fn rail_screen(&self, m: &Mesh, rails: &[forme_poly::tools::Rail]) -> (Vec2, f32) {
+        let mut sum = Vec2::ZERO;
+        let mut n = 0.0;
+        for r in rails {
+            let Some(at) = self.screen_of(m.pos[r.v as usize]) else { continue };
+            let s = match (r.plus, r.minus) {
+                (Some(p), _) => self.screen_of(m.pos[p as usize]).map(|q| q - at),
+                (None, Some(q)) => self.screen_of(m.pos[q as usize]).map(|q| at - q),
+                _ => None,
+            };
+            if let Some(s) = s {
+                sum += s;
+                n += 1.0;
+            }
+        }
+        let mean = if n > 0.0 { sum / n } else { Vec2::X * 100.0 };
+        let len = mean.length();
+        if len < 1.0 {
+            (Vec2::X, 100.0)
+        } else {
+            (mean / len, len)
+        }
+    }
+
+    /// Blender's Solidify: the picked object's surface (open or closed)
+    /// given a thickness, behind its faces at first (offset −1); the
+    /// middle button sets the thickness, its card the side.
+    pub fn solidify(&mut self) {
+        let Some(obj) = self.active.or_else(|| self.sel_objs.first().copied()) else {
+            self.toast("Solidify: pick an object (or its faces)", true);
+            return;
+        };
+        let Some((l, h)) = self.mesh_of(obj).and_then(|m| m.bounds()) else { return };
+        let t = nice(((h - l).length() * 0.03).max(0.05));
+        self.make_step(obj, "Solidify", EditOp::Solidify { t, offset: -1.0 }, |key| Some(Last::Solidify { obj, key, t, offset: -1.0 }));
+    }
+
+    /// Maya's Circularize: the picked edges' closed loops (Edge mode), the
+    /// border of the picked faces (Face mode, the points inside following)
+    /// or the picked points taken round in order (Vertex mode) put on a
+    /// circle in their mean plane, of their mean radius; the middle button
+    /// scales it.
+    pub fn circularize(&mut self) {
+        let Some(obj) = self.active.filter(|_| self.mode != Mode::Object) else {
+            self.toast("Circularize: pick a loop of edges, faces, or points going round", true);
+            return;
+        };
+        let Some(m) = self.mesh_of(obj) else { return };
+        let (mut loops, inner) = match self.mode {
+            Mode::Edge => (forme_poly::tools::edge_cycles(m, &self.sel_edges), vec![]),
+            Mode::Face => forme_poly::tools::region_loops(m, &m.faces_of(&self.sel_faces)),
+            _ => (vec![forme_poly::tools::order_round(m, &self.sel_verts)], vec![]),
+        };
+        loops.retain(|l| l.len() >= 3);
+        if loops.is_empty() {
+            self.toast("Circularize: pick a closed loop of edges, faces, or three points or more going round", true);
+            return;
+        }
+        let op = EditOp::Circularize { loops: loops.iter().map(|l| hist::vrefs(m, l)).collect(), inner: hist::vrefs(m, &inner), scale: 1.0 };
+        self.make_step(obj, "Circularize", op, |key| Some(Last::Circularize { obj, key, scale: 1.0 }));
+    }
+
+    /// Blender's Array (Ctrl + Shift + D): the picked object repeated, 3 in
+    /// all along X with a quarter of its size between them at first; its
+    /// card sets it (Linear / Radial, count, axis, offsets, angle, merge),
+    /// the middle button the count. An edit made since on a copy is made
+    /// on the source, so every copy follows.
+    pub fn array(&mut self) {
+        let Some(obj) = self.active.or_else(|| self.sel_objs.first().copied()) else {
+            self.toast("Array: pick an object", true);
+            return;
+        };
+        let Some((l, h)) = self.mesh_of(obj).and_then(|m| m.bounds()) else { return };
+        let size = h - l;
+        let c = (l + h) * 0.5;
+        let a = forme_poly::tools::Array {
+            kind: forme_poly::tools::ArrayKind::Linear,
+            count: 3,
+            axis: [1.0, 0.0, 0.0],
+            rel: 1.0,
+            gap: nice((size.x * 0.25).max(0.1)),
+            angle: 360.0,
+            centre: (c - DVec3::X * size.x.max(size.z).max(1.0)).to_array(),
+            merge: false,
+        };
+        self.make_step(obj, "Array", EditOp::Array(a.clone()), |key| Some(Last::Array { obj, key, a }));
+    }
+
+    /// The open Array set again from its card.
+    pub fn set_array(&mut self, a: forme_poly::tools::Array) {
+        let Some(Last::Array { obj, key, .. }) = self.last.clone() else { return };
+        match self.set_edit(obj, key, EditOp::Array(a.clone())) {
+            Ok(made) => self.took(Last::Array { obj, key, a }, &made),
+            Err(e) => self.tell_failed("Array", &e),
+        }
+        self.last_picked = Some(self.picked());
+    }
+
+    /// The open Solidify's side (−1 in, 0 across, 1 out).
+    pub fn set_solidify_offset(&mut self, offset: f64) {
+        let Some(Last::Solidify { obj, key, t, .. }) = self.last.clone() else { return };
+        match self.set_edit(obj, key, EditOp::Solidify { t, offset }) {
+            Ok(made) => self.took(Last::Solidify { obj, key, t, offset }, &made),
+            Err(e) => self.tell_failed("Solidify", &e),
+        }
+        self.last_picked = Some(self.picked());
+    }
+
+    /// The open Array's source: its middle and size (its faces' middles
+    /// as the step found them; a radial centre is put beside it).
+    pub fn array_source(&self) -> Option<(DVec3, DVec3)> {
+        let Some(Last::Array { obj, key, .. }) = &self.last else { return None };
+        let made = self.edit_made(*obj, *key).ok()?;
+        let src = made.array?.src;
+        let mut it = src.values();
+        let first = *it.next()?;
+        let (l, h) = it.fold((first, first), |(l, h), &q| (l.min(q), h.max(q)));
+        Some(((l + h) * 0.5, h - l))
+    }
+
     /// A tool's step made (one undo step), the selection and its card set
     /// from what it made (`last`: the operation the middle button and its
     /// card then change). Said and taken back when it fails.
@@ -1427,6 +1781,37 @@ impl AppState {
                 });
                 Last::Merge { obj, key, tol, span, pieces }
             }
+            Last::Slide { obj, key, t, dir, len } => {
+                if self.mode == Mode::Edge {
+                    self.sel_edges = made.edges.iter().map(|&(a, b)| ekey(a, b)).collect();
+                } else {
+                    self.set_mode(Mode::Vertex);
+                    self.sel_verts = made.verts.clone();
+                }
+                self.readout = Some(format!("Slide {} %{missing}", fmt((t * 100.0).round())));
+                Last::Slide { obj, key, t, dir, len }
+            }
+            Last::Solidify { obj, key, t, offset } => {
+                if self.mode != Mode::Object {
+                    self.set_mode(Mode::Face);
+                    self.sel_faces = made.faces.clone();
+                }
+                let way = if offset <= -0.5 { "in" } else if offset >= 0.5 { "out" } else { "across" };
+                self.readout = Some(format!("Solidify {} mm · {way}{missing}", fmt(t)));
+                Last::Solidify { obj, key, t, offset }
+            }
+            Last::Circularize { obj, key, scale } => {
+                self.readout = Some(format!("Circularize · radius {} %{missing}", fmt((scale * 100.0).round())));
+                Last::Circularize { obj, key, scale }
+            }
+            Last::Array { obj, key, a } => {
+                let way = match a.kind {
+                    forme_poly::tools::ArrayKind::Linear => format!("along {}", axis_name(a.axis)),
+                    forme_poly::tools::ArrayKind::Radial => format!("round {}, {}°", axis_name(a.axis), fmt(a.angle)),
+                };
+                self.readout = Some(format!("Array · {} in all · {way}{}{missing}", a.count, if a.merge { " · merged" } else { "" }));
+                Last::Array { obj, key, a }
+            }
             Last::Bevel { obj } => Last::Bevel { obj },
         };
         if let Some((obj, _)) = last.step() {
@@ -1488,6 +1873,22 @@ impl AppState {
                 let tol = v.max(0.0);
                 (EditOp::Merge { verts, pieces, tol }, Last::Merge { obj, key, tol, span, pieces: p }, "Merge")
             }
+            (EditOp::Slide { rails, .. }, Last::Slide { dir, len, .. }) => {
+                let t = v.clamp(-1.0, 1.0);
+                (EditOp::Slide { rails, t }, Last::Slide { obj, key, t, dir, len }, "Slide")
+            }
+            (EditOp::Solidify { offset, .. }, Last::Solidify { .. }) => {
+                let t = v.max(0.001);
+                (EditOp::Solidify { t, offset }, Last::Solidify { obj, key, t, offset }, "Solidify")
+            }
+            (EditOp::Circularize { loops, inner, .. }, Last::Circularize { .. }) => {
+                let scale = v.clamp(0.05, 10.0);
+                (EditOp::Circularize { loops, inner, scale }, Last::Circularize { obj, key, scale }, "Circularize")
+            }
+            (EditOp::Array(_), Last::Array { mut a, .. }) => {
+                a.count = (v.round() as usize).clamp(1, forme_poly::tools::ARRAY_MAX);
+                (EditOp::Array(a.clone()), Last::Array { obj, key, a }, "Array")
+            }
             _ => return,
         };
         match self.set_edit(obj, key, op) {
@@ -1507,6 +1908,10 @@ impl AppState {
             Some(Last::Connect { slide, segs, .. }) => Some((*slide, *segs)),
             Some(Last::Bridge { div, .. }) => Some((*div as f64, 0)),
             Some(Last::Merge { tol, .. }) => Some((*tol, 0)),
+            Some(Last::Slide { t, .. }) => Some((*t, 0)),
+            Some(Last::Solidify { t, .. }) => Some((*t, 0)),
+            Some(Last::Circularize { scale, .. }) => Some((*scale, 0)),
+            Some(Last::Array { a, .. }) => Some((a.count as f64, 0)),
             None => None,
         }
     }
@@ -2089,7 +2494,7 @@ impl AppState {
     /// Ctrl takes away).
     pub fn click(&mut self, p: Vec2, shift: bool, ctrl: bool) {
         let h = self.pick(p);
-        let before = (self.sel_objs.clone(), self.sel_faces.clone(), self.sel_edges.clone(), self.sel_verts.clone());
+        let before = self.picked();
         if !shift && !ctrl {
             self.sel_faces.clear();
             self.sel_edges.clear();
@@ -2120,15 +2525,19 @@ impl AppState {
             }
             Hover::None => {}
         }
-        let _ = before;
-        self.last_stays_if_same();
+        self.sym_lead_at(h);
+        self.sym_follow(&before);
     }
-
-    fn last_stays_if_same(&mut self) {}
 
     /// Double-click on an edge: its loop (straight on through four-edge
     /// points); on a face: the faces joined to it.
     pub fn double_click(&mut self, p: Vec2) {
+        let before = self.picked();
+        self.double_click_inner(p);
+        self.sym_follow(&before);
+    }
+
+    fn double_click_inner(&mut self, p: Vec2) {
         match self.pick(p) {
             Hover::Edge(o, a, b, _) => {
                 let Some(m) = self.mesh_of(o) else { return };
@@ -2184,6 +2593,13 @@ impl AppState {
     }
 
     fn put_edges(&mut self, es: Vec<(u32, u32)>, what: &str, add: bool) {
+        let before = self.picked();
+        self.put_edges_inner(es, add);
+        self.sym_follow(&before);
+        self.toast(format!("{what}: {} edges", self.sel_edges.len()), false);
+    }
+
+    fn put_edges_inner(&mut self, es: Vec<(u32, u32)>, add: bool) {
         if !add {
             self.sel_edges.clear();
         }
@@ -2192,7 +2608,6 @@ impl AppState {
                 self.sel_edges.push(e);
             }
         }
-        self.toast(format!("{what}: {} edges", self.sel_edges.len()), false);
     }
 
     /// H: every hard edge of the object (faces meeting past the angle).
@@ -2221,10 +2636,18 @@ impl AppState {
         let Some(obj) = self.active else { return };
         let Some(m) = self.mesh_of(obj) else { return };
         let es = if grow { crate::fpoly::select::grow(m, &self.sel_edges, self.hard_angle) } else { crate::fpoly::select::shrink(&self.sel_edges) };
+        let before = self.picked();
         self.sel_edges = es;
+        self.sym_follow(&before);
     }
 
     pub fn marquee(&mut self, a: Vec2, b: Vec2, shift: bool, ctrl: bool) {
+        let before = self.picked();
+        self.marquee_inner(a, b, shift, ctrl);
+        self.sym_follow(&before);
+    }
+
+    fn marquee_inner(&mut self, a: Vec2, b: Vec2, shift: bool, ctrl: bool) {
         let (lo, hi) = (a.min(b), a.max(b));
         let inside = |s: Vec2| s.x >= lo.x && s.x <= hi.x && s.y >= lo.y && s.y <= hi.y;
         if !shift && !ctrl {
@@ -2281,6 +2704,111 @@ impl AppState {
         }
     }
 
+    // ---- live symmetry ----------------------------------------------------
+
+    /// The symmetry's plane for an object: the world's through the origin,
+    /// or through the middle of the object's base (Object).
+    pub fn sym_plane(&self, obj: u32) -> Option<crate::fpoly::sym::Plane> {
+        use crate::fpoly::sym::{Plane, SymSpace};
+        let s = self.symmetry?;
+        let n = AXES[s.axis.min(2)];
+        let p = match s.space {
+            SymSpace::World => DVec3::ZERO,
+            SymSpace::Object => {
+                let o = self.scene.get(obj)?;
+                let (l, h) = o.base.bounds().or_else(|| self.mesh_of(obj).and_then(|m| m.bounds()))?;
+                n * ((l + h) * 0.5).dot(n)
+            }
+        };
+        Some(Plane { p, n })
+    }
+
+    /// The twins of the active object's components (None: symmetry off,
+    /// Object mode).
+    pub fn sym_twins(&self) -> Option<(crate::fpoly::sym::Plane, crate::fpoly::sym::Twins)> {
+        if self.mode == Mode::Object {
+            return None;
+        }
+        let obj = self.active?;
+        let pl = self.sym_plane(obj)?;
+        let m = self.mesh_of(obj)?;
+        Some((pl, crate::fpoly::sym::Twins::of(m, &pl)))
+    }
+
+    /// The symmetry turned on across an axis (None: off), said.
+    pub fn set_symmetry(&mut self, s: Option<crate::fpoly::sym::Symmetry>) {
+        self.symmetry = s;
+        match s {
+            Some(s) => {
+                let before = Picked::default();
+                self.sym_follow(&before);
+                self.toast(format!("Symmetry {} · {}", ["X", "Y", "Z"][s.axis.min(2)], s.space.name()), false);
+            }
+            None => self.toast("Symmetry off", false),
+        }
+    }
+
+    /// What the last selection change did, made symmetric (each component
+    /// picked brings its twin, each let go takes it away).
+    pub fn sym_follow(&mut self, before: &Picked) {
+        let Some((_, tw)) = self.sym_twins() else { return };
+        let same = before.active == self.active;
+        crate::fpoly::sym::follow(if same { &before.sel_verts } else { &[] }, &mut self.sel_verts, |v| tw.vert(v));
+        crate::fpoly::sym::follow(if same { &before.sel_edges } else { &[] }, &mut self.sel_edges, |e| tw.edge(e));
+        crate::fpoly::sym::follow(if same { &before.sel_faces } else { &[] }, &mut self.sel_faces, |f| tw.face(f));
+    }
+
+    /// The side of the plane a clicked component is on leads (the gizmo
+    /// sits there).
+    fn sym_lead_at(&mut self, h: Hover) {
+        let Some(obj) = self.active else { return };
+        let Some(pl) = self.sym_plane(obj) else { return };
+        let Some(m) = self.mesh_of(obj) else { return };
+        let q = match h {
+            Hover::Vertex(_, v) => m.pos.get(v as usize).copied(),
+            Hover::Edge(_, a, b, _) => m.pos.get(a as usize).zip(m.pos.get(b as usize)).map(|(x, y)| (*x + *y) * 0.5),
+            Hover::Face(_, f) => (f < m.faces.len()).then(|| m.face_centre(f)),
+            _ => None,
+        };
+        if let Some(q) = q {
+            let s = pl.side(q, crate::fpoly::sym::tolerance(m));
+            if s != 0 {
+                self.sym_lead = s;
+            }
+        }
+    }
+
+    /// The side that leads a symmetric move of these points: the side
+    /// last clicked on when some are there, else the other.
+    fn sym_lead_of(&self, obj: u32, from: &[DVec3]) -> i8 {
+        let (Some(pl), Some(m)) = (self.sym_plane(obj), self.mesh_of(obj)) else { return self.sym_lead };
+        let tol = crate::fpoly::sym::tolerance(m);
+        let on = |s: i8| from.iter().any(|q| pl.side(*q, tol) == s);
+        if !on(self.sym_lead) && on(-self.sym_lead) {
+            -self.sym_lead
+        } else {
+            self.sym_lead
+        }
+    }
+
+    /// The points that lead a symmetric move (on the leading side or on
+    /// the plane), of those given; all of them with no symmetry.
+    fn sym_leading(&self, obj: u32, from: &[DVec3]) -> Vec<usize> {
+        let all: Vec<usize> = (0..from.len()).collect();
+        let (Some(pl), Some(m)) = (self.sym_plane(obj), self.mesh_of(obj)) else { return all };
+        if self.mode == Mode::Object {
+            return all;
+        }
+        let tol = crate::fpoly::sym::tolerance(m);
+        let lead = self.sym_lead_of(obj, from);
+        let keep: Vec<usize> = all.iter().copied().filter(|&i| pl.side(from[i], tol) != -lead).collect();
+        if keep.is_empty() {
+            all
+        } else {
+            keep
+        }
+    }
+
     // ---- moves ------------------------------------------------------------
 
     /// The vertices the components picked move (of the active object).
@@ -2328,7 +2856,10 @@ impl AppState {
         if vs.is_empty() {
             return None;
         }
-        Some(vs.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / vs.len() as f64)
+        // with the symmetry on, the leading side's middle
+        let from: Vec<DVec3> = vs.iter().map(|&v| m.pos[v as usize]).collect();
+        let lead = self.sym_leading(obj, &from);
+        Some(lead.iter().map(|&i| from[i]).sum::<DVec3>() / lead.len().max(1) as f64)
     }
 
     /// The manipulator's frame: frozen while a drag lasts, else by the
@@ -2609,7 +3140,8 @@ impl AppState {
         }
         let from: Vec<DVec3> = vs.iter().map(|&v| m.pos[v as usize]).collect();
         let refs = hist::vrefs(m, &vs);
-        let pivot = from.iter().sum::<DVec3>() / from.len() as f64;
+        let lead = self.sym_leading(obj, &from);
+        let pivot = lead.iter().map(|&i| from[i]).sum::<DVec3>() / lead.len().max(1) as f64;
         self.drag = Some(Drag::Gizmo { axis, start, before, orig: vec![], verts: vec![(obj, vs)], objs: vec![], moved: DVec3::ZERO, label, rot, from, refs, key: None, pivot });
     }
 
@@ -2778,8 +3310,25 @@ impl AppState {
         // points: one Move step of the object's history, its moves from
         // where they were when the drag began
         if let Some((obj, _)) = verts.first() {
+            // with the symmetry on, the other side moved the mirrored way,
+            // the points on the plane kept on it
+            let sym = self.sym_plane(*obj).filter(|_| self.mode != Mode::Object).zip(self.mesh_of(*obj).map(crate::fpoly::sym::tolerance));
+            let lead = match &self.drag {
+                Some(Drag::Gizmo { from, .. }) => self.sym_lead_of(*obj, from),
+                _ => self.sym_lead,
+            };
+            let moved = |q: DVec3| -> DVec3 {
+                match sym {
+                    Some((pl, tol)) => match pl.side(q, tol) {
+                        0 => pl.onto(xf(q)),
+                        s if s == lead => xf(q),
+                        _ => pl.mirror(xf(pl.mirror(q))),
+                    },
+                    None => xf(q),
+                }
+            };
             let op = match &self.drag {
-                Some(Drag::Gizmo { from, refs, .. }) => EditOp::Move { pts: refs.iter().zip(from).map(|(r, q)| (r.clone(), (xf(*q) - *q).to_array())).collect() },
+                Some(Drag::Gizmo { from, refs, .. }) => EditOp::Move { pts: refs.iter().zip(from).map(|(r, q)| (r.clone(), (moved(*q) - *q).to_array())).collect() },
                 _ => return,
             };
             match key {
@@ -2977,7 +3526,29 @@ impl AppState {
     /// alone; with Shift held, a bevel's segments alone (its size stays
     /// where it is). Never both at once (Romain, 3 Dec.).
     pub fn update_mid_edit(&mut self, p: Vec2, shift: bool) {
+        if let Some(Drag::SlidePending { start }) = self.drag.clone() {
+            // a Shift + middle drag on picked points or edges: the Slide
+            // made once the pointer has gone 4 points, its way picking
+            // the points' edges, then it follows the pointer
+            if (p - start).length() < 4.0 {
+                return;
+            }
+            let before = self.scene.clone();
+            self.drag = None;
+            if !self.slide(Some(p - start)) {
+                return;
+            }
+            self.drag = Some(Drag::MidEdit { start, width0: 0.0, seg0: 0, scene_before: before, shift });
+        }
         let Some(Drag::MidEdit { start, width0, seg0, shift: was, .. }) = self.drag.clone() else { return };
+        // the slide follows the pointer along its way on screen, with or
+        // without Shift
+        if let Some(Last::Slide { dir, len, .. }) = &self.last {
+            let d = (p - start).dot(Vec2::from_array(*dir)) / len.max(1.0);
+            let v = (width0 + d as f64).clamp(-1.0, 1.0);
+            self.redo_last((v * 100.0).round() / 100.0, 0);
+            return;
+        }
         if shift != was {
             // Shift pressed or let go on the way: go on from here
             let (w, sg) = self.last_value().unwrap_or((width0, seg0));
@@ -3000,6 +3571,11 @@ impl AppState {
             Some(Last::Connect { .. }) => {
                 let v = (width0 + dx as f64 / 300.0).clamp(0.0, 1.0);
                 self.redo_last((v * 100.0).round() / 100.0, 0);
+                return;
+            }
+            // the copies: one per 24 points
+            Some(Last::Array { .. }) => {
+                self.redo_last((width0 + dx / 24.0).round().clamp(1.0, 64.0), 0);
                 return;
             }
             // divisions: one per 24 points
@@ -3106,6 +3682,20 @@ pub fn edge_loop(m: &Mesh, start: (u32, u32)) -> Vec<(u32, u32)> {
     out
 }
 
+/// An axis's name (X, Y, Z, or its components).
+pub fn axis_name(a: [f64; 3]) -> String {
+    let d = DVec3::from_array(a).normalize_or(DVec3::X);
+    for (n, v) in [("X", DVec3::X), ("Y", DVec3::Y), ("Z", DVec3::Z)] {
+        if d.dot(v) > 0.9999 {
+            return n.into();
+        }
+        if d.dot(v) < -0.9999 {
+            return format!("−{n}");
+        }
+    }
+    format!("({}, {}, {})", fmt(d.x), fmt(d.y), fmt(d.z))
+}
+
 /// A round-ish first size.
 pub fn nice(v: f64) -> f64 {
     if v >= 1.0 {
@@ -3157,5 +3747,95 @@ pub fn combo<T: PartialEq + Copy>(v: &mut Vec<T>, x: T, shift: bool, ctrl: bool)
         v.retain(|y| *y != x);
     } else if !has {
         v.push(x);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arrayed_cube() -> (AppState, u32) {
+        let mut sc = Scene::default();
+        let id = sc.add("Cube", mesh::cube(10.0, 10.0, 10.0));
+        let mut st = AppState::new(sc);
+        st.active = Some(id);
+        st.sel_objs = vec![id];
+        st.array();
+        (st, id)
+    }
+
+    fn top_at(m: &Mesh, x: f64) -> usize {
+        (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.99 && (m.face_centre(f).x - x).abs() < 1e-6).max_by(|&a, &b| m.face_centre(a).y.total_cmp(&m.face_centre(b).y)).unwrap()
+    }
+
+    /// Blender's Array: an edit made on one copy is made on the source,
+    /// before the Array, so every copy has it.
+    #[test]
+    fn an_edit_on_a_copy_is_made_on_the_source() {
+        let (mut st, id) = arrayed_cube();
+        let m = st.mesh_of(id).unwrap().clone();
+        assert_eq!(m.faces.len(), 18, "3 cubes");
+        let step = 12.5;
+        // the third copy's top extruded 4 mm
+        let f = top_at(&m, 2.0 * step);
+        let (key, _) = st.push_edit(id, EditOp::Extrude { faces: hist::frefs(&m, &[f]), d: 4.0, plain: false }).unwrap();
+        let o = st.scene.get(id).unwrap();
+        assert!(matches!(o.edits.last().unwrap().op, EditOp::Array(_)), "the Array stays last");
+        assert_eq!(o.edits[0].key, key);
+        let m2 = st.mesh_of(id).unwrap();
+        assert!((m2.volume() - 3.0 * 1400.0).abs() < 1e-6, "{}", m2.volume());
+        for k in 0..3 {
+            assert!((m2.face_centre(top_at(m2, k as f64 * step)).y - 14.0).abs() < 1e-6);
+        }
+        // a point of the second copy moved up 3: every copy's point moves
+        let m2 = m2.clone();
+        let v = (0..m2.pos.len() as u32).find(|&v| (m2.pos[v as usize] - DVec3::new(step + 5.0, 14.0, 5.0)).length() < 1e-6).unwrap();
+        st.push_edit(id, EditOp::Move { pts: vec![(hist::vrefs(&m2, &[v]).remove(0), [0.0, 3.0, 0.0])] }).unwrap();
+        let m3 = st.mesh_of(id).unwrap();
+        for k in 0..3 {
+            let want = DVec3::new(k as f64 * step + 5.0, 17.0, 5.0);
+            assert!(m3.pos.iter().any(|p| (*p - want).length() < 1e-6), "copy {k}");
+        }
+        assert!(forme_poly::check(m3).closed());
+    }
+
+    /// Faces show on every copy (they keep the source's ids): faces
+    /// picked on two copies are the source's, made before the Array.
+    /// Points of two copies are not one copy's: moved after the Array,
+    /// those two copies only.
+    #[test]
+    fn faces_are_the_sources_points_across_copies_come_after() {
+        let (mut st, id) = arrayed_cube();
+        let m = st.mesh_of(id).unwrap().clone();
+        let fs = [top_at(&m, 0.0), top_at(&m, 25.0)];
+        st.push_edit(id, EditOp::Inset { faces: hist::frefs(&m, &fs), t: 1.0 }).unwrap();
+        let o = st.scene.get(id).unwrap();
+        assert!(matches!(o.edits.last().unwrap().op, EditOp::Array(_)));
+        assert_eq!(st.mesh_of(id).unwrap().faces.len(), 3 * (6 + 4), "an inset on every copy");
+        let m = st.mesh_of(id).unwrap().clone();
+        let at = |x: f64| (0..m.pos.len() as u32).find(|&v| (m.pos[v as usize] - DVec3::new(x, 10.0, 5.0)).length() < 1e-6).unwrap();
+        let pts = hist::vrefs(&m, &[at(5.0), at(12.5 + 5.0)]).into_iter().map(|r| (r, [0.0, 2.0, 0.0])).collect();
+        st.push_edit(id, EditOp::Move { pts }).unwrap();
+        let o = st.scene.get(id).unwrap();
+        assert!(matches!(o.edits.last().unwrap().op, EditOp::Move { .. }), "after the Array");
+        let m2 = st.mesh_of(id).unwrap();
+        let up = |x: f64| m2.pos.iter().any(|p| (*p - DVec3::new(x, 12.0, 5.0)).length() < 1e-6);
+        assert!(up(5.0) && up(17.5) && !up(30.0));
+    }
+
+    /// The Array's count set again from the middle button: the edit made
+    /// on the source is on the new copies too.
+    #[test]
+    fn more_copies_take_the_edit() {
+        let (mut st, id) = arrayed_cube();
+        let m = st.mesh_of(id).unwrap().clone();
+        let f = top_at(&m, 12.5);
+        st.push_edit(id, EditOp::Extrude { faces: hist::frefs(&m, &[f]), d: 2.0, plain: false }).unwrap();
+        let key = st.scene.get(id).unwrap().edits.last().unwrap().key;
+        let EditOp::Array(a) = st.edit_op(id, key).unwrap().clone() else { panic!() };
+        st.last = Some(Last::Array { obj: id, key, a });
+        st.redo_last(5.0, 0);
+        let m2 = st.mesh_of(id).unwrap();
+        assert!((m2.volume() - 5.0 * 1200.0).abs() < 1e-6, "{}", m2.volume());
     }
 }

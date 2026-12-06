@@ -239,6 +239,25 @@ impl Object {
         key
     }
 
+    /// A component step put just before the edit at `idx` of `edits`,
+    /// made where that one is in the history (an edit on an Array's copy
+    /// goes before the Array: made on the source, every copy following).
+    pub fn add_edit_before(&mut self, op: crate::history::EditOp, idx: usize) -> u32 {
+        if idx >= self.edits.len() {
+            return self.add_edit(op);
+        }
+        let key = self.new_key();
+        let at = self.edits[idx].at;
+        if let Some(mk) = self.marker {
+            let order = self.steps();
+            if order.iter().position(|&s| s == Step::Edit(idx)).map(|p| p < mk).unwrap_or(false) {
+                self.marker = Some(mk + 1);
+            }
+        }
+        self.edits.insert(idx, EditMod { key, op, on: true, at });
+        key
+    }
+
     /// The edit of this key (its place in `edits`).
     pub fn edit_at(&self, key: u32) -> Option<usize> {
         self.edits.iter().position(|e| e.key == key)

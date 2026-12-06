@@ -121,6 +121,10 @@ pub enum Icon {
     PolyBevel,
     PolyCut,
     EdgeLoop,
+    /// Poly: an edge between two others with arrows along them (Slide);
+    /// points on a square put on a circle (Circularize).
+    PolySlide,
+    Circularize,
     Subdivide,
     SmoothMesh,
     ToSculpt,
@@ -718,6 +722,30 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(3.5, 10.0), (10.0, 13.5), (16.5, 10.0)]);
             pen.dot(3.5, 10.0, 1.1);
             pen.dot(16.5, 10.0, 1.1);
+        }
+        Icon::PolySlide => {
+            // two rails, the edge between them, arrows along the rails
+            pen.line(&[(3.0, 4.0), (17.0, 4.0)]);
+            pen.line(&[(3.0, 16.0), (17.0, 16.0)]);
+            pen.line(&[(11.0, 4.0), (11.0, 16.0)]);
+            pen.dot(11.0, 4.0, 1.2);
+            pen.dot(11.0, 16.0, 1.2);
+            pen.line(&[(4.0, 10.0), (8.5, 10.0)]);
+            pen.line(&[(6.0, 8.0), (4.0, 10.0), (6.0, 12.0)]);
+            pen.line(&[(13.5, 10.0), (18.0, 10.0)]);
+            pen.line(&[(16.0, 8.0), (18.0, 10.0), (16.0, 12.0)]);
+        }
+        Icon::Circularize => {
+            // a square's corners and middles brought onto a circle
+            pen.circle(10.0, 10.0, 6.5);
+            for k in 0..8 {
+                let a = PI / 4.0 * k as f32;
+                pen.dot(10.0 + 6.5 * a.cos(), 10.0 + 6.5 * a.sin(), 1.1);
+            }
+            pen.line(&[(3.0, 3.0), (5.0, 3.0)]);
+            pen.line(&[(3.0, 3.0), (3.0, 5.0)]);
+            pen.line(&[(17.0, 17.0), (15.0, 17.0)]);
+            pen.line(&[(17.0, 17.0), (17.0, 15.0)]);
         }
         Icon::Subdivide => {
             pen.closed(&[(3.0, 3.0), (17.0, 3.0), (17.0, 17.0), (3.0, 17.0)]);

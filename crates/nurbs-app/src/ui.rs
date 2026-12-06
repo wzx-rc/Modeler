@@ -364,7 +364,12 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 let shell = st.fpoly_editor().is_some();
                 crate::tab_anim::enter(ui, vec2(0.0, -6.0), |ui| match st.workspace {
                     Workspace::Sculpt => marked(ui, "Sculpt controls", |ui| sculpt_controls(ui, st)),
-                    Workspace::Poly if shell => {}
+                    Workspace::Poly if shell => marked(ui, "Poly symmetry", |ui| {
+                        island_sep(ui);
+                        if let Some(p) = poly_ed(st) {
+                            crate::fpoly::ui::sym_controls(ui, p);
+                        }
+                    }),
                     Workspace::Poly => marked(ui, "Linked surface", |ui| poly_controls(ui, st)),
                     Workspace::Sdf => marked(ui, "SDF controls", |ui| sdf_controls(ui, st)),
                     Workspace::Forme => marked(ui, "Forme controls", |ui| forme_controls(ui, st)),
@@ -1120,6 +1125,18 @@ fn fpoly_rail(ui: &mut Ui, st: &mut AppState) {
     }
     if card(ui, Some(Icon::ModeFace), "FILL HOLE", "SHIFT+A", false, FACE_SEL, "Fill Hole (Shift + A): the open border by the picked edges (else every one) closed by one face").clicked() {
         p.fill_hole();
+    }
+    if card(ui, Some(Icon::PolySlide), "SLIDE", "SHIFT+MIDDLE", matches!(p.last, Some(Last::Slide { .. })), EDGE_SEL, "Slide (Maya's): the picked edges slid across their faces, the picked points along their edges, the shape kept; Shift + middle drag: it follows the pointer; the card: made at 0, then the middle drag").clicked() {
+        p.slide(None);
+    }
+    if card(ui, Some(Icon::Circularize), "CIRCULARIZE", "ALT+C", matches!(p.last, Some(Last::Circularize { .. })), EDGE_SEL, "Circularize (Maya's, Alt + C): a closed loop of picked edges, the picked faces' border (the inside following) or the picked points put on a circle; middle drag: its radius").clicked() {
+        p.circularize();
+    }
+    if card(ui, Some(Icon::Shell), "SOLIDIFY", "ALT+S", matches!(p.last, Some(Last::Solidify { .. })), TEXT2(), "Solidify (Blender's, Alt + S): the object's surface given a thickness, even all over; open: a wall round its border, closed: hollow; middle drag: the thickness").clicked() {
+        p.solidify();
+    }
+    if card(ui, Some(Icon::Array), "ARRAY", "CTRL+SHIFT+D", matches!(p.last, Some(Last::Array { .. })), TEXT2(), "Array (Blender's, Ctrl + Shift + D): the object repeated along an axis or round it, live; an edit on any copy is made on the source, so every copy follows; middle drag: the count").clicked() {
+        p.array();
     }
     if card(ui, Some(Icon::Mirror), "MIRROR", "OBJECT · ALT+M", false, TEXT2(), "Mirror (Alt + M): the picked object made symmetric across its X").clicked() {
         p.mirror();
@@ -4895,6 +4912,10 @@ pub fn item_look(st: &AppState, it: crate::common::Item) -> (Icon, Color32) {
                         Some(EditOp::Mirror { .. }) => Icon::Mirror,
                         Some(EditOp::LoopCut { .. }) => Icon::EdgeLoop,
                         Some(EditOp::Cut { .. }) => Icon::PolyCut,
+                        Some(EditOp::Slide { .. }) => Icon::PolySlide,
+                        Some(EditOp::Solidify { .. }) => Icon::Shell,
+                        Some(EditOp::Circularize { .. }) => Icon::Circularize,
+                        Some(EditOp::Array(_)) => Icon::Array,
                         None => Icon::Frame,
                     },
                 })
