@@ -1,0 +1,517 @@
+{
+ "version": "0.36.0",
+ "etapes": [
+  {
+   "etape": "0_import",
+   "import": "|scan_jerrycan"
+  },
+  {
+   "etape": "a_captures",
+   "ASSIST_FLIP": false,
+   "vendor": "C:\\Users\\wzx\\.plasma_dessin\\vendor",
+   "cle_dans_l_environnement": false,
+   "face": {
+    "taille": [
+     1453,
+     792
+    ],
+    "port": [
+     3237,
+     1764
+    ],
+    "octets": 126792,
+    "centre": [
+     0.0,
+     0.0,
+     -9999.9
+    ],
+    "contexte": {
+     "scan": "scan_jerrycan",
+     "unit": "cm",
+     "bbox": [
+      [
+       -17.016199111938477,
+       0.0013876929879188538,
+       -8.8612642288208
+      ],
+      [
+       18.016786575317383,
+       45.51738357543945,
+       8.313124656677246
+      ]
+     ],
+     "view": "front, looking along (0.00, 0.00, -1.00)",
+     "drawings": {}
+    }
+   },
+   "rayons_face": {
+    "pixels": [
+     {
+      "uv": [
+       0,
+       0
+      ],
+      "px_py": [
+       1.11,
+       1762.89
+      ],
+      "ecart_angle_deg": 0.0,
+      "distance_origine_au_rayon_maya_cm": 0.00159,
+      "origine_unproject": [
+       -14.489,
+       49.708,
+       149.9
+      ],
+      "origine_maya": [
+       -14.49,
+       49.709,
+       149.9
+      ]
+     },
+     {
+      "uv": [
+       1452,
+       0
+      ],
+      "px_py": [
+       3235.89,
+       1762.89
+      ],
+      "ecart_angle_deg": 0.0,
+      "distance_origine_au_rayon_maya_cm": 0.00159,
+      "origine_unproject": [
+       17.489,
+       49.708,
+       149.9
+      ],
+      "origine_maya": [
+       17.49,
+       49.709,
+       149.9
+      ]
+     },
+     {
+      "uv": [
+       0,
+       791
+      ],
+      "px_py": [
+       1.11,
+       1.11
+      ],
+      "ecart_angle_deg": 0.0,
+      "distance_origine_au_rayon_maya_cm": 0.00159,
+      "origine_unproject": [
+       -14.489,
+       32.292,
+       149.9
+      ],
+      "origine_maya": [
+       -14.49,
+       32.291,
+       149.9
+      ]
+     },
+     {
+      "uv": [
+       1452,
+       791
+      ],
+      "px_py": [
+       3235.89,
+       1.11
+      ],
+      "ecart_angle_deg": 0.0,
+      "distance_origine_au_rayon_maya_cm": 0.00159,
+      "origine_unproject": [
+       17.489,
+       32.292,
+       149.9
+      ],
+      "origine_maya": [
+       17.49,
+       32.291,
+       149.9
+      ]
+     },
+     {
+      "uv": [
+       726,
+       396
+      ],
+      "px_py": [
+       1618.5,
+       880.89
+      ],
+      "ecart_angle_deg": 0.0,
+      "distance_origine_au_rayon_maya_cm": 0.00507,
+      "origine_unproject": [
+       1.5,
+       40.989,
+       149.9
+      ],
+      "origine_maya": [
+       1.495,
+       40.99,
+       149.9
+      ]
+     }
+    ],
+    "z_ndc_plan_proche_et_loin": {
+     "proche": -1.0,
+     "loin": 1.0
+    },
+    "convention_opengl": true
+   },
+   "3_4": {
+    "taille": [
+     1453,
+     792
+    ],
+    "port": [
+     3237,
+     1764
+    ],
+    "octets": 179502,
+    "centre": [
+     -4352.821,
+     -3746.0285,
+     -8186.4657
+    ],
+    "contexte": {
+     "scan": "scan_jerrycan",
+     "unit": "cm",
+     "bbox": [
+      [
+       -17.016199111938477,
+       0.0013876929879188538,
+       -8.8612642288208
+      ],
+      [
+       18.016786575317383,
+       45.51738357543945,
+       8.313124656677246
+      ]
+     ],
+     "view": "front, looking along (-0.44, -0.37, -0.82) (three-quarter view)",
+     "drawings": {}
+    }
+   },
+   "rayons_3_4": {
+    "pixels": [
+     {
+      "uv": [
+       0,
+       0
+      ],
+      "px_py": [
+       1.11,
+       1762.89
+      ],
+      "ecart_angle_deg": 0.00221,
+      "distance_origine_au_rayon_maya_cm": 0.0,
+      "origine_unproject": [
+       15.906,
+       51.988,
+       23.933
+      ],
+      "origine_maya": [
+       15.906,
+       51.988,
+       23.933
+      ]
+     },
+     {
+      "uv": [
+       1452,
+       0
+      ],
+      "px_py": [
+       3235.89,
+       1762.89
+      ],
+      "ecart_angle_deg": 0.00221,
+      "distance_origine_au_rayon_maya_cm": 0.0,
+      "origine_unproject": [
+       15.997,
+       51.988,
+       23.885
+      ],
+      "origine_maya": [
+       15.997,
+       51.988,
+       23.885
+      ]
+     },
+     {
+      "uv": [
+       0,
+       791
+      ],
+      "px_py": [
+       1.11,
+       1.11
+      ],
+      "ecart_angle_deg": 0.00221,
+      "distance_origine_au_rayon_maya_cm": 0.0,
+      "origine_unproject": [
+       15.916,
+       51.937,
+       23.952
+      ],
+      "origine_maya": [
+       15.916,
+       51.937,
+       23.952
+      ]
+     },
+     {
+      "uv": [
+       1452,
+       791
+      ],
+      "px_py": [
+       3235.89,
+       1.11
+      ],
+      "ecart_angle_deg": 0.00221,
+      "distance_origine_au_rayon_maya_cm": 0.0,
+      "origine_unproject": [
+       16.007,
+       51.937,
+       23.903
+      ],
+      "origine_maya": [
+       16.007,
+       51.937,
+       23.903
+      ]
+     },
+     {
+      "uv": [
+       726,
+       396
+      ],
+      "px_py": [
+       1618.5,
+       880.89
+      ],
+      "ecart_angle_deg": 0.00934,
+      "distance_origine_au_rayon_maya_cm": 2e-05,
+      "origine_unproject": [
+       15.956,
+       51.963,
+       23.918
+      ],
+      "origine_maya": [
+       15.956,
+       51.963,
+       23.918
+      ]
+     }
+    ],
+    "z_ndc_plan_proche_et_loin": {
+     "proche": -1.0,
+     "loin": 1.0
+    },
+    "convention_opengl": true
+   }
+  },
+  {
+   "etape": "c_sans_cle",
+   "retour": "True",
+   "message_au_depart": "Assist: Claude looks at the view (1453 x 792)... about 20 to 60 s, keep working",
+   "attente_s": 1.87,
+   "job_fini": true,
+   "message": "Assist: request failed (\"Could not resolve authentication method. Expected one of api_key, auth_token, or credentials to be set. Or for the `Authorization` header to be explicitly omit)",
+   "palette": [
+    "Assist: request failed (\"Could not resolve authentication method. Expected one of api_key, auth_token, or credentials to be set. Or for the `Authorization` header to be explicitly omit)"
+   ],
+   "assist_session": "None",
+   "composants_inchanges": true,
+   "outil_actif": true,
+   "maya_repond": "2027"
+  },
+  {
+   "etape": "d_vraie_demande",
+   "sautee": true,
+   "raison": "pas de cle ANTHROPIC_API_KEY dans l'environnement"
+  },
+  {
+   "etape": "e_faux_resultat",
+   "pixel_tube": [
+    657.5,
+    250.5
+   ],
+   "essais_bevel_seul": [
+    {
+     "monde_xy": [
+      14.5,
+      43.6
+     ],
+     "pixel": [
+      1316.0,
+      277.4
+     ],
+     "message": "Assist: nothing usable proposed: bevel (no rounding under the cursor) · test",
+     "propositions": null,
+     "lu": false
+    },
+    {
+     "monde_xy": [
+      15.5,
+      42.5
+     ],
+     "pixel": [
+      1361.4,
+      327.7
+     ],
+     "message": "Assist: nothing usable proposed: bevel (no rounding under the cursor) · test",
+     "propositions": null,
+     "lu": false
+    },
+    {
+     "monde_xy": [
+      13.2,
+      44.5
+     ],
+     "pixel": [
+      1257.2,
+      236.6
+     ],
+     "message": "Assist proposes 1 Bevel Path  ·  W keeps them, Esc drops them · test",
+     "propositions": {
+      "gardees": [
+       {
+        "label": "Bevel Path",
+        "why": "arrondi",
+        "lignes": [
+         304,
+         304
+        ]
+       }
+      ],
+      "ratees": [],
+      "mots": "test"
+     },
+     "lu": true,
+     "message_esc": "Assist: proposals dropped"
+    },
+    {
+     "monde_xy": [
+      16.5,
+      41.0
+     ],
+     "pixel": [
+      1406.7,
+      395.5
+     ],
+     "message": "Assist: nothing usable proposed: bevel (no rounding under the cursor) · test",
+     "propositions": null,
+     "lu": false
+    },
+    {
+     "monde_xy": [
+      6.0,
+      37.6
+     ],
+     "pixel": [
+      930.0,
+      549.9
+     ],
+     "message": "Assist: nothing usable proposed: bevel (no rounding under the cursor) · test",
+     "propositions": null,
+     "lu": false
+    },
+    {
+     "monde_xy": [
+      -3.0,
+      36.5
+     ],
+     "pixel": [
+      521.5,
+      600.2
+     ],
+     "message": "Assist: nothing usable proposed: bevel (no rounding under the cursor) · test",
+     "propositions": null,
+     "lu": false
+    }
+   ],
+   "pixel_bevel": [
+    1257.2,
+    236.6
+   ],
+   "message": "Assist proposes 1 Bevel Path, 1 Tube Path  ·  W keeps them, Esc drops them · test",
+   "propositions": {
+    "gardees": [
+     {
+      "label": "Tube Path",
+      "why": "poignée",
+      "lignes": [
+       39,
+       25,
+       25
+      ]
+     },
+     {
+      "label": "Bevel Path",
+      "why": "arrondi",
+      "lignes": [
+       304,
+       304
+      ]
+     }
+    ],
+    "ratees": [],
+    "mots": "test"
+   },
+   "composants_avant_W": 0,
+   "W": true,
+   "message_W": "Assist: 2 drawings made (Ctrl+Z to undo)  ·  QUAD MESH > Fill makes the quads",
+   "faits": [
+    "|PLASMA_lines|plasma_bevel_path_02",
+    "|PLASMA_lines|plasma_tube_path_01"
+   ],
+   "ctrl_z": {
+    "override": [
+     true,
+     false
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     false,
+     false
+    ]
+   },
+   "message_ctrl_z": "Assist: 2 drawings made (Ctrl+Z to undo)  ·  QUAD MESH > Fill makes the quads",
+   "reste_apres_un_ctrl_z": [
+    "|PLASMA_lines|plasma_bevel_path_02",
+    "|PLASMA_lines|plasma_tube_path_01"
+   ],
+   "tout_retire_d_un_coup": false,
+   "ctrl_z_2": {
+    "override": [
+     true,
+     false
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     false,
+     false
+    ]
+   },
+   "reste_apres_deux_ctrl_z": [
+    "|PLASMA_lines|plasma_bevel_path_02",
+    "|PLASMA_lines|plasma_tube_path_01"
+   ]
+  }
+ ],
+ "erreurs": [],
+ "termine": true
+}

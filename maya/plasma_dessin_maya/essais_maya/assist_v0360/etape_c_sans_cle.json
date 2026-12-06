@@ -1,0 +1,15 @@
+{
+ "etape": "c_sans_cle",
+ "retour": "True",
+ "message_au_depart": "Assist: Claude looks at the view (1453 x 792)... about 20 to 60 s, keep working",
+ "attente_s": 1.87,
+ "job_fini": true,
+ "message": "Assist: request failed (\"Could not resolve authentication method. Expected one of api_key, auth_token, or credentials to be set. Or for the `Authorization` header to be explicitly omit)",
+ "palette": [
+  "Assist: request failed (\"Could not resolve authentication method. Expected one of api_key, auth_token, or credentials to be set. Or for the `Authorization` header to be explicitly omit)"
+ ],
+ "assist_session": "None",
+ "composants_inchanges": true,
+ "outil_actif": true,
+ "maya_repond": "2027"
+}
