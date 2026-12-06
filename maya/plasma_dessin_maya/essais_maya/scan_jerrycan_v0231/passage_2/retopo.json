@@ -1,0 +1,483 @@
+{
+ "version": "0.23.1",
+ "etapes": [
+  {
+   "etape": "A_face_autour_du_cadre",
+   "dessins": [
+    "|PLASMA_lines|plasma_trace_01",
+    "|PLASMA_lines|plasma_rect_02"
+   ],
+   "containers_avant": [],
+   "retour": "['|PLASMA_lines|plasma_container_01|plasma_container_01_mesh']",
+   "message": "plasma_container_01 made with 2 drawings. 72 quads created on the scan, but the scan pokes 0.13 above 16 edges (bumps between two vertices): raise the offset or the segments. Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 72,
+     "quads": 72,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 96,
+     "angle_min": 24.5,
+     "angle_max": 159.4,
+     "ecart_scan_median": 0.1,
+     "ecart_scan_p95": 0.3782,
+     "ecart_scan_max": 0.4143,
+     "bbox": [
+      -15.002,
+      1.973,
+      7.995,
+      16.028,
+      43.0,
+      8.413
+     ]
+    }
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   },
+   "containers_apres": [
+    "plasma_container_01",
+    "plasma_container_01_mesh"
+   ]
+  },
+  {
+   "etape": "B_cadre_autour_du_carre",
+   "dessins": [
+    "|PLASMA_lines|plasma_container_01|plasma_rect_02",
+    "|PLASMA_lines|plasma_rect_03"
+   ],
+   "containers_avant": [
+    "plasma_container_01",
+    "plasma_container_01_mesh"
+   ],
+   "retour": "['|PLASMA_lines|plasma_container_02|plasma_container_02_mesh']",
+   "message": "plasma_container_02 made with 2 drawings. 160 quads created on the scan, but the scan pokes 0.00261 above 1 edges (bumps between two vertices): raise the offset or the segments. Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh|plasma_container_02_meshShape": {
+     "faces": 160,
+     "quads": 160,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 200,
+     "angle_min": 43.5,
+     "angle_max": 135.7,
+     "ecart_scan_median": 0.1,
+     "ecart_scan_p95": 0.3318,
+     "ecart_scan_max": 0.4151,
+     "bbox": [
+      -6.0,
+      14.0,
+      7.971,
+      7.0,
+      27.0,
+      8.285
+     ]
+    }
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh": "ok",
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "stale"
+   },
+   "containers_apres": [
+    "plasma_container_01",
+    "plasma_container_01_mesh",
+    "plasma_container_02",
+    "plasma_container_02_mesh"
+   ]
+  },
+  {
+   "etape": "C_carre_central",
+   "dessins": [
+    "|PLASMA_lines|plasma_container_02|plasma_rect_03"
+   ],
+   "containers_avant": [
+    "plasma_container_01",
+    "plasma_container_01_mesh",
+    "plasma_container_02",
+    "plasma_container_02_mesh"
+   ],
+   "retour": "'plasma_container_02_mesh'",
+   "message": "plasma_container_02_mesh updated (plasma_container_02). 160 quads created on the scan, but the scan pokes 0.00261 above 1 edges (bumps between two vertices): raise the offset or the segments. Ctrl+Z to undo",
+   "maillages": {},
+   "etats": {
+    "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh": "ok",
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "stale"
+   },
+   "containers_apres": [
+    "plasma_container_01",
+    "plasma_container_01_mesh",
+    "plasma_container_02",
+    "plasma_container_02_mesh"
+   ]
+  },
+  {
+   "etape": "D_face_avec_4_guides",
+   "dessins": [
+    "|PLASMA_lines|plasma_container_01|plasma_trace_01",
+    "|PLASMA_lines|plasma_container_02|plasma_rect_02",
+    "|PLASMA_lines|plasma_guide_trace_04",
+    "|PLASMA_lines|plasma_guide_trace_05",
+    "|PLASMA_lines|plasma_guide_trace_06",
+    "|PLASMA_lines|plasma_guide_trace_07"
+   ],
+   "containers_avant": [
+    "plasma_container_01",
+    "plasma_container_01_mesh",
+    "plasma_container_02",
+    "plasma_container_02_mesh"
+   ],
+   "retour": "['|PLASMA_lines|plasma_container_03|plasma_container_03_mesh']",
+   "message": "plasma_container_03 made with 6 drawings. 72 quads created on the scan, but the scan pokes 0.15 above 18 edges (bumps between two vertices): raise the offset or the segments. Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_03|plasma_container_03_mesh|plasma_container_03_meshShape": {
+     "faces": 72,
+     "quads": 72,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 96,
+     "angle_min": 24.5,
+     "angle_max": 152.5,
+     "ecart_scan_median": 0.1,
+     "ecart_scan_p95": 0.3783,
+     "ecart_scan_max": 0.4143,
+     "bbox": [
+      -15.002,
+      1.973,
+      7.993,
+      16.028,
+      43.0,
+      8.413
+     ]
+    }
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_03|plasma_container_03_mesh": "ok",
+    "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh": "stale",
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "orphan"
+   },
+   "containers_apres": [
+    "plasma_container_01",
+    "plasma_container_01_mesh",
+    "plasma_container_02",
+    "plasma_container_02_mesh",
+    "plasma_container_03",
+    "plasma_container_03_mesh"
+   ]
+  }
+ ],
+ "erreurs": [],
+ "source": "|scan_jerrycan",
+ "projection": true,
+ "offset": 0.1,
+ "clics": [
+  {
+   "point": [
+    -15,
+    2
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    16,
+    2
+   ],
+   "touche_le_scan": true,
+   "z": 8.143,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    16,
+    43
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    13,
+    43
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 3,
+   "points_apres": 4,
+   "message": ""
+  },
+  {
+   "point": [
+    6,
+    38.5
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 4,
+   "points_apres": 5,
+   "message": ""
+  },
+  {
+   "point": [
+    -5,
+    38.5
+   ],
+   "touche_le_scan": true,
+   "z": 8.129,
+   "points_avant": 5,
+   "points_apres": 6,
+   "message": ""
+  },
+  {
+   "point": [
+    -9,
+    37
+   ],
+   "touche_le_scan": true,
+   "z": 8.094,
+   "points_avant": 6,
+   "points_apres": 7,
+   "message": ""
+  },
+  {
+   "point": [
+    -15,
+    33
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 7,
+   "points_apres": 8,
+   "message": ""
+  },
+  {
+   "point": [
+    -12,
+    32
+   ],
+   "touche_le_scan": true,
+   "z": 7.898,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    -6,
+    27
+   ],
+   "touche_le_scan": true,
+   "z": 8.148,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    14,
+    37
+   ],
+   "touche_le_scan": true,
+   "z": 8.151,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    7,
+    27
+   ],
+   "touche_le_scan": true,
+   "z": 8.185,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    -13,
+    4
+   ],
+   "touche_le_scan": true,
+   "z": 7.897,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    -6,
+    14
+   ],
+   "touche_le_scan": true,
+   "z": 7.966,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    14,
+    7
+   ],
+   "touche_le_scan": true,
+   "z": 8.185,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    7,
+    14
+   ],
+   "touche_le_scan": true,
+   "z": 8.133,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  }
+ ],
+ "traits": {
+  "contour": [
+   [
+    "|PLASMA_lines|plasma_trace_01"
+   ],
+   "Edge line"
+  ],
+  "cadre": [
+   [
+    "|PLASMA_lines|plasma_rect_02"
+   ],
+   "Edge line"
+  ],
+  "carre": [
+   [
+    "|PLASMA_lines|plasma_rect_03"
+   ],
+   "Edge line"
+  ]
+ },
+ "contour_ferme": [
+  true
+ ],
+ "traits_points": {
+  "|PLASMA_lines|plasma_trace_01": {
+   "type": "trace",
+   "points": [
+    [
+     -15.0,
+     2.0
+    ],
+    [
+     16.0,
+     2.0
+    ],
+    [
+     16.0,
+     43.0
+    ],
+    [
+     13.0,
+     43.0
+    ],
+    [
+     6.0,
+     38.0
+    ],
+    [
+     -5.0,
+     38.0
+    ],
+    [
+     -9.0,
+     37.0
+    ],
+    [
+     -15.0,
+     33.0
+    ]
+   ],
+   "z_scan": [
+    8.286,
+    8.235,
+    8.286,
+    8.286,
+    8.286,
+    8.286,
+    8.185,
+    8.286
+   ]
+  },
+  "|PLASMA_lines|plasma_rect_02": {
+   "type": "rect",
+   "points": [
+    [
+     -6.0,
+     14.0
+    ],
+    [
+     7.0,
+     14.0
+    ],
+    [
+     7.0,
+     27.0
+    ],
+    [
+     -6.0,
+     27.0
+    ]
+   ],
+   "z_scan": [
+    8.285,
+    8.285,
+    8.285,
+    8.285
+   ]
+  },
+  "|PLASMA_lines|plasma_rect_03": {
+   "type": "rect",
+   "points": [
+    [
+     -4.0,
+     16.0
+    ],
+    [
+     5.0,
+     16.0
+    ],
+    [
+     5.0,
+     25.0
+    ],
+    [
+     -4.0,
+     25.0
+    ]
+   ],
+   "z_scan": [
+    8.285,
+    8.285,
+    8.285,
+    8.285
+   ]
+  }
+ },
+ "guides": [
+  "|PLASMA_lines|plasma_guide_trace_04",
+  "|PLASMA_lines|plasma_guide_trace_05",
+  "|PLASMA_lines|plasma_guide_trace_06",
+  "|PLASMA_lines|plasma_guide_trace_07"
+ ],
+ "termine": true
+}

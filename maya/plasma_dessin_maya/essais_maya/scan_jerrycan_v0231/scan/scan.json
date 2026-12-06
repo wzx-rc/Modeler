@@ -1,0 +1,31 @@
+{
+ "racines": [
+  "metal_jerrycan"
+ ],
+ "maillages": {
+  "|metal_jerrycan|metal_jerrycanShape": {
+   "faces": 10020,
+   "tris": 20022,
+   "bbox": [
+    -17.016,
+    0.001,
+    -8.861,
+    18.017,
+    45.517,
+    8.313
+   ]
+  }
+ },
+ "scan": {
+  "tris": 20022,
+  "bbox": [
+   -17.016,
+   0.001,
+   -8.861,
+   18.017,
+   45.517,
+   8.313
+  ],
+  "unite": "cm"
+ }
+}

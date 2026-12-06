@@ -1,0 +1,6 @@
+Scan : "Metal Jerrycan", Poly Haven
+Page : https://polyhaven.com/a/metal_jerrycan
+Fichier : https://dl.polyhaven.org/file/ph-assets/Models/fbx/1k/metal_jerrycan/metal_jerrycan_1k.fbx
+Auteur : Sean Buckley
+Licence : CC0 (domaine public)
+Dans Maya : triangule (20 022 triangles), nomme scan_jerrycan, 35 x 45.5 x 17 cm.
