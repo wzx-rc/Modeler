@@ -105,7 +105,10 @@ class TestTrace(unittest.TestCase):
         for c in tp.cuts:                              # on the axis of the tube
             self.assertLess(abs(c.c[2]), 0.05)
 
-    def test_oval_tube_keeps_its_shape(self):
+    def test_oval_tube_made_round(self):
+        # v0.34.0 (Romain 18 h: « il ne faut pas matcher le scan, il faut juste
+        # prendre la moyenne et faire que ça reste un tube parfaitement avec le
+        # même rayon tout du long »): an oval scan gives a round tube, its mean radius
         path = [((i * 0.25, 0.0, 0.0), (1.0, 0.0, 0.0)) for i in range(61)]
         surf = tube_surface(path, 1.0, oval=1.5)
         p, n = surf.ray_hit((7.0, 0.0, 50.0), (0.0, 0.0, -1.0))
@@ -113,15 +116,11 @@ class TestTrace(unittest.TestCase):
             n = tuple(-x for x in n)                   # toward the eye, as the tool does
         tp = tpm.trace(surf, p, n)
         self.assertIsNotNone(tp, tpm.trace.why)
-        prof = tp.cuts[len(tp.cuts) // 2].profile
-        self.assertGreater(max(prof) / min(prof), 1.3)
+        r = tp.radius()
+        self.assertTrue(1.05 < r < 1.45, r)
         v, f, info = tpm.tube_mesh(tp, around=16)
-        # the quads lie on the oval wall
-        worst = 0.0
-        for q in v:
-            y, z = q[1], q[2]
-            worst = max(worst, abs(math.hypot(y, z / 1.5) - 1.0))
-        self.assertLess(worst, 0.12)
+        for q in v:                                    # all on one circle
+            self.assertAlmostEqual(math.hypot(q[1], q[2]), r, delta=0.03)
 
     def test_flat_is_not_a_tube(self):
         flat = TriangleSurface([(-10, -10, 0), (10, -10, 0), (10, 10, 0), (-10, 10, 0)], [(0, 1, 2), (0, 2, 3)])

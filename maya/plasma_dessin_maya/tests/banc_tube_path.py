@@ -13,7 +13,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(HERE)
-OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "essais_hors_maya", "tube_path_v0332")
+OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "essais_hors_maya", "tube_path_v0340")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 _argv, sys.argv = sys.argv, sys.argv[:1]
@@ -145,13 +145,28 @@ def main():
         for x, t, vv, ff, rr in every:
             render(os.path.join(OUT, "4_clic_x%+.0f.png" % x), surf, vv, ff, overlay(t), 25, -15, (700, 520), 50.0,
                    tp.at(0.5 * L)[0])
-        # carried on 3 cm past the read end (the end cut dragged out)
-        t3 = tpm.TubePath.from_dict(every[1][1].to_dict())
-        t3.end = t3.length() + 3.0
-        v3, f3, _i = tpm.tube_mesh(t3, around=16, offset=0.05)
+        # v0.34.0: rings pulled. The tube read on the bar only, then its two
+        # rings pulled outward: the scan is read further (elbow, leg), round tube
+        short = tpm.TubePath([q for q in every[0][1].cuts if -4.0 <= q.c[0] <= 6.0 and q.c[1] > 43.5])
+        vs, fs, _i = tpm.tube_mesh(short, around=16, offset=0.05)
+        render(os.path.join(OUT, "5_anneaux_avant.png"), surf, vs, fs, overlay(short), 25, -15, (900, 650), 50.0,
+               tp.at(0.5 * L)[0])
+        t0 = time.time()
+        steps = 0
+        while steps < 60:
+            a0, b0 = len(short.cuts), short.length()
+            tpm.extend(surf, short, True, 0.6)
+            tpm.extend(surf, short, False, 0.6)
+            steps += 1
+            if len(short.cuts) == a0:
+                break
+        short.start, short.end = 0.0, short.length()
+        v3, f3, _i = tpm.tube_mesh(short, around=16, offset=0.05)
         r3 = assembly.mesh_report(v3, f3)
-        print("prolongé de 3 cm : %d quads, angles %.0f-%.0f°" % (r3["quads"], r3["min_angle"], r3["max_angle"]))
-        render(os.path.join(OUT, "5_prolonge.png"), surf, v3, f3, overlay(t3), 25, -15, (900, 650), 50.0,
+        print("anneaux tirés : %d pas en %.2f s (%.0f ms le pas), %.2f cm, %d quads, angles %.0f-%.0f°" % (
+            steps, time.time() - t0, 1000.0 * (time.time() - t0) / max(1, steps), short.length(), r3["quads"],
+            r3["min_angle"], r3["max_angle"]))
+        render(os.path.join(OUT, "5_anneaux_tires.png"), surf, v3, f3, overlay(short), 25, -15, (900, 650), 50.0,
                tp.at(0.5 * L)[0])
         print("planches :", OUT)
     return tp

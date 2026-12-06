@@ -2645,8 +2645,10 @@ class Session:
             self._warn("Unreadable Tube Path: click the tube again")
             return False
         self._before_edit = (self.tool, self.guide)
+        lf = self.access.lifter
         self.tube_edit = {"tp": tp, "orig": (tp.start, tp.end, tp.scale), "undo": [], "redo": [],
-                          "grab": None, "hover": None}
+                          "grab": None, "hover": None,
+                          "scan": None if lf is None else getattr(lf, "scan", None)}
         self.editing = comp_id
         self._edit_type = TUBE_PATH
         self.tool = TUBE_PATH
@@ -2713,8 +2715,47 @@ class Session:
             self.message = "Tube Path: radius %s (x%.2f of the scan)" % (self._fmt(tp.radius()), tp.scale)
             return
         # start / end: the abscissa of the centre line nearest to the cursor, on
-        # screen. v0.33.0 (Romain, 17 h 14: « continuer la longueur du tube »): past
-        # what was read, the tube goes on straight along its end axis.
+        # screen. v0.34.0 (Romain 18 h: « l'utilisateur [...] prend les anneaux
+        # de départ et de fin et les fait tirer [...] ça puisse s'adapter au
+        # scan »): pulled past what was read, the scan is read further that way
+        # (a few cuts per move); where it is no longer a tube, straight on.
+        ed = self.tube_edit
+        bx = self._tube_nearest_x(tp, proj, ev)
+        if bx is None:
+            return
+        scan = ed.get("scan")
+        L = tp.length()
+        if scan is not None and (bx > L if ref == "end" else bx < 0.0):
+            try:
+                if ref == "end":
+                    tpm.extend(scan, tp, True, bx - L + tp.read_radius())
+                else:
+                    shift = tpm.extend(scan, tp, False, -bx + tp.read_radius())
+                    if shift > 0.0:
+                        tp.start += shift
+                        tp.end += shift
+                        ed["orig"] = (ed["orig"][0] + shift, ed["orig"][1] + shift, ed["orig"][2])
+                        for k in ("undo", "redo"):
+                            ed[k] = [(a + shift, b + shift, c) for a, b, c in ed[k]]
+            except Exception:  # noqa: BLE001 - the scan not read further: straight on
+                pass
+            bx = self._tube_nearest_x(tp, proj, ev)
+            if bx is None:
+                return
+            L = tp.length()
+        gap = min(2.0 * tp.radius(), 0.25 * L)
+        if ref == "start":
+            tp.start = min(bx, tp.end - gap)
+        else:
+            tp.end = max(bx, tp.start + gap)
+        past = max(0.0, -tp.start) + max(0.0, tp.end - L)
+        self.message = "Tube Path: %s cut moved, %s long (%s read on the scan%s)" % (
+            ref, self._fmt(tp.end - tp.start), self._fmt(L),
+            ", %s carried on straight" % self._fmt(past) if past > 1e-6 else "")
+
+    def _tube_nearest_x(self, tp, proj, ev):
+        """Abscissa of the centre line (and its straight continuation past both
+        ends) nearest to the cursor on screen, or None."""
         L = tp.length()
         lo, hi = -0.75 * L, 1.75 * L
         count = max(2, min(600, 10 * len(tp.cuts)))
@@ -2736,17 +2777,7 @@ class Session:
                 if best is None or d < best:
                     best, bx = d, x0 + (x1 - x0) * t
             prev = (x, s)
-        if bx is None:
-            return
-        gap = min(2.0 * tp.radius(), 0.25 * L)
-        if ref == "start":
-            tp.start = min(bx, tp.end - gap)
-        else:
-            tp.end = max(bx, tp.start + gap)
-        past = max(0.0, -tp.start) + max(0.0, tp.end - L)
-        self.message = "Tube Path: %s cut moved, %s long (%s read%s)" % (
-            ref, self._fmt(tp.end - tp.start), self._fmt(L),
-            ", %s carried on straight" % self._fmt(past) if past > 1e-6 else "")
+        return bx
 
     def _tube_key(self, action):
         ed = self.tube_edit

@@ -1,4 +1,12 @@
-# PLASMA · Force Lines (v0.33.2)
+# PLASMA · Force Lines (v0.34.0)
+
+Fait en v0.34.0 (Romain, 6 déc 2026 18 h : « il faut surtout que l'utilisateur puisse prendre les anneaux de départ et de fin et les faire tirer [...] ça puisse s'adapter au scan, tout en maintenant une forme cylindrique [...] un tube parfaitement avec le même rayon tout du long ») :
+- **Tube rond, un seul rayon** : le Tube Path est un vrai cylindre, un rayon (la moyenne lue) du début à la fin. Il ne suit plus les ovales ni les renflements du scan (finis les 1,5 cm au bout droit).
+- **Tirer un anneau** (Edit, anneau blanc de début ou de fin) : au-delà de la partie lue, le scan est lu plus loin dans ce sens pendant le glissé (coude, montant ouvert d'un côté compris). Là où ce n'est plus un tube, le tube continue tout droit, dans sa propre tangente (pas de cassure). Hors Maya, sur le jerrycan : tube posé sur la barre, deux anneaux tirés jusqu'au montant gauche et au raccord droit, 20,5 cm, 0,1 s au pire par mouvement de souris.
+- **Coudes** : le centre du tube est une courbe lisse, les anneaux sont resserrés dans les virages (12° au plus par rangée) et un virage plus serré que le tube ne le permet est adouci. Fill : 83-97° sur 30 clics de la poignée (avant : 58-125° pour certains dans Maya).
+
+
+# Avant : v0.33.2
 
 Fait en v0.33.2 (essai 0.33.1 dans Maya : montant suivi pour 3 clics sur 6, clic x 0 à 10-163°) :
 - Le montant de la poignée est ouvert d'un côté (il se fond dans le corps) : aucune coupe fermée n'y est ronde, et le suivi pas à pas le trouvait ou non selon l'endroit exact du clic. Il est maintenant cherché comme tel : des coupes ouvertes d'un côté, tournées de 15 à 90° depuis la barre, gardées seulement si trois coupes alignées le confirment. Le montant est lu jusqu'au corps, puis relié à la barre par un arc lisse.

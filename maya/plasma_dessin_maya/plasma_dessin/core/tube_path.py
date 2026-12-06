@@ -272,6 +272,8 @@ class TubePath:
         self.start = start                 # trimmed start, along the centre line
         self.end = self.length() if end is None else float(end)
         self.scale = scale                 # the wall pushed out / in (radius handle)
+        self._rad = None
+        self._grow = {}                    # reading further past an end (extend)
 
     def centre(self):
         return [c.c for c in self.cuts]
@@ -280,9 +282,18 @@ class TubePath:
         pts = self.centre() + ([self.cuts[0].c] if self.closed and self.cuts else [])
         return sum(_len(_sub(pts[i + 1], pts[i])) for i in range(len(pts) - 1))
 
+    def read_radius(self):
+        """The radius of the tube read on the scan: one value for the whole tube
+        (v0.34.0, Romain 18 h: « il ne faut pas matcher le scan, il faut juste
+        prendre la moyenne et faire que ça reste un tube parfaitement avec le même
+        rayon tout du long »)."""
+        if self._rad is None:
+            r = sorted(c.r for c in self.cuts)
+            self._rad = r[len(r) // 2] if r else 0.0
+        return self._rad
+
     def radius(self):
-        r = sorted(c.r for c in self.cuts)
-        return r[len(r) // 2] * self.scale if r else 0.0
+        return self.read_radius() * self.scale
 
     def cuts_at(self, x):
         """(cut before, cut after, fraction) at abscissa x (an end cut past the ends)."""
@@ -311,7 +322,8 @@ class TubePath:
             if x < 0.0 or x > L:
                 end = self.cuts[0] if x < 0.0 else self.cuts[-1]
                 over = x if x < 0.0 else x - L
-                return _add(end.c, _mul(end.axis, over)), end.axis, end.r * self.scale
+                ax = self.at(L if x > L else 0.0)[1]     # the curve's own tangent: no kink
+                return _add(end.c, _mul(ax, over)), ax, self.radius()
         pts = self.centre() + ([self.cuts[0].c] if self.closed else [])
         cuts = self.cuts + ([self.cuts[0]] if self.closed else [])
         acc = 0.0
@@ -319,26 +331,37 @@ class TubePath:
             seg = _len(_sub(pts[i + 1], pts[i]))
             if acc + seg >= x or i == len(pts) - 2:
                 f = 0.0 if seg < 1e-12 else max(0.0, min(1.0, (x - acc) / seg))
-                c = _add(pts[i], _mul(_sub(pts[i + 1], pts[i]), f))
-                ax = _unit(_add(_mul(cuts[i].axis, 1 - f), _mul(cuts[i + 1].axis, f)))
+                # v0.34.0: a smooth curve through the centres (Catmull-Rom) and
+                # its own tangent, so the rings stay square to the tube in bends
+                n = len(pts)
+                p0 = pts[i - 1] if i > 0 else (pts[n - 2] if self.closed else _sub(_mul(pts[i], 2.0), pts[i + 1]))
+                p3 = pts[i + 2] if i + 2 < n else (pts[1] if self.closed else _sub(_mul(pts[i + 1], 2.0), pts[i]))
+                p1, p2 = pts[i], pts[i + 1]
+                f2, f3 = f * f, f * f * f
+                c = _mul(_add(_add(_mul(p1, 2.0), _mul(_sub(p2, p0), f)),
+                              _add(_mul(_add(_sub(_mul(p0, 2.0), _mul(p1, 5.0)), _sub(_mul(p2, 4.0), p3)), f2),
+                                   _mul(_add(_sub(_mul(p1, 3.0), p0), _sub(p3, _mul(p2, 3.0))), f3))), 0.5)
+                dc = _mul(_add(_sub(p2, p0),
+                               _add(_mul(_add(_sub(_mul(p0, 2.0), _mul(p1, 5.0)), _sub(_mul(p2, 4.0), p3)), 2.0 * f),
+                                    _mul(_add(_sub(_mul(p1, 3.0), p0), _sub(p3, _mul(p2, 3.0))), 3.0 * f2))), 0.5)
+                ax = _unit(dc)
                 if _len(ax) < 0.5:
-                    ax = _unit(_sub(pts[i + 1], pts[i]))
-                return c, ax, (cuts[i].r * (1 - f) + cuts[i + 1].r * f) * self.scale
+                    ax = _unit(_sub(p2, p1))
+                return c, ax, self.radius()
             acc += seg
         c = self.cuts[0]
-        return c.c, c.axis, c.r * self.scale
+        return c.c, c.axis, self.radius()
 
     def span(self):
         """(start, end) abscissas of the part kept (all of it for a loop)."""
         return (0.0, self.length()) if self.closed else (self.start, self.end)
 
     def wall(self, x, d):
-        """Point of the wall at abscissa x, toward direction d (across the axis)."""
-        c, ax, _r = self.at(x)
-        ca, cb, f = self.cuts_at(x)
+        """Point of the wall at abscissa x, toward direction d (across the axis):
+        a round tube, one radius all along (v0.34.0)."""
+        c, ax, r = self.at(x)
         d = _unit(_sub(d, _mul(ax, _dot(d, ax))))
-        w = (ca.radius_at(ca.angle_of(d)) * (1 - f) + cb.radius_at(cb.angle_of(d)) * f) * self.scale
-        return _add(c, _mul(d, w))
+        return _add(c, _mul(d, r))
 
     def ring(self, x, count=24):
         """The wall around the tube at abscissa x (closed polyline, first point repeated)."""
@@ -547,7 +570,7 @@ def _wall_gap(surface, cut):
     return gaps[len(gaps) // 2]
 
 
-def _leg(surface, cur, way, med, pace):
+def _leg(surface, cur, way, med, pace, quick=False):
     """v0.33.2 (PC test of 0.33.1: the elbow was found or not depending on where
     the click fell): past a tight elbow, the tube goes on as a leg merging into
     the body, open on one side (no closed cut there). The leg is looked for as
@@ -558,14 +581,16 @@ def _leg(surface, cur, way, med, pace):
     a = _mul(cur.axis, way)
     u, v = _basis(a)
     best, score = None, None
-    for tilt in (90.0, 75.0, 60.0, 45.0, 30.0, 15.0):
+    tilts = (90.0, 75.0, 60.0, 45.0, 30.0) if quick else (90.0, 75.0, 60.0, 45.0, 30.0, 15.0)
+    around = 12
+    for tilt in tilts:
         t = math.radians(tilt)
-        for k in range(12):
-            az = 2.0 * math.pi * k / 12
+        for k in range(around):
+            az = 2.0 * math.pi * k / around
             side = _add(_mul(u, math.cos(az)), _mul(v, math.sin(az)))
             d = _unit(_add(_mul(a, math.cos(t)), _mul(side, math.sin(t))))
             for s1 in (0.0, 0.75, 1.5):
-                for s2 in (1.5, 2.5):
+                for s2 in ((1.5,) if quick else (1.5, 2.5)):
                     q = _add(cur.c, _add(_mul(a, s1 * med), _mul(d, s2 * med)))
                     c1 = loose_section(surface, q, d, med, cur)
                     if c1 is None:
@@ -695,6 +720,54 @@ def _elbow(surface, cur, way, med, pace):
     return out
 
 
+def _ease_bends(cuts, r, closed=False, ratio=1.6, passes=60):
+    """v0.34.0: a round tube of radius r cannot bend tighter than about r (its
+    inner wall would fold, quads of 16-165 degrees): where the centre line turns
+    tighter than ratio x r, it is relaxed (the corner of the bend cut a little;
+    the scan is not matched there, the tube stays a tube). The ends stay."""
+    n = len(cuts)
+    if n < 4 or r <= 0:
+        return
+
+    def rho(i):
+        a, b, c = cuts[(i - 1) % n].c, cuts[i].c, cuts[(i + 1) % n].c
+        u, v = _sub(b, a), _sub(c, b)
+        la, lb = _len(u), _len(v)
+        if la < 1e-9 or lb < 1e-9:
+            return float("inf")
+        th = math.acos(max(-1.0, min(1.0, _dot(u, v) / (la * lb))))
+        return float("inf") if th < 1e-6 else 0.5 * (la + lb) / th
+    idx = range(n) if closed else range(1, n - 1)
+    for _ in range(passes):
+        tight = [i for i in idx if rho(i) < ratio * r]
+        if not tight:
+            break
+        zone = set()
+        for i in tight:
+            for k in (-2, -1, 0, 1, 2):
+                j = (i + k) % n if closed else i + k
+                if closed or 0 < j < n - 1:
+                    zone.add(j)
+        new = {j: _mul(_add(_add(cuts[(j - 1) % n].c, cuts[(j + 1) % n].c), _mul(cuts[j].c, 2.0)), 0.25)
+               for j in zone}
+        for j, q in new.items():
+            cuts[j].c = q
+    if not closed:
+        # still too tight next to an end (the end cut does not move): that end
+        # is dropped, the tube is shorter there (its ring can be pulled again)
+        while n > 4 and rho(n - 2) < ratio * r:
+            cuts.pop()
+            n -= 1
+        while n > 4 and rho(1) < ratio * r:
+            cuts.pop(0)
+            n -= 1
+    idx = range(n) if closed else range(1, n - 1)
+    for i in idx:
+        t = _unit(_sub(cuts[(i + 1) % n].c, cuts[(i - 1) % n].c))
+        if _len(t) > 0.5:
+            cuts[i].axis = t
+
+
 _elbow.score = 0.0
 
 
@@ -819,11 +892,123 @@ def trace(surface, p, n, step=None, max_cuts=600):
                 if _len(c.u) < 0.5:
                     c.u = _basis(c.axis)[0]
     _smooth(cuts, closed)
+    rr = sorted(c.r for c in cuts)
+    _ease_bends(cuts, rr[len(rr) // 2], closed)
     trace.why = ""
     return TubePath(cuts, closed)
 
 
+def extend(surface, tp, at_end, need, max_steps=8):
+    """v0.34.0 (Romain 18 h: « il faut que l'utilisateur puisse prendre les
+    anneaux de départ et de fin et les faire tirer [...] ça puisse s'adapter au
+    scan, tout en maintenant une forme cylindrique »): the scan read further past
+    one end of tp, a few steps at a time (while a ring is dragged), until `need`
+    more length is read or the tube stops; past that, the tube goes on straight.
+    Cuts are added to tp (round, its radius). Returns the length added before
+    the start (the abscissas shift by it)."""
+    if tp.closed or surface is None or len(tp.cuts) < 2 or need <= 0:
+        return 0.0
+    st = tp._grow.setdefault(bool(at_end), {"leg": False, "done": False, "run": 0.0, "axis": None})
+    if st["done"]:
+        return 0.0
+    way = 1.0 if at_end else -1.0
+    med = tp.read_radius()
+    L = tp.length()
+    pace = max(0.3 * med, min(med, L / max(1, len(tp.cuts) - 1)))
+    added, new = 0.0, 0
+    anchor = tp.cuts[0]
+    for _ in range(max_steps):
+        if added >= need:
+            break
+        cur = tp.cuts[-1] if at_end else tp.cuts[0]
+        prev = tp.cuts[-2] if at_end else tp.cuts[1]
+        nxt = _advance(surface, cur, way, med, pace, prev)
+        if nxt is not None and getattr(nxt, "loose", False):
+            st["axis"] = st["axis"] or cur.axis
+            step = _sub(nxt.c, cur.c)
+            if _dot(nxt.axis, st["axis"]) < math.cos(math.radians(35.0)) or _len(step) < 1e-9 or \
+                    _dot(_unit(step), _mul(cur.axis, way)) < math.cos(math.radians(10.0)):
+                nxt = None          # a half-open cut that turns: an elbow, or a free end
+            else:
+                nxt.axis = _mul(_unit(step), way)
+                if _wall_gap(surface, nxt) > 0.12 * nxt.r:
+                    nxt = None      # past a free end: its wall is not on the scan
+        elif nxt is not None:
+            st["axis"] = None
+        run = [nxt] if nxt is not None else None
+        if run is None and not st["leg"]:
+            st["leg"] = True
+            run = _leg(surface, cur, way, med, pace, quick=True)
+        if not run:
+            st["done"] = True
+            break
+        last = cur
+        for c in run:
+            step = _sub(c.c, last.c)
+            if _len(step) < 1e-9 or _dot(_unit(step), _mul(last.axis, way)) < 0.3:
+                st["done"] = True
+                break
+            c.axis = _mul(_unit(step), way)
+            c.r = med
+            c.profile = [med] * RAYS
+            c.u = _basis(c.axis)[0]
+            added += _len(step)
+            new += 1
+            if at_end:
+                tp.cuts.append(c)
+            else:
+                tp.cuts.insert(0, c)
+            last = c
+        if st["done"]:
+            break
+    if new:
+        # the new cuts and the two before them, smoothed (no kink where they meet)
+        n = len(tp.cuts)
+        idx = list(range(n - new - 2, n - 1)) if at_end else list(range(1, new + 2))
+        idx = [i for i in idx if 0 < i < n - 1]
+        for _ in range(2):
+            cs = {i: _mul(_add(_add(tp.cuts[i - 1].c, tp.cuts[i + 1].c), _mul(tp.cuts[i].c, 2.0)), 0.25) for i in idx}
+            for i, q in cs.items():
+                tp.cuts[i].c = q
+        for i in idx:
+            t = _unit(_sub(tp.cuts[i + 1].c, tp.cuts[i - 1].c))
+            if _len(t) > 0.5:
+                tp.cuts[i].axis = t
+        _ease_bends(tp.cuts, med)
+        tp._rad = None
+    if at_end or not new:
+        return 0.0
+    k = tp.cuts.index(anchor)
+    return sum(_len(_sub(tp.cuts[i + 1].c, tp.cuts[i].c)) for i in range(k))
+
+
 trace.why = ""
+
+
+def _ring_places(tp, x0, span, size, max_turn=12.0):
+    """Abscissas of the rings: about `size` apart, closer in the bends so that
+    no quad spans more than max_turn degrees of turn (v0.34.0: quads in a tight
+    elbow were trapezes of 60-120 degrees). Evenly spread within each stretch."""
+    n = max(8, int(span / (size / 8.0)))
+    fine = [x0 + span * i / float(n) for i in range(n + 1)]
+    axes = [tp.at(x)[1] for x in fine]
+    # cumulated "cost": length in quad sizes, or turn in max_turn steps
+    cost = [0.0]
+    for i in range(n):
+        dl = (fine[i + 1] - fine[i]) / size
+        dt = math.degrees(math.acos(max(-1.0, min(1.0, _dot(axes[i], axes[i + 1]))))) / max_turn
+        cost.append(cost[-1] + max(dl, dt))
+    rings = max(1, int(round(cost[-1])))
+    out, j = [], 0
+    for k in range(rings + 1):
+        target = cost[-1] * k / float(rings)
+        while j < n - 1 and cost[j + 1] < target:
+            j += 1
+        a, b = cost[j], cost[j + 1]
+        t = 0.0 if b - a < 1e-12 else max(0.0, min(1.0, (target - a) / (b - a)))
+        out.append(fine[j] + (fine[j + 1] - fine[j]) * t)
+    out[0], out[-1] = x0, x0 + span
+    return out
 
 
 def tube_mesh(tp, around=8, size=0.0, offset=0.0):
@@ -835,14 +1020,15 @@ def tube_mesh(tp, around=8, size=0.0, offset=0.0):
     size = size or (2.0 * math.pi * r / around)
     x0, x1 = tp.span()
     span = max(x1 - x0, 1e-9)
-    rings = max(1, int(round(span / size)))
-    count = rings if tp.closed else rings + 1
+    xs = _ring_places(tp, x0, span, size)
+    rings = len(xs) - 1
+    if tp.closed:
+        xs = xs[:-1]
+    count = len(xs)
     verts = []
     frame_u = None
-    for i in range(count):
-        x = x0 + span * i / float(rings)
+    for x in xs:
         c, ax, rr = tp.at(x)
-        ca, cb, f = tp.cuts_at(x)
         if frame_u is None:
             frame_u, _v = _basis(ax)
         # parallel transport: the seam does not twist along the tube
@@ -854,8 +1040,7 @@ def tube_mesh(tp, around=8, size=0.0, offset=0.0):
         for k in range(around):
             a = 2.0 * math.pi * k / around
             d = _add(_mul(u, math.cos(a)), _mul(v, math.sin(a)))
-            wall = (ca.radius_at(ca.angle_of(d)) * (1 - f) + cb.radius_at(cb.angle_of(d)) * f) * tp.scale
-            verts.append(_add(c, _mul(d, wall + offset)))
+            verts.append(_add(c, _mul(d, r + offset)))     # round, one radius (v0.34.0)
     faces = []
     last = count if tp.closed else count - 1
     for i in range(last):
