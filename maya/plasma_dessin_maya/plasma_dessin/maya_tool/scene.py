@@ -34,7 +34,7 @@ COLOR = (0.27, 0.77, 0.55)  # vert des lignes de bord (v0.19 : un peu plus fonc√
 GUIDE_COLOR = (0.67, 0.55, 1.0)  # violet : lignes guides internes
 LABELS = dict(LABELS, path="Path")
 ICONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icons")
-ICON_KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "classic", "bevel_path")
+ICON_KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "classic", "bevel_path", "curve")
 
 
 def _icons_on_path():

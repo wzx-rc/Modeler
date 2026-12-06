@@ -8,7 +8,7 @@ VIOLET = "#ab8cff"
 SAND = "#f2bf73"
 BLUE = "#5c9dff"      # polygonal: the meshes PLASMA makes (Fill, Thickness), v0.20.4
 KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "fillet", "classic",
-         "bevel_path")
+         "bevel_path", "curve")
 
 
 def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
@@ -47,6 +47,18 @@ def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
         pts = [(4, 17), (10, 5), (19, 14), (26, 4)]
         lines(pts)
         dots = pts
+    elif kind == "curve":
+        # Draw Curve (v0.28.0): a curve through three points, one sand handle pair.
+        path = QtGui.QPainterPath(QtCore.QPointF(4, 17))
+        path.cubicTo(7, 6, 12, 5, 15, 9)
+        path.cubicTo(18, 13, 22, 13, 26, 5)
+        g.drawPath(path)
+        dots = [(4, 17), (15, 9), (26, 5)]
+        dash = QtGui.QPen(QtGui.QColor(SAND), 1.0 * weight, QtCore.Qt.DotLine)
+        g.setPen(dash)
+        g.drawLine(QtCore.QPointF(11, 5), QtCore.QPointF(19, 13))
+        g.setPen(pen)
+        sand = [(11, 5), (19, 13)]
     elif kind == "rect":
         g.drawRoundedRect(QtCore.QRectF(5, 4, 20, 14), 4, 4)
     elif kind == "circle":

@@ -137,7 +137,9 @@ assert s.pending is None
 # freehand: pencil stroke -> vectorized -> edit -> W
 import math
 pal.tool_buttons["freehand"].click()
-assert s.tool == "freehand"
+assert s.tool == "freehand" and pal.stroke_row.isVisibleTo(pal) and not pal.auto_path.isChecked()
+pal.auto_path.setChecked(True)          # v0.28: Auto Path vectorizes, as before
+assert s.settings.freehand_auto
 pts = [(100 + 200 * math.cos(math.pi * i / 60) * -1 + 200, 300 - 150 * math.sin(math.pi * i / 60)) for i in range(61)]
 mouse(child, P, *pts[0])
 for q in pts[1:]:
@@ -152,6 +154,17 @@ n = s.pending.segments
 assert pal.segments.value() == n
 key(QtCore.Qt.Key_W)
 assert s.pending is None and created[-1].startswith("plasma_freehand"), created
+pal.auto_path.setChecked(False)
+# v0.28: Draw Curve, three clicks then W
+pal.tool_buttons["curve"].click()
+assert s.tool == "curve" and not pal.stroke_row.isVisibleTo(pal)
+for q in ((100, 300), (200, 200), (300, 300)):
+    mouse(child, M, *q); mouse(child, P, *q); mouse(child, R, *q)
+assert s.pending is not None and len(s.pending.points) == 3, s.pending
+ov = ctl.current_overlay()
+assert ov.control_lines and any(r == "tangent" for _p, r in ov.handles)
+key(QtCore.Qt.Key_W)
+assert s.pending is None and created[-1].startswith("plasma_curve"), created
 # rectangle + circle -> fill in quads via the palette button
 import json as _json
 recorded = []

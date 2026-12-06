@@ -39,7 +39,8 @@ JUNCTION_BONUS = 40.0   # degrés : un coin là où des traits se rejoignent pas
 MAX_CORNER = 165.0      # degrés : un angle plus ouvert n'est pas un coin
 
 
-KEPT_TYPES = ("trace", "rect", "path")            # every point is one the user placed
+KEPT_TYPES = ("trace", "rect", "path")
+CURVE_TYPES = ("curve",)                       # v0.28 Draw Curve: its points (not the samples)            # every point is one the user placed
 SEGMENTED_TYPES = ("circle", "arc", "bevel", "segment")   # segments chosen by the user
 
 
@@ -59,6 +60,11 @@ def kept_points(comp, respect_segments=True):
         return [tuple(p) for p in comp.get("points") or ()]
     if respect_segments and kind in SEGMENTED_TYPES:
         return [tuple(p) for p in comp.get("points") or ()]
+    if kind in CURVE_TYPES:
+        # Draw Curve: the points the artist placed (with Respect segments, every sample).
+        if respect_segments:
+            return [tuple(p) for p in comp.get("points") or ()]
+        return [tuple(p) for p in (data.get("curve") or {}).get("points") or ()]
     return []
 
 

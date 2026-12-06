@@ -1,4 +1,22 @@
-# PLASMA · Force Lines (v0.27.0)
+# PLASMA · Force Lines (v0.28.0)
+
+Fait en v0.28.0 (suite de la liste de Romain, 6 déc 2026 13 h 48) :
+- **Freehand plus simple** : par défaut le trait reste tel qu'on l'a dessiné, un point tous les 16 pixels environ, chaque point déplaçable. La case **Auto Path** (rangée Stroke, visible avec Freehand) remet la vectorisation d'avant, qui devine une courbe propre avec peu de points.
+  - **Ctrl + clic** sur un point : il est supprimé (sur un bout, le point voisin devient le bout).
+  - **Maj + glisser** depuis un point : le tracé continue depuis ce point avec de nouveaux points ; ce qui venait après lui est redessiné. Maj + glisser ailleurs part du bout le plus proche ; depuis le premier point, le trait est retourné et continue par là. Un glissé trop court laisse le trait comme il était.
+- **Nouvel outil Draw Curve** (après Polyline) : on clique les points, la ligne passe par eux en courbe lisse.
+  - Cliquer-glisser sur un nouveau point tire ses poignées : la forme de la courbe à cet endroit.
+  - **Maj + clic** : le morceau jusqu'à ce point est droit. À côté d'un morceau droit, la courbe part dans son prolongement, sans cassure.
+  - Les **poignées sable** (traits en pointillés) corrigent la courbe après coup ; on glisse aussi les points. Ctrl + clic sur un point le supprime, sur une poignée la remet en automatique.
+  - Clic sur le premier point : fermé. Maj + glisser avec le bouton du milieu : segments par morceau de courbe. Backspace retire le dernier point. W valide, le dessin s'édite ensuite comme les autres (Edit selected drawing).
+  - Pour le Fill, les points cliqués sont des sommets du maillage (avec Respect segments, tous les segments).
+- **Palette moins large** : la rangée Snap faisait déborder la page DRAW LINES dans Maya (vu par l'essai de la 0.27.0). Elle devient « Snap to [Grid] [pas] [Lines] », avec des infobulles qui disent ce que font les cases.
+- Le message « Tool active: scan ... taken again » s'affiche quand le scan de la scène est repris au démarrage de l'outil.
+- Le réglage Height de la palette ne cache plus la méthode height() de Qt.
+- Pas vu dans Maya au moment d'écrire ces lignes.
+
+
+# Avant : v0.27.0
 
 Fait en v0.27.0 (Romain, 6 déc 2026 13 h 48, sa liste sur le scan) :
 - **Import ScanTest** : le scan s'importe en mode « add » du FBX, dans un namespace à part puis remis à la racine, et le nœud est retrouvé après coup. Avant, un nom déjà pris dans la scène (pCube1, un ancien metal_jerrycan) faisait dire « holds no mesh ».

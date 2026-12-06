@@ -736,7 +736,7 @@ assert pal.fit.isChecked() and pal.fit_angle_row.isVisibleTo(pal) and pal.fit_to
 assert pal.fit_phase_row.isVisibleTo(pal) and pal.fit_tol.text() == "Auto" and not pal.from_row.isEnabled()
 shot(pal, "fit")
 # 10. v0.27.0: no Segment button; leaving DRAW LINES for QUAD MESH turns the draw tool off.
-assert "segment" not in pal.tool_buttons and pal.grid.text() == "To grid"
+assert "segment" not in pal.tool_buttons and pal.grid.text() == "Grid" and pal.points.text() == "Lines"
 assert c.active and s.pending is None
 pal.step_buttons[1].click()
 assert not c.active and pal.pages.currentIndex() == 1 and pal.step_buttons[1].isChecked()

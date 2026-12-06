@@ -18,7 +18,7 @@ from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
 from .. import __version__ as VERSION
 from ..core.surface import AXES
 from ..core.session import (ARC, BEVEL, BEVEL_PATH, CANCEL, CIRCLE, CLASSIC, FILLET, FREEHAND, LABELS, RECT,
-                            SEGMENT, TRACE, VALIDATE)
+                            SEGMENT, TRACE, VALIDATE, CURVE)
 from ..core import classic as classic_core
 from . import controller as ctl
 from . import icones
@@ -682,7 +682,14 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                      "Drag a point: move it  ·  Ctrl+click: insert  ·  Shift+click: sharp corner\n"
                      "Click the first point or Enter: close  ·  Delete: remove a point\n"
                      "Ctrl+Z: undo point by point  ·  W: validate",
-            FREEHAND: "Freehand: draw like a pencil, the stroke becomes a clean, editable curve",
+            FREEHAND: "Freehand: draw like a pencil. The stroke stays as drawn, a point every few pixels\n"
+                      "(Auto Path on: it becomes a clean curve with few points).\n"
+                      "Drag a point: move it  ·  Ctrl+click a point: remove it\n"
+                      "Shift + drag from a point (or anywhere: the nearer end): continue the stroke",
+            CURVE: "Draw Curve: click the points, the line goes through them in a smooth curve.\n"
+                   "Click-drag: pull the handles of the point (shape of the curve)  ·  Shift+click: straight\n"
+                   "Sand handles: correct the curve  ·  Ctrl+click a point: remove it, a handle: automatic again\n"
+                   "Click the first point: close  ·  Shift + middle drag: segments per curve  ·  W: validate",
             TRACE: "Polyline: one click per point. Click the first point to close",
             RECT: "Rectangle: two opposite corners. Sand handle of the corner: rounding (bevel)",
             CIRCLE: "Circle: from its center (center, then radius) or from its edge\n"
@@ -704,7 +711,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                         "QUAD MESH > Fill with the Bevel Path selected: the quads of the rounding\n"
                         "(Rounding of the BAKE page: segments for 90 degrees).",
         }
-        for kind in (CLASSIC, FREEHAND, TRACE, RECT, CIRCLE, ARC, BEVEL, FILLET, BEVEL_PATH):
+        for kind in (CLASSIC, FREEHAND, TRACE, CURVE, RECT, CIRCLE, ARC, BEVEL, FILLET, BEVEL_PATH):
             b = QtWidgets.QToolButton()
             b.setProperty("role", "tool")
             b.setProperty("kind", kind)
@@ -716,7 +723,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             b.setCursor(QtCore.Qt.PointingHandCursor)
             b.setToolTip(tips[kind])
             b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-            b.setMinimumWidth(24)
+            b.setMinimumWidth(22)
             b.clicked.connect(lambda _=False, k=kind: self._pick(k))
             self.tool_group.addButton(b)
             self.tool_buttons[kind] = b
@@ -740,6 +747,13 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.circle_edge.clicked.connect(lambda: self.session.set_circle_from("edge"))
         self.from_row = _row("From", (frm, 1))
         c.addWidget(self.from_row)
+        self.auto_path = Check("Auto Path")
+        self.auto_path.setToolTip("Freehand, Auto Path: the stroke is guessed as a clean curve with few points.\n"
+                                  "Off: the stroke stays as drawn, a point every few pixels, each one movable.")
+        self.auto_path.setChecked(self.session.settings.freehand_auto)
+        self.auto_path.toggled.connect(self.session.set_freehand_auto)
+        self.stroke_row = _row("Stroke", self.auto_path, stretch=True)
+        c.addWidget(self.stroke_row)
         cmode, (self.classic_curve, self.classic_linear) = _segmented((
             ("Curve", "green", "Classic: a smooth curve through the points (Catmull-Rom, like SplitIt's Curve).\n"
                                "Shift+click on a point makes it a sharp corner."),
@@ -811,7 +825,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.seg_row = ValueRow("Segments", self.segments, slider_max=self.session.settings.circle_max,
                                 field_w=34)
         c.addWidget(self.seg_row)
-        self.grid = Check("To grid")
+        self.grid = Check("Grid")
         self.grid.setToolTip("Snap to grid: each point you place jumps to the nearest node of a grid\n"
                              "of the step on the right (hold Ctrl: no snapping)")
         self.grid.toggled.connect(self._grid_changed)
@@ -820,12 +834,12 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         for v in STEPS:
             self.step.addItem("%g %s" % (v, unit), v)
         self.step.currentIndexChanged.connect(self._grid_changed)
-        self.points = Check("To line points")
-        self.points.setToolTip("Snap to line points: a point placed near an end or a corner of a\n"
-                               "line already validated lands exactly on it, so the lines connect\n"
+        self.points = Check("Lines")
+        self.points.setToolTip("Snap to lines: a point placed near an end or a corner of a line\n"
+                               "already validated lands exactly on it, so the lines connect\n"
                                "(hold Ctrl: no snapping)")
         self.points.toggled.connect(self._points_changed)
-        self.snap_row = _row("Snap", self.grid, self.step, 4, self.points, stretch=True)
+        self.snap_row = _row("Snap to", self.grid, self.step, 4, self.points, stretch=True)
         c.addWidget(self.snap_row)
         lay.addWidget(self.sec_draw)
 
@@ -938,7 +952,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         acts2 = QtWidgets.QHBoxLayout()
         acts2.setSpacing(2)
         self.connect_btn = QtWidgets.QPushButton("Thickness")
-        self.connect_btn.clicked.connect(lambda: self._act(self.ctrl.connect_selected, self.height.value()))
+        self.connect_btn.clicked.connect(lambda: self._act(self.ctrl.connect_selected, self.height_spin.value()))
         self.straighten_btn = QtWidgets.QPushButton("Straighten")
         self.straighten_btn.clicked.connect(
             lambda: self._act(self.ctrl.straighten_selected, self.tolerance.value()))
@@ -948,12 +962,12 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             b.setStyleSheet("padding: 0 2px;")
             acts2.addWidget(b, 1)
         c.addLayout(acts2)
-        self.height = Spin()
-        self.height.setRange(0, 64)
-        self.height.setSpecialValueText("Auto")
-        self.height.setToolTip("Thickness: quads across the height of the sides. Auto: the squarest quads.")
-        self.height_row = ValueRow("Height", self.height, slider_max=16, field_w=40)
-        self.height_row.setToolTip(self.height.toolTip())
+        self.height_spin = Spin()
+        self.height_spin.setRange(0, 64)
+        self.height_spin.setSpecialValueText("Auto")
+        self.height_spin.setToolTip("Thickness: quads across the height of the sides. Auto: the squarest quads.")
+        self.height_row = ValueRow("Height", self.height_spin, slider_max=16, field_w=40)
+        self.height_row.setToolTip(self.height_spin.toolTip())
         c.addWidget(self.height_row)
         # v0.25.0 (Romain, 6 déc : « comment on retopo le gros bevel ? ») : sur un scan, les
         # rangées de la bande suivent sa coupe ; ce réglage donne les segments d'un arrondi.
@@ -1412,6 +1426,11 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 spin.blockSignals(False)
                 row._from_spin(value)
         self.from_row.setVisible(tool == CIRCLE)
+        self.stroke_row.setVisible(tool == FREEHAND)
+        if self.auto_path.isChecked() != s.settings.freehand_auto:
+            self.auto_path.blockSignals(True)
+            self.auto_path.setChecked(s.settings.freehand_auto)
+            self.auto_path.blockSignals(False)
         classic = tool == CLASSIC
         self.classic_row.setVisible(classic)
         mode = s.classic.c.mode if (classic and not s.classic.empty()) else s.settings.classic_mode

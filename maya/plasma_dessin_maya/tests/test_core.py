@@ -481,6 +481,7 @@ class FreehandTests(unittest.TestCase):
 
     def test_stroke_is_vectorized_clean(self):
         s, scene = new_session()
+        s.set_freehand_auto(True)        # v0.28: Auto Path is an option
         s.set_tool(FREEHAND)
         pts = self.draw_arc(s, wobble=1.5)  # tremblement de la main
         p = s.pending

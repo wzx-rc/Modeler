@@ -488,7 +488,10 @@ class Controller:
                 self._jobs.append(cmds.scriptJob(event=[event, fn]))
             except Exception as exc:  # noqa: BLE001 - non bloquant
                 log("scriptJob %s indisponible : %s" % (event, exc))
+        recalled, self._recalled = getattr(self, "_recalled", None), None
         self.session.message = ("Drawing in progress resumed" if self.session.pending is not None
+                                else "Tool active: scan %s taken again (picked last in this scene)"
+                                % recalled if recalled
                                 else "Tool active: click in a 3D view")
         self._on_change()
         try:
@@ -564,6 +567,7 @@ class Controller:
             return
         msg = self.session.message
         if self.set_source(name) is not None:
+            self._recalled = name     # said by activate(), whose message comes last
             self.session.message = msg or "Scan %s taken again (picked last in this scene)" % name
 
     def _set_context(self):
