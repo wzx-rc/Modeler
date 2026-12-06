@@ -280,6 +280,8 @@ class BevelPath:
         self.closed = closed
         self.ticks = sorted(set(ticks))
         self.message = message
+        self.force = None       # v0.30.0: force points (rectify), None = as read on the scan
+        self.pieces = None      # [(first, last, "line" | "turn")] of a rebuilt path
 
     @property
     def rail_a(self):
@@ -313,10 +315,15 @@ class BevelPath:
 
     def to_dict(self):
         r = lambda v: [round(float(x), 5) for x in v]   # noqa: E731
-        return {"closed": self.closed, "ticks": list(self.ticks),
-                "stations": [{"c": r(s.c), "nc": r(s.nc), "a": r(s.a), "na": r(s.na), "b": r(s.b),
+        out = {"closed": self.closed, "ticks": list(self.ticks),
+               "stations": [{"c": r(s.c), "nc": r(s.nc), "a": r(s.a), "na": r(s.na), "b": r(s.b),
                               "nb": r(s.nb), "turn": round(s.turn, 3), "t": r(s.t), "x": r(s.across),
                               "w": round(s.width, 5)} for s in self.stations]}
+        if self.force is not None:
+            # v0.30.0: the force points it is rebuilt from, and its straight / turn pieces
+            out["force"] = self.force
+            out["pieces"] = [list(p) for p in self.pieces or ()]
+        return out
 
     @classmethod
     def from_dict(cls, d):
@@ -324,7 +331,10 @@ class BevelPath:
         for s in d.get("stations") or []:
             st.append(Station(tuple(s["c"]), tuple(s["nc"]), tuple(s["a"]), tuple(s["na"]), tuple(s["b"]),
                               tuple(s["nb"]), float(s["turn"]), tuple(s["t"]), tuple(s["x"]), float(s["w"])))
-        return cls(st, bool(d.get("closed")), d.get("ticks") or [])
+        bp = cls(st, bool(d.get("closed")), d.get("ticks") or [])
+        bp.force = d.get("force")
+        bp.pieces = [tuple(p) for p in d.get("pieces") or ()] or None
+        return bp
 
 
 def scales(surface):
@@ -794,3 +804,403 @@ def strip(surface, bp, rounding=4, size=0.0, offset=0.0, step=None):
     info = {"columns": count, "segments": across, "turn": round(turn, 1), "width": round(width, 4),
             "closed": bp.closed, "ticks": len(bp.ticks), "unread": missed, "scan_cut": read}
     return verts, faces, info
+
+
+# ------------------------------------------------------------ lignes droites et virages (v0.30.0)
+# Romain, 6 déc 2026 15 h 09 : « L'outil fillet est bien mais il doit être editable
+# et surtout respecter l'objectif du script : ne pas retopo les vague de scan mais
+# faire des ligne droite etc... Identifier ligne droite et virage (rouge et jaune).
+# Et aussi que les curve soit editable via des points de force (pas 400 points) ».
+# The read rounding becomes a few force points: corners where its straight runs
+# meet, a radius per corner, and the cut of the rounding along each straight run.
+# The path is then rebuilt from them: exactly straight runs, clean arcs in the
+# turns, whatever the waves of the scan.
+
+def _douglas(pts, i0, i1, tol, out):
+    a, b = pts[i0], pts[i1]
+    ab = _sub(b, a)
+    L = _len(ab)
+    best, bi = -1.0, None
+    for i in range(i0 + 1, i1):
+        ap = _sub(pts[i], a)
+        if L < 1e-12:
+            d = _len(ap)
+        else:
+            d = _len(_cross(ap, ab)) / L
+        if d > best:
+            best, bi = d, i
+    if bi is not None and best > tol:
+        _douglas(pts, i0, bi, tol, out)
+        out.append(bi)
+        _douglas(pts, bi, i1, tol, out)
+
+
+def _fit_line(pts):
+    """(point, unit direction) of the 3D line closest to pts (largest axis)."""
+    n = float(len(pts))
+    c = tuple(sum(p[k] for p in pts) / n for k in range(3))
+    d = _unit(_sub(pts[-1], pts[0]))
+    if _len(d) < 0.5:
+        d = (1.0, 0.0, 0.0)
+    for _ in range(20):   # power iteration on the covariance
+        acc = [0.0, 0.0, 0.0]
+        for p in pts:
+            q = _sub(p, c)
+            k = _dot(q, d)
+            for j in range(3):
+                acc[j] += q[j] * k
+        nd = _unit(tuple(acc))
+        if _len(nd) < 0.5:
+            break
+        if _dot(nd, d) < 0:
+            nd = _mul(nd, -1.0)
+        d = nd
+    return c, d
+
+
+def _closest(p1, d1, p2, d2):
+    """Midpoint of the closest points of two lines (None when parallel)."""
+    w0 = _sub(p1, p2)
+    b = _dot(d1, d2)
+    den = 1.0 - b * b
+    if den < 1e-6:
+        return None
+    dd, e = _dot(d1, w0), _dot(d2, w0)
+    s = (b * e - dd) / den
+    t = (e - b * dd) / den
+    return _mul(_add(_add(p1, _mul(d1, s)), _add(p2, _mul(d2, t))), 0.5)
+
+
+def _median(values):
+    v = sorted(values)
+    return v[len(v) // 2] if v else 0.0
+
+
+def _section(stations, p, d):
+    """The cut of the rounding along a straight run: offsets of both edges from
+    the line in its frame (across, up) and their normals in (across, up, along)."""
+    up = _unit(_sub(_unit(tuple(sum(s.nc[k] for s in stations) for k in range(3))),
+                    _mul(d, _dot(_unit(tuple(sum(s.nc[k] for s in stations) for k in range(3))), d))))
+    x = _cross(up, d)
+    if _dot(x, _sub(stations[len(stations) // 2].b, stations[len(stations) // 2].a)) < 0:
+        x = _mul(x, -1.0)
+    sec_ = {}
+    for side in ("a", "b"):
+        us, vs, ns = [], [], []
+        for s in stations:
+            q = getattr(s, side)
+            foot_ = _add(p, _mul(d, _dot(_sub(q, p), d)))
+            rel = _sub(q, foot_)
+            us.append(_dot(rel, x))
+            vs.append(_dot(rel, up))
+            nv = getattr(s, "n" + side)
+            ns.append((_dot(nv, x), _dot(nv, up), _dot(nv, d)))
+        nloc = _unit((_median([n[0] for n in ns]), _median([n[1] for n in ns]), 0.0))
+        sec_[side] = [_median(us), _median(vs)]
+        sec_["n" + side] = list(nloc)
+    sec_["turn"] = _median([s.turn for s in stations])
+    sec_["up"] = list(up)
+    return sec_, x, up
+
+
+def curvature(bp, window=None):
+    """Turn of the centre line at each station, in radians per unit of length,
+    over +-window (about a width of the rounding)."""
+    st = bp.stations
+    n = len(st)
+    pts = [s.c for s in st]
+    ring = pts + [pts[0]] if bp.closed else pts
+    acc = [0.0]
+    for i in range(1, len(ring)):
+        acc.append(acc[-1] + _len(_sub(ring[i], ring[i - 1])))
+    total = acc[-1]
+    window = window or max(1.0 * bp.mean_width(), 0.01 * total)
+
+    def at(x):
+        if bp.closed:
+            x = x % total
+        else:
+            x = max(0.0, min(total, x))
+        lo, hi = 0, len(acc) - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if acc[mid] <= x:
+                lo = mid
+            else:
+                hi = mid
+        f = 0.0 if acc[hi] - acc[lo] < 1e-12 else (x - acc[lo]) / (acc[hi] - acc[lo])
+        return _lerp(ring[lo], ring[hi], f)
+    out = []
+    for i in range(n):
+        x = acc[i]
+        back, fwd = at(x - window), at(x + window)
+        d1, d2 = _sub(pts[i], back), _sub(fwd, pts[i])
+        if _len(d1) < 1e-9 or _len(d2) < 1e-9:
+            out.append(0.0)
+            continue
+        ang = math.acos(max(-1.0, min(1.0, _dot(_unit(d1), _unit(d2)))))
+        out.append(ang / window)
+    return out, acc, window
+
+
+def straight_runs(bp, radius=None):
+    """[i0, i1] station runs where the path goes straight (bends less than a
+    circle of `radius`, about 8 widths of the rounding), long enough to be a
+    side (i1 may pass n on a loop)."""
+    st = bp.stations
+    n = len(st)
+    width = max(bp.mean_width(), 1e-6)
+    kap, acc, window = curvature(bp)
+    total = acc[-1]
+    radius = radius or max(8.0 * width, 0.06 * total)
+    flat = [k < 1.0 / radius for k in kap]
+    lmin = max(3.0 * width, 0.03 * total, 2.5 * window)
+    runs = []
+    if bp.closed and all(flat):
+        return [[0, n]]
+    start = 0
+    if bp.closed:
+        # start the scan on a bend so a run never wraps unseen
+        start = next(i for i in range(n) if not flat[i])
+    i = 0
+    cur = None
+    for k in range(n + 1):
+        i = (start + k) % n if bp.closed else k
+        on = k < n and flat[i] if bp.closed else (k < n and flat[k])
+        idx = start + k
+        if on and cur is None:
+            cur = idx
+        elif not on and cur is not None:
+            i0, i1 = cur, idx - 1
+            a0 = acc[i0 % n] + (total if (bp.closed and i0 >= n) else 0.0)
+            a1 = acc[i1 % n] + (total if (bp.closed and i1 >= n) else 0.0)
+            if a1 - a0 >= lmin:
+                runs.append([i0, i1])
+            cur = None
+    if bp.closed:
+        runs = [[r[0] % n, r[0] % n + (r[1] - r[0])] for r in runs]
+        runs.sort()
+    return runs
+
+
+def rectify(bp, tol=None):
+    """Force points of a read rounding: {"corners": [3D], "radii": [r], "sections":
+    [cut per straight run], "closed"} (corners of an open path: its two ends
+    first and last, radius 0). None when the path has no straight run (a
+    rounding that turns all along: kept as read)."""
+    st = bp.stations
+    n = len(st)
+    if n < 6:
+        return None
+    width = max(bp.mean_width(), 1e-6)
+    length = bp.length()
+    pts = [s.c for s in st]
+    runs = straight_runs(bp)
+    ring = pts + [pts[0]] if bp.closed else pts
+    if not runs or (bp.closed and len(runs) < 2):
+        return None
+    lines = []
+    for i0, i1 in runs:
+        span = i1 - i0
+        cut = max(1, int(0.12 * span))
+        ids = [(i % n) for i in range(i0 + cut, i1 - cut + 1)] or [i0 % n, i1 % n]
+        sub = [st[i] for i in ids]
+        p, d = _fit_line([s.c for s in sub])
+        if _dot(d, _sub(ring[i1 % len(ring)] if not bp.closed else pts[i1 % n],
+                        ring[i0] if not bp.closed else pts[i0 % n])) < 0:
+            d = _mul(d, -1.0)
+        sec_, _x, _up = _section(sub, p, d)
+        lines.append({"p": p, "d": d, "ids": ids, "i0": i0, "i1": i1, "section": sec_})
+    corners, radii = [], []
+    m = len(lines)
+    pairs = range(m) if bp.closed else range(m - 1)
+    joints = []
+    for k in pairs:
+        L1, L2 = lines[k], lines[(k + 1) % m]
+        K = _closest(L1["p"], L1["d"], L2["p"], L2["d"])
+        phi = math.acos(max(-1.0, min(1.0, _dot(L1["d"], L2["d"]))))
+        if K is None or phi < math.radians(1.0):
+            K = _mul(_add(pts[L1["i1"] % n], pts[L2["i0"] % n]), 0.5)
+            joints.append((K, 0.0))
+            continue
+        # the turn between them: its station nearest the corner gives the radius
+        a, b = L1["i1"], L2["i0"] + (n if (bp.closed and L2["i0"] < L1["i1"]) else 0)
+        between = [pts[i % n] for i in range(a, b + 1)] or [pts[a % n]]
+        e = min(_len(_sub(q, K)) for q in between)
+        r = e / max(1.0 / math.cos(0.5 * phi) - 1.0, 1e-9)
+        joints.append((K, r))
+    if bp.closed:
+        corners = [j[0] for j in joints]
+        radii = [j[1] for j in joints]
+        # joint k joins run k and run k + 1; corner j (= joint j - 1) starts run j
+        sections = [lines[k]["section"] for k in range(m)]
+        corners = corners[-1:] + corners[:-1]
+        radii = radii[-1:] + radii[:-1]
+    else:
+        L0, Ln = lines[0], lines[-1]
+        start = _add(L0["p"], _mul(L0["d"], _dot(_sub(pts[0], L0["p"]), L0["d"])))
+        end = _add(Ln["p"], _mul(Ln["d"], _dot(_sub(pts[-1], Ln["p"]), Ln["d"])))
+        corners = [start] + [j[0] for j in joints] + [end]
+        radii = [0.0] + [j[1] for j in joints] + [0.0]
+        sections = [ln["section"] for ln in lines]
+    pace = length / max(1, n - (0 if bp.closed else 1))
+    return {"corners": [list(map(float, c)) for c in corners], "radii": [float(r) for r in radii],
+            "sections": sections, "closed": bool(bp.closed), "pace": float(pace)}
+
+
+def _clamp_radii(corners, radii, closed):
+    m = len(corners)
+    out = list(radii)
+    for j in range(m):
+        if not closed and (j == 0 or j == m - 1):
+            out[j] = 0.0
+            continue
+        P, A, B = corners[j], corners[(j - 1) % m], corners[(j + 1) % m]
+        d1, d2 = _unit(_sub(P, A)), _unit(_sub(B, P))
+        phi = math.acos(max(-1.0, min(1.0, _dot(d1, d2))))
+        if phi < 1e-3:
+            out[j] = 0.0
+            continue
+        share_a = 0.5 if (closed or j - 1 > 0) else 1.0
+        share_b = 0.5 if (closed or j + 1 < m - 1) else 1.0
+        tmax = min(_len(_sub(P, A)) * share_a, _len(_sub(B, P)) * share_b) * 0.98
+        out[j] = max(0.0, min(out[j], tmax / math.tan(0.5 * phi)))
+    return out
+
+
+def _sec_lerp(s1, s2, f):
+    out = {}
+    for k in ("a", "b"):
+        out[k] = [s1[k][i] + (s2[k][i] - s1[k][i]) * f for i in range(2)]
+        out["n" + k] = list(_unit(_lerp(tuple(s1["n" + k]), tuple(s2["n" + k]), f)))
+    out["turn"] = s1["turn"] + (s2["turn"] - s1["turn"]) * f
+    out["up"] = list(_unit(_lerp(tuple(s1["up"]), tuple(s2["up"]), f)))
+    return out
+
+
+def rebuild(force, ups=None):
+    """BevelPath from its force points: straight runs and circle arcs in the
+    turns, both edges set by the cut of each run (blended through the turns).
+    Also sets bp.pieces = [(first station, last station, "line" | "turn")]."""
+    corners = [tuple(c) for c in force["corners"]]
+    closed = bool(force["closed"])
+    m = len(corners)
+    if m < (3 if closed else 2):
+        return None
+    radii = _clamp_radii(corners, force.get("radii") or [0.0] * m, closed)
+    sections = force["sections"]
+    runs = m if closed else m - 1
+    if len(sections) != runs:
+        return None
+    pace = max(float(force.get("pace") or 0.0), 1e-6)
+    ref = None
+    pieces = []          # (kind, sample function, length, run_from, run_to)
+    tangent_pts = []
+    for j in range(m):
+        if not closed and (j == 0 or j == m - 1):
+            tangent_pts.append((corners[j], corners[j], None))
+            continue
+        P, A, B = corners[j], corners[(j - 1) % m], corners[(j + 1) % m]
+        d1, d2 = _unit(_sub(P, A)), _unit(_sub(B, P))
+        phi = math.acos(max(-1.0, min(1.0, _dot(d1, d2))))
+        r = radii[j]
+        if r <= 1e-9 or phi < 1e-3:
+            tangent_pts.append((P, P, None))
+            continue
+        T = r * math.tan(0.5 * phi)
+        ta, tb = _sub(P, _mul(d1, T)), _add(P, _mul(d2, T))
+        bis = _unit(_sub(d2, d1))
+        O = _add(P, _mul(bis, r / math.cos(0.5 * phi)))
+        tangent_pts.append((ta, tb, (O, r, phi)))
+    for k in range(runs):
+        j0, j1 = k, (k + 1) % m
+        a = tangent_pts[j0][1]
+        b = tangent_pts[j1][0]
+        pieces.append(("line", a, b, k))
+        if tangent_pts[j1][2] is not None and (closed or j1 < m - 1):
+            pieces.append(("turn", j1, None, k))
+    stations, spans = [], []
+    first_t = None
+    for kind, a, b, k in pieces:
+        if kind == "line":
+            d = _unit(_sub(b, a))
+            if _len(d) < 0.5:
+                d = _unit(_sub(corners[(k + 1) % m], corners[k]))
+            L = _len(_sub(b, a))
+            count = max(1, int(round(L / pace)))
+            samples = [(_lerp(a, b, i / float(count)), d, sections[k]) for i in range(count + 1)]
+        else:
+            j = a
+            ta, tb, (O, r, phi) = tangent_pts[j]
+            va, vb = _sub(ta, O), _sub(tb, O)
+            P = corners[j]
+            d1 = _unit(_sub(P, corners[(j - 1) % m]))
+            d2 = _unit(_sub(corners[(j + 1) % m], P))
+            L = r * phi
+            count = max(2, int(round(L / pace)))
+            ax = _unit(_cross(va, vb))
+            samples = []
+            for i in range(count + 1):
+                f = i / float(count)
+                ang = phi * f
+                # rotate va about ax by ang (Rodrigues)
+                c_, s_ = math.cos(ang), math.sin(ang)
+                v = _add(_add(_mul(va, c_), _mul(_cross(ax, va), s_)), _mul(ax, _dot(ax, va) * (1 - c_)))
+                t = _unit(_cross(ax, v))
+                if _dot(t, d1) + _dot(t, d2) < 0:
+                    t = _mul(t, -1.0)
+                nxt = (k + 1) % runs
+                samples.append((_add(O, v), t, _sec_lerp(sections[k], sections[nxt], f)))
+        i_start = len(stations)
+        for i, (c, t, sec_) in enumerate(samples):
+            if stations and i == 0:
+                continue        # shared with the end of the previous piece
+            stations.append(_make_station(c, t, sec_, ref))
+        spans.append((max(0, i_start - 1) if i_start else 0, len(stations) - 1, kind))
+    if closed and len(stations) > 2 and _len(_sub(stations[0].c, stations[-1].c)) < 1e-6:
+        stations.pop()
+        spans[-1] = (spans[-1][0], len(stations), spans[-1][2])     # ends on station 0
+    ticks = set()
+    for s0, s1, kind in spans:
+        if kind == "turn":
+            ticks.add(s0 % len(stations))
+            ticks.add(s1 % len(stations))
+    if not closed:
+        ticks |= {0, len(stations) - 1}
+    bp = BevelPath(stations, closed, sorted(ticks))
+    bp.pieces = spans
+    bp.force = dict(force, radii=radii)
+    return bp
+
+
+def _make_station(c, t, sec_, ref=None):
+    """A station of the rebuilt path: the cut sec_ set at c, across the path t."""
+    up0 = tuple(sec_["up"])
+    up = _unit(_sub(up0, _mul(t, _dot(up0, t))))
+    if _len(up) < 0.5:
+        up = (0.0, 1.0, 0.0) if abs(t[1]) < 0.9 else (1.0, 0.0, 0.0)
+        up = _unit(_sub(up, _mul(t, _dot(up, t))))
+    x = _cross(up, t)
+    na_l, nb_l = sec_["na"], sec_["nb"]
+    a = _add(c, _add(_mul(x, sec_["a"][0]), _mul(up, sec_["a"][1])))
+    b = _add(c, _add(_mul(x, sec_["b"][0]), _mul(up, sec_["b"][1])))
+    na = _unit(_add(_mul(x, na_l[0]), _mul(up, na_l[1])))
+    nb = _unit(_add(_mul(x, nb_l[0]), _mul(up, nb_l[1])))
+    return Station(c, up, a, na, b, nb, sec_["turn"], t, x, _len(_sub(b, a)))
+
+
+def straighten(bp):
+    """The read path rebuilt from its force points (straight runs + turns), or
+    the path as read when it has no straight run."""
+    try:
+        force = rectify(bp)
+        nb = rebuild(force) if force is not None else None
+    except (ValueError, ZeroDivisionError, IndexError, KeyError):
+        nb = None
+    return nb if nb is not None and len(nb.stations) >= 2 else bp
+
+
+def counts(bp):
+    """(straight runs, turns) of a rebuilt path."""
+    pieces = bp.pieces or ()
+    return sum(1 for p in pieces if p[2] == "line"), sum(1 for p in pieces if p[2] == "turn")

@@ -137,6 +137,10 @@ class Target:
     ref: object = None
 
 
+def _mid(a, b):
+    return ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5)
+
+
 def _copy(ctrl):
     return list(ctrl) if ctrl is not None else None
 
@@ -748,6 +752,7 @@ class Session:
         # last rounding read (for the message and the tests).
         self.bevel_stroke = None
         self.bevel_last = None
+        self._bevel_editing = None   # v0.30.0: force points of the Bevel Path being edited
 
     # ------------------------------------------------------------ utilitaires
     def _changed(self):
@@ -786,9 +791,7 @@ class Session:
         if data.get("type") == CLASSIC:
             return self._classic_edit(comp_id, data)
         if data.get("type") == BEVEL_PATH:
-            self._warn("A Bevel Path is read from the scan, it has no points to move: click the rounding "
-                       "again for a new one, Delete removes this one")
-            return False
+            return self._bevel_edit(comp_id, data)
         if self.tool == CLASSIC and not self.classic.empty():
             self._warn("Classic contour in progress: W to validate or Esc to clear it before editing")
             return False
@@ -812,6 +815,83 @@ class Session:
         self._changed()
         return True
 
+    # ------------------------------------------------------------ Bevel Path éditable (v0.30.0)
+    def _bevel_to2(self):
+        lf = self.access.lifter
+        if lf is not None and lf.surface is not None:
+            return lf.frame.to2d, lf.frame
+        return (lambda q: (q[0], q[2])), None
+
+    def _bevel_edit(self, comp_id, data):
+        """Romain, 15 h 09: « que les curve soit editable via des points de force
+        (pas 400 points) ». A Bevel Path is edited as a polyline of its force
+        points: its corners, each with its radius (Bevel point, middle drag);
+        W rebuilds both edges and the strip from them."""
+        bpd = data.get("bevel_path") or {}
+        force = bpd.get("force")
+        if not force:
+            self._warn("This Bevel Path was read before 0.30 (no force points): click the rounding again "
+                       "for an editable one, Delete removes this one")
+            return False
+        if self.pending is not None:
+            self._warn("%s in progress: W to validate or Esc to cancel before editing"
+                       % LABELS[self.pending.kind])
+            return False
+        to2, frame = self._bevel_to2()
+        corners = [tuple(c) for c in force["corners"]]
+        pts = [tuple(float(x) for x in to2(c)) for c in corners]
+        closed = bool(force["closed"])
+        fillets = {j: float(r) for j, r in enumerate(force.get("radii") or []) if r > 1e-9
+                   and (closed or 0 < j < len(pts) - 1)}
+        p = Pending(TRACE, pts, closed=closed, fillets=fillets)
+        p.fillet_segments = self.settings.fillet_segments
+        self._before_edit = (self.tool, self.guide)
+        self._bevel_editing = {"force": force, "corners2d": pts,
+                               "depths": [c[frame.k] if frame is not None else c[1] for c in corners]}
+        self.pending = p
+        self.editing = comp_id
+        self._edit_type = BEVEL_PATH
+        self.tool = TRACE
+        self.guide = False
+        self.gesture = None
+        self.message = ("Bevel Path: %d force points, move them (drag / middle drag), Bevel point sets a "
+                        "corner's radius, W rebuilds it, Esc leaves it" % len(pts))
+        self._changed()
+        return True
+
+    def _bevel_from_pending(self, p):
+        """BevelPath rebuilt from the edited polyline: each point back in 3D at its
+        old depth (a new point: its neighbours'), each run keeps the cut of the
+        nearest old run."""
+        ed = self._bevel_editing or {}
+        force = ed.get("force")
+        if not force:
+            return None
+        to2, frame = self._bevel_to2()
+        old2, depths = ed["corners2d"], ed["depths"]
+        old3 = [tuple(c) for c in force["corners"]]
+        closed = bool(p.closed)
+        corners = []
+        for q in p.points:
+            j = min(range(len(old2)), key=lambda k: geo.dist(old2[k], q))
+            if frame is not None:
+                corners.append(frame.to3d(q[0], q[1], depths[j]))
+            else:
+                corners.append((q[0], old3[j][1], q[1]))
+        m = len(corners)
+        old_runs = len(force["sections"])
+        mids_old = [_mid(old2[k], old2[(k + 1) % len(old2)]) for k in range(old_runs)]
+        runs = m if closed else m - 1
+        sections = []
+        for k in range(runs):
+            mid = _mid(p.points[k], p.points[(k + 1) % m])
+            j = min(range(old_runs), key=lambda i: geo.dist(mids_old[i], mid))
+            sections.append(force["sections"][j])
+        radii = [float(p.fillets.get(j, 0.0)) for j in range(m)]
+        new = dict(force, corners=[list(map(float, c)) for c in corners], radii=radii, sections=sections,
+                   closed=closed)
+        return bpm.rebuild(new)
+
     def _update_note(self):
         """Ce que la scène a refait après la modification (maillages liés)."""
         note = getattr(self.scene, "update_note", None)
@@ -822,6 +902,7 @@ class Session:
         return " · " + text if text else ""
 
     def _end_edit(self):
+        self._bevel_editing = None
         if self._before_edit is not None:
             self.tool, self.guide = self._before_edit
         self.editing = None
@@ -1921,6 +2002,22 @@ class Session:
             if not ok:
                 self._warn(reason)
                 return False
+            if self.editing is not None and self._edit_type == BEVEL_PATH:
+                bp = self._bevel_from_pending(p)
+                if bp is None:
+                    self._warn("Bevel Path: these force points do not make a path (two at least, "
+                               "three on a loop)")
+                    return False
+                self.scene.update(self.editing, self.export_bevel(bp))
+                self.bevel_last = bp
+                self.pending = None
+                self._bevel_editing = None
+                self._end_edit()
+                lines, turns = bpm.counts(bp)
+                self.message = "Bevel Path modified: %d straight run%s, %d turn%s (Ctrl+Z to undo)%s" % (
+                    lines, "s" * (lines != 1), turns, "s" * (turns != 1), self._update_note())
+                self._changed()
+                return True
             data = self.export(p)
             if self.editing is not None:
                 if self._edit_type == "path":
@@ -2124,13 +2221,21 @@ class Session:
                 self._warn("Bevel Path: drag along the rounding (the drag stayed on one spot of it)")
                 return
             bp = part
+        # v0.30.0 (Romain, 15 h 09): straight runs and turns, not the scan's waves
+        bp = bpm.straighten(bp)
         data = self.export_bevel(bp)
         self.scene.create(data)
         self.bevel_last = bp
-        self.message = ("Bevel Path: rounding of %d deg, %.3g %s wide, read over %.3g %s%s, %d corner mark%s"
+        if bp.force is not None:
+            lines, turns = bpm.counts(bp)
+            shape = "%d straight run%s, %d turn%s, %d force points (edit: move them)" % (
+                lines, "s" * (lines != 1), turns, "s" * (turns != 1), len(bp.force["corners"]))
+        else:
+            shape = "%d corner mark%s (no straight run: kept as read)" % (len(bp.ticks), "s" * (len(bp.ticks) != 1))
+        self.message = ("Bevel Path: rounding of %d deg, %.3g %s wide, %.3g %s%s, %s"
                         "  ·  QUAD MESH > Fill makes its quads" % (
                             round(bp.mean_turn()), bp.mean_width(), self.unit, bp.length(), self.unit,
-                            " (closed loop)" if bp.closed else "", len(bp.ticks), "s" * (len(bp.ticks) != 1)))
+                            " (closed loop)" if bp.closed else "", shape))
         self._changed()
 
     def export_bevel(self, bp):
@@ -2144,7 +2249,11 @@ class Session:
             def to2(q):
                 return (q[0], q[2])
         rail = bp.rail_a
-        marks = [rail[i] for i in bp.ticks] or [rail[0], rail[len(rail) // 2]]
+        if bp.force is not None:
+            # v0.30.0: its points are its force points (the corners), moved to edit it
+            marks = [tuple(c) for c in bp.force["corners"]]
+        else:
+            marks = [rail[i] for i in bp.ticks] or [rail[0], rail[len(rail) // 2]]
         return {
             "type": BEVEL_PATH,
             "points": [[float(x) for x in to2(q)] for q in marks],

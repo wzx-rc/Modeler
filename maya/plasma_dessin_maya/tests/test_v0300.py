@@ -2,6 +2,7 @@
 le clic (scan / Flat plane), plan affiché à l'échelle du scan, plus de points dans
 le vide sur un plan penché ; défauts de l'essai 0.29.0 (MMB sans déplacement réel,
 message à la fermeture d'une Draw Curve)."""
+import json
 import math
 import os
 import sys
@@ -100,3 +101,142 @@ class Fixes0290(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ------------------------------------------------------------ Bevel Path droit et éditable
+from plasma_dessin.core import bevel_path as bpm  # noqa: E402
+from plasma_dessin.core.session import BEVEL_PATH, FILLET  # noqa: E402
+from test_v0260_bevel_path import on_rounding, session as bp_session, slab, traced  # noqa: E402
+from test_v0260_bevel_path import ev as bp_ev  # noqa: E402
+
+
+def _line_gap(pts):
+    """Largest distance of pts to the chord of their ends."""
+    a, b = pts[0], pts[-1]
+    ab = [b[k] - a[k] for k in range(3)]
+    L = math.sqrt(sum(x * x for x in ab)) or 1.0
+    worst = 0.0
+    for p in pts:
+        ap = [p[k] - a[k] for k in range(3)]
+        c = (ap[1] * ab[2] - ap[2] * ab[1], ap[2] * ab[0] - ap[0] * ab[2], ap[0] * ab[1] - ap[1] * ab[0])
+        worst = max(worst, math.sqrt(sum(x * x for x in c)) / L)
+    return worst
+
+
+class BevelPathStraight(unittest.TestCase):
+    def test_slab_is_four_runs_and_four_turns(self):
+        bp = traced()
+        nb = bpm.straighten(bp)
+        self.assertIsNotNone(nb.force)
+        self.assertEqual(len(nb.force["corners"]), 4)
+        self.assertEqual(bpm.counts(nb), (4, 4))
+        for r in nb.force["radii"]:
+            # the centre line of the rounding: face corner 4 + about R sin 45 out of it
+            self.assertAlmostEqual(r, 4.0 + 1.5 * math.sqrt(0.5), delta=0.6)
+        n = len(nb.stations)
+        for i0, i1, kind in nb.pieces:
+            if kind != "line":
+                continue
+            for side in ("a", "b"):
+                pts = [getattr(nb.stations[i % n], side) for i in range(i0, i1 + 1)]
+                self.assertLess(_line_gap(pts), 1e-6)       # exactly straight
+        # still on the rounding: both edges near the true one
+        worst = max(abs(on_rounding(getattr(s, side))) for s in nb.stations for side in ("a", "b"))
+        self.assertLess(worst, 0.25)
+        # and its strip is all quads
+        v, f, info = bpm.strip(slab(), nb, rounding=4)
+        self.assertTrue(f)
+        self.assertTrue(all(len(q) == 4 for q in f))
+
+    def test_round_all_along_is_kept_as_read(self):
+        bp = traced()
+        part = bpm.trim(bp, bp.stations[0].c, bp.stations[3].c)
+        self.assertIs(bpm.straighten(part), part)
+
+
+class _Scene:
+    def __init__(self, lf):
+        self.lifter = lf
+        self.created = []
+        self.updated = []
+
+    def snap_points(self):
+        from plasma_dessin.core.session import SnapPoint
+        return [SnapPoint("c%d" % i, k, tuple(p)) for i, d in enumerate(self.created)
+                for k, p in enumerate(d["points"])]
+
+    def create(self, data):
+        self.created.append(data)
+        return "c%d" % (len(self.created) - 1)
+
+    def update(self, cid, data):
+        self.created[int(cid[1:])] = data
+        self.updated.append(cid)
+        return cid
+
+
+def bevel_session():
+    s = bp_session()
+    s.scene = _Scene(s.scene.lifter)
+    s.begin_edit = lambda cid: s.edit(cid, s.scene.created[int(cid[1:])])
+    s.on_move(bp_ev(15.9, 0.0))
+    s.on_press(bp_ev(15.9, 0.0))
+    s.on_release(bp_ev(15.9, 0.0))
+    return s
+
+
+class BevelPathEdit(unittest.TestCase):
+    def test_edit_moves_a_force_point_and_rebuilds(self):
+        s = bevel_session()
+        self.assertEqual(len(s.scene.created), 1, s.message)
+        self.assertIn("4 straight runs, 4 turns", s.message)
+        data = s.scene.created[0]
+        self.assertTrue(s.edit("c0", data))
+        p = s.pending
+        self.assertEqual(len(p.points), 4)
+        self.assertTrue(p.closed)
+        self.assertEqual(len(p.fillets), 4)
+        # move the top right corner 3 up, round it more
+        j = max(range(4), key=lambda k: p.points[k][0] + p.points[k][1])
+        p.points[j] = (p.points[j][0], p.points[j][1] + 3.0)
+        p.fillets[j] = 6.0
+        self.assertTrue(s.on_key(VALIDATE))
+        self.assertEqual(s.scene.updated, ["c0"])
+        self.assertIn("Bevel Path modified", s.message)
+        new = s.scene.created[0]["bevel_path"]
+        self.assertAlmostEqual(max(c[1] for c in new["force"]["corners"]),
+                               max(c[1] for c in data["bevel_path"]["force"]["corners"]) + 3.0, places=6)
+        self.assertAlmostEqual(new["force"]["radii"][j], 6.0, places=6)
+        self.assertIsNone(s.pending)
+        self.assertEqual(s.tool, BEVEL_PATH)
+
+    def test_middle_drag_on_a_force_point_saves(self):
+        s = bevel_session()
+        data = s.scene.created[0]
+        c = data["points"][0]
+        sx, sy = c[0] * 20.0, c[1] * 20.0
+        mdrag(s, sx, sy, sx + 40.0, sy)     # 2 units right (grid off by the slab session? 1 cm grid: lands on a node)
+        self.assertEqual(s.scene.updated, ["c0"], s.message)
+        moved = s.scene.created[0]["bevel_path"]["force"]["corners"][0]
+        self.assertGreater(moved[0], data["bevel_path"]["force"]["corners"][0][0] + 1.0)
+
+    def test_bevel_point_sets_a_corner_radius(self):
+        s = bevel_session()
+        data = s.scene.created[0]
+        s.set_tool(FILLET)
+        c = data["points"][1]
+        s.on_move(bp_ev(c[0], c[1]))
+        s.on_press(bp_ev(c[0], c[1]))
+        for k in range(1, 6):
+            s.on_move(bp_ev(c[0] - 0.4 * k, c[1] - 0.4 * k))
+        s.on_release(bp_ev(c[0] - 2.0, c[1] - 2.0))
+        self.assertEqual(s.scene.updated, ["c0"], s.message)
+        self.assertNotAlmostEqual(s.scene.created[0]["bevel_path"]["force"]["radii"][1],
+                                  data["bevel_path"]["force"]["radii"][1], places=3)
+
+    def test_old_bevel_path_says_click_again(self):
+        s = bevel_session()
+        data = json.loads(json.dumps(s.scene.created[0]))
+        del data["bevel_path"]["force"]
+        self.assertFalse(s.edit("c0", data))
+        self.assertIn("before 0.30", s.message)

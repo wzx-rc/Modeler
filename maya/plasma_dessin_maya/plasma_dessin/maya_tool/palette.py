@@ -706,8 +706,10 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                     "Each corner gets its own radius. Releasing saves; the linked mesh is rebuilt.\n"
                     "Dragging the same corner again changes its radius (back onto the corner: sharp).",
             BEVEL_PATH: "Bevel Path (scan): click a rounding of the scan. Its two edges, where the\n"
-                        "curvature starts and ends, are read all along it, round the corners, and a mark\n"
-                        "goes across where each corner starts and ends. Drag along it: only that stretch.\n"
+                        "curvature starts and ends, are read all along it, round the corners, then made\n"
+                        "clean: straight runs (red) and turns (yellow), not the waves of the scan.\n"
+                        "Its few force points (corners) edit it: middle drag one, Bevel point for a\n"
+                        "corner's radius. Drag along the rounding: only that stretch.\n"
                         "QUAD MESH > Fill with the Bevel Path selected: the quads of the rounding\n"
                         "(Rounding of the BAKE page: segments for 90 degrees).",
         }

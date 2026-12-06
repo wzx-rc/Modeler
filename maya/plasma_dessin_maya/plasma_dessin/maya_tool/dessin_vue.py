@@ -12,6 +12,8 @@ GUIDE = (0.67, 0.55, 1.0)     # violet : lignes guides internes
 LEAD = (0.97, 0.98, 1.0)      # sélection principale
 ACTIVE = (0.80, 1.0, 0.92)    # sélection
 TEMPLATE = (0.45, 0.48, 0.52)
+STRAIGHT = (0.92, 0.24, 0.20)  # v0.30.0 Bevel Path : morceau droit (rouge)
+TURN = (0.98, 0.78, 0.16)      # v0.30.0 Bevel Path : virage (jaune)
 MAX_DOTS = 400                # au-delà, les points de segmentation ne sont pas dessinés
 
 
@@ -70,6 +72,19 @@ def _prepare(text):
                 extra.append(([up(st[i]["a"], st[i]["na"]), up(st[i]["b"], st[i]["nb"])], False))
         closed = bool(bp.get("closed"))
         dots = []
+        force = bp.get("force")
+        if isinstance(force, dict) and bp.get("pieces"):
+            # v0.30.0 (Romain, 15 h 09: « Identifier ligne droite et virage (rouge et
+            # jaune) »): straight runs red, turns yellow, on both edges; the force
+            # points (corners, moved to edit it) as dots.
+            n = len(st)
+            for i0, i1, kind in bp["pieces"]:
+                col = STRAIGHT if kind == "line" else TURN
+                for side, nside in (("a", "na"), ("b", "nb")):
+                    pts = [up(st[i % n][side], st[i % n][nside]) for i in range(int(i0), int(i1) + 1)]
+                    if len(pts) >= 2:
+                        extra.append((pts, False, col))
+            dots = [tuple(c) for c in force.get("corners") or ()]
     return {
         "line": [tuple(p) for p in line],
         "dots": [tuple(p) for p in dots],
@@ -92,7 +107,7 @@ def bounds(text):
 
 def _bounds(text):
     pr = prepare(text) or {"line": [], "dots": []}
-    pts = pr["line"] + pr["dots"] + [q for ln, _c in pr.get("extra") or () for q in ln]
+    pts = pr["line"] + pr["dots"] + [q for item in pr.get("extra") or () for q in item[0]]
     if not pts:
         return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
     lo = [min(p[i] for p in pts) for i in range(3)]
@@ -140,12 +155,13 @@ def draw(dm, prepared, status, frameContext=None):
         dots = prepared["dots"]
         darr = om.MPointArray([om.MPoint(*p) for p in dots]) if dots and len(dots) <= MAX_DOTS else None
         xarr = []
-        for ln, closed in prepared.get("extra") or ():
+        for item in prepared.get("extra") or ():
+            ln, closed = item[0], item[1]
             if len(ln) >= 2:
                 a = om.MPointArray([om.MPoint(*p) for p in ln])
                 if closed:
                     a.append(om.MPoint(*ln[0]))
-                xarr.append(a)
+                xarr.append((a, item[2] if len(item) > 2 else None))
         arrays = prepared["_arrays"] = (arr, darr, xarr)
     arr, darr, xarr = arrays
     if arr is not None:
@@ -153,9 +169,16 @@ def draw(dm, prepared, status, frameContext=None):
         dm.setLineWidth(st["width"])
         dm.setLineStyle(omr.MUIDrawManager.kDashed if st["dashed"] else omr.MUIDrawManager.kSolid)
         dm.lineStrip(arr, False)
-        for a in xarr:
-            dm.lineStrip(a, False)
+        for a, col in xarr:
+            if col is None:
+                dm.lineStrip(a, False)
         dm.setLineStyle(omr.MUIDrawManager.kSolid)
+        # coloured pieces (Bevel Path: straight red, turns yellow) over the role colour
+        for a, col in xarr:
+            if col is not None:
+                dm.setColor(om.MColor(col + (1.0,)))
+                dm.setLineWidth(max(1.4, st["width"] * 0.6))
+                dm.lineStrip(a, False)
     if darr is not None:
         dm.setColor(om.MColor(st["dot_color"] + (1.0,)))
         dm.setPointSize(st["dot"])

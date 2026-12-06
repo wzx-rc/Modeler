@@ -1,4 +1,15 @@
-# PLASMA · Force Lines (v0.29.0)
+# PLASMA · Force Lines (v0.30.0)
+
+Fait en v0.30.0 (Romain, 6 déc 2026 15 h 09) :
+- **Bevel Path en lignes droites et virages** : l'arrondi lu sur le scan est réduit à ses **points de force**, les coins où ses morceaux droits se croisent, avec un rayon par coin. Ses deux bords sont ensuite refaits à partir d'eux : morceaux exactement droits (**rouge**) et virages en arc de cercle (**jaune**), sans les vagues du scan. Sur le bidon : 6 points de force au lieu de 311 coupes, bande de 1 332 quads à 82-99° (avant : 73-106°). Écart au scan : médiane 0,03 cm, 95 % sous 0,14 cm, au pire 0,73 cm. Un arrondi qui tourne tout du long, sans morceau droit, reste tel qu'il a été lu.
+- **Bevel Path éditable** par ses points de force : Edit, ou glisser du milieu sur un coin, déplace le coin. Bevel point sur un coin règle son rayon. W refait les deux bords et la bande, et son maillage suit. Un Bevel Path fait avant la 0.30 n'a pas de points de force : il faut recliquer l'arrondi.
+- **Cercle / Arc sur scan et Flat plane** : quand rien de rond n'est sous le clic (face plate, plan net), le cercle part à la main depuis le clic, comme au sol. Le message garde la raison (« Circle by hand (...) »). Pareil pour le premier clic d'un Bevel.
+- **Plan net affiché à l'échelle du scan** : le rectangle couvre toute l'emprise du scan, plus une marge, au lieu d'un carré autour du clic.
+- **Plus de points dans le vide** : un plan net penché par rapport à l'axe envoyait les clics éloignés très loin en profondeur. Le plan s'arrête maintenant à la boîte du scan, plus 30 %. Au-delà, le point prend la profondeur de son voisin.
+- D'après l'essai de la 0.29.0 : un glisser du milieu qui revient sur la même case de la grille n'enregistre plus rien (pas de pas d'annulation, message « Point not moved »). La fermeture d'une Draw Curve affiche « Draw Curve closed (N points) ».
+
+
+# Avant : v0.29.0
 
 Fait en v0.29.0 (Romain, 6 déc 2026 15 h 02) :
 - **Ctrl+Z pendant le dessin** annule le dernier pas du dessin en cours : point posé, point ou poignée déplacé, trait à main levée ou sa continuation, rayon. Jusqu'au premier point, puis le dessin disparaît. Sans dessin en cours, Ctrl+Z reste celui de Maya.

@@ -196,15 +196,16 @@ class TestTool(unittest.TestCase):
         data = s.scene.created[0]
         self.assertEqual(data["type"], BEVEL_PATH)
         self.assertTrue(data["bevel_path"]["closed"])
-        self.assertEqual(len(data["points"]), 8)          # the face-side edge at the corner marks
+        self.assertEqual(len(data["points"]), 4)          # v0.30.0: its force points, the 4 corners
         self.assertIn("closed loop", s.message)
         # drawn as two edges and the marks across
         surf = {"mesh": "slab", "offset": 0.1, "axis": "+Z"}
         pr = dessin_vue.prepare(json.dumps(dict(data, surface=surf)))
         self.assertTrue(pr["closed"])
         self.assertEqual(len(pr["line"]), len(data["bevel_path"]["stations"]))
-        self.assertEqual(len(pr["extra"]), 1 + 8)
-        self.assertEqual(pr["dots"], [])
+        # edge b, a mark at each start / end of a turn, then 4 runs + 4 turns on both edges
+        self.assertEqual(len(pr["extra"]), 1 + 8 + 16)
+        self.assertEqual(len(pr["dots"]), 4)
 
     def test_drag_keeps_a_stretch(self):
         s = session()
