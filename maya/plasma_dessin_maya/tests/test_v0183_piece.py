@@ -55,7 +55,7 @@ class TestPiece(unittest.TestCase):
         s.set_tool(CIRCLE)
         o, d = pe.CLICKS[-1][2][0]
         press_ray(s, o, d)
-        self.assertIsNone(s.pending)
+        self.assertIn("by hand", s.message)
         self.assertIn("set Projection to Front (+Z)", s.message)
         self.assertNotIn("flat face", s.message)
 

@@ -179,6 +179,21 @@ def _warm_nodes():
         pass
 
 
+def scan_footprint(scan, most=4000):
+    """Points that give the scan's footprint on a flat plane: its vertices (one
+    in k past `most`), or the 8 corners of its box."""
+    if scan is None:
+        return []
+    v = getattr(scan, "v", None)
+    if v:
+        step = max(1, len(v) // most)
+        return v[::step]
+    lo, hi = getattr(scan, "lo", None), getattr(scan, "hi", None)
+    if lo is None or hi is None:
+        return []
+    return [(x, y, z) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+
+
 def plane_cells(quad, n):
     """Grid lines inside the flat plane's rectangle (corners q0 q1 q2 q3):
     n cells along each side, the border itself left out."""
@@ -965,7 +980,12 @@ class Controller:
         half = half or plane.size * 0.15
         along = [0.0, 0.0, 0.0]
         along[lifter.frame.iu] = 1.0
-        q = plane.quad(half=half, along=tuple(along), lift=lifter.lift_offset)
+        pts = scan_footprint(lifter.scan)
+        if pts:
+            # v0.30.0: the plane covers the whole scan, not a patch around the click.
+            q = plane.quad_cover(pts, along=tuple(along), lift=lifter.lift_offset)
+        else:
+            q = plane.quad(half=half, along=tuple(along), lift=lifter.lift_offset)
         self._quad = q
         self._grid = [(q[k], q[(k + 1) % 4]) for k in range(4)]
         self._cells = plane_cells(q, self.plane_cells) if self.plane_cells_on else []

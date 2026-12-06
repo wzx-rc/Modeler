@@ -136,7 +136,9 @@ def build(n=256, noise=0.0015, seed=5):
 def check(name, expect, ok, message, radius=None):
     """(passed, detail) for one click of CLICKS."""
     if "refused" in expect:
-        return (not ok and expect["refused"] in (message or "")), message
+        # Since 0.30 a refused fit starts the shape by hand: the reason stays in the message.
+        msg = message or ""
+        return (expect["refused"] in msg and (not ok or "by hand" in msg)), message
     if not ok:
         return False, message
     if "radius" in expect:

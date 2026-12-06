@@ -312,6 +312,12 @@ class PlaneSurface:
         p0 = frame.to3d(u, v, 0.0)
         t = (self.d - _dot(self.n, p0)) / den
         p = (p0[0] + w[0] * t, p0[1] + w[1] * t, p0[2] + w[2] * t)
+        clip = getattr(self, "clip", None)
+        if clip is not None and any(p[i] < clip[0][i] or p[i] > clip[1][i] for i in range(3)):
+            # v0.30.0 (Romain, 15 h 09: « Des points volent dans le vide »): a plane
+            # tilted from the axis sends far clicks far off in depth; past the scan's
+            # box (with a margin) the point is off the plane, like off the scan.
+            return None
         nrm = self.n if den > 0 else (-self.n[0], -self.n[1], -self.n[2])
         return p, nrm
 
@@ -356,6 +362,30 @@ class PlaneSurface:
         c = tuple(self.point[i] + self.n[i] * lift for i in range(3))
         return [tuple(c[i] + e1[i] * half * sx + e2[i] * half * sy for i in range(3))
                 for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+
+    def quad_cover(self, points, along=None, lift=0.0, margin=0.08):
+        """v0.30.0 (Romain, 15 h 09: « Le display du plane doit être plus grand et
+        remplir à l'échelle de l'objet scan »): the plane's rectangle that covers
+        the footprint of points (the scan's vertices) seen along the normal, with
+        a margin, sides along `along` like quad()."""
+        if not points:
+            return self.quad(along=along, lift=lift)
+        a = along if along is not None else ((1.0, 0.0, 0.0) if abs(self.n[0]) < 0.9 else (0.0, 0.0, 1.0))
+        k = _dot(a, self.n)
+        e1 = (a[0] - self.n[0] * k, a[1] - self.n[1] * k, a[2] - self.n[2] * k)
+        if _dot(e1, e1) < 1e-12:
+            a = (1.0, 0.0, 0.0) if abs(self.n[0]) < 0.9 else (0.0, 0.0, 1.0)
+            e1 = _cross(self.n, a)
+        e1 = _unit(e1)
+        e2 = _cross(self.n, e1)
+        us = [_dot(_sub(p, self.point), e1) for p in points]
+        vs = [_dot(_sub(p, self.point), e2) for p in points]
+        u0, u1, v0, v1 = min(us), max(us), min(vs), max(vs)
+        m = margin * max(u1 - u0, v1 - v0, 1e-6)
+        u0, u1, v0, v1 = u0 - m, u1 + m, v0 - m, v1 + m
+        c = tuple(self.point[i] + self.n[i] * lift for i in range(3))
+        return [tuple(c[i] + e1[i] * u + e2[i] * v for i in range(3))
+                for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
 
     def to_dict(self):
         return {"point": list(self.point), "normal": list(self.n), "size": self.size}
@@ -691,6 +721,16 @@ def heightfield(fn, x0, x1, z0, z1, nx, nz):
     return TriangleSurface(verts, tris)
 
 
+def scan_clip(scan, margin=0.3):
+    """The scan's box grown by margin x its size: where a flat plane over it is
+    kept (None without a scan: a plane in the air has no end)."""
+    lo, hi = getattr(scan, "lo", None), getattr(scan, "hi", None)
+    if scan is None or lo is None or hi is None:
+        return None
+    m = margin * (getattr(scan, "size", None) or max(hi[i] - lo[i] for i in range(3)) or 1.0)
+    return (tuple(lo[i] - m for i in range(3)), tuple(hi[i] + m for i in range(3)))
+
+
 class Lifter:
     """(u, v) du dessin -> point 3D posé sur le mesh source, décalé de `offset`.
 
@@ -729,6 +769,8 @@ class Lifter:
         self.scan, self.name = surface, name
         if surface is None:
             self.plane = None
+        elif self.plane is not None:
+            self.plane.clip = scan_clip(surface)
         self.surface = self.plane or surface
         self._cache.clear()
         self._drapes.clear()
@@ -736,6 +778,8 @@ class Lifter:
 
     def set_plane(self, plane):
         """Plan de dessin : le dessin se pose sur ce plan, plus sur le scan."""
+        if plane is not None:
+            plane.clip = scan_clip(self.scan)
         self.plane = plane
         self.surface = plane or self.scan
         self._cache.clear()

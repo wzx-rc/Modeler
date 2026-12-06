@@ -140,7 +140,9 @@ class Fits(unittest.TestCase):
         s, sc = session_on(box)
         s.set_tool(CIRCLE)
         press_ray(s, (2.0, 10.0, 2.0), (0.0, -1.0, 0.0))
-        self.assertIsNone(s.pending)
+        self.assertIsNotNone(s.pending, s.message)          # drawn by hand from the click
+        self.assertEqual(len(s.pending.points), 1)
+        self.assertIn("by hand", s.message)
         self.assertIn("not round", s.message)
 
     def test_slanted_face_is_refused(self):
@@ -150,7 +152,9 @@ class Fits(unittest.TestCase):
         s, sc = session_on(roof)
         s.set_tool(CIRCLE)
         press_ray(s, (2.0, 50.0, 1.0), (0.0, -1.0, 0.0))
-        self.assertIsNone(s.pending)
+        self.assertIsNotNone(s.pending, s.message)          # drawn by hand from the click
+        self.assertEqual(len(s.pending.points), 1)
+        self.assertIn("by hand", s.message)
         self.assertIn("slanted", s.message)
 
 

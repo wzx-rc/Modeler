@@ -80,7 +80,9 @@ class RetopoFits(unittest.TestCase):
         s, _ = session_on(boss)
         s.set_tool(CIRCLE)
         press_ray(s, (0.2, 10.0, 0.6), (0.0, -1.0, 0.0))
-        self.assertIsNone(s.pending)
+        self.assertIsNotNone(s.pending, s.message)          # drawn by hand from the click
+        self.assertEqual(len(s.pending.points), 1)
+        self.assertIn("by hand", s.message)
         self.assertIn("tilted 30 deg", s.message)
         # A cylinder lying along Z, its side clicked from the top: the section is
         # not seen from this axis, plasma_retopo's free axis says which one.
@@ -89,7 +91,9 @@ class RetopoFits(unittest.TestCase):
         s, _ = session_on(lying)
         s.set_tool(CIRCLE)
         press_ray(s, (1.97, 10.0, 2.0), (0.0, -1.0, 0.0))
-        self.assertIsNone(s.pending)
+        self.assertIsNotNone(s.pending, s.message)          # drawn by hand from the click
+        self.assertEqual(len(s.pending.points), 1)
+        self.assertIn("by hand", s.message)
         self.assertIn("set Projection to Front (+Z)", s.message)
 
     def test_slightly_tilted_rim_is_fitted_in_its_own_plane(self):

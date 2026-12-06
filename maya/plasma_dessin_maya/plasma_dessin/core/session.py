@@ -935,9 +935,8 @@ class Session:
 
     def _press_fit(self, ev):
         if self.tool == BEVEL:
-            self._fit_side(ev.ray)
-        else:
-            self._fit_round(self.tool, ev.ray)
+            return self._fit_side(ev.ray)
+        return self._fit_round(self.tool, ev.ray)
 
     def _fit_round(self, kind, ray, segments=None):
         """Circle / Arc from the round shape under the ray (plasma_retopo's cylinder
@@ -1207,8 +1206,20 @@ class Session:
             self._press_fillet(ev)
             return
         if p is None and self.fit_active():
-            self._press_fit(ev)
-            return
+            had_a = self.fit_a is not None
+            if self._press_fit(ev):
+                return
+            if self.tool == BEVEL and (had_a or self.fit_a is not None):
+                return      # side A kept, or side B refused: the message says what to click
+            # v0.30.0 (Romain, 15 h 09: « Le cercle ne marche pas en scan mode ou Flat
+            # Plane »): no round shape / flat side under the click, the shape is
+            # drawn by hand from it, as on the ground.
+            why = self.message
+            self.fit_a = None
+            self.message = ""
+            note = "%s by hand (%s)" % (LABELS[self.tool], why.split(": ", 1)[-1]) if why else ""
+        else:
+            note = ""
         t = self.resolve(ev)
         if t is None:
             return
@@ -1252,6 +1263,8 @@ class Session:
         else:
             self._warn("%s ready: W to validate, Esc to cancel" % LABELS[p.kind])
             return
+        if note and not self.message:
+            self.message = note
         g = self.gesture
         if p.kind == CURVE and g is not None and g["mode"] == "place":
             # Draw Curve: dragging after the click pulls the handles of the new
@@ -1291,7 +1304,7 @@ class Session:
         p = self.pending
         self.gesture = {"mode": "grab", "index": ref, "press": ev.screen, "dragging": False,
                         "origin": list(p.points), "ctrl": _copy(p.ctrl), "bent": p.bent,
-                        "refs": dict(p.refs), "autosave": autosave,
+                        "refs": dict(p.refs), "autosave": autosave, "tangents": copy.deepcopy(p.tangents),
                         "anchor": p.ref_pos(ref) if isinstance(ref, tuple) else p.points[ref]}
 
     def _middle_press(self, ev):
@@ -1811,10 +1824,14 @@ class Session:
             self._changed()
             return
         if g.get("autosave"):
-            if not g["dragging"]:
+            # v0.30.0 (PC test of 0.29.0): a drag that ends where it began (the
+            # grid sends the point back to its cell) saves nothing, no undo step.
+            same = (list(p.points) == list(g["origin"]) and _copy(p.ctrl) == g["ctrl"]
+                    and p.tangents == g.get("tangents"))
+            if not g["dragging"] or same:
                 self.pending = None
                 self._end_edit()
-                self.message = ""
+                self.message = "Point not moved (same grid cell)" if g["dragging"] else ""
                 self._changed()
                 return
             if self.on_key(VALIDATE):
@@ -1831,6 +1848,7 @@ class Session:
                     p.closed = True
                     if p.kind == CURVE and ev.shift:
                         p.straight.add(0)
+                    self.message = "%s closed (%d points): W to validate" % (LABELS[p.kind], len(p.points))
                 elif p.needs_more():
                     self._warn("Point on top of a point already placed")
                     return
