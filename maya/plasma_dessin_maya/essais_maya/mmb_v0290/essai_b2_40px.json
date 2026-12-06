@@ -1,0 +1,190 @@
+{
+ "version": "0.29.0",
+ "etapes": [
+  {
+   "etape": "b2_milieu_outil_eteint",
+   "page": 1,
+   "actif_avant": false,
+   "filtre_passif": true,
+   "points_avant": [
+    [
+     2.0,
+     2.0
+    ],
+    [
+     7.0,
+     2.0
+    ],
+    [
+     7.0,
+     6.0
+    ],
+    [
+     2.0,
+     6.0
+    ]
+   ],
+   "diag": {
+    "point_px_vue": [
+     2284.0,
+     691.0
+    ],
+    "point_global": [
+     2600,
+     1279
+    ],
+    "palette_rect": [
+     250,
+     162,
+     274,
+     682
+    ],
+    "palette_couvre": false,
+    "widget_sous_le_point": "QWidget",
+    "hit_est_racine_ou_enfant": true,
+    "vues_avant": 0,
+    "vues_apres_collect": 4,
+    "view_under": true,
+    "snaps": 4,
+    "distances_px_proches": [
+     0.0,
+     381.0,
+     476.0
+    ],
+    "snap_px": 12.0,
+    "begin_edit": true,
+    "pending": false,
+    "picking_plane": false
+   },
+   "apres_appui": {
+    "passif": true,
+    "middle_down": true,
+    "geste": "grab",
+    "message": "Middle drag: move the point, release to save",
+    "actif": true
+   },
+   "evenements": [
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ],
+    [
+     true,
+     true
+    ]
+   ],
+   "message": "Point moved (Ctrl+Z to undo)",
+   "actif_apres": false,
+   "points_apres": [
+    [
+     2.0,
+     2.0
+    ],
+    [
+     7.0,
+     2.0
+    ],
+    [
+     7.0,
+     6.0
+    ],
+    [
+     2.0,
+     6.0
+    ]
+   ],
+   "undoName": "PLASMA: modify Polyline",
+   "points_apres_ctrl_z_maya": [
+    [
+     2.0,
+     2.0
+    ],
+    [
+     7.0,
+     2.0
+    ],
+    [
+     7.0,
+     6.0
+    ],
+    [
+     2.0,
+     6.0
+    ]
+   ],
+   "points_apres_redo": [
+    [
+     2.0,
+     2.0
+    ],
+    [
+     7.0,
+     2.0
+    ],
+    [
+     7.0,
+     6.0
+    ],
+    [
+     2.0,
+     6.0
+    ]
+   ],
+   "vide": {
+    "passif_apres_appui": false,
+    "middle_down": false,
+    "evenements": [
+     [
+      true,
+      true
+     ],
+     [
+      true,
+      true
+     ],
+     [
+      true,
+      true
+     ]
+    ],
+    "points_inchanges": true,
+    "actif": false,
+    "message": "Point moved (Ctrl+Z to undo)"
+   }
+  }
+ ],
+ "erreurs": [],
+ "termine": true
+}
