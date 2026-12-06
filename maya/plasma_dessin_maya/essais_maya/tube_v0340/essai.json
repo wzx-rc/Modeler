@@ -1,0 +1,1545 @@
+{
+ "version": "0.34.0",
+ "etapes": [
+  {
+   "etape": "0_import",
+   "import": "|scan_jerrycan"
+  },
+  {
+   "etape": "1_clic_x_0_fill",
+   "clic_monde": [
+    0.0,
+    44.2
+   ],
+   "message": "Tube Path: 19.5 cm long, radius 1.13 cm, 38 cuts  ·  Edit: drag its start / end cuts  ·  QUAD MESH > Fill makes its quads",
+   "noeuds": [
+    "|PLASMA_lines|plasma_tube_path_01"
+   ],
+   "lu": {
+    "coupes": 38,
+    "longueur_lue": 19.501,
+    "start": 0.0,
+    "end": 19.501,
+    "rayon": 1.129,
+    "closed": false,
+    "axe_debut": [
+     0.06,
+     1.0,
+     0.08
+    ],
+    "axe_fin": [
+     0.31,
+     0.01,
+     -0.95
+    ],
+    "bout_debut": [
+     -6.65,
+     40.18,
+     6.05
+    ],
+    "bout_fin": [
+     9.22,
+     44.23,
+     4.2
+    ],
+    "x": [
+     -6.65,
+     9.22
+    ],
+    "y": [
+     40.18,
+     44.27
+    ]
+   },
+   "fill_retour": "['|PLASMA_lines|plasma_container_01|plasma_container_01_mesh']",
+   "fill_message": "plasma_container_01 made with 1 drawing. 720 quads on the tube (46 rings, 16 around, min angle 84 deg): Ctrl+Z to undo",
+   "maillage": {
+    "plasma_container_01_meshShape": {
+     "faces": 720,
+     "quads": 720,
+     "tris": 0,
+     "sommets": 736,
+     "angle_min": 83.7,
+     "angle_max": 96.7,
+     "bbox": [
+      -7.88,
+      40.062,
+      3.814,
+      10.386,
+      45.496,
+      7.585
+     ]
+    }
+   },
+   "anneaux": {
+    "sommets": 736,
+    "anneaux": 46,
+    "rayon_min": 1.2288,
+    "rayon_max": 1.2288,
+    "ecart_max_dans_un_anneau": 0.0,
+    "rayons": [
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288,
+     1.2288
+    ]
+   }
+  },
+  {
+   "etape": "2_glisser_x_m3_a_5",
+   "message_pendant": "",
+   "message": "Tube Path: 7.94 cm long, radius 1.13 cm, 38 cuts  ·  Edit: drag its start / end cuts  ·  QUAD MESH > Fill makes its quads",
+   "noeuds": [
+    "|PLASMA_lines|plasma_tube_path_02"
+   ],
+   "lu": {
+    "coupes": 38,
+    "longueur_lue": 19.224,
+    "start": 5.917,
+    "end": 13.859,
+    "rayon": 1.129,
+    "closed": false,
+    "axe_debut": [
+     1.0,
+     0.05,
+     0.01
+    ],
+    "axe_fin": [
+     1.0,
+     -0.01,
+     -0.03
+    ],
+    "bout_debut": [
+     -2.99,
+     44.23,
+     6.33
+    ],
+    "bout_fin": [
+     4.95,
+     44.24,
+     6.28
+    ],
+    "x": [
+     -6.63,
+     9.21
+    ],
+    "y": [
+     40.71,
+     44.27
+    ]
+   },
+   "W": false,
+   "message_W": "Tube Path: 7.94 cm long, radius 1.13 cm, 38 cuts  ·  Edit: drag its start / end cuts  ·  QUAD MESH > Fill makes its quads"
+  },
+  {
+   "etape": "3a_anneau_de_debut",
+   "edit_selected": true,
+   "message_edit": "Tube Path: drag a white cut along the tube (start / end), the sand handle for its radius. W saves, Esc leaves it",
+   "avant": {
+    "coupes": 38,
+    "longueur_lue": 19.224,
+    "start": 5.917,
+    "end": 13.859,
+    "rayon": 1.129,
+    "closed": false,
+    "axe_debut": [
+     1.0,
+     0.05,
+     0.01
+    ],
+    "axe_fin": [
+     1.0,
+     -0.01,
+     -0.03
+    ],
+    "bout_debut": [
+     -2.99,
+     44.23,
+     6.33
+    ],
+    "bout_fin": [
+     4.95,
+     44.24,
+     6.28
+    ],
+    "x": [
+     -6.63,
+     9.21
+    ],
+    "y": [
+     40.71,
+     44.27
+    ]
+   },
+   "scan_dans_edit": true,
+   "poignees": {
+    "start": [
+     -2.99,
+     44.23,
+     6.33
+    ],
+    "end": [
+     4.95,
+     44.24,
+     6.28
+    ],
+    "radius": [
+     0.99,
+     45.39,
+     6.36
+    ]
+   },
+   "anneau_tire": "start",
+   "message_pendant": "Tube Path: start cut moved, 15.01 cm long (20.26 cm read on the scan, 0.17 cm carried on straight)",
+   "message": "Tube Path: start cut moved, 15.01 cm long (20.26 cm read on the scan, 0.17 cm carried on straight)",
+   "mouvements": [
+    {
+     "cible": [
+      -3.36,
+      44.2
+     ],
+     "on_move_s": 0.0205,
+     "anneau": [
+      -3.37,
+      44.21,
+      6.32
+     ],
+     "start": 5.539,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -3.74,
+      44.17
+     ],
+     "on_move_s": 0.021,
+     "anneau": [
+      -3.74,
+      44.18,
+      6.31
+     ],
+     "start": 5.169,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -4.11,
+      44.13
+     ],
+     "on_move_s": 0.0207,
+     "anneau": [
+      -4.11,
+      44.13,
+      6.31
+     ],
+     "start": 4.789,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -4.49,
+      44.1
+     ],
+     "on_move_s": 0.0212,
+     "anneau": [
+      -4.47,
+      44.06,
+      6.3
+     ],
+     "start": 4.424,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -4.86,
+      44.07
+     ],
+     "on_move_s": 0.0212,
+     "anneau": [
+      -4.84,
+      43.97,
+      6.28
+     ],
+     "start": 4.05,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -5.23,
+      44.03
+     ],
+     "on_move_s": 0.0231,
+     "anneau": [
+      -5.15,
+      43.86,
+      6.27
+     ],
+     "start": 3.716,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -5.61,
+      43.99
+     ],
+     "on_move_s": 0.0209,
+     "anneau": [
+      -5.42,
+      43.7,
+      6.25
+     ],
+     "start": 3.401,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -5.86,
+      43.72
+     ],
+     "on_move_s": 0.0208,
+     "anneau": [
+      -5.68,
+      43.5,
+      6.23
+     ],
+     "start": 3.072,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -6.11,
+      43.44
+     ],
+     "on_move_s": 0.0211,
+     "anneau": [
+      -5.95,
+      43.27,
+      6.21
+     ],
+     "start": 2.722,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -6.36,
+      43.16
+     ],
+     "on_move_s": 0.0209,
+     "anneau": [
+      -6.17,
+      43.01,
+      6.19
+     ],
+     "start": 2.376,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -6.6,
+      42.88
+     ],
+     "on_move_s": 0.0243,
+     "anneau": [
+      -6.32,
+      42.74,
+      6.17
+     ],
+     "start": 2.067,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -6.61,
+      42.5
+     ],
+     "on_move_s": 0.0206,
+     "anneau": [
+      -6.43,
+      42.45,
+      6.16
+     ],
+     "start": 1.761,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -6.62,
+      42.13
+     ],
+     "on_move_s": 0.021,
+     "anneau": [
+      -6.51,
+      42.11,
+      6.14
+     ],
+     "start": 1.402,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -6.63,
+      41.75
+     ],
+     "on_move_s": 0.0205,
+     "anneau": [
+      -6.57,
+      41.76,
+      6.13
+     ],
+     "start": 1.047,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -6.64,
+      41.38
+     ],
+     "on_move_s": 0.0232,
+     "anneau": [
+      -6.61,
+      41.38,
+      6.12
+     ],
+     "start": 0.679,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -6.66,
+      41.0
+     ],
+     "on_move_s": 0.0213,
+     "anneau": [
+      -6.62,
+      41.01,
+      6.09
+     ],
+     "start": 0.302,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "cible": [
+      -6.67,
+      40.63
+     ],
+     "on_move_s": 0.0857,
+     "anneau": [
+      -6.63,
+      40.63,
+      6.07
+     ],
+     "start": 0.954,
+     "end": 14.832,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      -6.68,
+      40.25
+     ],
+     "on_move_s": 0.023,
+     "anneau": [
+      -6.65,
+      40.25,
+      6.05
+     ],
+     "start": 0.574,
+     "end": 14.832,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      -6.69,
+      39.88
+     ],
+     "on_move_s": 0.0225,
+     "anneau": [
+      -6.68,
+      39.88,
+      6.03
+     ],
+     "start": 0.203,
+     "end": 14.832,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      -6.7,
+      39.5
+     ],
+     "on_move_s": 0.0346,
+     "anneau": [
+      -6.7,
+      39.5,
+      6.01
+     ],
+     "start": -0.173,
+     "end": 14.832,
+     "lu": 20.263,
+     "coupes": 40
+    }
+   ],
+   "on_move_max_s": 0.0857,
+   "on_move_moyen_s": 0.0254,
+   "apres": {
+    "coupes": 40,
+    "longueur_lue": 20.263,
+    "start": -0.173,
+    "end": 14.832,
+    "rayon": 1.129,
+    "closed": false,
+    "axe_debut": [
+     0.06,
+     1.0,
+     0.05
+    ],
+    "axe_fin": [
+     1.0,
+     -0.01,
+     -0.03
+    ],
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     4.88,
+     44.24,
+     6.28
+    ],
+    "x": [
+     -6.69,
+     9.21
+    ],
+    "y": [
+     39.67,
+     44.27
+    ]
+   }
+  },
+  {
+   "etape": "3b_anneau_de_fin",
+   "anneau_tire": "end",
+   "message_pendant": "Tube Path: end cut moved, 21.10 cm long (23.61 cm read on the scan, 0.17 cm carried on straight)",
+   "message": "Tube Path: end cut moved, 21.10 cm long (23.61 cm read on the scan, 0.17 cm carried on straight)",
+   "mouvements": [
+    {
+     "cible": [
+      5.17,
+      44.23
+     ],
+     "on_move_s": 0.0219,
+     "anneau": [
+      5.17,
+      44.24,
+      6.27
+     ],
+     "start": -0.173,
+     "end": 15.118,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      5.45,
+      44.22
+     ],
+     "on_move_s": 0.022,
+     "anneau": [
+      5.45,
+      44.23,
+      6.26
+     ],
+     "start": -0.173,
+     "end": 15.401,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      5.74,
+      44.22
+     ],
+     "on_move_s": 0.0218,
+     "anneau": [
+      5.74,
+      44.23,
+      6.24
+     ],
+     "start": -0.173,
+     "end": 15.694,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      6.02,
+      44.21
+     ],
+     "on_move_s": 0.0222,
+     "anneau": [
+      6.02,
+      44.23,
+      6.22
+     ],
+     "start": -0.173,
+     "end": 15.967,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      6.31,
+      44.2
+     ],
+     "on_move_s": 0.0233,
+     "anneau": [
+      6.31,
+      44.23,
+      6.19
+     ],
+     "start": -0.173,
+     "end": 16.258,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      6.59,
+      44.19
+     ],
+     "on_move_s": 0.0246,
+     "anneau": [
+      6.59,
+      44.23,
+      6.15
+     ],
+     "start": -0.173,
+     "end": 16.543,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      6.87,
+      44.18
+     ],
+     "on_move_s": 0.023,
+     "anneau": [
+      6.88,
+      44.23,
+      6.09
+     ],
+     "start": -0.173,
+     "end": 16.836,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      7.16,
+      44.18
+     ],
+     "on_move_s": 0.0225,
+     "anneau": [
+      7.15,
+      44.23,
+      6.03
+     ],
+     "start": -0.173,
+     "end": 17.12,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      7.44,
+      44.17
+     ],
+     "on_move_s": 0.0222,
+     "anneau": [
+      7.44,
+      44.23,
+      5.96
+     ],
+     "start": -0.173,
+     "end": 17.413,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      7.73,
+      44.16
+     ],
+     "on_move_s": 0.0223,
+     "anneau": [
+      7.73,
+      44.23,
+      5.85
+     ],
+     "start": -0.173,
+     "end": 17.721,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      8.01,
+      44.15
+     ],
+     "on_move_s": 0.0225,
+     "anneau": [
+      8.02,
+      44.23,
+      5.69
+     ],
+     "start": -0.173,
+     "end": 18.054,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      8.29,
+      44.15
+     ],
+     "on_move_s": 0.0219,
+     "anneau": [
+      8.29,
+      44.23,
+      5.52
+     ],
+     "start": -0.173,
+     "end": 18.372,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      8.58,
+      44.14
+     ],
+     "on_move_s": 0.0226,
+     "anneau": [
+      8.58,
+      44.23,
+      5.29
+     ],
+     "start": -0.173,
+     "end": 18.744,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      8.86,
+      44.13
+     ],
+     "on_move_s": 0.0241,
+     "anneau": [
+      8.87,
+      44.23,
+      4.94
+     ],
+     "start": -0.173,
+     "end": 19.192,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      9.15,
+      44.12
+     ],
+     "on_move_s": 0.0227,
+     "anneau": [
+      9.15,
+      44.22,
+      4.22
+     ],
+     "start": -0.173,
+     "end": 19.971,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "cible": [
+      9.43,
+      44.12
+     ],
+     "on_move_s": 0.0972,
+     "anneau": [
+      9.28,
+      44.23,
+      3.26
+     ],
+     "start": -0.173,
+     "end": 20.928,
+     "lu": 23.608,
+     "coupes": 47
+    },
+    {
+     "cible": [
+      9.72,
+      44.11
+     ],
+     "on_move_s": 0.0296,
+     "anneau": [
+      9.28,
+      44.23,
+      3.26
+     ],
+     "start": -0.173,
+     "end": 20.928,
+     "lu": 23.608,
+     "coupes": 47
+    },
+    {
+     "cible": [
+      10.0,
+      44.1
+     ],
+     "on_move_s": 0.0295,
+     "anneau": [
+      9.28,
+      44.23,
+      3.26
+     ],
+     "start": -0.173,
+     "end": 20.928,
+     "lu": 23.608,
+     "coupes": 47
+    }
+   ],
+   "on_move_max_s": 0.0972,
+   "on_move_moyen_s": 0.0276,
+   "apres": {
+    "coupes": 47,
+    "longueur_lue": 23.608,
+    "start": -0.173,
+    "end": 20.928,
+    "rayon": 1.129,
+    "closed": false,
+    "axe_debut": [
+     0.06,
+     1.0,
+     0.05
+    ],
+    "axe_fin": [
+     0.04,
+     0.01,
+     -1.0
+    ],
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     9.28,
+     44.23,
+     3.26
+    ],
+    "x": [
+     -6.69,
+     9.27
+    ],
+    "y": [
+     39.67,
+     44.27
+    ]
+   },
+   "rayon_des_coupes": {
+    "min": 1.046,
+    "max": 1.358
+   },
+   "rayon_le_long": [
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129,
+    1.129
+   ],
+   "W": true,
+   "message_W": "Tube Path modified: 21.10 cm long, radius 1.13 cm (Ctrl+Z to undo)"
+  },
+  {
+   "etape": "3c_fill_apres_edition",
+   "fill_retour": "['|PLASMA_lines|plasma_container_02|plasma_container_02_mesh']",
+   "fill_message": "plasma_container_02 made with 1 drawing. 784 quads on the tube (50 rings, 16 around, min angle 84 deg): Ctrl+Z to undo",
+   "maillage": {
+    "plasma_container_02_meshShape": {
+     "faces": 784,
+     "quads": 784,
+     "tris": 0,
+     "sommets": 800,
+     "angle_min": 83.5,
+     "angle_max": 96.7,
+     "bbox": [
+      -7.926,
+      39.405,
+      3.21,
+      10.504,
+      45.494,
+      7.583
+     ]
+    }
+   },
+   "anneaux": {
+    "sommets": 800,
+    "anneaux": 50,
+    "rayon_min": 1.2287,
+    "rayon_max": 1.2287,
+    "ecart_max_dans_un_anneau": 0.0,
+    "rayons": [
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287,
+     1.2287
+    ]
+   }
+  },
+  {
+   "etape": "4_ctrl_z_et_vide",
+   "tube": "|PLASMA_lines|plasma_tube_path_03",
+   "edit_selected": true,
+   "avant": {
+    "coupes": 38,
+    "longueur_lue": 19.501,
+    "start": 0.0,
+    "end": 19.501,
+    "rayon": 1.129,
+    "closed": false,
+    "axe_debut": [
+     0.06,
+     1.0,
+     0.08
+    ],
+    "axe_fin": [
+     0.31,
+     0.01,
+     -0.95
+    ],
+    "bout_debut": [
+     -6.65,
+     40.18,
+     6.05
+    ],
+    "bout_fin": [
+     9.22,
+     44.23,
+     4.2
+    ],
+    "x": [
+     -6.65,
+     9.22
+    ],
+    "y": [
+     40.18,
+     44.27
+    ]
+   },
+   "anneau_tire": "end",
+   "geste_1_rentre_de_2_cm": {
+    "message": "Tube Path: end cut moved, 18.23 cm long (19.50 cm read on the scan)",
+    "apres": {
+     "coupes": 38,
+     "longueur_lue": 19.501,
+     "start": 0.0,
+     "end": 18.233,
+     "rayon": 1.129,
+     "closed": false,
+     "axe_debut": [
+      0.06,
+      1.0,
+      0.08
+     ],
+     "axe_fin": [
+      0.75,
+      -0.0,
+      -0.67
+     ],
+     "bout_debut": [
+      -6.65,
+      40.18,
+      6.05
+     ],
+     "bout_fin": [
+      8.6,
+      44.23,
+      5.28
+     ],
+     "x": [
+      -6.65,
+      9.22
+     ],
+     "y": [
+      40.18,
+      44.27
+     ]
+    }
+   },
+   "geste_2_rentre_encore_de_2_cm": {
+    "message": "Tube Path: end cut moved, 17.47 cm long (19.50 cm read on the scan)",
+    "apres": {
+     "coupes": 38,
+     "longueur_lue": 19.501,
+     "start": 0.0,
+     "end": 17.468,
+     "rayon": 1.129,
+     "closed": false,
+     "axe_debut": [
+      0.06,
+      1.0,
+      0.08
+     ],
+     "axe_fin": [
+      0.87,
+      -0.0,
+      -0.49
+     ],
+     "bout_debut": [
+      -6.65,
+      40.18,
+      6.05
+     ],
+     "bout_fin": [
+      7.97,
+      44.23,
+      5.72
+     ],
+     "x": [
+      -6.65,
+      9.22
+     ],
+     "y": [
+      40.18,
+      44.27
+     ]
+    }
+   },
+   "piles_avant_ctrl_z": [
+    2,
+    0
+   ],
+   "edition_encore_ouverte": true,
+   "message_ctrl_z": "Undo",
+   "apres_ctrl_z": {
+    "coupes": 38,
+    "longueur_lue": 19.501,
+    "start": 0.0,
+    "end": 18.233,
+    "rayon": 1.129,
+    "closed": false,
+    "axe_debut": [
+     0.06,
+     1.0,
+     0.08
+    ],
+    "axe_fin": [
+     0.75,
+     -0.0,
+     -0.67
+    ],
+    "bout_debut": [
+     -6.65,
+     40.18,
+     6.05
+    ],
+    "bout_fin": [
+     8.6,
+     44.23,
+     5.28
+    ],
+    "x": [
+     -6.65,
+     9.22
+    ],
+    "y": [
+     40.18,
+     44.27
+    ]
+   },
+   "piles_apres_ctrl_z": [
+    1,
+    1
+   ],
+   "geste_3_dans_le_vide": {
+    "message_pendant": "Tube Path: end cut moved, 20.42 cm long (23.83 cm read on the scan)",
+    "message": "Tube Path: end cut moved, 20.42 cm long (23.83 cm read on the scan)",
+    "mouvements": [
+     {
+      "cible": [
+       9.0,
+       44.61
+      ],
+      "on_move_s": 0.0209,
+      "anneau": [
+       8.99,
+       44.23,
+       4.79
+      ],
+      "start": 0.0,
+      "end": 18.862,
+      "lu": 19.501,
+      "coupes": 38
+     },
+     {
+      "cible": [
+       9.39,
+       44.99
+      ],
+      "on_move_s": 0.0862,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       9.79,
+       45.38
+      ],
+      "on_move_s": 0.0286,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       10.19,
+       45.76
+      ],
+      "on_move_s": 0.0276,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       10.59,
+       46.14
+      ],
+      "on_move_s": 0.0289,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       10.99,
+       46.52
+      ],
+      "on_move_s": 0.0278,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       11.38,
+       46.91
+      ],
+      "on_move_s": 0.0279,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       11.78,
+       47.29
+      ],
+      "on_move_s": 0.0282,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       12.24,
+       47.57
+      ],
+      "on_move_s": 0.0291,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       12.77,
+       47.73
+      ],
+      "on_move_s": 0.0282,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       13.3,
+       47.89
+      ],
+      "on_move_s": 0.0292,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       13.83,
+       48.05
+      ],
+      "on_move_s": 0.0282,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       14.36,
+       48.21
+      ],
+      "on_move_s": 0.0283,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       14.88,
+       48.37
+      ],
+      "on_move_s": 0.0278,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       15.41,
+       48.52
+      ],
+      "on_move_s": 0.0278,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       15.94,
+       48.68
+      ],
+      "on_move_s": 0.0281,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       16.47,
+       48.84
+      ],
+      "on_move_s": 0.028,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     },
+     {
+      "cible": [
+       17.0,
+       49.0
+      ],
+      "on_move_s": 0.028,
+      "anneau": [
+       9.39,
+       44.23,
+       3.28
+      ],
+      "start": 0.0,
+      "end": 20.417,
+      "lu": 23.83,
+      "coupes": 46
+     }
+    ],
+    "on_move_max_s": 0.0862,
+    "on_move_moyen_s": 0.031,
+    "apres": {
+     "coupes": 46,
+     "longueur_lue": 23.83,
+     "start": 0.0,
+     "end": 20.417,
+     "rayon": 1.129,
+     "closed": false,
+     "axe_debut": [
+      0.06,
+      1.0,
+      0.08
+     ],
+     "axe_fin": [
+      0.04,
+      0.0,
+      -1.0
+     ],
+     "bout_debut": [
+      -6.65,
+      40.18,
+      6.05
+     ],
+     "bout_fin": [
+      9.39,
+      44.23,
+      3.28
+     ],
+     "x": [
+      -6.65,
+      9.38
+     ],
+     "y": [
+      40.18,
+      44.27
+     ]
+    }
+   },
+   "message_esc": "Editing dropped: the Tube Path stays as it was"
+  }
+ ],
+ "erreurs": [],
+ "termine": true
+}

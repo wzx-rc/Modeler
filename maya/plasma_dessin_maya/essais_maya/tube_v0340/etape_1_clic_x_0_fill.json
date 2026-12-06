@@ -1,0 +1,122 @@
+{
+ "etape": "1_clic_x_0_fill",
+ "clic_monde": [
+  0.0,
+  44.2
+ ],
+ "message": "Tube Path: 19.5 cm long, radius 1.13 cm, 38 cuts  ·  Edit: drag its start / end cuts  ·  QUAD MESH > Fill makes its quads",
+ "noeuds": [
+  "|PLASMA_lines|plasma_tube_path_01"
+ ],
+ "lu": {
+  "coupes": 38,
+  "longueur_lue": 19.501,
+  "start": 0.0,
+  "end": 19.501,
+  "rayon": 1.129,
+  "closed": false,
+  "axe_debut": [
+   0.06,
+   1.0,
+   0.08
+  ],
+  "axe_fin": [
+   0.31,
+   0.01,
+   -0.95
+  ],
+  "bout_debut": [
+   -6.65,
+   40.18,
+   6.05
+  ],
+  "bout_fin": [
+   9.22,
+   44.23,
+   4.2
+  ],
+  "x": [
+   -6.65,
+   9.22
+  ],
+  "y": [
+   40.18,
+   44.27
+  ]
+ },
+ "fill_retour": "['|PLASMA_lines|plasma_container_01|plasma_container_01_mesh']",
+ "fill_message": "plasma_container_01 made with 1 drawing. 720 quads on the tube (46 rings, 16 around, min angle 84 deg): Ctrl+Z to undo",
+ "maillage": {
+  "plasma_container_01_meshShape": {
+   "faces": 720,
+   "quads": 720,
+   "tris": 0,
+   "sommets": 736,
+   "angle_min": 83.7,
+   "angle_max": 96.7,
+   "bbox": [
+    -7.88,
+    40.062,
+    3.814,
+    10.386,
+    45.496,
+    7.585
+   ]
+  }
+ },
+ "anneaux": {
+  "sommets": 736,
+  "anneaux": 46,
+  "rayon_min": 1.2288,
+  "rayon_max": 1.2288,
+  "ecart_max_dans_un_anneau": 0.0,
+  "rayons": [
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288,
+   1.2288
+  ]
+ }
+}
