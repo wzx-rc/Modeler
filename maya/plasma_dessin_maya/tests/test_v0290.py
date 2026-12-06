@@ -111,6 +111,7 @@ class Middle(unittest.TestCase):
         def begin(cid):
             return s.edit(cid, scene.created[int(cid[1:])])
         s.begin_edit = begin
+        s.settings.auto_edit = False   # v0.37.0: these test the edit itself
         s.set_tool(TRACE)
         for x, y in ((100, 100), (200, 100), (200, 200)):
             click(s, x, y)
@@ -129,6 +130,7 @@ class Middle(unittest.TestCase):
         def begin(cid):
             return s.edit(cid, scene.created[int(cid[1:])])
         s.begin_edit = begin
+        s.settings.auto_edit = False   # v0.37.0: these test the edit itself
         s.set_tool(TRACE)
         click(s, 100, 100); click(s, 200, 100)
         s.on_key(VALIDATE)

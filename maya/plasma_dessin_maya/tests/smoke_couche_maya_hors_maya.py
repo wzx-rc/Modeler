@@ -157,7 +157,7 @@ assert s.pending is None and created[-1].startswith("plasma_freehand"), created
 pal.auto_path.setChecked(False)
 # v0.28: Draw Curve, three clicks then W
 pal.tool_buttons["curve"].click()
-assert s.tool == "curve" and not pal.stroke_row.isVisibleTo(pal)
+assert s.tool == "curve" and pal.stroke_row.isVisibleTo(pal)   # v0.37.0: Auto Path for Draw Curve too
 for q in ((100, 300), (200, 200), (300, 300)):
     mouse(child, M, *q); mouse(child, P, *q); mouse(child, R, *q)
 assert s.pending is not None and len(s.pending.points) == 3, s.pending

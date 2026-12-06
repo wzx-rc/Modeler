@@ -1,4 +1,15 @@
-# PLASMA · Force Lines (v0.36.1)
+# PLASMA · Force Lines (v0.37.0)
+
+Fait en v0.37.0 (Romain, 6 déc 2026 21 h 32 : « Les draw doivent être selectionnable en click dessus (comme ds outliner) / Aussi auto edit mode après creation », « pour tube shift perd la trajectoire du scan », « Tu as pas laissé l'option auto path sur Draw Curve ») :
+- **Clic sur un dessin = édition** : avec l'outil PLASMA, un clic sur la ligne d'un dessin (à 8 pixels près) le met en édition, ses poignées affichées. Avec les outils de trait, un clic sur un de ses points reste une accroche (un nouveau trait part de là). Avec Bevel Path et Tube Path, un clic sur un dessin existant l'édite au lieu d'en lire un nouveau.
+- **Sélection dans l'Outliner = édition** : un seul dessin PLASMA sélectionné (page DRAW LINES, outil PLASMA ou outil Select de Maya) passe en édition. Avec l'outil Move de Maya, il se déplace comme avant.
+- **Édition auto après création** : un dessin validé (W), un Bevel Path ou un Tube Path lu reste en édition, ses poignées affichées. Un clic ailleurs l'enregistre (rien n'est écrit s'il n'a pas changé) et commence le dessin suivant ; W l'enregistre ; Échap le laisse tel qu'il était (attention : Échap annule les changements de l'édition).
+- **Tube Path, Maj + glisser un anneau** : la nouvelle extension suit le scan comme un anneau tiré normalement (lecture plus loin tant que c'est un tube, tout droit après). L'ancien anneau reste en jonction.
+- **Draw Curve, Auto Path** : la case Auto Path s'affiche aussi pour Draw Curve. Cochée, un trait glissé devient une Draw Curve à peu de points (la vectorisation du Freehand d'avant), poignées éditables ; un clic pose toujours un point.
+- 431 tests.
+
+
+# Avant : v0.36.1
 
 Fait en v0.36.1 (essai de la 0.36.0 dans Maya : capture à l'endroit, rayons justes à 0,01° près, W / Échap / un seul Ctrl+Z OK) :
 - Sans clé API, la palette dit « Assist: no API key (set ANTHROPIC_API_KEY, then restart Maya) » au lieu du long texte coupé du paquet.

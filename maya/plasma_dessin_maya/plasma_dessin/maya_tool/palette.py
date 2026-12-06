@@ -775,9 +775,11 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         c.addWidget(self.from_row)
         self.auto_path = Check("Auto Path")
         self.auto_path.setToolTip("Freehand, Auto Path: the stroke is guessed as a clean curve with few points.\n"
-                                  "Off: the stroke stays as drawn, a point every few pixels, each one movable.")
+                                  "Off: the stroke stays as drawn, a point every few pixels, each one movable.\n"
+                                  "Draw Curve, Auto Path: drag a stroke, it becomes a Draw Curve with few points\n"
+                                  "(a click still places a point).")
         self.auto_path.setChecked(self.session.settings.freehand_auto)
-        self.auto_path.toggled.connect(self.session.set_freehand_auto)
+        self.auto_path.toggled.connect(self._auto_path_toggled)
         self.stroke_row = _row("Stroke", self.auto_path, stretch=True)
         c.addWidget(self.stroke_row)
         cmode, (self.classic_curve, self.classic_linear) = _segmented((
@@ -1092,6 +1094,13 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.ctrl.assist(self.assist_words.text())
         self.refresh()
 
+    def _auto_path_toggled(self, on):
+        # v0.37.0: one box, the option of the tool shown (Freehand or Draw Curve)
+        if self.session.tool == CURVE:
+            self.session.set_curve_auto(on)
+        else:
+            self.session.set_freehand_auto(on)
+
     def _import_scan_test(self):
         self.ctrl.import_scan_test()
         self.refresh_selection()
@@ -1201,6 +1210,8 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     def refresh_selection(self):
         self._sel = self.ctrl.selection_info()
+        if self._edit_on_select():
+            return
         self._read_states()
         self.refresh()
         # The page follows the selection when it holds something to act on
@@ -1213,6 +1224,32 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self._advised_page = page
         else:
             self._advised_page = None
+
+    def _edit_on_select(self):
+        """v0.37.0 (Romain, 21 h 32, img1: a Bevel Path selected in the Outliner
+        showed no handles): one PLASMA drawing selected alone, on the DRAW LINES
+        page, with the PLASMA tool or Maya's Select tool, goes into edit, its
+        handles shown (Maya's Move tool still moves it as before)."""
+        sel = self._sel
+        if len(sel.get("drawings") or ()) != 1 or any(sel.get(k) for k in ("meshes", "containers", "curves", "scans")) \
+                or sel.get("other") or self._step != 0:
+            return False
+        try:
+            ctx = cmds.currentCtx()
+        except Exception:  # noqa: BLE001
+            return False
+        if not (self.ctrl.active or ctx == "selectSuperContext"):
+            return False
+        ses = self.session
+        if ses.pending is not None and ses.editing is None:
+            return False          # a drawing in progress: W or Esc first
+        if ses.editing is not None:
+            if ses.editing == sel["drawings"][0]:
+                return False
+            ses.on_key(VALIDATE)  # the one being edited: saved first
+            if ses.editing is not None:
+                return False
+        return bool(self.ctrl.edit_selected())
 
     def _read_states(self):
         """Out of date meshes (v0.21.0): read on a selection change or after an
@@ -1457,10 +1494,11 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 spin.blockSignals(False)
                 row._from_spin(value)
         self.from_row.setVisible(tool == CIRCLE)
-        self.stroke_row.setVisible(tool == FREEHAND)
-        if self.auto_path.isChecked() != s.settings.freehand_auto:
+        self.stroke_row.setVisible(tool in (FREEHAND, CURVE))
+        auto = s.settings.curve_auto if tool == CURVE else s.settings.freehand_auto
+        if self.auto_path.isChecked() != auto:
             self.auto_path.blockSignals(True)
-            self.auto_path.setChecked(s.settings.freehand_auto)
+            self.auto_path.setChecked(auto)
             self.auto_path.blockSignals(False)
         classic = tool == CLASSIC
         self.classic_row.setVisible(classic)

@@ -185,9 +185,23 @@ def _stamp_edit(data, old=None):
     data["edited"] = round(time.time(), 3)
     return data
 
+def _visible(node):
+    """The node and its parents shown (a hidden drawing is not picked)."""
+    path = node
+    while path:
+        try:
+            if not cmds.getAttr(path + ".visibility"):
+                return False
+        except Exception:  # noqa: BLE001
+            return True
+        path = path.rsplit("|", 1)[0] if "|" in path.strip("|") else ""
+    return True
+
+
 class MayaScene:
     def __init__(self):
         self._cache = None
+        self._pick = None
         # Mesh source (scan) : relève les points dessinés en (x, z) sur le mesh.
         self.lifter = Lifter(offset=0.1)
         # Appelé après la réécriture d'un dessin, dans le même pas d'annulation :
@@ -196,6 +210,34 @@ class MayaScene:
 
     def invalidate(self):
         self._cache = None
+        self._pick = None
+
+    def pick_lines(self):
+        """v0.37.0 (Romain, 21 h 32: « Les draw doivent être selectionnable en
+        click dessus »): [(id, 3D line shown, 3D points)] of the visible drawings,
+        read once until the scene changes."""
+        if getattr(self, "_pick", None) is not None:
+            return self._pick
+        out = []
+        for node, holder in self._items():
+            try:
+                if not _visible(node):
+                    continue
+                data = self._data(holder)
+                surf = data.get("surface") or {}
+                line = data.get("draw3d") or data.get("curve3d") or surf.get("points3d") or []
+                pts = surf.get("points3d") or data.get("points3d") or []
+                if not line:
+                    pts2 = data.get("points") or []
+                    line = pts = [(float(q[0]), 0.0, float(q[1])) for q in pts2]
+                line = [tuple(map(float, q[:3])) for q in line]
+                if data.get("closed") and len(line) > 2:
+                    line = line + [line[0]]
+                out.append((cmds.ls(node, uuid=True)[0], line, [tuple(map(float, q[:3])) for q in pts]))
+            except Exception:  # noqa: BLE001 - an unreadable node is not pickable
+                continue
+        self._pick = out
+        return out
 
     def unit_label(self):
         return cmds.currentUnit(q=True, linear=True)

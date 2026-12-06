@@ -47,6 +47,7 @@ def session():
     s = Session(sc)
     s.settings.grid_snap = False
     s.begin_edit = lambda cid: s.edit(cid, sc.created[int(cid[1:])])
+    s.settings.auto_edit = False   # v0.37.0: these test the edit itself
     return s, sc
 
 

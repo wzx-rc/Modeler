@@ -24,6 +24,7 @@ Mode édition des courbes, commun à Segment et Main levée (avant W) :
     se répartissent à intervalles égaux le long de la courbe.
 """
 import copy
+import json
 import math
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
@@ -69,6 +70,25 @@ DELETE = "delete"  # Delete (Classic only: removes the selected point)
 UNDO = "undo"     # Ctrl+Z while a Classic contour has steps to undo
 REDO = "redo"     # Ctrl+Shift+Z / Ctrl+Y
 BEVEL_PATH_KEYS = "Click: the whole rounding   Drag: a stretch of it   Esc: drop the drag   Ctrl+Z: undo"
+def _screen_gap(sc, at):
+    """Distance in pixels from `at` to the polyline sc (None points skipped)."""
+    best = float("inf")
+    prev = None
+    for q in sc:
+        if q is None:
+            prev = None
+            continue
+        if prev is None:
+            best = min(best, geo.dist(q, at))
+        else:
+            dx, dy = q[0] - prev[0], q[1] - prev[1]
+            L2 = dx * dx + dy * dy
+            t = 0.0 if L2 < 1e-12 else max(0.0, min(1.0, ((at[0] - prev[0]) * dx + (at[1] - prev[1]) * dy) / L2))
+            best = min(best, math.hypot(prev[0] + dx * t - at[0], prev[1] + dy * t - at[1]))
+        prev = q
+    return best
+
+
 class _NoChunk:
     def __enter__(self):
         return None
@@ -109,6 +129,9 @@ class Settings:
     freehand_tolerance_px: float = 5.0     # écart maximal toléré par la vectorisation
     stroke_step_px: float = 2.0
     freehand_auto: bool = False            # v0.27: Auto Path (vectorize the stroke); off = kept as drawn
+    curve_auto: bool = False               # v0.37.0: Draw Curve, Auto Path: a dragged stroke becomes its points
+    auto_edit: bool = True                 # v0.37.0: a drawing just made stays in edit (its handles)
+    pick_px: float = 8.0                   # v0.37.0: a click this near a saved drawing's line edits it
     freehand_step_px: float = 16.0         # Freehand without Auto Path: a point every ... pixels
     arc_segments: int = 8
     fillet_segments: int = 6               # outil Bevel point
@@ -854,6 +877,10 @@ class Session:
         self.pending = p
         self.editing = comp_id
         self._edit_type = data.get("type")
+        try:
+            self._edit_orig = json.dumps(self.export(p), sort_keys=True)
+        except Exception:  # noqa: BLE001 - then any W saves
+            self._edit_orig = None
         self.tool = p.kind
         self.guide = guide
         self.gesture = None
@@ -1116,7 +1143,83 @@ class Session:
             text = ""
         return " · " + text if text else ""
 
+    def _auto_edit(self, cid):
+        """v0.37.0: the drawing just made goes on in edit, its handles shown; W,
+        Esc or a click away from it ends that."""
+        if not self.settings.auto_edit or cid is None or self.begin_edit is None:
+            return False
+        said = self.message
+        try:
+            ok = self.begin_edit(cid)
+        except Exception:  # noqa: BLE001 - the drawing is made, only its edit is lost
+            ok = False
+        if ok:
+            self.message = "%s  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done" % (
+                said.split("  ·  ")[0])
+        else:
+            self.message = said
+        return ok
+
+    def _pick_saved(self, ev):
+        """v0.37.0: id of the saved drawing whose line is under the click (within
+        pick_px), or None. For the line tools a click on one of its points stays
+        a snap (a new line starting there)."""
+        lines = getattr(self.scene, "pick_lines", None)
+        f = getattr(ev, "project3", None)
+        if lines is None or f is None:
+            return None
+        try:
+            items = lines()
+        except Exception:  # noqa: BLE001
+            return None
+        line_tool = self.tool not in (BEVEL_PATH, TUBE_PATH)
+        best = None
+        for cid, line, pts in items:
+            sc = [f(q) for q in line]
+            d = _screen_gap(sc, ev.screen)
+            if d > self.settings.pick_px or (best is not None and d >= best[0]):
+                continue
+            if line_tool:
+                near_pt = [f(q) for q in pts]
+                if any(q is not None and geo.dist(q, ev.screen) <= self.settings.snap_px for q in near_pt):
+                    continue
+            best = (d, cid)
+        return best[1] if best else None
+
+    def _away_from_edit(self, ev):
+        """v0.37.0: True when a click is off the drawing being edited: no handle
+        near it, and its line farther than 3 x pick_px."""
+        p = self.pending
+        if self.resolve_pending_near(ev):
+            return False
+        reach = 3.0 * self.settings.pick_px
+        try:
+            line, _ = p.polyline()
+        except Exception:  # noqa: BLE001
+            line = list(p.points)
+        sc = [ev.project(q) for q in line]
+        if p.closed and sc:
+            sc = sc + [sc[0]]
+        if _screen_gap(sc, ev.screen) <= reach:
+            return False
+        f = getattr(ev, "project3", None)
+        if p.bevel_edit is not None and f is not None:
+            for ln, _kind in self._bevel_preview(p):
+                if _screen_gap([f(q) for q in ln], ev.screen) <= reach:
+                    return False
+        return True
+
+    def resolve_pending_near(self, ev):
+        """A point or handle of the drawing in progress within 1.5 x snap_px."""
+        p = self.pending
+        for _ref, pos in p.grab_points():
+            q = ev.project(pos)
+            if q is not None and geo.dist(q, ev.screen) <= 1.5 * self.settings.snap_px:
+                return True
+        return False
+
     def _end_edit(self):
+        self._edit_orig = None
         self._bevel_editing = None
         self.tube_edit = None
         if self._before_edit is not None:
@@ -1201,6 +1304,18 @@ class Session:
         self.message = ("Freehand, Auto Path: the stroke becomes a clean curve with few points"
                         if on else "Freehand: the stroke stays as drawn, a point every %g pixels"
                         % self.settings.freehand_step_px)
+        self._changed()
+
+    def set_curve_auto(self, on):
+        """v0.37.0 (Romain, 21 h 32: « Tu as pas laissé l'option auto path sur
+        Draw Curve comme il réagissait avant »): Draw Curve with Auto Path, a
+        stroke dragged on the scan is guessed as a clean curve (the Freehand
+        vectorization of before) and becomes a Draw Curve: few points, its
+        handles editable. A click still places a point."""
+        self.settings.curve_auto = bool(on)
+        self.message = ("Draw Curve, Auto Path: drag a stroke, it becomes a clean curve with few points "
+                        "(a click still places a point)" if on
+                        else "Draw Curve: click the points (click-drag: pull the handles)")
         self._changed()
 
     def set_scan_fit(self, on):
@@ -1470,6 +1585,26 @@ class Session:
     def on_press(self, ev):
         self.message = ""
         self.gesture = None
+        if not ev.middle and not ev.ctrl and not ev.shift:
+            # v0.37.0 (Romain, 21 h 32: « Les draw doivent être selectionnable en
+            # click dessus (comme ds outliner) / Aussi auto edit mode après creation »)
+            if (self.editing is not None and self.tube_edit is None and self.pending is not None
+                    and self._away_from_edit(ev)):
+                # a click away from the drawing being edited: it is saved (if it
+                # changed) and the click starts the next drawing
+                self.on_key(VALIDATE)
+                if self.editing is None:
+                    said = self.message
+                    self.on_press(ev)
+                    if not self.message:
+                        self.message = said
+                return
+            if (self.pending is None and self.editing is None and self.tube_edit is None
+                    and self.begin_edit is not None and self.tool != FILLET
+                    and (self.tool != CLASSIC or self.classic.empty())):
+                cid = self._pick_saved(ev)
+                if cid is not None and self.begin_edit(cid):
+                    return
         if ev.middle and not ev.shift and self.pending is None and self.tool in (CLASSIC, BEVEL_PATH) \
                 and (self.tool != CLASSIC or self.classic.empty()):
             return self._middle_press(ev)
@@ -1535,7 +1670,15 @@ class Session:
                             "refs": dict(p.refs), "anchor": t.pos}
             self._changed()
             return
-        if p is None and self.tool == FREEHAND:
+        if p is None and self.tool == CURVE and s.curve_auto:
+            # v0.37.0: Draw Curve, Auto Path: a stroke (a click alone: a point)
+            start = self._snap_existing(ev) or Target(ev.world, "free")
+            p = self.pending = Pending(FREEHAND, [start.pos])
+            if start.kind == "point":
+                p.refs["start"] = start.ref
+            self.gesture = {"mode": "stroke", "raw": [start.pos], "screen": [ev.screen],
+                            "press": ev.screen, "to_curve": True, "start": start}
+        elif p is None and self.tool == FREEHAND:
             start = self._snap_existing(ev) or Target(ev.world, "free")
             p = self.pending = Pending(FREEHAND, [start.pos])
             if start.kind == "point":
@@ -1996,7 +2139,9 @@ class Session:
         keep = g.get("keep")
         ctrl = None
         if screen_len >= 3 * s.drag_px and world_len >= s.min_length:
-            ctrl = self._stroke_ctrl(raw, world_len / screen_len)
+            ctrl = self._stroke_ctrl(raw, world_len / screen_len, auto=True if g.get("to_curve") else None)
+        if g.get("to_curve"):
+            return self._stroke_to_curve(g, ctrl)
         if not ctrl:
             if keep is not None:
                 # Shift + drag too short: the stroke stays as it was.
@@ -2022,11 +2167,37 @@ class Session:
                             "Shift + drag from a point: continue the stroke"
                             % ("continued" if keep is not None else "kept as drawn", len(ctrl)))
 
-    def _stroke_ctrl(self, raw, world_per_px):
+    def _stroke_to_curve(self, g, ctrl):
+        """v0.37.0: the stroke of Draw Curve + Auto Path made a Draw Curve (its
+        control points); a click without a stroke places its first point."""
+        p = self.pending
+        refs = dict(p.refs)
+        if not ctrl:
+            start = g["start"]
+            q = self.pending = Pending(CURVE, [start.pos], segments=self.settings.arc_segments)
+            if start.kind == "point":
+                q.refs[0] = start.ref
+            self.message = "Draw Curve: 1 point (drag a stroke for an Auto Path curve)"
+            return
+        # The fitted spline passes through its ends only: the Draw Curve gets
+        # points ON it (the ends and the middle of each span), as many as controls
+        n = sp.spans(ctrl)
+        pts = ([tuple(ctrl[0])] + [tuple(sp.point(ctrl, j, 0.5)) for j in range(n)] + [tuple(ctrl[-1])]
+               if n >= 1 else [tuple(c) for c in ctrl])
+        q = self.pending = Pending(CURVE, pts, segments=self.settings.arc_segments)
+        if "start" in refs:
+            q.refs[0] = refs["start"]
+        if "end" in refs:
+            q.refs[len(pts) - 1] = refs["end"]
+        q.sync()
+        self.message = ("Draw Curve, Auto Path: %d points  ·  click: next point  ·  drag a point or its "
+                        "handles to correct  ·  W" % len(pts))
+
+    def _stroke_ctrl(self, raw, world_per_px, auto=None):
         """Control polygon of a stroke: the vectorization (Auto Path) or the
         stroke as drawn, a point every freehand_step_px, lightly smoothed."""
         s = self.settings
-        if s.freehand_auto:
+        if s.freehand_auto if auto is None else auto:
             return sp.fit_stroke(raw, s.freehand_tolerance_px * world_per_px)
         pts = sp.clean_stroke(raw, s.freehand_step_px * world_per_px)
         pts = sp.smooth_stroke(pts, 1)
@@ -2273,6 +2444,15 @@ class Session:
             if self.editing is not None:
                 if self._edit_type == "path":
                     data["type"] = "path"
+                if (getattr(self, "_edit_orig", None) is not None and self._edit_type != "path"
+                        and json.dumps(data, sort_keys=True) == self._edit_orig):
+                    # v0.37.0: left as it was (auto edit, click away): nothing written
+                    label = LABELS.get(data["type"], "Drawing")
+                    self.pending = None
+                    self._end_edit()
+                    self.message = "%s unchanged" % label
+                    self._changed()
+                    return True
                 self.scene.update(self.editing, data)
                 label = LABELS.get(data["type"], "Drawing")
                 self.pending = None
@@ -2280,9 +2460,10 @@ class Session:
                 self.message = "%s modified (Ctrl+Z to undo)%s" % (label, self._update_note())
                 self._changed()
                 return True
-            self.scene.create(data)
+            cid = self.scene.create(data)
             self.pending = None
             self.message = "%s validated" % self.label(p.kind)
+            self._auto_edit(cid)
             self._changed()
             return True
         if action == GUIDE:
@@ -2475,7 +2656,7 @@ class Session:
         # v0.30.0 (Romain, 15 h 09): straight runs and turns, not the scan's waves
         bp = bpm.straighten(bp)
         data = self.export_bevel(bp)
-        self.scene.create(data)
+        cid = self.scene.create(data)
         self.bevel_last = bp
         if bp.force is not None:
             lines, turns = bpm.counts(bp)
@@ -2487,6 +2668,8 @@ class Session:
                         "  ·  QUAD MESH > Fill makes its quads" % (
                             round(bp.mean_turn()), bp.mean_width(), self.unit, bp.length(), self.unit,
                             " (closed loop)" if bp.closed else "", shape))
+        if bp.force is not None:
+            self._auto_edit(cid)
         self._changed()
 
     def export_bevel(self, bp):
@@ -2649,6 +2832,15 @@ class Session:
             ring = None
             if ev.shift and ref not in ("start", "end"):
                 ring = self._tube_ring_under(ev)
+            if ref is None and ring is None and not ev.shift and not ev.ctrl:
+                # v0.37.0: a click away from the tube being edited saves it, then
+                # is a new click (another tube, or another drawing to edit)
+                self._tube_key(VALIDATE)
+                said = self.message
+                self.on_press(ev)
+                if not self.message:
+                    self.message = said
+                return
             if ref is None and ring is None:
                 self.message = ("Tube Path: drag a white ring (start / end), the sand handle (radius); "
                                 "Shift + drag a ring: new extension (from its centre) or its radius (its circle); "
@@ -2665,26 +2857,11 @@ class Session:
                     # « une nouvelle extension dans la continuité, avec un nouvel
                     # anneau »: the ring stays where it is, as a joint; a new end
                     # ring is pulled on, straight in line with the tube
-                    # v0.35.1 (PC test: from a ring inside the read part, the
-                    # extension followed the read part turning away): the read
-                    # part past the ring goes, the extension is straight on
-                    L = tp.length()
-                    gap = 0.3 * tp.read_radius()
-                    if ref == "end" and tp.end < L - gap:
-                        tp.cut_at(tp.end, True)
-                    elif ref == "start" and tp.start > gap:
-                        tp.cut_at(tp.start, False)
-                        self._tube_shift(tp.length() - L)
-                    side = 1 if ref == "end" else 0
-                    view = getattr(self, "_tube_view", None)
-                    if tp.dirs[side] is None and view is not None:
-                        # straight on at the depth it is drawn at (PC test: it
-                        # went off into the depth along the bar turning back)
-                        ax = tp.at(tp.length() if side else 0.0)[1]
-                        vw = tpm._unit(view)
-                        flat = tpm._sub(ax, tpm._mul(vw, tpm._dot(ax, vw)))
-                        if tpm._len(flat) >= 0.7:
-                            tp.dirs[side] = tpm._unit(flat)
+                    # v0.37.0 (Romain, 21 h 32: « pour tube shift perd la
+                    # trajectoire du scan »): the new part follows the scan as a
+                    # plain pull does (read further where it is still a tube,
+                    # straight on past it); the 0.35.1 cut of the read part past
+                    # the ring and its straight direction are gone
                     x = tp.end if ref == "end" else tp.start
                     f = tp.end_scale if ref == "end" else tp.start_scale
                     tp.joints.append([x, f])
@@ -2778,13 +2955,14 @@ class Session:
             a, b = sorted((tp.nearest(pts[0][0]), tp.nearest(pts[-1][0])))
             if b - a > tp.radius():
                 tp.start, tp.end = a, b
-        self.scene.create(self.export_tube(tp))
+        cid = self.scene.create(self.export_tube(tp))
         self.tube_last = tp
         a, b = tp.span()
         self.message = ("Tube Path: %.3g %s long, radius %.3g %s, %d cuts%s  ·  Edit: drag its start / end cuts  "
                         "·  QUAD MESH > Fill makes its quads" % (
                             b - a, self.unit, tp.radius(), self.unit, len(tp.cuts),
                             " (closed loop)" if tp.closed else ""))
+        self._auto_edit(cid)
         self._changed()
 
     def export_tube(self, tp):
@@ -2975,7 +3153,7 @@ class Session:
         bx = self._tube_nearest_x(tp, proj, ev)
         if bx is None:
             return
-        scan = None if g.get("shift") else ed.get("scan")   # Shift: straight on, in line
+        scan = ed.get("scan")      # v0.37.0: Shift too follows the scan
         L = tp.length()
         r = tp.read_radius()
         # read further when the ring is pulled past the read part, or held near
@@ -3583,6 +3761,8 @@ class Session:
         if g is not None and g["mode"] == "segments":
             return "%d segments  -  drag left: fewer, right: more" % p.segments
         if g is not None and g["mode"] == "stroke":
+            if g.get("to_curve"):
+                return "Draw Curve, Auto Path: release, the stroke becomes a clean curve"
             return ("Freehand: release to vectorize the stroke" if self.settings.freehand_auto
                     else "Freehand: release to keep the stroke")
         if g is not None and g["mode"] == "fillet":

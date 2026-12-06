@@ -77,6 +77,7 @@ class Fixes0290(unittest.TestCase):
         def begin(cid):
             return s.edit(cid, scene.created[int(cid[1:])])
         s.begin_edit = begin
+        s.settings.auto_edit = False   # v0.37.0: these test the edit itself
         s.set_tool(TRACE)
         click(s, 100, 100); click(s, 200, 100)
         self.assertTrue(s.on_key(VALIDATE))
@@ -207,6 +208,7 @@ def bevel_session():
     s = bp_session()
     s.scene = _Scene(s.scene.lifter)
     s.begin_edit = lambda cid: s.edit(cid, s.scene.created[int(cid[1:])])
+    s.settings.auto_edit = False   # v0.37.0: these test the edit itself
     s.on_move(bp_ev(15.9, 0.0))
     s.on_press(bp_ev(15.9, 0.0))
     s.on_release(bp_ev(15.9, 0.0))

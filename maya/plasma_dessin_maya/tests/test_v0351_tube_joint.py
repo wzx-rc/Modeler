@@ -90,23 +90,24 @@ class TestShiftExtension(unittest.TestCase):
         drag(s, (h[0], h[1]), (h[0] + 4.0 * L, h[1]), steps=15, shift=True)
         self.assertAlmostEqual(tp.at(tp.end)[0][0], h[0] + 4.0 * L, delta=0.3)
 
-    def test_extension_from_inside_the_read_part_is_straight_and_saved(self):
+    def test_extension_from_inside_the_read_part_follows_the_scan(self):
+        # v0.37.0 (Romain, 21 h 32: « pour tube shift perd la trajectoire du
+        # scan »): the extension goes on along the scan, down the bend
         from test_v0340_tube_edit import TestTurnOff
         s, tp = TestTurnOff().full_u()
-        # end ring moved back onto the straight bar, then a Shift extension
         h = dict(s._tube_handle_pos())["end"]
         drag(s, (h[0], h[1]), (8.0, 0.0), steps=10)
         h = dict(s._tube_handle_pos())["end"]
-        drag(s, (h[0], h[1]), (14.0, 0.0), steps=10, shift=True)
+        drag(s, (h[0], h[1]), (13.0, -5.0), steps=12, shift=True)
         c = tp.at(tp.end)[0]
-        self.assertAlmostEqual(c[1], 0.0, delta=0.3)    # straight on, not down the bend
-        self.assertGreater(c[0], 13.0)
-        self.assertIsNotNone(tp.dirs[1])
+        self.assertAlmostEqual(c[0], 13.0, delta=0.4)   # down the leg, on the scan
+        self.assertLess(c[1], -3.5)
+        self.assertEqual(len(tp.joints), 1)
+        self.assertAlmostEqual(tp.at(tp.joints[0][0])[0][0], 8.0, delta=0.5)
+        self.assertIsNone(tp.dirs[1])
         back = tpm.TubePath.from_dict(json.loads(json.dumps(tp.to_dict())))
         self.assertLess(tpm._len(tpm._sub(back.at(back.end)[0], c)), 1e-3)
-        # undo: the bend read before is back
         self.assertTrue(s.on_key(UNDO))
-        self.assertIsNone(tp.dirs[1])
         self.assertEqual(tp.joints, [])
 
 
@@ -135,7 +136,8 @@ class TestClippedView(unittest.TestCase):
             s.on_move(pc(h[0] + 0.6 * k, h[1], True))
         s.on_release(pc(h[0] + 6.0, h[1], True))
         self.assertEqual(len(tp.joints), 1)
-        self.assertAlmostEqual(tp.at(tp.end)[0][0], h[0] + 6.0, delta=0.3)
+        # v0.37.0: the extension reads the scan (the bar, then the bend down)
+        self.assertGreater(tp.at(tp.end)[0][0], h[0] + 4.0)
 
 
 if __name__ == "__main__":
