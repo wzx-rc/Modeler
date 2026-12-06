@@ -1,0 +1,1784 @@
+{
+ "version": "0.26.0",
+ "etapes": [
+  {
+   "etape": "b_clic_bevel_path",
+   "select_tool": "True",
+   "outil": "bevel_path",
+   "secondes": 1.0,
+   "message": "Bevel Path: rounding of 88 deg, 1.55 cm wide, read over 143 cm (closed loop), 10 corner marks  ·  QUAD MESH > Fill makes its quads",
+   "noeuds": {
+    "|PLASMA_lines|plasma_bevel_path_01": "FA6179CB-4EA2-2267-003C-D88FC3F5A040"
+   },
+   "composants": [
+    {
+     "name": "|PLASMA_lines|plasma_bevel_path_01",
+     "type": "bevel_path",
+     "closed": false,
+     "n_points": 10
+    }
+   ]
+  },
+  {
+   "etape": "c_undo_redo",
+   "avant": {
+    "|PLASMA_lines|plasma_bevel_path_01": "FA6179CB-4EA2-2267-003C-D88FC3F5A040"
+   },
+   "undo_name": "PLASMA: validate Bevel Path",
+   "apres_undo": {},
+   "apres_redo": {
+    "|PLASMA_lines|plasma_bevel_path_01": "FA6179CB-4EA2-2267-003C-D88FC3F5A040"
+   }
+  },
+  {
+   "etape": "d_fill_bevel_path",
+   "retour": "['|PLASMA_lines|plasma_container_01|plasma_container_01_mesh']",
+   "secondes": 0.06,
+   "message": "plasma_container_01 made with 1 drawing. 1332 quads on the rounding (333 columns, closed loop, 4 segments across, min angle 73 deg), 5 columns follow the cut of the scan: Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1332,
+     "quads": 1332,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 1665,
+     "angle_min": 73.3,
+     "angle_max": 104.2,
+     "ecart_scan_median": 0.1,
+     "ecart_scan_p95": 0.1347,
+     "ecart_scan_max": 0.1583,
+     "bbox": [
+      -17.101,
+      -0.098,
+      6.89,
+      18.1,
+      45.57,
+      8.286
+     ]
+    }
+   },
+   "e_distance_au_scan": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "sommets": 1665,
+     "mediane": 0.1,
+     "p95": 0.1347,
+     "max": 0.1583,
+     "min": 0.0127,
+     "pires": [
+      [
+       0.158,
+       5.181,
+       39.588,
+       6.901
+      ],
+      [
+       0.152,
+       -3.602,
+       0.307,
+       7.984
+      ],
+      [
+       0.15,
+       -4.461,
+       0.31,
+       7.981
+      ],
+      [
+       0.15,
+       -3.172,
+       0.298,
+       7.974
+      ],
+      [
+       0.15,
+       -2.742,
+       0.295,
+       7.972
+      ],
+      [
+       0.149,
+       -5.321,
+       0.311,
+       7.978
+      ],
+      [
+       0.149,
+       -7.039,
+       0.315,
+       7.975
+      ],
+      [
+       0.148,
+       -4.032,
+       0.298,
+       7.969
+      ]
+     ],
+     "au_dessus_de_0.2": 0
+    }
+   },
+   "containers": [
+    "plasma_container_01",
+    "plasma_container_01_mesh"
+   ]
+  },
+  {
+   "etape": "f_glisse",
+   "avant": {
+    "|PLASMA_lines|plasma_container_01|plasma_bevel_path_01": "FA6179CB-4EA2-2267-003C-D88FC3F5A040"
+   },
+   "outil": "bevel_path",
+   "secondes": 0.8,
+   "message": "Bevel Path: rounding of 88 deg, 1.55 cm wide, read over 143 cm (closed loop), 10 corner marks  ·  QUAD MESH > Fill makes its quads",
+   "apres": {
+    "|PLASMA_lines|plasma_container_01|plasma_bevel_path_01": "FA6179CB-4EA2-2267-003C-D88FC3F5A040",
+    "|PLASMA_lines|plasma_bevel_path_02": "955E044C-4447-7884-9757-3B8A2C5F885A"
+   },
+   "composants": [
+    {
+     "name": "|PLASMA_lines|plasma_container_01|plasma_bevel_path_01",
+     "type": "bevel_path",
+     "closed": false,
+     "n_points": 10
+    },
+    {
+     "name": "|PLASMA_lines|plasma_bevel_path_02",
+     "type": "bevel_path",
+     "closed": false,
+     "n_points": 10
+    }
+   ]
+  },
+  {
+   "etape": "h_face_traits",
+   "messages": {
+    "contour": [
+     [
+      "|PLASMA_lines|plasma_trace_03"
+     ],
+     "Edge line"
+    ],
+    "cadre": [
+     [
+      "|PLASMA_lines|plasma_guide_rect_04"
+     ],
+     "Edge line"
+    ],
+    "bras_bl": [
+     [
+      "|PLASMA_lines|plasma_trace_05"
+     ],
+     "Edge line"
+    ],
+    "bras_br": [
+     [
+      "|PLASMA_lines|plasma_trace_06"
+     ],
+     "Edge line"
+    ],
+    "bras_tr": [
+     [
+      "|PLASMA_lines|plasma_trace_07"
+     ],
+     "Edge line"
+    ],
+    "bras_tl": [
+     [
+      "|PLASMA_lines|plasma_trace_08"
+     ],
+     "Edge line"
+    ],
+    "coin_haut": [
+     [
+      "|PLASMA_lines|plasma_trace_09"
+     ],
+     "Edge line"
+    ]
+   },
+   "stockes": {
+    "|PLASMA_lines|plasma_guide_rect_04": {
+     "type": "rect",
+     "role": "guide",
+     "closed": true,
+     "axis": "+Z",
+     "n_points": 4,
+     "points": [
+      [
+       -5.019,
+       14.646
+      ],
+      [
+       6.077,
+       14.646
+      ],
+      [
+       6.077,
+       25.884
+      ],
+      [
+       -5.019,
+       25.884
+      ]
+     ]
+    },
+    "|PLASMA_lines|plasma_trace_03": {
+     "type": "trace",
+     "role": null,
+     "closed": true,
+     "axis": "+Z",
+     "n_points": 22,
+     "points": [
+      [
+       -15.856,
+       4.583
+      ],
+      [
+       -15.598,
+       3.207
+      ],
+      [
+       -14.824,
+       2.06
+      ],
+      [
+       -13.648,
+       1.257
+      ],
+      [
+       -12.189,
+       1.037
+      ],
+      [
+       13.094,
+       1.008
+      ],
+      [
+       14.591,
+       1.286
+      ],
+      [
+       15.882,
+       2.146
+      ],
+      [
+       16.742,
+       3.436
+      ],
+      [
+       17.057,
+       4.927
+      ],
+      [
+       17.002,
+       41.426
+      ],
+      [
+       16.598,
+       42.914
+      ],
+      [
+       15.222,
+       44.118
+      ],
+      [
+       13.416,
+       44.434
+      ],
+      [
+       11.724,
+       43.717
+      ],
+      [
+       5.417,
+       38.528
+      ],
+      [
+       -4.703,
+       38.442
+      ],
+      [
+       -13.935,
+       34.686
+      ],
+      [
+       -14.709,
+       34.199
+      ],
+      [
+       -15.34,
+       33.539
+      ],
+      [
+       -15.741,
+       32.708
+      ],
+      [
+       -15.856,
+       31.79
+      ]
+     ]
+    },
+    "|PLASMA_lines|plasma_trace_05": {
+     "type": "trace",
+     "role": null,
+     "closed": false,
+     "axis": "+Z",
+     "n_points": 3,
+     "points": [
+      [
+       -5.019,
+       14.646
+      ],
+      [
+       -13.103,
+       4.095
+      ],
+      [
+       -14.824,
+       2.06
+      ]
+     ]
+    },
+    "|PLASMA_lines|plasma_trace_06": {
+     "type": "trace",
+     "role": null,
+     "closed": false,
+     "axis": "+Z",
+     "n_points": 3,
+     "points": [
+      [
+       6.077,
+       14.646
+      ],
+      [
+       14.477,
+       7.392
+      ],
+      [
+       16.742,
+       3.436
+      ]
+     ]
+    },
+    "|PLASMA_lines|plasma_trace_07": {
+     "type": "trace",
+     "role": null,
+     "closed": false,
+     "axis": "+Z",
+     "n_points": 3,
+     "points": [
+      [
+       6.077,
+       25.884
+      ],
+      [
+       14.276,
+       36.291
+      ],
+      [
+       17.114,
+       37.295
+      ]
+     ]
+    },
+    "|PLASMA_lines|plasma_trace_08": {
+     "type": "trace",
+     "role": null,
+     "closed": false,
+     "axis": "+Z",
+     "n_points": 3,
+     "points": [
+      [
+       -5.019,
+       25.884
+      ],
+      [
+       -12.1,
+       32.392
+      ],
+      [
+       -15.34,
+       33.539
+      ]
+     ]
+    },
+    "|PLASMA_lines|plasma_trace_09": {
+     "type": "trace",
+     "role": null,
+     "closed": false,
+     "axis": "+Z",
+     "n_points": 2,
+     "points": [
+      [
+       5.417,
+       38.528
+      ],
+      [
+       6.077,
+       25.884
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "etape": "h_face_fill",
+   "dessins": [
+    "|PLASMA_lines|plasma_trace_03",
+    "|PLASMA_lines|plasma_guide_rect_04",
+    "|PLASMA_lines|plasma_trace_05",
+    "|PLASMA_lines|plasma_trace_06",
+    "|PLASMA_lines|plasma_trace_07",
+    "|PLASMA_lines|plasma_trace_08",
+    "|PLASMA_lines|plasma_trace_09"
+   ],
+   "containers_avant": [
+    "plasma_container_01",
+    "plasma_container_01_mesh"
+   ],
+   "retour": "['|PLASMA_lines|plasma_container_02|plasma_container_02_mesh']",
+   "message": "plasma_container_02 made with 7 drawings. 568 quads created on the scan in 6 patches along the lines, min angle 29 deg, but the scan pokes 0.11 above 50 edges (bumps between two vertices): raise the offset or the segments. Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1332,
+     "quads": 1332,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 1665,
+     "angle_min": 73.3,
+     "angle_max": 104.2,
+     "ecart_scan_median": 0.1,
+     "ecart_scan_p95": 0.1347,
+     "ecart_scan_max": 0.1583,
+     "bbox": [
+      -17.101,
+      -0.098,
+      6.89,
+      18.1,
+      45.57,
+      8.286
+     ],
+     "uuid": "046B42FF-4BFF-23CF-787A-879B5DC35678",
+     "nouveau": false
+    },
+    "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh|plasma_container_02_meshShape": {
+     "faces": 568,
+     "quads": 568,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 603,
+     "angle_min": 30.5,
+     "angle_max": 151.7,
+     "ecart_scan_median": 0.1,
+     "ecart_scan_p95": 0.1194,
+     "ecart_scan_max": 0.1261,
+     "bbox": [
+      -15.89,
+      1.008,
+      7.97,
+      17.094,
+      44.466,
+      8.413
+     ],
+     "uuid": "A584CBC5-451E-26DC-5824-2B94B8FB1281",
+     "nouveau": true
+    }
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh": "ok",
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   },
+   "containers_apres": [
+    "plasma_container_01",
+    "plasma_container_01_mesh",
+    "plasma_container_02",
+    "plasma_container_02_mesh"
+   ]
+  },
+  {
+   "etape": "h_dos_traits",
+   "messages": {
+    "contour": [
+     [
+      "|PLASMA_lines|plasma_trace_10"
+     ],
+     "Edge line"
+    ],
+    "cadre": [
+     [
+      "|PLASMA_lines|plasma_guide_rect_11"
+     ],
+     "Edge line"
+    ],
+    "bras_bl": [
+     [
+      "|PLASMA_lines|plasma_trace_12"
+     ],
+     "Edge line"
+    ],
+    "bras_br": [
+     [
+      "|PLASMA_lines|plasma_trace_13"
+     ],
+     "Edge line"
+    ],
+    "bras_tr": [
+     [
+      "|PLASMA_lines|plasma_trace_14"
+     ],
+     "Edge line"
+    ],
+    "bras_tl": [
+     [
+      "|PLASMA_lines|plasma_trace_15"
+     ],
+     "Edge line"
+    ],
+    "coin_haut": [
+     [
+      "|PLASMA_lines|plasma_trace_16"
+     ],
+     "Edge line"
+    ]
+   },
+   "stockes": {
+    "|PLASMA_lines|plasma_guide_rect_11": {
+     "type": "rect",
+     "role": "guide",
+     "closed": true,
+     "axis": "-Z",
+     "n_points": 4,
+     "points": [
+      [
+       -5.019,
+       14.646
+      ],
+      [
+       6.077,
+       14.646
+      ],
+      [
+       6.077,
+       25.884
+      ],
+      [
+       -5.019,
+       25.884
+      ]
+     ]
+    },
+    "|PLASMA_lines|plasma_trace_10": {
+     "type": "trace",
+     "role": null,
+     "closed": true,
+     "axis": "-Z",
+     "n_points": 22,
+     "points": [
+      [
+       -15.856,
+       4.583
+      ],
+      [
+       -15.598,
+       3.207
+      ],
+      [
+       -14.824,
+       2.06
+      ],
+      [
+       -13.648,
+       1.257
+      ],
+      [
+       -12.189,
+       1.037
+      ],
+      [
+       13.094,
+       1.008
+      ],
+      [
+       14.591,
+       1.286
+      ],
+      [
+       15.882,
+       2.146
+      ],
+      [
+       16.779,
+       3.428
+      ],
+      [
+       17.094,
+       4.927
+      ],
+      [
+       17.002,
+       41.426
+      ],
+      [
+       16.626,
+       42.931
+      ],
+      [
+       15.24,
+       44.144
+      ],
+      [
+       13.41,
+       44.466
+      ],
+      [
+       11.724,
+       43.717
+      ],
+      [
+       5.396,
+       38.564
+      ],
+      [
+       -4.703,
+       38.442
+      ],
+      [
+       -13.955,
+       34.725
+      ],
+      [
+       -14.734,
+       34.236
+      ],
+      [
+       -15.372,
+       33.565
+      ],
+      [
+       -15.776,
+       32.715
+      ],
+      [
+       -15.89,
+       31.792
+      ]
+     ]
+    },
+    "|PLASMA_lines|plasma_trace_12": {
+     "type": "trace",
+     "role": null,
+     "closed": false,
+     "axis": "-Z",
+     "n_points": 3,
+     "points": [
+      [
+       -5.019,
+       14.646
+      ],
+      [
+       -13.088,
+       4.085
+      ],
+      [
+       -14.824,
+       2.06
+      ]
+     ]
+    },
+    "|PLASMA_lines|plasma_trace_13": {
+     "type": "trace",
+     "role": null,
+     "closed": false,
+     "axis": "-Z",
+     "n_points": 3,
+     "points": [
+      [
+       6.077,
+       14.646
+      ],
+      [
+       14.451,
+       7.376
+      ],
+      [
+       16.779,
+       3.428
+      ]
+     ]
+    },
+    "|PLASMA_lines|plasma_trace_14": {
+     "type": "trace",
+     "role": null,
+     "closed": false,
+     "axis": "-Z",
+     "n_points": 3,
+     "points": [
+      [
+       6.077,
+       25.884
+      ],
+      [
+       14.262,
+       36.3
+      ],
+      [
+       17.154,
+       37.294
+      ]
+     ]
+    },
+    "|PLASMA_lines|plasma_trace_15": {
+     "type": "trace",
+     "role": null,
+     "closed": false,
+     "axis": "-Z",
+     "n_points": 3,
+     "points": [
+      [
+       -5.019,
+       25.884
+      ],
+      [
+       -12.121,
+       32.306
+      ],
+      [
+       -15.372,
+       33.565
+      ]
+     ]
+    },
+    "|PLASMA_lines|plasma_trace_16": {
+     "type": "trace",
+     "role": null,
+     "closed": false,
+     "axis": "-Z",
+     "n_points": 2,
+     "points": [
+      [
+       5.396,
+       38.564
+      ],
+      [
+       6.077,
+       25.884
+      ]
+     ]
+    }
+   }
+  },
+  {
+   "etape": "h_dos_fill",
+   "dessins": [
+    "|PLASMA_lines|plasma_trace_10",
+    "|PLASMA_lines|plasma_guide_rect_11",
+    "|PLASMA_lines|plasma_trace_12",
+    "|PLASMA_lines|plasma_trace_13",
+    "|PLASMA_lines|plasma_trace_14",
+    "|PLASMA_lines|plasma_trace_15",
+    "|PLASMA_lines|plasma_trace_16"
+   ],
+   "containers_avant": [
+    "plasma_container_01",
+    "plasma_container_01_mesh",
+    "plasma_container_02",
+    "plasma_container_02_mesh"
+   ],
+   "retour": "['|PLASMA_lines|plasma_container_03|plasma_container_03_mesh']",
+   "message": "plasma_container_03 made with 7 drawings. 568 quads created on the scan in 6 patches along the lines, min angle 29 deg, but the scan pokes 0.111 above 49 edges (bumps between two vertices): raise the offset or the segments. Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh|plasma_container_01_meshShape": {
+     "faces": 1332,
+     "quads": 1332,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 1665,
+     "angle_min": 73.3,
+     "angle_max": 104.2,
+     "ecart_scan_median": 0.1,
+     "ecart_scan_p95": 0.1347,
+     "ecart_scan_max": 0.1583,
+     "bbox": [
+      -17.101,
+      -0.098,
+      6.89,
+      18.1,
+      45.57,
+      8.286
+     ],
+     "uuid": "046B42FF-4BFF-23CF-787A-879B5DC35678",
+     "nouveau": false
+    },
+    "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh|plasma_container_02_meshShape": {
+     "faces": 568,
+     "quads": 568,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 603,
+     "angle_min": 30.5,
+     "angle_max": 151.7,
+     "ecart_scan_median": 0.1,
+     "ecart_scan_p95": 0.1194,
+     "ecart_scan_max": 0.1261,
+     "bbox": [
+      -15.89,
+      1.008,
+      7.97,
+      17.094,
+      44.466,
+      8.413
+     ],
+     "uuid": "A584CBC5-451E-26DC-5824-2B94B8FB1281",
+     "nouveau": false
+    },
+    "|PLASMA_lines|plasma_container_03|plasma_container_03_mesh|plasma_container_03_meshShape": {
+     "faces": 568,
+     "quads": 568,
+     "tris": 0,
+     "ngons": 0,
+     "sommets": 603,
+     "angle_min": 30.4,
+     "angle_max": 150.9,
+     "ecart_scan_median": 0.1,
+     "ecart_scan_p95": 0.1194,
+     "ecart_scan_max": 0.1261,
+     "bbox": [
+      -15.925,
+      1.008,
+      -8.961,
+      17.132,
+      44.499,
+      -8.518
+     ],
+     "uuid": "586C79B6-43F4-3FCF-B645-5BBEC5733826",
+     "nouveau": true
+    }
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_03|plasma_container_03_mesh": "ok",
+    "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh": "ok",
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   },
+   "containers_apres": [
+    "plasma_container_01",
+    "plasma_container_01_mesh",
+    "plasma_container_02",
+    "plasma_container_02_mesh",
+    "plasma_container_03",
+    "plasma_container_03_mesh"
+   ]
+  },
+  {
+   "etape": "h_thickness_rounding_4",
+   "maillages": [
+    "|PLASMA_lines|plasma_container_02|plasma_container_02_mesh",
+    "|PLASMA_lines|plasma_container_03|plasma_container_03_mesh"
+   ],
+   "rounding": 4,
+   "secondes": 0.21,
+   "retour": "['|plasma_assemblage_01']",
+   "message": "1 join (68 x 22): 2632 quads in all, closed, watertight mesh, rows on the scan's shape (5 roundings, 0 sharp edges), 5 columns laid between their neighbours (the cut ran over something else). Ctrl+Z to undo",
+   "noeuds": [
+    "|plasma_assemblage_01"
+   ],
+   "stats": {
+    "faces": 2632,
+    "quads": 2632,
+    "tris": 0,
+    "ngons": 0,
+    "sommets": 2634,
+    "angle_min": 30.4,
+    "angle_max": 151.7,
+    "ecart_scan_median": 0.1,
+    "ecart_scan_p95": 0.1098,
+    "ecart_scan_max": 1.4008,
+    "bbox": [
+     -17.114,
+     -0.093,
+     -8.961,
+     18.115,
+     45.573,
+     8.413
+    ]
+   },
+   "bande": {
+    "sommets_bande": 1428,
+    "mediane": 0.0995,
+    "p95": 0.1039,
+    "max": 1.4008,
+    "pires": [
+     [
+      1.401,
+      -6.775,
+      38.617,
+      5.031
+     ],
+     [
+      1.396,
+      -6.776,
+      38.619,
+      -5.612
+     ],
+     [
+      1.395,
+      -6.775,
+      38.618,
+      -3.482
+     ],
+     [
+      1.344,
+      -6.776,
+      38.62,
+      2.893
+     ],
+     [
+      1.125,
+      -12.399,
+      36.228,
+      2.881
+     ],
+     [
+      1.087,
+      -10.521,
+      37.017,
+      2.881
+     ],
+     [
+      0.751,
+      -6.767,
+      38.582,
+      -1.336
+     ],
+     [
+      0.746,
+      11.404,
+      44.576,
+      2.969
+     ]
+    ],
+    "au_dessus_de_0.2": 26
+   }
+  }
+ ],
+ "erreurs": [],
+ "import": {
+  "retour": "|scan_jerrycan",
+  "message": "Test scan imported: scan_jerrycan as the scan, seen from the front (+Z). Jerrycan, Poly Haven, CC0",
+  "scan_lifter": "|scan_jerrycan",
+  "frame": "+Z",
+  "triangles": 20022,
+  "faces": 20022,
+  "bbox": [
+   -17.016,
+   0.001,
+   -8.861,
+   18.017,
+   45.517,
+   8.313
+  ]
+ },
+ "offset": 0.1,
+ "clics": [
+  {
+   "point": [
+    -15.85,
+    4.61
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    -15.575966317040633,
+    3.232339643485677
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    -14.795584412271571,
+    2.0644155877284285
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    -13.627660356514326,
+    1.2840336829593677
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 3,
+   "points_apres": 4,
+   "message": ""
+  },
+  {
+   "point": [
+    -12.25,
+    1.01
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 4,
+   "points_apres": 5,
+   "message": ""
+  },
+  {
+   "point": [
+    13.108370408054427,
+    1.01
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 5,
+   "points_apres": 6,
+   "message": ""
+  },
+  {
+   "point": [
+    14.618034391366264,
+    1.3098747066037526
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 6,
+   "points_apres": 7,
+   "message": ""
+  },
+  {
+   "point": [
+    15.8984780992017,
+    2.1639672620298542
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 7,
+   "points_apres": 8,
+   "message": ""
+  },
+  {
+   "point": [
+    16.755284984112752,
+    3.442596271609518
+   ],
+   "touche_le_scan": true,
+   "z": 8.179,
+   "points_avant": 8,
+   "points_apres": 9,
+   "message": ""
+  },
+  {
+   "point": [
+    17.058361520413957,
+    4.951620723138822
+   ],
+   "touche_le_scan": true,
+   "z": 8.127,
+   "points_avant": 9,
+   "points_apres": 10,
+   "message": ""
+  },
+  {
+   "point": [
+    17.1351681296812,
+    41.15825633171857
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 10,
+   "points_apres": 11,
+   "message": ""
+  },
+  {
+   "point": [
+    16.626225767120953,
+    42.92594941992015
+   ],
+   "touche_le_scan": true,
+   "z": 8.122,
+   "points_avant": 11,
+   "points_apres": 12,
+   "message": ""
+  },
+  {
+   "point": [
+    15.250043058663511,
+    44.146556783254816
+   ],
+   "touche_le_scan": true,
+   "z": 8.134,
+   "points_avant": 12,
+   "points_apres": 13,
+   "message": ""
+  },
+  {
+   "point": [
+    13.43423007124038,
+    44.44080901721328
+   ],
+   "touche_le_scan": true,
+   "z": 8.156,
+   "points_avant": 13,
+   "points_apres": 14,
+   "message": ""
+  },
+  {
+   "point": [
+    11.742999614905994,
+    43.717275516916956
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 14,
+   "points_apres": 15,
+   "message": ""
+  },
+  {
+   "point": [
+    5.44,
+    38.55
+   ],
+   "touche_le_scan": true,
+   "z": 8.172,
+   "points_avant": 15,
+   "points_apres": 16,
+   "message": ""
+  },
+  {
+   "point": [
+    -4.68,
+    38.46
+   ],
+   "touche_le_scan": true,
+   "z": 8.184,
+   "points_avant": 16,
+   "points_apres": 17,
+   "message": ""
+  },
+  {
+   "point": [
+    -13.921660485673337,
+    34.68721827979674
+   ],
+   "touche_le_scan": true,
+   "z": 8.153,
+   "points_avant": 17,
+   "points_apres": 18,
+   "message": ""
+  },
+  {
+   "point": [
+    -14.707416071289469,
+    34.221019696341436
+   ],
+   "touche_le_scan": true,
+   "z": 8.153,
+   "points_avant": 18,
+   "points_apres": 19,
+   "message": ""
+  },
+  {
+   "point": [
+    -15.32314472053044,
+    33.54601511113733
+   ],
+   "touche_le_scan": true,
+   "z": 8.182,
+   "points_avant": 19,
+   "points_apres": 20,
+   "message": ""
+  },
+  {
+   "point": [
+    -15.715362425880214,
+    32.72083741442417
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 20,
+   "points_apres": 21,
+   "message": ""
+  },
+  {
+   "point": [
+    -15.85,
+    31.817163976074994
+   ],
+   "touche_le_scan": true,
+   "z": 8.181,
+   "points_avant": 21,
+   "points_apres": 22,
+   "message": ""
+  },
+  {
+   "point": [
+    -5.0,
+    14.65
+   ],
+   "touche_le_scan": true,
+   "z": 7.878,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    -13.1,
+    4.1
+   ],
+   "touche_le_scan": true,
+   "z": 7.879,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    -14.795584412271571,
+    2.0644155877284285
+   ],
+   "touche_le_scan": true,
+   "z": 8.186,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    6.1,
+    14.65
+   ],
+   "touche_le_scan": true,
+   "z": 7.891,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    14.5,
+    7.4
+   ],
+   "touche_le_scan": true,
+   "z": 7.908,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    16.755284984112752,
+    3.442596271609518
+   ],
+   "touche_le_scan": true,
+   "z": 8.179,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    6.1,
+    25.9
+   ],
+   "touche_le_scan": true,
+   "z": 7.901,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    14.3,
+    36.3
+   ],
+   "touche_le_scan": true,
+   "z": 7.886,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    17.13,
+    37.3
+   ],
+   "touche_le_scan": true,
+   "z": 8.176,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    -5.0,
+    25.9
+   ],
+   "touche_le_scan": true,
+   "z": 7.876,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    -12.1,
+    32.4
+   ],
+   "touche_le_scan": true,
+   "z": 7.99,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    -15.32314472053044,
+    33.54601511113733
+   ],
+   "touche_le_scan": true,
+   "z": 8.182,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    5.44,
+    38.55
+   ],
+   "touche_le_scan": true,
+   "z": 8.172,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    6.1,
+    25.9
+   ],
+   "touche_le_scan": true,
+   "z": 7.901,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    -15.85,
+    4.61
+   ],
+   "touche_le_scan": true,
+   "z": -8.734,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    -15.575966317040633,
+    3.232339643485677
+   ],
+   "touche_le_scan": true,
+   "z": -8.734,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    -14.795584412271571,
+    2.0644155877284285
+   ],
+   "touche_le_scan": true,
+   "z": -8.734,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    -13.627660356514326,
+    1.2840336829593677
+   ],
+   "touche_le_scan": true,
+   "z": -8.734,
+   "points_avant": 3,
+   "points_apres": 4,
+   "message": ""
+  },
+  {
+   "point": [
+    -12.25,
+    1.01
+   ],
+   "touche_le_scan": true,
+   "z": -8.734,
+   "points_avant": 4,
+   "points_apres": 5,
+   "message": ""
+  },
+  {
+   "point": [
+    13.108370408054427,
+    1.01
+   ],
+   "touche_le_scan": true,
+   "z": -8.734,
+   "points_avant": 5,
+   "points_apres": 6,
+   "message": ""
+  },
+  {
+   "point": [
+    14.618034391366264,
+    1.3098747066037526
+   ],
+   "touche_le_scan": true,
+   "z": -8.734,
+   "points_avant": 6,
+   "points_apres": 7,
+   "message": ""
+  },
+  {
+   "point": [
+    15.8984780992017,
+    2.1639672620298542
+   ],
+   "touche_le_scan": true,
+   "z": -8.734,
+   "points_avant": 7,
+   "points_apres": 8,
+   "message": ""
+  },
+  {
+   "point": [
+    16.755284984112752,
+    3.442596271609518
+   ],
+   "touche_le_scan": true,
+   "z": -8.727,
+   "points_avant": 8,
+   "points_apres": 9,
+   "message": ""
+  },
+  {
+   "point": [
+    17.058361520413957,
+    4.951620723138822
+   ],
+   "touche_le_scan": true,
+   "z": -8.675,
+   "points_avant": 9,
+   "points_apres": 10,
+   "message": ""
+  },
+  {
+   "point": [
+    17.1351681296812,
+    41.15825633171857
+   ],
+   "touche_le_scan": true,
+   "z": -8.734,
+   "points_avant": 10,
+   "points_apres": 11,
+   "message": ""
+  },
+  {
+   "point": [
+    16.626225767120953,
+    42.92594941992015
+   ],
+   "touche_le_scan": true,
+   "z": -8.67,
+   "points_avant": 11,
+   "points_apres": 12,
+   "message": ""
+  },
+  {
+   "point": [
+    15.250043058663511,
+    44.146556783254816
+   ],
+   "touche_le_scan": true,
+   "z": -8.681,
+   "points_avant": 12,
+   "points_apres": 13,
+   "message": ""
+  },
+  {
+   "point": [
+    13.43423007124038,
+    44.44080901721328
+   ],
+   "touche_le_scan": true,
+   "z": -8.704,
+   "points_avant": 13,
+   "points_apres": 14,
+   "message": ""
+  },
+  {
+   "point": [
+    11.742999614905994,
+    43.717275516916956
+   ],
+   "touche_le_scan": true,
+   "z": -8.734,
+   "points_avant": 14,
+   "points_apres": 15,
+   "message": ""
+  },
+  {
+   "point": [
+    5.44,
+    38.55
+   ],
+   "touche_le_scan": true,
+   "z": -8.72,
+   "points_avant": 15,
+   "points_apres": 16,
+   "message": ""
+  },
+  {
+   "point": [
+    -4.68,
+    38.46
+   ],
+   "touche_le_scan": true,
+   "z": -8.732,
+   "points_avant": 16,
+   "points_apres": 17,
+   "message": ""
+  },
+  {
+   "point": [
+    -13.921660485673337,
+    34.68721827979674
+   ],
+   "touche_le_scan": true,
+   "z": -8.701,
+   "points_avant": 17,
+   "points_apres": 18,
+   "message": ""
+  },
+  {
+   "point": [
+    -14.707416071289469,
+    34.221019696341436
+   ],
+   "touche_le_scan": true,
+   "z": -8.701,
+   "points_avant": 18,
+   "points_apres": 19,
+   "message": ""
+  },
+  {
+   "point": [
+    -15.32314472053044,
+    33.54601511113733
+   ],
+   "touche_le_scan": true,
+   "z": -8.73,
+   "points_avant": 19,
+   "points_apres": 20,
+   "message": ""
+  },
+  {
+   "point": [
+    -15.715362425880214,
+    32.72083741442417
+   ],
+   "touche_le_scan": true,
+   "z": -8.734,
+   "points_avant": 20,
+   "points_apres": 21,
+   "message": ""
+  },
+  {
+   "point": [
+    -15.85,
+    31.817163976074994
+   ],
+   "touche_le_scan": true,
+   "z": -8.729,
+   "points_avant": 21,
+   "points_apres": 22,
+   "message": ""
+  },
+  {
+   "point": [
+    -5.0,
+    14.65
+   ],
+   "touche_le_scan": true,
+   "z": -8.426,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    -13.1,
+    4.1
+   ],
+   "touche_le_scan": true,
+   "z": -8.427,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    -14.795584412271571,
+    2.0644155877284285
+   ],
+   "touche_le_scan": true,
+   "z": -8.734,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    6.1,
+    14.65
+   ],
+   "touche_le_scan": true,
+   "z": -8.439,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    14.5,
+    7.4
+   ],
+   "touche_le_scan": true,
+   "z": -8.457,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    16.755284984112752,
+    3.442596271609518
+   ],
+   "touche_le_scan": true,
+   "z": -8.727,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    6.1,
+    25.9
+   ],
+   "touche_le_scan": true,
+   "z": -8.449,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    14.3,
+    36.3
+   ],
+   "touche_le_scan": true,
+   "z": -8.434,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    17.13,
+    37.3
+   ],
+   "touche_le_scan": true,
+   "z": -8.723,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    -5.0,
+    25.9
+   ],
+   "touche_le_scan": true,
+   "z": -8.424,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    -12.1,
+    32.4
+   ],
+   "touche_le_scan": true,
+   "z": -8.538,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  },
+  {
+   "point": [
+    -15.32314472053044,
+    33.54601511113733
+   ],
+   "touche_le_scan": true,
+   "z": -8.73,
+   "points_avant": 2,
+   "points_apres": 3,
+   "message": ""
+  },
+  {
+   "point": [
+    5.44,
+    38.55
+   ],
+   "touche_le_scan": true,
+   "z": -8.72,
+   "points_avant": 0,
+   "points_apres": 1,
+   "message": ""
+  },
+  {
+   "point": [
+    6.1,
+    25.9
+   ],
+   "touche_le_scan": true,
+   "z": -8.449,
+   "points_avant": 1,
+   "points_apres": 2,
+   "message": ""
+  }
+ ],
+ "palette": {
+  "objet": "plasmaDessinPalette",
+  "trouves": []
+ },
+ "projection_dos": [
+  true,
+  "Projection: Back (-Z). Draw in a view looking along this axis"
+ ],
+ "termine": true
+}
