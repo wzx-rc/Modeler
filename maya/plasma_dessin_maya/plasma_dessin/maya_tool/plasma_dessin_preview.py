@@ -241,7 +241,7 @@ class PreviewOverride(omr.MPxDrawOverride):
             begin()
             try:
                 for line, kind in bev:
-                    if len(line) < 2 or kind in ("ring", "joint"):
+                    if len(line) < 2 or kind in ("ring", "joint", "assist"):
                         continue
                     col = {"line": (0.92, 0.24, 0.20, 1.0), "turn": (0.98, 0.78, 0.16, 1.0),
                            "tube": (0.27, 0.77, 0.55, 1.0),              # v0.32.0 Tube Path wall
@@ -253,7 +253,8 @@ class PreviewOverride(omr.MPxDrawOverride):
             except Exception:
                 pass
             dm.endDrawable()
-            rings = [(line, kind) for line, kind in bev if kind in ("ring", "joint") and len(line) >= 2]
+            rings = [(line, kind) for line, kind in bev
+                     if kind in ("ring", "joint", "assist") and len(line) >= 2]
             if rings:
                 # v0.35.1 (Romain 18 h 38: the ring left behind must stay visible):
                 # Tube Path rings drawn whole, over the scan the tube lies on
@@ -263,9 +264,11 @@ class PreviewOverride(omr.MPxDrawOverride):
                     if xr:
                         dm.beginDrawInXray()
                     for line, kind in rings:
-                        dm.setColor(om.MColor((0.30, 0.86, 0.84, 1.0) if kind == "joint"
-                                              else (0.95, 0.95, 0.95, 1.0)))
-                        dm.setLineWidth(2.6)
+                        # v0.36.0: Assist proposals purple, until W / Esc
+                        dm.setColor(om.MColor({"joint": (0.30, 0.86, 0.84, 1.0),
+                                               "assist": (0.72, 0.42, 0.98, 1.0)}.get(
+                                                   kind, (0.95, 0.95, 0.95, 1.0))))
+                        dm.setLineWidth(3.0 if kind == "assist" else 2.6)
                         dm.lineStrip(om.MPointArray([om.MPoint(*q) for q in line]), False)
                     if xr:
                         dm.endDrawInXray()
@@ -709,7 +712,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.35.3", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.36.0", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

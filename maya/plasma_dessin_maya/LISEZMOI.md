@@ -1,4 +1,19 @@
-# PLASMA · Force Lines (v0.35.3)
+# PLASMA · Force Lines (v0.36.0)
+
+Fait en v0.36.0 (Romain, 6 déc 2026 19 h 04 : « l'abonnement Claude Max dispose maintenant de 100$ de crédit API [...] comment les lier dans le script pour assister » ; carte de 20 h 13 : « Bouton Assist ») :
+- **Bouton Assist** (DRAW LINES, sous Import ScanTest) : Claude regarde la vue 3D active et le scan, et propose des Tube Path (un clic sur un tube), des Bevel Path (un clic sur un arrondi) et des traits (contours de faces, guides). Les propositions s'affichent en violet par-dessus le scan : **W** les garde (un seul Ctrl+Z les retire), **Échap** les retire. Le champ à côté du bouton est facultatif : ce que Claude doit regarder, avec tes mots (« la poignée », « les arrondis de la face avant »).
+- La requête part en arrière-plan : Maya reste utilisable pendant les 20 à 60 s de la réponse, et la caméra peut bouger (les propositions sont replacées avec la vue du moment de la capture). La dernière image envoyée est gardée dans `%USERPROFILE%\.plasma_dessin\assist_capture.png`.
+- Modèle : Claude Opus 5.5, effort moyen. Environ 0,10 $ par demande, soit environ 800 demandes avec les 100 $ par mois.
+- **À faire une fois** :
+  1. Dans claude.ai, Réglages > Facturation : lier le crédit API de l'abonnement à une organisation de la Console (platform.claude.com).
+  2. Dans la Console, créer une clé API (API keys). Ne la colle jamais dans une conversation.
+  3. Dans un terminal Windows : `setx ANTHROPIC_API_KEY "la-clé"`, puis relancer Maya.
+  4. Le paquet `anthropic` pour Maya, installé à côté de Maya (il survit aux mises à jour de PLASMA) : `"C:\Program Files\Autodesk\Maya2027\bin\mayapy.exe" -m pip install --target "%USERPROFILE%\.plasma_dessin\vendor" anthropic`.
+- Les erreurs sont dites dans la palette : paquet absent, pas de clé, clé refusée, plus de crédit ce mois-ci, pas de réseau.
+- 422 tests (les requêtes sont testées avec un faux client, sans réseau).
+
+
+# Avant : v0.35.3
 
 Fait en v0.35.3 (essai de la 0.35.2 dans Maya : extension Maj et anneau dans le vide corrigés, mais anneau de jonction toujours invisible après W) :
 - Après W, les anneaux du Tube Path (début, fin, jonction en turquoise) sont dessinés par-dessus le scan, comme en édition. La poignée du bidon est un ovale plus large que le tube rond : les anneaux restaient cachés dedans.

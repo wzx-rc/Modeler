@@ -21,12 +21,12 @@ import maya.api.OpenMayaUI as omui
 from maya import cmds
 
 from ..core import air as air_core
-from ..core import assembly, bevel_path, chemin, fill, tube_path
+from ..core import assembly, assist as assist_core, bevel_path, chemin, fill, tube_path
 from ..core import move as move_core
 from ..core import straighten as st
 from ..core import geometry as geo
 from ..core.session import (TUBE_PATH, BACK, BEVEL_PATH, CANCEL, CLASSIC, DELETE, ENTER, FILLET, GUIDE, REDO, UNDO,  # noqa: F401
-                            TRACE, VALIDATE,
+                            TRACE, VALIDATE, LABELS,
                             LifterFitter, Pointer, Session)
 from ..core import surface as surf_core
 from ..core.surface import fit_plane, mouse_ground
@@ -139,6 +139,27 @@ def _warm_up_source():
 def _deferred_deactivate():
     if _controller is not None:
         _controller.deactivate()
+
+
+# v0.36.0: M3dView.readColorBuffer gives the rows bottom first; MImage keeps them
+# that way and writes the file the right way up (to be confirmed in Maya: True
+# flips the capture before it is sent).
+ASSIST_FLIP = False
+
+
+def _assist_dir():
+    """Where the last capture sent to Claude is kept (beside the vendored SDK,
+    outside Maya's preferences)."""
+    d = os.path.dirname(assist_core.VENDOR)
+    if not os.path.isdir(d):
+        os.makedirs(d)
+    return d
+
+
+def _assist_done():
+    """v0.36.0: Claude's answer is back (the request ran in a thread)."""
+    if _controller is not None:
+        _controller._assist_finish()
 
 
 def _deferred_check_tool():
@@ -413,6 +434,7 @@ class Controller:
         # BAKE...): (view, root, was_active) during the gesture.
         self._passive = None
         self._mmb_filter = None
+        self._assist_job = None       # v0.36.0: the request running (dict), None when idle
 
     # ---------------------------------------------------------- écouteurs UI
     def add_listener(self, fn):
@@ -1684,6 +1706,147 @@ class Controller:
         return " in %d patch%s along the lines%s, min angle %d deg" % (
             ln.get("patches", 0), "es" * (ln.get("patches", 0) > 1),
             (" (%s)" % ", ".join(bits)) if bits else "", round(q.get("min_angle", 0.0)))
+
+    # ---------------------------------------------------------- Assist (v0.36.0)
+    # Romain, 6 déc 2026 19 h 04 (crédit API de l'abonnement Max) et carte de
+    # 20 h 13 : « Bouton Assist ». The active view is captured with what it
+    # shows and sent to Claude in a thread (Maya keeps working); the answer comes
+    # back on Maya's main thread, each pixel Claude chose becomes a ray of the
+    # view AS IT WAS at the capture (the camera may move meanwhile), the session
+    # reads the scan there and shows the proposals in purple: W keeps them.
+    ASSIST_LONG_SIDE = 1568          # pixels: Claude reads the image at this size or less
+    ASSIST_AREA = 1150000            # and about this many pixels (no resize by the API)
+
+    def assist(self, instruction=""):
+        ses = self.session
+        if self._assist_job is not None:
+            ses._warn("Assist: Claude is still answering (%d s)" % (time.time() - self._assist_job["t0"]))
+            return False
+        if ses.pending is not None or ses.editing is not None:
+            ses._warn("Drawing in progress: W or Esc before asking Assist")
+            return False
+        if self.scene.lifter.scan is None:
+            ses._warn("Assist reads a scan: pick a source mesh first (Support > Scan, or Import ScanTest)")
+            return False
+        if not self.active and not self.activate():
+            return False
+        try:
+            view = omui.M3dView.active3dView()
+            png, size, unproject, centre = self._assist_capture(view)
+        except Exception as exc:  # noqa: BLE001 - said, nothing sent
+            log("Assist capture: %s\n%s" % (exc, traceback.format_exc()))
+            ses._warn("Assist: the view could not be captured (%s)" % exc)
+            return False
+        ctx = self._assist_context(centre)
+        job = {"t0": time.time(), "size": size, "unproject": unproject, "view": centre,
+               "result": None, "error": None, "instruction": instruction}
+        self._assist_job = job
+
+        def run():
+            try:
+                job["result"] = assist_core.ask(png, size, ctx, instruction)
+            except assist_core.AssistError as exc:
+                job["error"] = str(exc)
+            except Exception as exc:  # noqa: BLE001 - every failure comes back as a message
+                job["error"] = "Assist: %s" % exc
+                log("Assist request: %s\n%s" % (exc, traceback.format_exc()))
+            try:
+                import maya.utils
+                maya.utils.executeDeferred("import %s as _pdc; _pdc._assist_done()" % __name__)
+            except Exception:  # noqa: BLE001
+                pass
+
+        import threading
+        threading.Thread(target=run, name="plasma_assist", daemon=True).start()
+        ses.message = "Assist: Claude looks at the view (%d x %d)... about 20 to 60 s, keep working" % size
+        self._on_change()
+        return True
+
+    def _assist_finish(self):
+        job, self._assist_job = self._assist_job, None
+        ses = self.session
+        if job is None:
+            return
+        took = time.time() - job["t0"]
+        if job["error"]:
+            ses._warn(job["error"])
+            self._on_change()
+            return
+        props, words = job["result"]
+        log("Assist: %d proposals in %.1f s (%s)" % (len(props), took, words[:200]))
+        if not props:
+            ses._warn("Assist: no proposal%s" % ((" · " + words) if words else ""))
+            self._on_change()
+            return
+        if ses.pending is not None or ses.editing is not None:
+            ses._warn("Assist: answer dropped, a drawing was in progress (ask again)")
+            return
+        rays = [[job["unproject"](u, v) for (u, v) in p["px"]] for p in props]
+        if self.scene.lifter.scan is None:
+            ses._warn("Assist: the scan was put away meanwhile")
+            return
+        if not self.active:
+            self.activate()
+        ses.assist_build(props, rays, view=job["view"], words=words)
+        self._on_change()
+
+    def _assist_capture(self, view):
+        """(png bytes, (w, h), unproject(u, v) -> ray, centre direction) of a 3D
+        view. The rays come from the view's matrices at the capture."""
+        pw, ph = view.portWidth(), view.portHeight()
+        img = om.MImage()
+        view.readColorBuffer(img, True)
+        k = min(1.0, self.ASSIST_LONG_SIDE / float(max(pw, ph)),
+                (self.ASSIST_AREA / float(max(1, pw * ph))) ** 0.5)
+        w, h = max(1, int(round(pw * k))), max(1, int(round(ph * k)))
+        if (w, h) != (pw, ph):
+            img.resize(w, h, False)
+        if ASSIST_FLIP:
+            img.verticalFlip()
+        path = os.path.join(_assist_dir(), "assist_capture.png")
+        img.writeToFile(path, "png")
+        with open(path, "rb") as f:
+            png = f.read()
+        inv = (view.modelViewMatrix() * view.projectionMatrix()).inverse()
+
+        def point(x, y, z):
+            q = om.MPoint(x, y, z, 1.0) * inv
+            return (q.x / q.w, q.y / q.w, q.z / q.w)
+
+        def unproject(u, v):
+            # capture pixel (origin top left) -> normalised device coordinates
+            x = 2.0 * (u + 0.5) / w - 1.0
+            y = 1.0 - 2.0 * (v + 0.5) / h
+            a, b = point(x, y, -1.0), point(x, y, 1.0)
+            return a, (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+
+        o, d = unproject(w / 2.0 - 0.5, h / 2.0 - 0.5)
+        return png, (w, h), unproject, d
+
+    def _assist_context(self, centre):
+        lf = self.scene.lifter
+        ctx = {"scan": (lf.name or "").split("|")[-1], "unit": self.session.unit or "cm"}
+        try:
+            b = cmds.exactWorldBoundingBox(lf.name)
+            ctx["bbox"] = ((b[0], b[1], b[2]), (b[3], b[4], b[5]))
+        except Exception:  # noqa: BLE001 - the bbox only helps
+            pass
+        n = (sum(c * c for c in centre) ** 0.5) or 1.0
+        d = [c / n for c in centre]
+        i = max(range(3), key=lambda j: abs(d[j]))
+        words = {(2, -1): "front", (2, 1): "back", (1, -1): "top", (1, 1): "bottom",
+                 (0, -1): "right side", (0, 1): "left side"}[(i, 1 if d[i] > 0 else -1)]
+        ctx["view"] = "%s, looking along (%.2f, %.2f, %.2f)%s" % (
+            words, d[0], d[1], d[2], "" if abs(d[i]) > 0.95 else " (three-quarter view)")
+        counts = {}
+        try:
+            for c in self.scene.components():
+                k = LABELS.get(c["type"], c["type"])
+                counts[k] = counts.get(k, 0) + 1
+        except Exception:  # noqa: BLE001
+            pass
+        ctx["drawings"] = counts
+        return ctx
 
     # ---------------------------------------------------------- scan de test (v0.24.0)
     SCAN_TEST_FILE = "metal_jerrycan_1k.fbx"

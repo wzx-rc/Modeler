@@ -69,6 +69,15 @@ DELETE = "delete"  # Delete (Classic only: removes the selected point)
 UNDO = "undo"     # Ctrl+Z while a Classic contour has steps to undo
 REDO = "redo"     # Ctrl+Shift+Z / Ctrl+Y
 BEVEL_PATH_KEYS = "Click: the whole rounding   Drag: a stretch of it   Esc: drop the drag   Ctrl+Z: undo"
+class _NoChunk:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *_):
+        return False
+
+
+ASSIST_KEYS = "Assist: W keeps the proposals (purple)   Esc drops them"
 TUBE_PATH_KEYS = "Click: the whole tube   Drag along it: a stretch   Esc: drop the drag   Ctrl+Z: undo"
 TUBE_EDIT_KEYS = ("Drag a white ring: start / end   Shift + drag a ring: new extension (centre) / its radius "
                   "(circle)   Ctrl + drag: segmentation   Sand handle: radius   W save   Esc leave it   "
@@ -780,6 +789,7 @@ class Session:
         # and the tube being edited (its cuts and handles).
         self.tube_stroke = None
         self.tube_last = None
+        self.assist = None             # v0.36.0: Claude's proposals, shown until W / Esc
         self.tube_edit = None
 
     # ------------------------------------------------------------ utilitaires
@@ -2188,6 +2198,8 @@ class Session:
 
     # ------------------------------------------------------------ clavier
     def on_key(self, action):
+        if self.assist is not None and action in (VALIDATE, ENTER, CANCEL):
+            return self._assist_key(action)
         if self.tool == CLASSIC and action != GUIDE:
             return self._classic_key(action)
         if self.tool == TUBE_PATH and action != GUIDE:
@@ -2501,6 +2513,112 @@ class Session:
             "curve3d": [list(map(float, q)) for q in rail],
             "points3d": [list(map(float, q)) for q in marks],
         }
+
+    # ------------------------------------------------------------ Assist (v0.36.0)
+    # Romain, 19 h 04 / card 20 h 13: « Bouton Assist ». Claude proposes drawings
+    # on a capture of the view (core/assist.py); the Maya layer gives a ray per
+    # pixel it chose. They are read on the scan here, shown in purple, and made
+    # only on W (Esc drops them).
+    def assist_build(self, props, rays, view=None, words=""):
+        """props: from assist.parse; rays: per proposal, one (origin, direction)
+        per pixel. Returns the number of proposals kept."""
+        scan = self._bevel_surface()
+        if scan is None:
+            return 0
+
+        class _Ray:
+            def __init__(self, ray):
+                self.ray = ray
+        items, failed = [], []
+        for prop, prays in zip(props, rays):
+            hits = [self._bevel_hit(_Ray(r), scan) for r in prays]
+            hits = [(p, self._toward_eye(n, r[1])) for h, r in zip(hits, prays) if h is not None
+                    for p, n in [h]]
+            try:
+                item = self._assist_item(prop, hits, scan, view)
+            except Exception as exc:  # noqa: BLE001 - one proposal lost, said
+                item, why = None, str(exc)[:60]
+            else:
+                why = None if item is not None else "not on the scan"
+            if item is None:
+                failed.append("%s (%s)" % (prop["kind"], why or "unreadable"))
+                continue
+            item["why"] = prop.get("why", "")
+            items.append(item)
+        if not items:
+            self.assist = None
+            self._warn("Assist: nothing usable proposed%s%s" % (
+                (": " + ", ".join(failed)) if failed else "", (" · " + words) if words else ""))
+            return 0
+        self.assist = {"items": items, "failed": failed, "words": words}
+        counts = {}
+        for it in items:
+            counts[it["label"]] = counts.get(it["label"], 0) + 1
+        self.message = "Assist proposes %s%s  ·  W keeps them, Esc drops them%s" % (
+            ", ".join("%d %s" % (n, k) for k, n in sorted(counts.items())),
+            (" (%d not readable)" % len(failed)) if failed else "",
+            (" · " + words) if words else "")
+        self._changed()
+        return len(items)
+
+    @staticmethod
+    def _toward_eye(n, d):
+        if n[0] * d[0] + n[1] * d[1] + n[2] * d[2] > 0:
+            return (-n[0], -n[1], -n[2])
+        return n
+
+    def _assist_item(self, prop, hits, scan, view):
+        kind = prop["kind"]
+        if kind == "tube":
+            if not hits:
+                return None
+            p, n = hits[0]
+            tp = tpm.trace(scan, p, n)
+            if tp is None:
+                raise ValueError(tpm.trace.why)
+            a, b = tp.span()
+            lines = [tp.centre_line(), tp.ring(a, 24, 0.06), tp.ring(b, 24, 0.06)]
+            return {"data": self.export_tube(tp), "lines": lines, "label": "Tube Path"}
+        if kind == "bevel":
+            if not hits:
+                return None
+            p, n = hits[0]
+            bp = bpm.trace(scan, p, n, view=view)
+            if bp is None:
+                raise ValueError(bpm.trace.why)
+            bp = bpm.straighten(bp)
+            return {"data": self.export_bevel(bp), "lines": [bp.rail_a, bp.rail_b], "label": "Bevel Path"}
+        if len(hits) < 2:
+            return None
+        ed = cl.Editor(cl.LINEAR)
+        pts = [tuple(p) for p, _n in hits]
+        nrm = [tuple(n) for _p, n in hits]
+        closed = bool(prop.get("closed")) and len(pts) >= 3
+        ed.load(pts, nrm, set(range(len(pts))), closed, cl.LINEAR)
+        data = self.export_classic(ed)
+        data.pop("role", None)
+        line = [tuple(q) for q in data["curve3d"]]
+        if closed and line:
+            line = line + [line[0]]
+        return {"data": data, "lines": [line], "label": "line"}
+
+    def _assist_key(self, action):
+        a = self.assist
+        self.assist = None
+        if action == CANCEL:
+            self.message = "Assist: proposals dropped"
+            self._changed()
+            return True
+        made = 0
+        chunk = getattr(self.scene, "undo_chunk", None)
+        with (chunk("PLASMA: Assist") if chunk else _NoChunk()):
+            for it in a["items"]:
+                if self.scene.create(it["data"]) is not None:
+                    made += 1
+        self.message = "Assist: %d drawing%s made (Ctrl+Z to undo)  ·  QUAD MESH > Fill makes the quads" % (
+            made, "s" * (made != 1))
+        self._changed()
+        return True
 
     # ------------------------------------------------------------ Tube Path (v0.32.0)
     # Romain, 16 h 20: « Pour les cylindre il faut un composant aussi [...] un click
@@ -3334,11 +3452,11 @@ class Session:
             return ok
         return False
 
-    def export_classic(self):
+    def export_classic(self, editor=None):
         """Data of the Classic contour as a drawing: the 2D points of the current
         frame (fill, snapping), the 3D line shown, and the contour itself
         (points, normals, sharp corners, mode) to edit it again."""
-        ed = self.classic
+        ed = editor or self.classic
         acc = self.access
         lf = acc.lifter
         pts3 = ed.drawing_points(acc)
@@ -3542,6 +3660,15 @@ class Session:
         return "%.2f %s" % (v, self.unit)
 
     def overlay(self):
+        ov = self._overlay()
+        if self.assist is not None:
+            # v0.36.0: Claude's proposals, over the scan, until W / Esc
+            ov.bevel3d = list(ov.bevel3d or []) + [(ln, "assist") for it in self.assist["items"]
+                                                   for ln in it["lines"]]
+            ov.keys = ASSIST_KEYS
+        return ov
+
+    def _overlay(self):
         ov = Overlay(active=True, tool_label=self.label() if self.guide else LABELS[self.tool],
                      hint=self.hint(), message=self.message, guide=self.guide)
         if self.tool == CLASSIC:

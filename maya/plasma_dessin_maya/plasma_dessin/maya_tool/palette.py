@@ -587,6 +587,24 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                                   "Already in the scene: it is taken as the scan again.")
         self.scan_test.clicked.connect(self._import_scan_test)
         c.addWidget(self.scan_test)
+        # v0.36.0 (Romain, 6 déc 2026 : crédit API de l'abonnement Max, carte « Bouton Assist »).
+        assist_row = QtWidgets.QHBoxLayout()
+        assist_row.setContentsMargins(0, 0, 0, 0)
+        assist_row.setSpacing(4)
+        self.assist_words = QtWidgets.QLineEdit()
+        self.assist_words.setPlaceholderText("Ask Claude (optional)")
+        self.assist_words.setToolTip("What Assist should look at, in your words (optional),\n"
+                                     "for example: the handle, the rounded edges of the front face.")
+        self.assist_words.returnPressed.connect(self._assist)
+        self.assist_btn = QtWidgets.QPushButton("Assist")
+        self.assist_btn.setToolTip("Claude looks at the active 3D view and the scan, and proposes\n"
+                                   "Tube Paths, Bevel Paths and lines (purple).\n"
+                                   "W keeps them, Esc drops them. One request = API credit\n"
+                                   "(key: ANTHROPIC_API_KEY, see LISEZMOI).")
+        self.assist_btn.clicked.connect(self._assist)
+        assist_row.addWidget(self.assist_words, 1)
+        assist_row.addWidget(self.assist_btn)
+        c.addLayout(assist_row)
         # v0.23.0: planes in the air, without a scan (Romain, 6 déc : « Traits dans l'air, sans scan »).
         self._air_sync = False
         self.air_axis = Combo()
@@ -1069,6 +1087,10 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.air_at.setValue(at)
         self._air_sync = False
         self._air_changed()
+
+    def _assist(self):
+        self.ctrl.assist(self.assist_words.text())
+        self.refresh()
 
     def _import_scan_test(self):
         self.ctrl.import_scan_test()

@@ -990,6 +990,20 @@ class MayaScene:
                 pass
         return xform
 
+    def undo_chunk(self, name):
+        """v0.36.0: several creates as one Ctrl+Z (Assist's proposals kept on W)."""
+        scene = self
+
+        class _Chunk:
+            def __enter__(self):
+                cmds.undoInfo(openChunk=True, chunkName=name)
+                return scene
+
+            def __exit__(self, *_):
+                cmds.undoInfo(closeChunk=True)
+                return False
+        return _Chunk()
+
     def create(self, data):
         """Crée le composant (nœud PLASMA) dans un seul bloc d'annulation."""
         kind = data["type"]
