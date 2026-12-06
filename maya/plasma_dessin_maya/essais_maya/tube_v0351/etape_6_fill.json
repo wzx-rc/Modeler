@@ -1,0 +1,65 @@
+{
+ "etape": "6_fill",
+ "fill_retour": "['|PLASMA_lines|plasma_container_01|plasma_container_01_mesh']",
+ "fill_message": "plasma_container_01 made with 1 drawing. 768 quads on the tube (33 rings x 24 around, min angle 83 deg): Ctrl+Z to undo",
+ "maillage": {
+  "plasma_container_01_meshShape": {
+   "faces": 768,
+   "quads": 768,
+   "tris": 0,
+   "sommets": 792,
+   "angle_min": 83.0,
+   "angle_max": 96.8,
+   "bbox": [
+    -7.925,
+    39.408,
+    4.619,
+    8.294,
+    45.456,
+    7.353
+   ]
+  }
+ },
+ "anneaux": {
+  "sommets": 792,
+  "anneaux": 33,
+  "rayon_min": 0.7914,
+  "rayon_max": 1.2282,
+  "ecart_max_dans_un_anneau": 0.0,
+  "rayons": [
+   1.2282,
+   1.2105,
+   1.1927,
+   1.1749,
+   1.1576,
+   1.1404,
+   1.1268,
+   1.1151,
+   1.1004,
+   1.0854,
+   1.0757,
+   1.0579,
+   1.0402,
+   1.0224,
+   1.0046,
+   0.9869,
+   0.9691,
+   0.9513,
+   0.9335,
+   0.9158,
+   0.898,
+   0.8802,
+   0.8625,
+   0.8447,
+   0.8269,
+   0.8092,
+   0.7914,
+   0.7931,
+   0.8801,
+   0.9671,
+   1.0542,
+   1.1412,
+   1.2282
+  ]
+ }
+}

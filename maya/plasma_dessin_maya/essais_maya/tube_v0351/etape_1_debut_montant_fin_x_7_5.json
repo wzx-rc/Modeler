@@ -1,0 +1,57 @@
+{
+ "etape": "1_debut_montant_fin_x_7_5",
+ "debut": {
+  "start": -0.17,
+  "end": 14.899,
+  "lu": 20.263,
+  "coupes": 40,
+  "rayon": 1.129,
+  "joints": [],
+  "start_scale": 1.0,
+  "end_scale": 1.0,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -6.7,
+   39.5,
+   6.01
+  ],
+  "bout_fin": [
+   4.95,
+   44.24,
+   6.28
+  ],
+  "axe_fin": [
+   1.0,
+   -0.01,
+   -0.03
+  ]
+ },
+ "fin": {
+  "start": -0.17,
+  "end": 17.47,
+  "lu": 20.263,
+  "coupes": 40,
+  "rayon": 1.129,
+  "joints": [],
+  "start_scale": 1.0,
+  "end_scale": 1.0,
+  "around": null,
+  "along": 1.0,
+  "bout_debut": [
+   -6.7,
+   39.5,
+   6.01
+  ],
+  "bout_fin": [
+   7.5,
+   44.23,
+   5.94
+  ],
+  "axe_fin": [
+   0.95,
+   0.0,
+   -0.31
+  ]
+ }
+}
