@@ -241,3 +241,18 @@ class SnappedPoints(unittest.TestCase):
         s.settings.scan_fit = True
         s.set_circle_from("corner")
         self.assertFalse(s.settings.scan_fit)
+
+
+class GridOffOnScan(unittest.TestCase):
+    def test_grid_snap_ignored_on_a_scan(self):
+        """v0.38.2: on a scan the grid does not move the clicked point."""
+        from test_v017_circle_edge import session, ev
+        s, sc = session("center")
+        s.settings.grid_snap, s.settings.grid_step = True, 1.0
+        self.assertEqual(s.resolve(ev(2.3, 1.6)).kind, "grid")
+        lf = Lifter()
+        lf.set_surface(Field(lambda x, y: 0.0), "field")
+        sc.lifter = lf
+        t = s.resolve(ev(2.3, 1.6))
+        self.assertEqual(t.kind, "free")
+        self.assertEqual(tuple(t.pos), (2.3, 1.6))

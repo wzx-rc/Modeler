@@ -1272,6 +1272,11 @@ class Session:
             return None
         return Target(best[1].pos, "point", (best[1].comp_id, best[1].index))
 
+    def _on_scan(self):
+        """v0.38.2: lines are laid on a scan (not the ground, not a flat plane)."""
+        lf = getattr(self.scene, "lifter", None)
+        return lf is not None and getattr(lf, "scan", None) is not None and getattr(lf, "plane", 1) is None
+
     def resolve(self, ev, include_pending=True):
         """Accroche : point existant (pixels écran) > grille > libre."""
         if ev.world is None:
@@ -1304,7 +1309,10 @@ class Session:
                 hit = p.curve_hit(ev.project, ev.screen, s.snap_px)
                 if hit is not None:
                     return Target(hit[1], "pending", ("curve", hit[2], hit[3]))
-            if s.grid_snap and s.grid_step > 0 and self._edit_type != BEVEL_PATH:
+            if s.grid_snap and s.grid_step > 0 and self._edit_type != BEVEL_PATH and not self._on_scan():
+                # (v0.38.2, PC test of 0.38.1: on a scan the grid, flat along the
+                # side's axis, moved points up to 6.6 cm off the click and lost
+                # their place on the scan: it only applies on the ground / a plane)
                 # (v0.31.0: the force points of a Bevel Path move freely, PC test of 0.30.4)
                 return Target(geo.snap_to_grid(ev.world, s.grid_step), "grid")
         return Target(ev.world, "free")

@@ -1042,9 +1042,12 @@ class Lifter:
             # Sur un plan net, une ligne droite reste droite : rien à redécouper.
             return self.lift_all(points, near=False)
         anchors = [self.anchor(p) for p in points]
-        # v0.38.1: a point without an anchor (grid / line snap, points of an
-        # Auto Path curve) takes its depth from where the cursor went near it
-        rings = self._hint_rings()
+        # v0.38.1: a point without an anchor (points of an Auto Path curve,
+        # between the points of a Draw Curve) takes its depth from where the
+        # cursor went near it. v0.38.2 (PC test of 0.38.1): only right next to
+        # it (one ring): farther, the cursor's other passes (another layer of
+        # the scan) made Draw Curve wave and Auto Path float
+        rings = 1
         hints = [None if a is not None else self.near_anchor(p, rings) for p, a in zip(points, anchors)]
         if any(a is not None for a in anchors) or \
                 sum(1 for h in hints if h is not None) >= max(1, len(points) // 4):
@@ -1106,9 +1109,13 @@ class Lifter:
         eye, look, ortho = self.view
         off = self.lift_offset
         worst = 0.0
+        # v0.38.2 (PC test of 0.38.1: a 16-point circle 2-4 cm in front of the
+        # skull stayed flat, the scan beyond a 1 cm reach): reach = the shape
+        span = max(math.dist(a, b) for a in pts3[:64] for b in pts3[:64])
+        reach = max(4.0 * self.drape_step(), 1.0, 0.75 * span)
         for q in pts3:
             sv = pose3d._unit(pose3d._mul(look, -1.0)) if ortho else pose3d._unit(pose3d._sub(eye, q))
-            h = pose3d.height(self.scan, tuple(q), sv, max(4.0 * self.drape_step(), 1.0), front=True)
+            h = pose3d.height(self.scan, tuple(q), sv, reach, front=True)
             if h is None:
                 continue
             worst = max(worst, abs(h + off))

@@ -1,4 +1,13 @@
-# PLASMA · Force Lines (v0.38.1)
+# PLASMA · Force Lines (v0.38.2)
+
+Fait en v0.38.2 (essai de la 0.38.1 sur la tête) :
+- **Snap Grid ignoré sur un scan** : la grille, plate le long de l'axe du côté, déplaçait les points jusqu'à 6,6 cm du clic et leur faisait perdre leur place sur le scan. Elle reste active sur le sol et sur un plan plat. Snap Lines (accroche aux points des autres traits) reste actif.
+- **Draw Curve / Auto Path** : la profondeur des points sans ancre est reprise seulement juste à côté du passage du curseur (la 0.38.1 cherchait trop loin : courbes qui ondulaient, Auto Path qui flottait).
+- **Cercle sur le crâne** : posé sur le scan même quand il en est à plusieurs cm (portée = taille du cercle).
+- 443 tests.
+
+
+# Avant : v0.38.1
 
 Fait en v0.38.1 (essai de la 0.38.0 sur la tête dans le Maya de test) :
 - **Snap Grid / Lines** : un point accroché (déplacé du clic) n'a pas d'ancre à lui ; il prend la profondeur de l'endroit où le curseur est passé près de lui (jusqu'à ~5 % de la taille du scan), puis le trait est posé comme les autres. Avant, il retombait sur l'ancienne projection le long de l'axe (sauts de 4 à 7 cm).
