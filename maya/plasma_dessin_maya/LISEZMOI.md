@@ -1,4 +1,12 @@
-# PLASMA · Force Lines (v0.32.2)
+# PLASMA · Force Lines (v0.33.0)
+
+Fait en v0.33.0 (Romain, 6 déc 2026 17 h 14 : « Essaie de continuer la longueur du tube ») :
+- Le Tube Path suit maintenant les coudes serrés et les morceaux ouverts d'un côté. Aux bouts de la poignée du bidon, les trois barres se rejoignent, et la coupe n'y est plus un rond fermé : le mur qui reste est ajusté par un cercle, et la forme du tube est gardée. Un coude où aucune coupe n'est ronde est franchi d'un saut (arc de 45 à 90°), puis rempli de coupes. Hors Maya, sur la poignée avant : 44 coupes, 21,2 cm, du montant gauche jusqu'au raccord droit (12,3 cm en 0.32). Le Fill fait 768 quads, angles 79-102°. La longueur lue dépend encore de l'endroit du clic (15 à 21 cm selon les clics essayés).
+- En édition, les coupes de début / fin peuvent dépasser la partie lue : le tube continue tout droit dans l'axe de son bout. Le message donne la longueur prolongée.
+- Un bout de tube libre (qui s'arrête dans le vide) ne garde que les coupes dont la paroi tombe sur le scan.
+
+
+# Avant : v0.32.2
 
 Fait en v0.32.2 (retours de l'essai 0.32.1) :
 - Bande du Bevel Path : un arc régulier plus large que l'arrondi du scan passait dessous. Chaque sommet est maintenant poussé au-dessus du scan, de la profondeur où il était, lissée sur les colonnes voisines pour éviter les creux des facettes. Hors Maya, avec les lignes de plan rentrées de 1,2 cm : 60 sommets sur 1 050 sous le scan au lieu de 721, angles inchangés (79-103°).

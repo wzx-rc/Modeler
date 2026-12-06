@@ -2712,13 +2712,16 @@ class Session:
             tp.scale = max(0.3, min(3.0, math.hypot(ev.screen[0] - c[0], ev.screen[1] - c[1]) / full))
             self.message = "Tube Path: radius %s (x%.2f of the scan)" % (self._fmt(tp.radius()), tp.scale)
             return
-        # start / end: the abscissa of the centre line nearest to the cursor, on screen
+        # start / end: the abscissa of the centre line nearest to the cursor, on
+        # screen. v0.33.0 (Romain, 17 h 14: « continuer la longueur du tube »): past
+        # what was read, the tube goes on straight along its end axis.
         L = tp.length()
-        count = max(2, min(400, 4 * len(tp.cuts)))
+        lo, hi = -0.75 * L, 1.75 * L
+        count = max(2, min(600, 10 * len(tp.cuts)))
         best, bx = None, None
         prev = None
         for i in range(count):
-            x = L * i / float(count - 1)
+            x = lo + (hi - lo) * i / float(count - 1)
             s = proj(tp.at(x)[0])
             if s is None:
                 prev = None
@@ -2737,11 +2740,13 @@ class Session:
             return
         gap = min(2.0 * tp.radius(), 0.25 * L)
         if ref == "start":
-            tp.start = max(0.0, min(bx, tp.end - gap))
+            tp.start = min(bx, tp.end - gap)
         else:
-            tp.end = min(L, max(bx, tp.start + gap))
-        self.message = "Tube Path: %s cut moved, %s kept of %s read" % (
-            ref, self._fmt(tp.end - tp.start), self._fmt(L))
+            tp.end = max(bx, tp.start + gap)
+        past = max(0.0, -tp.start) + max(0.0, tp.end - L)
+        self.message = "Tube Path: %s cut moved, %s long (%s read%s)" % (
+            ref, self._fmt(tp.end - tp.start), self._fmt(L),
+            ", %s carried on straight" % self._fmt(past) if past > 1e-6 else "")
 
     def _tube_key(self, action):
         ed = self.tube_edit

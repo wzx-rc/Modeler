@@ -13,7 +13,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(HERE)
-OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "essais_hors_maya", "tube_path_v0320")
+OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "essais_hors_maya", "tube_path_v0330")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 _argv, sys.argv = sys.argv, sys.argv[:1]
@@ -110,7 +110,8 @@ def main():
         ends = tp.centre_line()
         print("clic (%.1f, %.1f) : %d coupes en %.2f s, %.2f cm de long, rayon %.2f, de x %.2f à %.2f" % (
             x, y, len(tp.cuts), dt, tp.length(), tp.radius(), ends[0][0], ends[-1][0]))
-        found = found or tp
+        if found is None or tp.length() > found.length():
+            found = tp                  # the longest read is shown
     tp = found
     prof = tp.cuts[len(tp.cuts) // 2].profile
     print("coupe du milieu : paroi de %.2f à %.2f cm du centre (ovale)" % (min(prof), max(prof)))
@@ -121,9 +122,9 @@ def main():
     # start / end cuts pulled in by 1.5 cm, as with the handles
     L = tp.length()
     tp2 = tpm.TubePath.from_dict(tp.to_dict())
-    tp2.start, tp2.end = 1.5, L - 1.5
+    tp2.start, tp2.end = 0.0, L
     v2, f2, info2 = tpm.tube_mesh(tp2, around=16, offset=0.05)
-    print("coupes rentrées de 1,5 cm : %d quads, %.2f cm" % (len(f2), info2["length"]))
+    print("tube entier : %d quads, %.2f cm" % (len(f2), info2["length"]))
     if OUT:
         os.makedirs(OUT, exist_ok=True)
         c = tp.at(0.5 * L)[0]

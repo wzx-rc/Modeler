@@ -254,6 +254,27 @@ class TestFixes0321(unittest.TestCase):
         self.assertTrue(s.on_key(UNDO))
         self.assertGreater(tp.end, e1)
 
+    def test_end_carried_on_past_the_read_part(self):
+        # v0.33.0 (Romain, 17 h 14: « continuer la longueur du tube »)
+        s = session()
+        s.on_press(ev(5.0, 0.0))
+        s.on_release(ev(5.0, 0.0))
+        s.edit("c0", s.scene.created[0])
+        tp = s.tube_edit["tp"]
+        L = tp.length()
+        h = dict(s._tube_handle_pos())["end"]          # bottom of the leg of the U
+        s.on_press(ev(h[0], h[1]))
+        s.on_move(ev(h[0], h[1] - 3.0))
+        s.on_release(ev(h[0], h[1] - 3.0))
+        self.assertAlmostEqual(tp.end, L + 3.0, delta=0.3)
+        self.assertIn("carried on straight", s.message)
+        c, ax, r = tp.at(tp.end)
+        self.assertAlmostEqual(c[0], 13.0, delta=0.1)   # straight on down the leg
+        v, f, info = tpm.tube_mesh(tp, around=8)
+        self.assertLess(min(q[1] for q in v), h[1] - 2.5)
+        self.assertTrue(s.on_key(VALIDATE))
+        self.assertGreater(s.scene.updated[0][1]["tube_path"]["end"], L + 2.5)
+
 
 if __name__ == "__main__":
     unittest.main()

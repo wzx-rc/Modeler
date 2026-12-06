@@ -126,6 +126,64 @@ def section(surface, c, axis, r_guess):
     return Cut(c, axis, r, rms, len(got) / float(RAYS), u, prof)
 
 
+def loose_section(surface, c, axis, med, like=None):
+    """v0.32.3: a cut where the tube is open on one side (it merges into a plate
+    or the body there, like the legs of the jerrycan's handle): the wall it still
+    has is fitted by a circle (at least half the rays), the shape of the tube is
+    kept from `like`. Cut or None."""
+    u, v = _basis(axis)
+    d = _rays(surface, c, u, v, 2.2 * med, 0.5 * med, 1.6 * med)
+    pts = [(x * math.cos(2 * math.pi * k / RAYS), x * math.sin(2 * math.pi * k / RAYS))
+           for k, x in enumerate(d) if x is not None]
+    if len(pts) < 0.5 * RAYS:
+        return None
+    # Kasa fit: x^2 + y^2 + D x + E y + F = 0
+    sxx = sum(p[0] * p[0] for p in pts)
+    syy = sum(p[1] * p[1] for p in pts)
+    sxy = sum(p[0] * p[1] for p in pts)
+    sx = sum(p[0] for p in pts)
+    sy = sum(p[1] for p in pts)
+    n = float(len(pts))
+    zz = [p[0] * p[0] + p[1] * p[1] for p in pts]
+    bx = -sum(z * p[0] for z, p in zip(zz, pts))
+    by = -sum(z * p[1] for z, p in zip(zz, pts))
+    b1 = -sum(zz)
+    m = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]]
+    rhs = [bx, by, b1]
+    det = (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+           + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
+    if abs(det) < 1e-12:
+        return None
+
+    def solve(col):
+        mm = [row[:] for row in m]
+        for i in range(3):
+            mm[i][col] = rhs[i]
+        return (mm[0][0] * (mm[1][1] * mm[2][2] - mm[1][2] * mm[2][1])
+                - mm[0][1] * (mm[1][0] * mm[2][2] - mm[1][2] * mm[2][0])
+                + mm[0][2] * (mm[1][0] * mm[2][1] - mm[1][1] * mm[2][0])) / det
+    D, E, F = solve(0), solve(1), solve(2)
+    cx, cy = -0.5 * D, -0.5 * E
+    r2 = cx * cx + cy * cy - F
+    if r2 <= 0:
+        return None
+    r = math.sqrt(r2)
+    rms = math.sqrt(sum((math.hypot(p[0] - cx, p[1] - cy) - r) ** 2 for p in pts) / n)
+    if rms > 0.12 * r or abs(r - med) > RADIUS_DRIFT * med:
+        return None
+    centre = _add(c, _add(_mul(u, cx), _mul(v, cy)))
+    if like is not None and like.r > 1e-9:
+        prof = [x * r / like.r for x in like.profile]
+        cut = Cut(centre, axis, r, rms, len(pts) / float(RAYS), None, prof)
+        cut.u = _unit(_sub(like.u, _mul(axis, _dot(like.u, axis))))
+        if _len(cut.u) < 0.5:
+            cut.u = u
+    else:
+        cut = Cut(centre, axis, r, rms, len(pts) / float(RAYS), u, None)
+    cut.loose = True
+    return cut
+
+
 def _patch(surface, p, n, size, count=7):
     """Points and normals of the scan in a square of `size` around p, across n."""
     u, v = _basis(n)
@@ -227,7 +285,12 @@ class TubePath:
         return r[len(r) // 2] * self.scale if r else 0.0
 
     def cuts_at(self, x):
-        """(cut before, cut after, fraction) at abscissa x."""
+        """(cut before, cut after, fraction) at abscissa x (an end cut past the ends)."""
+        if not self.closed and self.cuts:
+            if x <= 0.0:
+                return self.cuts[0], self.cuts[0], 0.0
+            if x >= self.length():
+                return self.cuts[-1], self.cuts[-1], 0.0
         pts = self.centre() + ([self.cuts[0].c] if self.closed else [])
         cuts = self.cuts + ([self.cuts[0]] if self.closed else [])
         acc = 0.0
@@ -240,7 +303,15 @@ class TubePath:
         return self.cuts[0], self.cuts[0], 0.0
 
     def at(self, x):
-        """(centre, axis, radius) at abscissa x along the centre line."""
+        """(centre, axis, radius) at abscissa x along the centre line. v0.33.0
+        (Romain, 17 h 14: « continuer la longueur du tube »): before 0 and past
+        the length, the tube goes on straight along its end axis."""
+        if not self.closed and self.cuts:
+            L = self.length()
+            if x < 0.0 or x > L:
+                end = self.cuts[0] if x < 0.0 else self.cuts[-1]
+                over = x if x < 0.0 else x - L
+                return _add(end.c, _mul(end.axis, over)), end.axis, end.r * self.scale
         pts = self.centre() + ([self.cuts[0].c] if self.closed else [])
         cuts = self.cuts + ([self.cuts[0]] if self.closed else [])
         acc = 0.0
@@ -365,6 +436,153 @@ def _smooth(cuts, closed, passes=3):
             cuts[i].axis = t
 
 
+def _rotate(v, axis, ang):
+    c, s_ = math.cos(ang), math.sin(ang)
+    return _add(_add(_mul(v, c), _mul(_cross(axis, v), s_)), _mul(axis, _dot(axis, v) * (1 - c)))
+
+
+def _try(surface, cur, way, med, d, step_len, loose=False):
+    """Next cut going from cur along d (unit, the way of travel), or None."""
+    guess = _add(cur.c, _mul(d, step_len))
+    if loose:
+        nxt = loose_section(surface, guess, _mul(d, way), med, cur)
+        if nxt is None:
+            return None
+        t = _unit(_sub(nxt.c, cur.c))
+        if _dot(t, d) < 0.5 or _dot(t, _mul(cur.axis, way)) < 0.2:
+            return None
+        # the circle of a half-open cut stays on the way it was looked for along
+        # (at an open end of the tube, it would slide sideways)
+        off = _sub(nxt.c, guess)
+        if _len(_sub(off, _mul(d, _dot(off, d)))) > 0.35 * step_len:
+            return None
+        ax = _unit(_add(_mul(t, way), _mul(d, way)))
+        again = loose_section(surface, nxt.c, ax, med, cur)
+        nxt = again or nxt
+        nxt.axis = ax
+        return nxt
+    nxt = section(surface, guess, _mul(d, way), med)
+    if nxt is None or abs(nxt.r - med) > RADIUS_DRIFT * med:
+        return None
+    t = _unit(_sub(nxt.c, cur.c))
+    if _dot(t, d) < 0.5 or _dot(t, _mul(cur.axis, way)) < 0.2:
+        return None
+    off = _sub(nxt.c, guess)
+    if _len(_sub(off, _mul(d, _dot(off, d)))) > 0.35 * step_len and _dot(d, _mul(cur.axis, way)) < 0.999:
+        return None     # a turned cut that slides sideways: an open end, not a bend
+    ax = _unit(_add(_mul(t, way), _mul(d, way)))
+    again = section(surface, nxt.c, ax, med)
+    if again is not None and abs(again.r - med) <= RADIUS_DRIFT * med:
+        nxt = again
+    nxt.axis = ax
+    return nxt
+
+
+def _advance(surface, cur, way, med, pace, prev=None):
+    """v0.32.3 (Romain, 17 h 14: « Essaie de continuer la longueur du tube »): the
+    next cut along the tube. Straight on (bent like the last step) first; in a
+    bend, where the straight cut misses the wall, shorter steps and the axis
+    turned by 12 to 60 degrees all around, with cuts open on one side (the
+    tube merging into a plate or the body): the roundest one found goes on."""
+    d0 = _mul(cur.axis, way)
+    d = d0
+    if prev is not None:
+        # keep turning as the last step did (a bend of constant radius)
+        bend = _cross(_mul(prev.axis, way), d0)
+        if _len(bend) > 1e-6:
+            ang = math.asin(min(1.0, _len(bend)))
+            d = _unit(_rotate(d0, _unit(bend), ang))
+    for cand in (d, d0):
+        nxt = _try(surface, cur, way, med, cand, pace)
+        if nxt is not None:
+            return nxt
+    u, v = _basis(d0)
+    # open on one side (merging into a plate): the wall that is left, a circle
+    for cand in (d, d0):
+        nxt = _try(surface, cur, way, med, cand, pace, loose=True)
+        if nxt is not None:
+            return nxt
+    for tilt in (12.0, 25.0, 40.0, 60.0):
+        best, score = None, None
+        for k in range(8):
+            az = 2.0 * math.pi * k / 8
+            side = _add(_mul(u, math.cos(az)), _mul(v, math.sin(az)))
+            cand = _unit(_add(_mul(d0, math.cos(math.radians(tilt))), _mul(side, math.sin(math.radians(tilt)))))
+            nxt = _try(surface, cur, way, med, cand, 0.5 * pace, loose=True)
+            if nxt is not None and (score is None or nxt.rms < score):
+                best, score = nxt, nxt.rms
+        if best is not None:
+            return best
+    return None
+
+
+def _wall_gap(surface, cut):
+    """Median distance from the wall of the cut (its profile) to the scan."""
+    v = _cross(cut.axis, cut.u)
+    gaps = []
+    for k in range(0, RAYS, 2):
+        a = 2.0 * math.pi * k / RAYS
+        d = _add(_mul(cut.u, math.cos(a)), _mul(v, math.sin(a)))
+        w = cut.radius_at(a)
+        hit = ray_near(surface, cut.c, d, 2.0 * w)
+        if hit is not None:
+            gaps.append(abs(_len(_sub(hit[0], cut.c)) - w))
+    if len(gaps) < 4:
+        return float("inf")
+    gaps.sort()
+    return gaps[len(gaps) // 2]
+
+
+def _elbow(surface, cur, way, med, pace):
+    """A tight elbow (bend radius about the tube's): no cut in it is round, the
+    tube is found again past it. Cuts are looked for at the end of circular
+    bends of 45 to 90 degrees all around (closed, or open on one side); the
+    roundest one found is joined to cur by cuts along the arc. [cuts] or None."""
+    d0 = _mul(cur.axis, way)
+    u, v = _basis(d0)
+    best, score = None, None
+    for turn in (90.0, 75.0, 60.0, 45.0):
+        th = math.radians(turn)
+        for rad in (1.0, 1.5, 2.2, 3.0):
+            R = rad * med
+            for k in range(12):
+                az = 2.0 * math.pi * k / 12
+                side = _add(_mul(u, math.cos(az)), _mul(v, math.sin(az)))
+                c = _add(cur.c, _add(_mul(d0, R * math.sin(th)), _mul(side, R * (1.0 - math.cos(th)))))
+                ax_dir = _unit(_add(_mul(d0, math.cos(th)), _mul(side, math.sin(th))))
+                cut = section(surface, c, _mul(ax_dir, way), med) or \
+                    loose_section(surface, c, _mul(ax_dir, way), med, cur)
+                if cut is None or abs(cut.r - med) > RADIUS_DRIFT * med:
+                    continue
+                if _dot(_sub(cut.c, cur.c), d0) <= 0.2 * med or _len(_sub(cut.c, c)) > 0.35 * R:
+                    continue
+                cut.axis = _mul(ax_dir, way)
+                if _wall_gap(surface, cut) > 0.12 * cut.r:
+                    continue
+                sc = cut.rms / max(cut.r, 1e-9) + 0.05 * rad
+                if score is None or sc < score:
+                    best, score = (cut, side, th, R), sc
+    if best is None:
+        return None
+    cut, side, th, R = best
+    count = max(1, int(round(R * th / pace)))
+    out = []
+    for i in range(1, count):
+        f = i / float(count)
+        a = th * f
+        c = _add(cur.c, _add(_mul(d0, R * math.sin(a)), _mul(side, R * (1.0 - math.cos(a)))))
+        ax = _unit(_add(_mul(d0, math.cos(a)), _mul(side, math.sin(a))))
+        mid = Cut(c, _mul(ax, way), cur.r * (1 - f) + cut.r * f, 0.0, 1.0, None,
+                  [x * (1 - f) + y * f for x, y in zip(cur.profile, cut.profile)])
+        mid.u = _unit(_sub(cur.u, _mul(mid.axis, _dot(cur.u, mid.axis))))
+        if _len(mid.u) < 0.5:
+            mid.u = _basis(mid.axis)[0]
+        mid.loose = True
+        out.append(mid)
+    out.append(cut)
+    return out
+
+
 def trace(surface, p, n, step=None, max_cuts=600):
     """TubePath from a click on a tube (point p, normal n toward the eye), or
     None (trace.why says why)."""
@@ -380,20 +598,27 @@ def trace(surface, p, n, step=None, max_cuts=600):
     for way in (1.0, -1.0):
         cur = first
         rs = [first.r]
+        prev = None
+        loose_run = 0.0
         for _ in range(max_cuts):
-            d = _mul(cur.axis, way)
-            guess = _add(cur.c, _mul(d, pace))
             med = sorted(rs)[len(rs) // 2]
-            nxt = section(surface, guess, cur.axis, med)
-            if nxt is None or abs(nxt.r - med) > RADIUS_DRIFT * med:
-                break
-            # the axis follows the centre line (a bent tube)
-            t = _unit(_sub(nxt.c, cur.c))
-            if _dot(t, d) < 0.5:
-                break
-            ax = _unit(_add(_mul(t, way), _mul(cur.axis, 1.0)))
-            nxt = section(surface, nxt.c, ax, med) or nxt
-            nxt.axis = ax
+            nxt = _advance(surface, cur, way, med, pace, prev)
+            if nxt is None:
+                bend = _elbow(surface, cur, way, med, pace)
+                if bend is None:
+                    break
+                out[way].extend(bend[:-1])
+                nxt = bend[-1]
+                loose_run += sum(_len(_sub(bend[i + 1].c, bend[i].c)) for i in range(len(bend) - 1))
+            if getattr(nxt, "loose", False):
+                # half-open cuts carry the tube through an elbow or down a leg,
+                # not across a whole plate: 8 radii at most in a row
+                loose_run += _len(_sub(nxt.c, cur.c))
+                if loose_run > 8.0 * med:
+                    break
+            else:
+                loose_run = 0.0
+            prev = cur
             out[way].append(nxt)
             rs.append(nxt.r)
             cur = nxt
@@ -412,11 +637,23 @@ def trace(surface, p, n, step=None, max_cuts=600):
         # (one side opens onto the body): cut off, the tube ends on a clean cut
         def ratio(c):
             return max(c.profile) / max(min(c.profile), 1e-9)
-        med = sorted(ratio(c) for c in cuts)[len(cuts) // 2]
-        while len(cuts) > 3 and ratio(cuts[0]) > 1.2 * med:
-            cuts.pop(0)
-        while len(cuts) > 3 and ratio(cuts[-1]) > 1.2 * med:
-            cuts.pop()
+        ranked = sorted(cuts, key=ratio)
+        ref = ranked[len(ranked) // 2]
+        med = ratio(ref)
+        # v0.32.3 (« continuer la longueur du tube »): instead of cutting them off,
+        # those cuts take the tube's own shape (the median cut's), at their size,
+        # so the tube goes on through the elbows and down the legs
+        for c in cuts:
+            if ratio(c) > 1.2 * med or getattr(c, "loose", False):
+                c.profile = [x * c.r / ref.r for x in ref.profile]
+                c.u = _unit(_sub(ref.u, _mul(c.axis, _dot(ref.u, c.axis))))
+                if _len(c.u) < 0.5:
+                    c.u = _basis(c.axis)[0]
+        # ends whose wall does not lie on the scan (drifted: a cut leaning out of
+        # a free end of the tube) are dropped
+        for end in (0, -1):
+            while len(cuts) > 3 and _wall_gap(surface, cuts[end]) > 0.12 * cuts[end].r:
+                cuts.pop(end)
     _smooth(cuts, closed)
     trace.why = ""
     return TubePath(cuts, closed)
