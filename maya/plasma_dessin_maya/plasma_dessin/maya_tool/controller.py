@@ -380,6 +380,10 @@ class Controller:
         self.session.fitter = LifterFitter(self.scene.lifter)   # Circle / Arc / Bevel on the scan
         self.scene.after_update = self._refill_linked
         self.auto_update = True   # v0.21.0: linked meshes rebuilt when a line is saved
+        # v0.24.0, QUAD MESH: holding loops on both sides of the lines drawn inside a
+        # shape (0 = none), and wanted length of a quad's side (0 = auto).
+        self.fill_support = 0.0
+        self.fill_size = 0.0
         self.scene.update_note = self.refill_note
         self._last_refill = ([], [])
         self._validate_key_at = 0.0   # last W / Enter handled by the tool (time.time())
@@ -1190,11 +1194,19 @@ class Controller:
         cmds.undoInfo(openChunk=True, chunkName="PLASMA: fill")
         try:
             note = ""
+            created, former = None, {}
             if not conts and sel["drawings"]:
-                # Drawings all from one container: that container.
-                owners = {self.scene.container_of(i) for i in sel["drawings"]}
-                if len(owners) == 1 and None not in owners:
+                # Drawings of one container (v0.24.0: with free drawings too, which
+                # then join it): that container, its mesh is made again. Before,
+                # one free line selected with them made a second container and a
+                # second mesh over the first.
+                owners = {self.scene.container_of(i) for i in sel["drawings"]} - {None}
+                if len(owners) == 1:
                     conts = list(owners)
+                elif len(owners) > 1:
+                    self.session._warn("The selected drawings are in %d Path Containers: select one "
+                                       "container, or drawings of a single one" % len(owners))
+                    return None
             if conts:
                 cont = conts[0]
                 extra = [i for i in sel["drawings"] if self.scene.container_of(i) != cont]
@@ -1214,7 +1226,11 @@ class Controller:
                     self.session._warn("Select a Path Container to fill it (or update its mesh), "
                                        "or the drawings to group into one")
                     return None
-                cont = self.scene.make_container(ids)
+                for i in ids:
+                    found = self.scene.find(i)
+                    if found is not None:
+                        former[i] = (cmds.listRelatives(found[0], parent=True, fullPath=True) or [None])[0]
+                cont = created = self.scene.make_container(ids)
                 note = "%s made with %d drawing%s. " % (self.scene.container_name(cont), len(ids),
                                                          "s" * (len(ids) > 1))
             ids = self.scene.container_members(cont)
@@ -1227,6 +1243,11 @@ class Controller:
                                        name=self.scene.container_mesh_name(cont))
                 if made and note:
                     self.session._warn(note + self.session.message)
+                elif not made and created:
+                    # v0.24.0: Fill refused, the container made for it is taken back.
+                    why = self.session.message
+                    if self.scene.drop_container(created, former):
+                        self.session._warn(why)
                 return made
             done = self._rebuild(linked, ids, rings, respect_segments, cont)
         finally:
@@ -1260,10 +1281,24 @@ class Controller:
                 done.append(short)
         return done
 
-    def fill_quads(self, rings=0, respect_segments=True, only=None, name=None, container=None):
+    def set_fill_support(self, value):
+        self.fill_support = max(0.0, float(value))
+
+    def set_fill_size(self, value):
+        self.fill_size = max(0.0, float(value))
+
+    def fill_quads(self, rings=0, respect_segments=True, only=None, name=None, container=None,
+                   support=None, size=None):
         """Fill (see _fill_quads); the open lines closed by the fill are told."""
         self._closing = None
+        self._lines_note = None
+        self._fill_opts = (self.fill_support if support is None else float(support),
+                           self.fill_size if size is None else float(size))
         made = self._fill_quads(rings, respect_segments, only=only, name=name, container=container)
+        if made and self._lines_note:
+            # v0.24.0: interior lines that could not be made edges of the mesh, and why.
+            self.session.message = "%s · interior lines not followed: %s" % (self.session.message or "",
+                                                                           self._lines_note)
         cl = self._closing
         if made and cl:
             note = "%d open line%s closed by the fill" % (cl["open"], "s" * (cl["open"] > 1))
@@ -1304,12 +1339,15 @@ class Controller:
             # Seule la face de l'axe courant : le dessus et le dessous d'une pièce
             # se superposent vus dans l'axe, ils se remplissent séparément.
             comps = [c for c in comps if c.get("axis", "+Y") == lifter.frame.name]
+        support, size = getattr(self, "_fill_opts", (self.fill_support, self.fill_size))
         try:
-            res = assembly.fill_regions(comps, rings=rings, respect_segments=respect_segments)
+            res = assembly.fill_regions(comps, rings=rings, respect_segments=respect_segments,
+                                        support=support, size=size or None)
         except fill.FillError as exc:
             self.session._warn(str(exc))
             return None
         self._closing = res.info.get("closing")
+        self._lines_note = res.info.get("lines_note")
         missing = lifter.missing(res.vertices)
         faces = fill.faces_y_up(res)  # normales vers +Y vu de dessus
         if lifter.active and lifter.frame.uv_cross_w() > 0:
@@ -1320,7 +1358,8 @@ class Controller:
         planes = {"vertices": len(res.vertices),
                   "groups": [{"start": 0, "end": len(res.vertices), "exact": exact}]}
         source = {"ids": [c["id"] for c in comps], "rings": int(rings), "respect": bool(respect_segments),
-                  "axis": lifter.frame.name if lifter.active else "+Y", "vertices": len(res.vertices)}
+                  "axis": lifter.frame.name if lifter.active else "+Y", "vertices": len(res.vertices),
+                  "support": support, "size": size}
         if container:
             source["container"] = container
         try:
@@ -1355,12 +1394,16 @@ class Controller:
             gap, crossed = surf_core.clearance(scan_lf, res.vertices, lifter.lift_all(res.vertices),
                                                surf_core.mesh_edges(res.faces))
             if crossed:
-                self.session._warn("%d quads created on the scan, but the scan pokes %.3g above "
+                self.session._warn("%d quads created on the scan%s, but the scan pokes %.3g above "
                                    "%d edges (bumps between two vertices): raise the offset or the "
-                                   "segments. Ctrl+Z to undo" % (q["quads"], -gap, crossed))
+                                   "segments. Ctrl+Z to undo"
+                                   % (q["quads"], self._lines_text(q) if q.get("lines") else "", -gap, crossed))
                 return name
         guides = len(q.get("guides") or [])
         guide_txt = (", %d guide line%s" % (guides, "s" * (guides > 1))) if guides else ""
+        if q.get("lines"):
+            self.session._warn("%d quads created%s: Ctrl+Z to undo" % (q["quads"], self._lines_text(q)))
+            return name
         if parts > 1:
             self.session._warn("%d quads created in %d welded parts%s, min angle %d deg: Ctrl+Z to undo"
                                % (q["quads"], parts, guide_txt, round(q["min_angle"])))
@@ -1381,6 +1424,102 @@ class Controller:
         self.session._warn("%d quads created (%d points x %d rings%s, min angle %d deg): Ctrl+Z to undo"
                            % (q["quads"], res.loop_points, res.rings, guide_txt, round(q["min_angle"])))
         return name
+
+    @staticmethod
+    def _lines_text(q):
+        """' in 9 patches along the lines (...)' for a fill that follows the
+        interior lines (v0.24.0)."""
+        ln = q.get("lines") or {}
+        bits = []
+        if ln.get("added"):
+            bits.append("%d corner line%s added" % (ln["added"], "s" * (ln["added"] > 1)))
+        if ln.get("extended"):
+            bits.append("%d end%s carried on" % (ln["extended"], "s" * (ln["extended"] > 1)))
+        if ln.get("loose"):
+            bits.append("%d line%s left out, reaching nothing" % (len(ln["loose"]), "s" * (len(ln["loose"]) > 1)))
+        return " in %d patch%s along the lines%s, min angle %d deg" % (
+            ln.get("patches", 0), "es" * (ln.get("patches", 0) > 1),
+            (" (%s)" % ", ".join(bits)) if bits else "", round(q.get("min_angle", 0.0)))
+
+    # ---------------------------------------------------------- scan de test (v0.24.0)
+    SCAN_TEST_FILE = "metal_jerrycan_1k.fbx"
+    SCAN_TEST_NAME = "scan_jerrycan"
+
+    def import_scan_test(self):
+        """Romain, 6 déc 2026 : « Tu mettras un bouton dans le script "Import
+        ScanTest" qui l'importe directement ». The jerrycan shipped with the
+        tool (Poly Haven, CC0) is imported, triangulated, named scan_jerrycan and
+        taken as the scan, seen from the front (+Z). Already in the scene: it is
+        taken as the scan again, nothing is imported twice."""
+        if self.session.pending is not None or self.session.editing is not None:
+            self.session._warn("Drawing in progress: W or Esc before importing the test scan")
+            return None
+        here = cmds.ls(self.SCAN_TEST_NAME, type="transform", long=True) or []
+        node = here[0] if here else None
+        if node is None:
+            path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scans",
+                                self.SCAN_TEST_FILE).replace("\\", "/")
+            if not os.path.isfile(path):
+                self.session._warn("Test scan not found in the tool's folder: %s" % path)
+                return None
+            try:
+                if not cmds.pluginInfo("fbxmaya", q=True, loaded=True):
+                    cmds.loadPlugin("fbxmaya", quiet=True)
+            except Exception:  # noqa: BLE001
+                self.session._warn("Maya's FBX plug-in (fbxmaya) could not be loaded: the test scan is an FBX file")
+                return None
+            cmds.undoInfo(openChunk=True, chunkName="PLASMA: import the test scan")
+            try:
+                before = set(cmds.ls(assemblies=True, long=True) or [])
+                m0 = set(cmds.ls(type="mesh", long=True, noIntermediate=True) or [])
+                cmds.file(path, i=True, type="FBX", ignoreVersion=True, mergeNamespacesOnClash=False, options="fbx")
+                meshes = [m for m in (cmds.ls(type="mesh", long=True, noIntermediate=True) or []) if m not in m0]
+                if not meshes:
+                    self.session._warn("The test scan was imported but holds no mesh")
+                    return None
+                trs = []
+                for m in meshes:
+                    t = cmds.listRelatives(m, parent=True, fullPath=True)[0]
+                    if t not in trs:
+                        trs.append(t)
+                if len(trs) > 1:
+                    node = cmds.polyUnite(trs, constructionHistory=False, name=self.SCAN_TEST_NAME)[0]
+                else:
+                    node = cmds.rename(trs[0], self.SCAN_TEST_NAME)
+                node = (cmds.ls(node, long=True) or [node])[0]
+                if cmds.listRelatives(node, parent=True):
+                    node = cmds.parent(node, world=True)[0]
+                    node = (cmds.ls(node, long=True) or [node])[0]
+                cmds.polyTriangulate(node, constructionHistory=False)
+                cmds.delete(node, constructionHistory=True)
+                cmds.makeIdentity(node, apply=True, translate=True, rotate=True, scale=True)
+                cmds.sets(node, edit=True, forceElement="initialShadingGroup")
+                # What came with the file besides the mesh (empty groups) goes away.
+                for extra in set(cmds.ls(assemblies=True, long=True) or []) - before:
+                    if extra != node and cmds.objExists(extra) and \
+                            not cmds.listRelatives(extra, allDescendents=True, type="mesh"):
+                        try:
+                            cmds.delete(extra)
+                        except Exception:  # noqa: BLE001
+                            pass
+            except Exception:  # noqa: BLE001
+                log(traceback.format_exc())
+                self.session._warn("The test scan could not be imported (see the Script Editor)")
+                return None
+            finally:
+                cmds.undoInfo(closeChunk=True)
+        if self.set_source(node) is None:
+            return None
+        self.set_projection("+Z")
+        try:
+            cmds.select(node, replace=True)
+            cmds.viewFit(animate=False)
+            cmds.select(clear=True)
+        except Exception:  # noqa: BLE001
+            pass
+        self.session._warn("Test scan %s: %s as the scan, seen from the front (+Z). Jerrycan, Poly Haven, CC0"
+                           % ("taken again" if here else "imported", self.SCAN_TEST_NAME))
+        return node
 
     # ---------------------------------------------------------- traits dans l'air (v0.23.0)
     @staticmethod
@@ -1534,7 +1673,8 @@ class Controller:
                     ids = [i for i in src.get("ids", []) if self.scene.find(i) is not None]
                 old = cmds.rename(node, short + "_ancien")   # l'ancien reste si le nouveau échoue
                 made = self.fill_quads(rings=src.get("rings", 0), respect_segments=src.get("respect", True),
-                                       only=ids, name=short, container=cont)
+                                       only=ids, name=short, container=cont,
+                                       support=src.get("support", 0.0), size=src.get("size", 0.0))
             except Exception:  # noqa: BLE001
                 log(traceback.format_exc())
             try:

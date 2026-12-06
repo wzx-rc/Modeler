@@ -1,0 +1,6 @@
+Scan de test livre avec PLASMA (bouton "Import ScanTest").
+
+"Metal Jerrycan", Poly Haven, auteur Sean Buckley
+Page : https://polyhaven.com/a/metal_jerrycan
+Licence : CC0 (domaine public)
+Fichier : metal_jerrycan_1k.fbx (20 022 triangles une fois triangule, 35 x 45.5 x 17 cm, Y en haut, face avant vers +Z)

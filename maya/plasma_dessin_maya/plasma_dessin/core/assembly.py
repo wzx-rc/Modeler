@@ -130,14 +130,31 @@ def alone(components):
             if not any(o is not c and (_inside(c, o) or _inside(o, c)) for o in loops)]
 
 
-def fill_regions(components, rings=0, respect_segments=True, density=None):
+def fill_regions(components, rings=0, respect_segments=True, density=None, lines=True, support=0.0,
+                 size=None):
     """Remplit les traits : les traits de bord ouverts sont d'abord fermés
-    « fictivement » (v0.22.0, `fermeture.close_open`), puis `_fill_regions`."""
+    « fictivement » (v0.22.0, `fermeture.close_open`), puis les lignes de force
+    (v0.24.0, `lignes.fill_lines` : traits intérieurs = arêtes du maillage),
+    sinon `_fill_regions`. lines=False : comme avant la v0.24.0."""
     from .fermeture import close_open
+    from .lignes import fill_lines
     components, closing = close_open(components)
+    if size and not density:
+        # v0.24.0: wanted length of a quad's side -> points around the largest outline.
+        loops = _loops_of(components)
+        if loops:
+            big = max(loops, key=lambda c: abs(signed_area(c["points"])))["points"]
+            perim = sum(math.hypot(big[i][0] - big[i - 1][0], big[i][1] - big[i - 1][1]) for i in range(len(big)))
+            density = max(4, int(round(perim / float(size))))
     if closing is not None and not closing["loops"] and not _loops_of(components):
         raise FillError("The open lines enclose no area: draw the missing sides, or more lines")
-    res = _fill_regions(components, rings=rings, respect_segments=respect_segments, density=density)
+    # v0.24.0: lines drawn inside the outline are edges of the mesh (force lines).
+    res, why = fill_lines(components, rings=rings, respect_segments=respect_segments, density=density,
+                          support=support) if lines else (None, None)
+    if res is None:
+        res = _fill_regions(components, rings=rings, respect_segments=respect_segments, density=density)
+        if why:
+            res.info["lines_note"] = why
     if closing is not None:
         res.info["closing"] = closing
     return res

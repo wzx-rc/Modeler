@@ -1,4 +1,22 @@
-# PLASMA · Force Lines (v0.23.1)
+# PLASMA · Force Lines (v0.24.0)
+
+Fait en v0.24.0 (Romain, 6 déc 2026 12 h 02 : « retrouver un scan type hard surface [...] tester drivé par IA de dessiner quelques lignes et faire le travail de retopo avec notre outil », puis 12 h 36 : « Tu mettras un bouton dans le script "Import ScanTest" qui l'importe directement. Fais tout le nécessaire, ajout d'outils, modification algorithme etc pour le réussir ») :
+- **Import ScanTest** (page DRAW LINES, section Support) : importe le scan de test livré avec l'outil (`plasma_dessin/scans/metal_jerrycan_1k.fbx`, « Metal Jerrycan », Poly Haven, Sean Buckley, CC0), le triangule, le nomme `scan_jerrycan`, le prend comme scan vu de face (+Z). Déjà dans la scène : il est repris comme scan, rien n'est importé deux fois. Demande le plug-in FBX de Maya (fbxmaya).
+- **Les traits dessinés à l'intérieur d'une forme sont des arêtes du maillage** (`core/lignes.py`). Avant, ils étaient ignorés : sur le bidon, le maillage ne suivait pas les rainures. Maintenant le contour et les traits intérieurs découpent la face en patchs à 4 côtés, remplis en grille ; deux patchs voisins ont les mêmes points sur leur trait commun (un seul maillage soudé).
+  - Un bout de trait posé sur un autre s'y accroche (3 % de la taille) ; un bout qui s'arrête avant est prolongé tout droit jusqu'au trait visé (25 % de la taille au plus) ; un trait qui ne rejoint rien est laissé de côté, le message le dit.
+  - Une forme fermée tracée **en guide (G)** est une boucle d'arêtes, remplie des deux côtés (le cadre du bidon) ; une forme fermée normale reste un trou, comme avant. Une boucle seule dans une face : 4 traits de coin à coin sont ajoutés par le calcul.
+  - Une région qui n'a pas 4 coins, ou des traits qui ne peuvent pas s'accorder sur leurs segments (un trait coudé juste avant d'en rejoindre un autre) : le Fill habituel répond, et le message dit pourquoi les traits n'ont pas été suivis.
+  - Un seul guide entre un contour et son trou reste traité comme avant (le maillage en rayons le suit).
+- **Support** (page QUAD MESH) : une arête de maintien de chaque côté des traits intérieurs, à cette distance. Pour une rainure ou une nervure : sa demi-largeur, le trait sur son milieu. Off par défaut.
+- **Size** (page QUAD MESH) : longueur voulue d'un côté de quad. Auto : un dixième de la forme.
+- Update garde les réglages Support et Size de chaque maillage.
+- **Fill refusé : plus de container vide.** Le container créé pour ce Fill est repris, les traits reviennent où ils étaient.
+- **Fill refait au lieu d'un 2e maillage** : des traits d'un container sélectionnés avec des traits libres → les traits libres rejoignent ce container et son maillage est refait (avant : un 2e container et un 2e maillage par-dessus). Des traits de plusieurs containers : refus, avec le message.
+- Essai sur le bidon, hors Maya, sur le vrai relief (6 traits : contour, milieu de la rainure du cadre en guide, 4 rainures en X ; Support 0.6) : 5 patchs, 480 quads, rainures suivies, écart au scan 0.1 au 95e centile.
+- Pas encore : régions à 3, 5 ou 6 côtés (coins pincés quand une rainure rejoint un coin de biais), flancs et dos du bidon dans le même maillage.
+
+
+# Avant : v0.23.1
 
 Fait en v0.23.1 (essai de la 0.23.0 dans un Maya de test, 6 déc 2026) :
 - **Traits qui ne se rejoignent plus** (un profil monté de 0.5 après le Fill : ses bouts flottent au-dessus du contour, son sommet n'est plus à la hauteur du profil de côté qu'il croise) : la surface se creusait au croisement en passant par les deux hauteurs à la fois. Maintenant, là où deux traits ne s'accordent pas, l'un l'emporte et l'autre lui laisse la place autour du point de rencontre : **le contour (et les trous) d'abord, puis le trait modifié en dernier**. La surface reste lisse et passe exactement par le trait qui l'emporte (profil monté : sommet à 2.5).

@@ -580,6 +580,13 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.source.setWordWrap(True)
         self.plane_label = self.source
         c.addWidget(self.source)
+        # v0.24.0 (Romain, 6 déc : « un bouton "Import ScanTest" qui l'importe directement »).
+        self.scan_test = QtWidgets.QPushButton("Import ScanTest")
+        self.scan_test.setToolTip("Imports the test scan shipped with PLASMA (a jerrycan, Poly Haven, CC0)\n"
+                                  "and takes it as the scan, seen from the front (+Z).\n"
+                                  "Already in the scene: it is taken as the scan again.")
+        self.scan_test.clicked.connect(self._import_scan_test)
+        c.addWidget(self.scan_test)
         # v0.23.0: planes in the air, without a scan (Romain, 6 déc : « Traits dans l'air, sans scan »).
         self._air_sync = False
         self.air_axis = Combo()
@@ -864,6 +871,31 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.rings_row = ValueRow("Rings", self.rings, slider_max=16, field_w=40)
         self.rings_row.setToolTip(self.rings.toolTip())
         c.addWidget(self.rings_row)
+        # v0.24.0: lines drawn inside a shape are edges of the mesh; these two hold and size it.
+        self.support = DoubleSpin()
+        self.support.setRange(0.0, 100000.0)
+        self.support.setDecimals(2)
+        self.support.setSingleStep(0.1)
+        self.support.setSpecialValueText("Off")
+        self.support.setValue(self.ctrl.fill_support)
+        self.support.setToolTip("Holding loops: one more edge loop at this distance (%s) on each side of the\n"
+                                "lines drawn inside a shape. For a groove or a rib: its half width, the line on\n"
+                                "its middle. Off: none. Used by Fill; Update keeps each mesh's own." % unit)
+        self.support.valueChanged.connect(self.ctrl.set_fill_support)
+        self.support_row = ValueRow("Support", self.support, slider_max=2, field_w=46, scale=20.0)
+        c.addWidget(self.support_row)
+        self.quad_size = DoubleSpin()
+        self.quad_size.setRange(0.0, 100000.0)
+        self.quad_size.setDecimals(2)
+        self.quad_size.setSingleStep(0.5)
+        self.quad_size.setSpecialValueText("Auto")
+        self.quad_size.setValue(self.ctrl.fill_size)
+        self.quad_size.setToolTip("Wanted length of a quad's side (%s). Auto: about a tenth of the shape.\n"
+                                  "Smaller: more quads, closer to the relief of the scan.\n"
+                                  "Used by Fill; Update keeps each mesh's own." % unit)
+        self.quad_size.valueChanged.connect(self.ctrl.set_fill_size)
+        self.size_row = ValueRow("Size", self.quad_size, slider_max=10, field_w=46, scale=10.0)
+        c.addWidget(self.size_row)
         self.respect = Check("Keep curve segments")
         self.respect.setChecked(True)
         self.respect.setToolTip("On: circles and curves keep exactly their points.\n"
@@ -986,6 +1018,10 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.air_at.setValue(at)
         self._air_sync = False
         self._air_changed()
+
+    def _import_scan_test(self):
+        self.ctrl.import_scan_test()
+        self.refresh_selection()
 
     def _support_scan(self):
         lifter = self.ctrl.scene.lifter

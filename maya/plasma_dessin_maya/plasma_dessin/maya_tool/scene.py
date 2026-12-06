@@ -677,6 +677,34 @@ class MayaScene:
         self.add_to_container(uuid, comp_ids)
         return uuid
 
+    def drop_container(self, cont_uuid, former=None):
+        """v0.24.0: a container made for a Fill that was refused is taken back:
+        its drawings return where they were (former: {drawing uuid: parent}),
+        the container is removed."""
+        cont = self._node_of(cont_uuid)
+        if cont is None:
+            return False
+        group = group_name()
+        for cid in self.container_members(cont_uuid):
+            found = self.find(cid)
+            if found is None:
+                continue
+            dest = (former or {}).get(cid) or group
+            try:
+                if dest and cmds.objExists(dest):
+                    cmds.parent(found[0], dest, relative=True)
+                else:
+                    cmds.parent(found[0], world=True, relative=True)
+            except Exception:  # noqa: BLE001 - the drawing stays in the container, which then stays too
+                return False
+            self.invalidate()
+        try:
+            cmds.delete(cont)
+        except Exception:  # noqa: BLE001
+            return False
+        self.invalidate()
+        return True
+
     def add_to_container(self, cont_uuid, comp_ids):
         cont = self._node_of(cont_uuid)
         if cont is None:
