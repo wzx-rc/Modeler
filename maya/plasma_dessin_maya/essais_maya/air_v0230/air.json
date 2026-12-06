@@ -1,0 +1,166 @@
+{
+ "etapes": {
+  "traits": {
+   "rect": {
+    "axis": null,
+    "air": null,
+    "plane": null,
+    "y_max": 0.0
+   },
+   "front": {
+    "axis": "+Z",
+    "air": true,
+    "plane": {
+     "point": [
+      0.0,
+      0.0,
+      2.0
+     ],
+     "normal": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "size": 18.0
+    },
+    "y_max": 2.0
+   },
+   "side": {
+    "axis": "+X",
+    "air": true,
+    "plane": {
+     "point": [
+      3.0,
+      0.0,
+      0.0
+     ],
+     "normal": [
+      1.0,
+      0.0,
+      0.0
+     ],
+     "size": 18.0
+    },
+    "y_max": 2.0
+   }
+  },
+  "fill": {
+   "message": "plasma_container_01 made with 3 drawings. 96 quads created between the lines (3D surface, curved, 2 high, min angle 90 deg seen from the base plane): Ctrl+Z to undo",
+   "maillage": {
+    "existe": true,
+    "nom": "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh",
+    "faces": 96,
+    "bbox": [
+     0.0,
+     -0.0,
+     -0.0,
+     6.0,
+     2.0,
+     4.0
+    ],
+    "parent": "|PLASMA_lines|plasma_container_01",
+    "uuid": "816F55A4-4010-85B1-19C6-459814B98A48"
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   }
+  },
+  "fill_annule": {
+   "maillage": {
+    "existe": true,
+    "nom": "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh",
+    "faces": 96,
+    "bbox": [
+     0.0,
+     -0.0,
+     -0.0,
+     6.0,
+     2.0,
+     4.0
+    ],
+    "parent": "|PLASMA_lines|plasma_container_01",
+    "uuid": "816F55A4-4010-85B1-19C6-459814B98A48"
+   }
+  },
+  "fill_refait": {
+   "maillage": {
+    "existe": true,
+    "nom": "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh",
+    "faces": 96,
+    "bbox": [
+     0.0,
+     -0.0,
+     -0.0,
+     6.0,
+     2.0,
+     4.0
+    ],
+    "parent": "|PLASMA_lines|plasma_container_01",
+    "uuid": "816F55A4-4010-85B1-19C6-459814B98A48"
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   }
+  },
+  "deplacer_profil": {
+   "ecrits": [
+    "AB15844A-4ED0-4141-9012-A6AE0A25DA01"
+   ],
+   "message": "1 line moved \u00b7 mesh plasma_container_01_mesh updated. Ctrl+Z to undo",
+   "translate": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "y_max_profil": 2.5,
+   "plane": {
+    "point": [
+     0.0,
+     0.5,
+     2.0
+    ],
+    "normal": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "size": 18.0
+   },
+   "maillage": {
+    "existe": true,
+    "nom": "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh",
+    "faces": 96,
+    "bbox": [
+     0.0,
+     -0.0,
+     -0.0,
+     6.0,
+     2.4145,
+     4.0
+    ],
+    "parent": "|PLASMA_lines|plasma_container_01",
+    "uuid": "05EB8AB8-461D-B596-B81C-E9823E26D337"
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   }
+  },
+  "edition": {
+   "ok": true,
+   "air": true,
+   "axe": "+X",
+   "position": 3.0,
+   "label": "Side plane X = 3"
+  }
+ },
+ "erreurs": {},
+ "version": "0.23.0",
+ "date": "2026-12-06 11:56:03",
+ "captures": {
+  "air_1_traits": "air_1_traits.png",
+  "air_2_fill": "air_2_fill.png",
+  "air_3_profil_monte": "air_3_profil_monte.png"
+ },
+ "derniere_etape": "fin",
+ "termine": true
+}
