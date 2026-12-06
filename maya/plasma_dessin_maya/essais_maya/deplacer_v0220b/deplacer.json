@@ -1,0 +1,202 @@
+{
+ "etapes": {
+  "fill": {
+   "mesh": "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh",
+   "message": "plasma_container_01 made with 2 drawings. 92 quads created (grid of 9 blocks, 1 hole, min angle 45 deg): Ctrl+Z to undo",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": {
+     "faces": 92,
+     "bbox": [
+      0.0,
+      0.0,
+      0.0,
+      6.0,
+      0.0,
+      4.0
+     ],
+     "stamp": "cdda501713ce4586"
+    }
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   }
+  },
+  "fill_annule": {
+   "maillages": {}
+  },
+  "fill_refait": {
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": {
+     "faces": 92,
+     "bbox": [
+      0.0,
+      0.0,
+      0.0,
+      6.0,
+      0.0,
+      4.0
+     ],
+     "stamp": "cdda501713ce4586"
+    }
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   },
+   "parent": [
+    "|PLASMA_lines|plasma_container_01"
+   ]
+  },
+  "deplacer_cercle": {
+   "undoName_maya": "",
+   "deplaces": [
+    [
+     "1EB50495-4079-8F15-41A9-E2AF5BFE5C04",
+     [
+      0.5,
+      0.0,
+      0.25
+     ]
+    ]
+   ],
+   "ecrits": [
+    "1EB50495-4079-8F15-41A9-E2AF5BFE5C04"
+   ],
+   "message": "1 line moved \u00b7 mesh plasma_container_01_mesh updated. Ctrl+Z to undo",
+   "centre": [
+    3.5,
+    2.25
+   ],
+   "translate": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "undoName_apres": "PLASMA: move lines",
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": {
+     "faces": 102,
+     "bbox": [
+      0.0,
+      0.0,
+      0.0,
+      6.0,
+      0.0,
+      4.0
+     ],
+     "stamp": "05e32deb4cf042ee"
+    }
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   }
+  },
+  "un_ctrl_z": {
+   "centre": [
+    3.0,
+    2.0
+   ],
+   "translate": [
+    0.5,
+    0.0,
+    0.25
+   ],
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": {
+     "faces": 92,
+     "bbox": [
+      0.0,
+      0.0,
+      0.0,
+      6.0,
+      0.0,
+      4.0
+     ],
+     "stamp": "cdda501713ce4586"
+    }
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   },
+   "undoName_suivant": ""
+  },
+  "redo": {
+   "centre": [
+    3.5,
+    2.25
+   ],
+   "translate": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "etats": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   }
+  },
+  "deplacer_container": {
+   "ecrits": [
+    "1EB50495-4079-8F15-41A9-E2AF5BFE5C04",
+    "EE57B90A-45A4-E2F4-0158-B1805AB969E0"
+   ],
+   "message": "2 lines moved \u00b7 mesh plasma_container_01_mesh updated. Ctrl+Z to undo",
+   "centre": [
+    2.5,
+    2.25
+   ],
+   "rect": [
+    [
+     -1.0,
+     0.0
+    ],
+    [
+     5.0,
+     0.0
+    ],
+    [
+     5.0,
+     4.0
+    ],
+    [
+     -1.0,
+     4.0
+    ]
+   ],
+   "translate": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "maillages": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": {
+     "faces": 102,
+     "bbox": [
+      -1.0,
+      0.0,
+      0.0,
+      5.0,
+      0.0,
+      4.0
+     ],
+     "stamp": "0f3ef42be4f744f0"
+    }
+   },
+   "etats": {
+    "|PLASMA_lines|plasma_container_01|plasma_container_01_mesh": "ok"
+   }
+  },
+  "bake": {
+   "bake": "plasma_bake_01",
+   "message": "plasma_bake_01 baked: 1 mesh, 102 quads, no longer linked to the lines (the live meshes are hidden). Ctrl+Z to undo",
+   "attrs": null,
+   "faces": 102
+  },
+  "bake_annule": {
+   "existe": false
+  }
+ },
+ "erreurs": {},
+ "version": "0.22.0",
+ "date": "2026-12-06 11:37:01",
+ "derniere_etape": "fin",
+ "termine": true
+}
