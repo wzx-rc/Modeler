@@ -20,6 +20,7 @@ import maya.api.OpenMaya as om
 import maya.api.OpenMayaUI as omui
 from maya import cmds
 
+from ..core import air as air_core
 from ..core import assembly, chemin, fill
 from ..core import move as move_core
 from ..core import straighten as st
@@ -213,8 +214,16 @@ def current_overlay():
         # Pendant un geste, la ligne change à chaque image : version légère.
         moving = c.left_down or c.middle_down or c.session.gesture is not None
         ov.drape = lambda pts, closed, _m=moving: lifter.drape_preview(pts, closed, moving=_m)
-        ov.tool_label += "  ·  on %s, %s" % (lifter.name.split("|")[-1], lifter.frame.label)
-        if lifter.plane is not None:
+        if lifter.air:
+            ov.tool_label += "  ·  on the %s" % c.air_label()
+        else:
+            ov.tool_label += "  ·  on %s, %s" % (lifter.name.split("|")[-1], lifter.frame.label)
+        if lifter.air:
+            ov.plane_grid = c._grid
+            ov.plane_quad = c._quad
+            ov.plane_cells = c._cells
+            ov.mode = (c.air_label() or "PLANE").upper()
+        elif lifter.plane is not None:
             ov.tool_label += ", flat plane"
             ov.plane_grid = c._grid
             ov.plane_quad = c._quad
@@ -876,7 +885,7 @@ class Controller:
         half = half or plane.size * 0.15
         along = [0.0, 0.0, 0.0]
         along[lifter.frame.iu] = 1.0
-        q = plane.quad(half=half, along=tuple(along), lift=lifter.offset)
+        q = plane.quad(half=half, along=tuple(along), lift=lifter.lift_offset)
         self._quad = q
         self._grid = [(q[k], q[(k + 1) % 4]) for k in range(4)]
         self._cells = plane_cells(q, self.plane_cells) if self.plane_cells_on else []
@@ -895,7 +904,8 @@ class Controller:
     @property
     def plane_mode(self):
         """Interrupteur « Plan net » : vrai si un plan est posé ou attend son clic."""
-        return self.scene.lifter.plane is not None or self.picking_plane
+        lf = self.scene.lifter
+        return (lf.plane is not None and lf.scan is not None) or self.picking_plane
 
     def set_plane_mode(self, on):
         """Interrupteur de la palette. ON : le dessin se pose sur un plan net
@@ -1286,6 +1296,9 @@ class Controller:
         if chosen:
             # Des dessins sont sélectionnés : on ne remplit qu'entre eux.
             comps = [c for c in comps if c["id"] in chosen]
+        if lifter.scan is None and (lifter.air or self._lines_in_air(comps)):
+            # v0.23.0: lines on several planes (no scan): a 3D surface between them.
+            return self._fill_air(comps, rings, respect_segments, only, name, container)
         if lifter.active:
             # Seule la face de l'axe courant : le dessus et le dessous d'une pièce
             # se superposent vus dans l'axe, ils se remplissent séparément.
@@ -1367,6 +1380,122 @@ class Controller:
         self.session._warn("%d quads created (%d points x %d rings%s, min angle %d deg): Ctrl+Z to undo"
                            % (q["quads"], res.loop_points, res.rings, guide_txt, round(q["min_angle"])))
         return name
+
+    # ---------------------------------------------------------- traits dans l'air (v0.23.0)
+    @staticmethod
+    def _lines_in_air(comps):
+        """True when the lines are not all flat on the ground Y = 0: drawn on
+        planes in the air (Top / Front / Side), or once on a scan."""
+        pts = [p for c in comps if not fill.is_guide(c) for p in (c.get("points3") or ())]
+        if not pts:
+            return False
+        size = max(max(p[i] for p in pts) - min(p[i] for p in pts) for i in range(3)) or 1.0
+        return any(abs(p[1]) > 1e-6 * size for p in pts)
+
+    def _fill_air(self, comps, rings, respect_segments, only, name, container):
+        """Fill between lines on several planes (Romain, 6 déc : « Traits dans
+        l'air, sans scan ») : the lines are filled on the plane where they
+        enclose the most, then each vertex is raised onto a smooth surface that
+        goes through every line (outline and profiles). One mesh, linked to its
+        lines like any fill."""
+        comps3 = [{"id": c["id"], "type": c.get("type"), "closed": c.get("closed"),
+                   "points3": c.get("points3") or [], "data": c.get("data") or {},
+                   **({"role": "guide"} if fill.is_guide(c) else {})} for c in comps]
+        normals = [tuple(c.get("support_normal") or (0.0, 1.0, 0.0)) for c in comps]
+        try:
+            verts3, faces, info, res = air_core.fill_3d(comps3, rings=rings, respect_segments=respect_segments,
+                                                        normals=normals)
+        except fill.FillError as exc:
+            self.session._warn(str(exc))
+            return None
+        self._closing = info.get("closing")
+        n = len(verts3)
+        planes = {"vertices": n, "groups": [{"start": 0, "end": n, "exact": False}]}
+        source = {"ids": [c["id"] for c in comps], "rings": int(rings), "respect": bool(respect_segments),
+                  "axis": "3d", "vertices": n}
+        if container:
+            source["container"] = container
+        try:
+            source["stamp"] = self.scene.drawings_stamp(list(only) if only is not None else source["ids"])
+        except Exception:  # noqa: BLE001 - the mesh is made anyway, its state is "unknown"
+            log(traceback.format_exc())
+        made = self.scene.create_mesh(res.vertices, faces, planes=planes, source=source, name=name,
+                                      verts3d=verts3)
+        if container:
+            try:
+                made = self.scene.put_in_container(made, container)
+            except Exception:  # noqa: BLE001 - the mesh stays at the root
+                log(traceback.format_exc())
+        a = info.get("air") or {}
+        rise = a.get("rise", 0.0)
+        shape = ("flat" if a.get("flat") else "curved, %.3g high" % rise)
+        self.session._warn("%d quads created between the lines (3D surface, %s, min angle %d deg seen "
+                           "from the base plane): Ctrl+Z to undo"
+                           % (info.get("quads", len(faces)), shape, round(info.get("min_angle", 0.0))))
+        return made
+
+    AIR_AXES = (("+Y", "Top", "Y"), ("+Z", "Front", "Z"), ("+X", "Side", "X"))
+
+    def air_label(self):
+        """'Front plane Z = 2' for the current plane in the air, or None."""
+        lf = self.scene.lifter
+        if not lf.air:
+            return None
+        for key, word, letter in self.AIR_AXES:
+            if key == lf.frame.name:
+                return "%s plane %s = %g" % (word, letter, round(lf.plane.d, 6))
+        return "Plane"
+
+    def _air_extent(self):
+        """Size of the drawings (for the plane shown in the view)."""
+        pts = [p for c in self.scene.components() for p in (c.get("points3") or ())]
+        if not pts:
+            return 10.0
+        return max(max(max(p[i] for p in pts) - min(p[i] for p in pts) for i in range(3)), 1.0)
+
+    def set_air_plane(self, axis="+Y", at=0.0):
+        """Support Ground, no scan (v0.23.0): lines are drawn on the plane Top
+        (Y = at), Front (Z = at) or Side (X = at). Top at 0 is the ground as before."""
+        lf = self.scene.lifter
+        if lf.scan is not None:
+            self.session._warn("Planes in the air are for drawing without a scan: Support > Ground first")
+            return False
+        if self.session.pending is not None or self.session.editing is not None:
+            self.session._warn("Drawing in progress: W or Esc before changing the plane")
+            return False
+        axis = axis if axis in ("+Y", "+Z", "+X") else "+Y"
+        at = float(at)
+        if axis == "+Y" and abs(at) < 1e-12:
+            lf.set_plane(None)
+            lf.set_frame("+Y")
+            self._grid, self._quad, self._cells = [], [], []
+            self.scene.invalidate()
+            self.session._warn("Drawing on the ground Y = 0")
+            self._on_change()
+            return True
+        w = surf_core.Frame(axis).w()
+        ext = self._air_extent()
+        plane = surf_core.PlaneSurface(tuple(c * at for c in w), w, size=ext * 3.0)
+        lf.set_frame(axis)
+        lf.set_plane(plane)
+        self.scene.invalidate()
+        self._show_plane(plane, ext * 0.75)
+        self.session._warn("Drawing on the %s: draw in a view that sees it (the %s view is best). "
+                           "Fill lines on several planes: a 3D surface between them"
+                           % (self.air_label(), {"+Y": "top", "+Z": "front", "+X": "side"}[axis]))
+        self._on_change()
+        return True
+
+    def air_through_selection(self, axis):
+        """Position of a plane (axis) through the middle of the selected
+        drawings (all drawings when none is selected), for the At field."""
+        k = {"+Y": 1, "+Z": 2, "+X": 0}.get(axis, 1)
+        sel = set(self.selection_info().get("drawings") or [])
+        comps = [c for c in self.scene.components() if not sel or c["id"] in sel]
+        vals = [p[k] for c in comps for p in (c.get("points3") or ())]
+        if not vals:
+            return None
+        return 0.5 * (min(vals) + max(vals))
 
     def _refill_linked(self, comp_id):
         """Un dessin vient d'être modifié : les remplissages qui l'utilisent sont
@@ -1556,7 +1685,8 @@ class Controller:
                 rigid = not move_core.same_support(data, lifter)
                 new = move_core.shift_data(data, t3, rigid=rigid)
                 if rigid:
-                    rigid_n += 1
+                    if not (data.get("surface") or {}).get("air"):
+                        rigid_n += 1        # off the current support: said in the message
                     self.scene.write_raw(cid, new)
                 else:
                     self.scene.update(cid, new)
@@ -1832,6 +1962,21 @@ class Controller:
         data = found[2]
         surf = data.get("surface") or {}
         lifter = self.scene.lifter
+        if lifter.scan is None:
+            # v0.23.0: without a scan, the drawing's own plane comes back (Top /
+            # Front / Side in the air, or the ground).
+            if surf.get("air") and surf.get("plane"):
+                plane = surf_core.PlaneSurface.from_dict(surf["plane"])
+                if not (lifter.air and plane.same(lifter.plane) and lifter.frame.name == surf.get("axis")):
+                    lifter.set_frame(surf.get("axis", "+Y"))
+                    lifter.set_plane(plane)
+                    self._show_plane(plane, self._air_extent() * 0.75)
+                    self.scene.invalidate()
+            elif not surf and lifter.air:
+                lifter.set_plane(None)
+                lifter.set_frame("+Y")
+                self._grid, self._quad, self._cells = [], [], []
+                self.scene.invalidate()
         if surf and not lifter.active:
             self.session._warn("This drawing lies on \"%s\": pick that scan as source mesh again to "
                                "edit it" % (surf.get("mesh") or "a scan").split("|")[-1])

@@ -603,6 +603,66 @@ assert not [n for n in ls(type="plasmaDessin") if "|plasma_segment_" in n]
 select([])
 pal.refresh_selection()
 
+# 4 septies. v0.23.0 : traits dans l'air, sans scan. Contour au sol + un trait sur le plan
+#    Front (Z = 2) à 1 de haut : le Fill tend une surface 3D entre eux.
+before = set(ls(type="plasmaDessin"))
+assert c.activate("segment")
+for a, b in (((30, 0), (36, 0)), ((36, 0), (36, 4)), ((36, 4), (30, 4)), ((30, 4), (30, 0))):
+    s.pending = Pending("segment", [a, b], segments=2, ctrl=sp.straight(a, b))
+    assert s.on_key("validate")
+assert c.set_air_plane("+Z", 2.0) and c.scene.lifter.air and c.air_label() == "Front plane Z = 2"
+pal.refresh()
+assert pal.air_row.isVisible() and not pal.side_row.isVisible() and pal.sup_ground.isChecked()
+assert pal.sec_support.summary.text() == "Front plane Z = 2", pal.sec_support.summary.text()
+assert pal.air_axis.currentData() == "+Z" and abs(pal.air_at.value() - 2.0) < 1e-9
+pal.show_step(0)
+shot(pal, "plan-air")
+s.pending = Pending("segment", [(30, 1), (36, 1)], segments=4, ctrl=sp.straight((30, 1), (36, 1)))
+assert s.on_key("validate")
+c.deactivate()
+made = [n for n in ls(type="plasmaDessin") if n not in before]
+assert len(made) == 5, made
+ridge = [n for n in made if json.loads(get_attr(n + ".plasmaData")).get("surface", {}).get("air")]
+assert len(ridge) == 1, made
+dr = json.loads(get_attr(ridge[0] + ".plasmaData"))
+assert dr["surface"]["axis"] == "+Z" and dr["surface"]["plane"]["point"] == [0.0, 0.0, 2.0], dr["surface"]
+assert all(abs(q[2] - 2.0) < 1e-9 and abs(q[1] - 1.0) < 1e-9 for q in dr["surface"]["points3d"]), dr
+select([NODES[n]["parent"] for n in made])
+pal.refresh_selection()
+n_fills = len(FILLS)
+pal.fill_btn.click()
+assert len(FILLS) == n_fills + 1, s.message
+assert "3D surface" in s.message, s.message
+fz = FILLS[-1]
+ys = [v[1] for v in fz["vertices"]]
+assert max(ys) > 0.9 and min(ys) > -0.05 and all(len(v) == 3 for v in fz["vertices"]), (min(ys), max(ys))
+assert json.loads(fz["attrs"]["plasmaSource"])["axis"] == "3d"
+# The ridge moved along Z with Maya's Move tool: its plane goes with it, the mesh follows.
+ridge = [n for n in ls(type="plasmaDessin")
+         if json.loads(get_attr(n + ".plasmaData")).get("surface", {}).get("air")]   # now in its container
+rxf = NODES[ridge[0]]["parent"]
+set_attr(rxf + ".translate", 0.0, 0.0, 0.5)
+c.apply_moves()
+dr2 = json.loads(get_attr(ridge[0] + ".plasmaData"))
+assert dr2["surface"]["plane"]["point"] == [0.0, 0.0, 2.5], dr2["surface"]["plane"]
+assert all(abs(q[2] - 2.5) < 1e-9 for q in dr2["surface"]["points3d"]), dr2["surface"]["points3d"]
+assert len(FILLS) == n_fills + 2 and "moved as" not in s.message, s.message
+# Back on the ground; editing the ridge brings its own plane back (Front, Z = 2.5).
+assert c.set_air_plane("+Y", 0.0) and not c.scene.lifter.active
+select([rxf])
+pal.refresh_selection()
+pal.edit_btn.click()
+assert c.scene.lifter.air and c.scene.lifter.frame.name == "+Z" and abs(c.scene.lifter.plane.d - 2.5) < 1e-9
+s.on_key("cancel")
+c.deactivate()
+assert c.set_air_plane("+Y", 0.0)
+cont_air = {"|".join(n.split("|")[:3]) for n in ls(type="plasmaDessin") if "|plasma_container_" in n
+            and n.split("|")[2] == rxf.split("|")[2]}
+delete(list(cont_air))
+c.scene.invalidate()
+select([])
+pal.refresh_selection()
+
 # 5. Une courbe Maya (degré 3) + Créer un chemin : chemin ouvert, la courbe Maya reste.
 curve(degree=3, point=[[5, 0, 0], [8, 0, 3], [11, 0, 0]], knot=[0, 0, 0, 1, 1, 1], name="arc_maya")
 select(["arc_maya"])
@@ -682,13 +742,15 @@ print("ESSAI UI OK : nœuds, chemin, remplissage lié, édition, Bevel point, Ar
 # ------------------------------------------------------------------ planche (rendu hors Maya)
 if OUT:
     os.makedirs(OUT, exist_ok=True)
-    keys = [k for k in ("avant", "repos", "selection", "edition", "update", "bake", "scan", "fit") if k in shots]
+    keys = [k for k in ("avant", "repos", "selection", "edition", "update", "bake", "plan-air", "scan", "fit")
+            if k in shots]
     vtag = "v" + pal.windowTitle().rsplit("v", 1)[-1].strip()
     titles = {"avant": "Avant (v0.16)", "repos": vtag + " : au repos",
               "selection": vtag + " : 4 courbes sélectionnées", "edition": vtag + " : édition d'un cercle",
               "bevel": vtag + " : Bevel point en cours",
               "update": vtag + " : QUAD MESH, maillage périmé",
               "bake": vtag + " : BAKE, maillage sélectionné",
+              "plan-air": vtag + " : plan Front dans l'air (sans scan)",
               "scan": vtag + " : plan net, cercle par le bord",
               "fit": vtag + " : Circle sur le scan, réglages du script"}
     widths = [shots[k].width() / max(shots[k].devicePixelRatio(), 1.0) for k in keys]

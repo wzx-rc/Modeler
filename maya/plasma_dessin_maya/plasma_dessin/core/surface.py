@@ -707,6 +707,16 @@ class Lifter:
     def active(self):
         return self.surface is not None
 
+    @property
+    def air(self):
+        """v0.23.0: drawing plane in the air (Top / Front / Side), no scan."""
+        return self.scan is None and self.plane is not None
+
+    @property
+    def lift_offset(self):
+        """Offset above the support: the scan's; none on a plane in the air."""
+        return self.offset if self.scan is not None else 0.0
+
     def set_surface(self, surface, name=""):
         """Mesh source (scan). Le retirer retire aussi le plan de dessin."""
         self.scan, self.name = surface, name
@@ -780,7 +790,7 @@ class Lifter:
         if hit is None:
             return self.frame.to3d(p[0], p[1], 0.0 if fallback is None else fallback)
         q, n = hit
-        d = self.offset
+        d = self.lift_offset
         return (q[0] + n[0] * d, q[1] + n[1] * d, q[2] + n[2] * d)
 
     def sample_near(self, p, rings=6):
@@ -823,7 +833,7 @@ class Lifter:
             hit = self.sample_near(p) if near else self.sample(p)
             if hit is not None:
                 q, n = hit
-                d = self.offset
+                d = self.lift_offset
                 out[i] = (q[0] + n[0] * d, q[1] + n[1] * d, q[2] + n[2] * d)
                 known.append(i)
         # A point off the scan takes the depth of the nearest lifted point in the

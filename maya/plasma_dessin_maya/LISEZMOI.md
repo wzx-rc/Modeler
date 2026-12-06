@@ -1,4 +1,18 @@
-# PLASMA · Force Lines (v0.22.0)
+# PLASMA · Force Lines (v0.23.0)
+
+Fait en v0.23.0 (Romain, 6 déc 2026 : « Il faut maintenant travailler sur du non planar », choix « Traits dans l'air, sans scan ») :
+- **Dessiner sur des plans dans l'air** : sans scan, la page DRAW LINES a une rangée **Plane** : Top (sol, Y), Front (Z) ou Side (X), sa hauteur, et **Mid** qui pose le plan au milieu des traits sélectionnés. Les outils dessinent sur ce plan (une grille montre où il est). Top à 0 = le sol, comme avant.
+- **Fill 3D entre les traits** : un contour au sol et un ou plusieurs profils dessinés sur d'autres plans (profil de face, profil de côté, arcs, profil en S) : le Fill tend une surface de quads qui passe exactement par tous les traits (`core/air.py`). Le découpage en quads est celui du Fill habituel, fait sur la vue de dessus (ou du plan qui voit le plus de surface) ; les hauteurs viennent d'une surface lisse (plaque mince) qui passe par les traits, les bords tombent exactement sur leurs traits.
+  - Deux profils qui se croisent, sans contour : le contour est pris autour d'eux.
+  - Un trou (cercle au sol) reste un trou. Les traits seulement au sol donnent le même maillage plat qu'avant.
+  - Un profil seul, sans rien qui donne un contour : refus.
+- **Edit** d'un trait dans l'air remet son plan ; **déplacer** un trait dans l'air (Move de Maya) déplace aussi son plan, le trait n'est pas reposé sur le support courant.
+- Un trait ouvert qui ne fait que toucher le bord d'une forme fermée n'est plus pris pour un bord en plus.
+- Banc hors Maya : `python tests/banc_traits_air.py . <dossier>` (8 cas), planche `essais_hors_maya/traits_air_v0230/`. Essai pour un Maya de test : `plasma_dessin.maya_tool.essai_air.run(out_dir)`.
+- Limites : la surface est une hauteur au-dessus d'un plan de base, donc pas de repli au-delà de 90° (pas de tube, pas de surplomb). Pas encore le patch de Coons à 4 bords très courbés, ni le Fill qui suit un scan courbe.
+
+
+# Avant : v0.22.0
 
 Fait en v0.22.0 (Romain, 6 déc 2026 : « Il ne doit pas y avoir nécessité que les path soient fermés, c'est l'algo qui ferme "fictivement" s'il a besoin [...] On peut donc avoir plein de draw non connectés et ça peut quand même fill ») :
 - **Fill sur des traits ouverts et non connectés** : segments, main levée, arcs, polylignes, chemins ouverts n'ont plus besoin d'être fermés ni de se toucher. Le Fill calcule à chaque fois un contour fermé « fictif », jamais dessiné dans la scène (`core/fermeture.py`) :

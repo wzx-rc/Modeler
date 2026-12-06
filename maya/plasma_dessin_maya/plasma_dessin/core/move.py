@@ -87,6 +87,9 @@ def shift_data(data, t3, rigid=False):
                 for key in ("point", "center"):
                     if prim.get(key) and len(prim[key]) == 3:
                         prim[key] = _add3(prim[key], t3)
+            plane = surf.get("plane")
+            if isinstance(plane, dict) and plane.get("point") and len(plane["point"]) == 3:
+                plane["point"] = _add3(plane["point"], t3)    # its drawing plane goes with it
         if classic and not rigid:
             # The scene keeps a Classic line as given (curve3d / points3d).
             out["curve3d"] = out.pop("draw3d", None) or []
@@ -102,9 +105,18 @@ def same_support(data, lifter):
     surf = data.get("surface") or {}
     if not surf:
         return not lifter.active
-    if not lifter.active:
+    if not lifter.active or surf.get("air"):
+        # A line on a plane in the air (v0.23.0) moves as it is, its plane with it.
         return False
     if surf.get("axis", "+Y") != lifter.frame.name:
         return False
     mesh = (surf.get("mesh") or "").split("|")[-1]
-    return mesh == (lifter.name or "").split("|")[-1] and bool(surf.get("plane")) == (lifter.plane is not None)
+    if mesh != (lifter.name or "").split("|")[-1] or bool(surf.get("plane")) != (lifter.plane is not None):
+        return False
+    if surf.get("plane"):
+        from .surface import PlaneSurface
+        try:
+            return PlaneSurface.from_dict(surf["plane"]).same(lifter.plane)
+        except (KeyError, TypeError, ValueError):
+            return False
+    return True

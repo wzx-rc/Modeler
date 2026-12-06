@@ -580,6 +580,30 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.source.setWordWrap(True)
         self.plane_label = self.source
         c.addWidget(self.source)
+        # v0.23.0: planes in the air, without a scan (Romain, 6 déc : « Traits dans l'air, sans scan »).
+        self._air_sync = False
+        self.air_axis = Combo()
+        for key, word, letter in self.ctrl.AIR_AXES:
+            self.air_axis.addItem("%s (%s)" % (word, letter), key)
+        self.air_axis.setToolTip("Plane the lines are drawn on, without a scan:\n"
+                                 "Top (Y, the ground at 0), Front (Z) or Side (X).\n"
+                                 "Lines on several planes (an outline and profiles), then Fill:\n"
+                                 "a 3D surface goes through all of them.")
+        self.air_at = DoubleSpin()
+        self.air_at.setRange(-100000.0, 100000.0)
+        self.air_at.setDecimals(3)
+        self.air_at.setSingleStep(0.1)
+        self.air_at.setFixedWidth(58)
+        self.air_at.setToolTip("Position of the plane along its axis (%s): Y for Top, Z for Front, X for Side"
+                               % unit)
+        self.air_mid = QtWidgets.QPushButton("Mid")
+        self.air_mid.setToolTip("Puts the plane through the middle of the selected lines\n"
+                                "(of every line when none is selected)")
+        self.air_axis.currentIndexChanged.connect(self._air_changed)
+        self.air_at.valueChanged.connect(self._air_changed)
+        self.air_mid.clicked.connect(self._air_middle)
+        self.air_row = _row("Plane", (self.air_axis, 1), self.air_at, self.air_mid)
+        c.addWidget(self.air_row)
         self.projection = Combo()
         for key in ("+Y", "+Z", "-Z", "+X", "-X", "-Y"):
             self.projection.addItem(AXES[key][2], key)
@@ -942,9 +966,26 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
     # ------------------------------------------------------------ actions
     def _support_ground(self):
-        if self.ctrl.scene.lifter.active:
+        if self.ctrl.scene.lifter.scan is not None:
             self.ctrl.clear_source()
         self.refresh()
+
+    def _air_changed(self, *_):
+        if self._air_sync:
+            return
+        self.ctrl.set_air_plane(self.air_axis.currentData(), self.air_at.value())
+        self.refresh()
+
+    def _air_middle(self):
+        at = self.ctrl.air_through_selection(self.air_axis.currentData())
+        if at is None:
+            self.session._warn("No line yet to put the plane through")
+            self.refresh()
+            return
+        self._air_sync = True
+        self.air_at.setValue(at)
+        self._air_sync = False
+        self._air_changed()
 
     def _support_scan(self):
         lifter = self.ctrl.scene.lifter
@@ -1089,7 +1130,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         if c.active or s.editing is not None:
             return "2", s.hint(), None
         meshes, drawings = len(sel["meshes"]), len(sel["drawings"])
-        if sel.get("scans") and not meshes and not drawings and not lifter.active:
+        if sel.get("scans") and not meshes and not drawings and lifter.scan is None:
             return "1", "Use the selected mesh as the scan (Support: Scan), then draw on it", "source"
         mine = getattr(self, "_sel_meshes", []) or []
         stale = [n for n in mine if self._states.get(n) == "stale"]
@@ -1123,8 +1164,11 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             return "2", "Edit the selected line, Fill it (its two ends get joined), or make a path", "edit"
         if drawings == 1:
             return "2", "Edit the selected drawing, or pick a tool to draw", "edit"
+        if lifter.air:
+            return "2", "Pick a tool to draw on the %s (Fill lines on several planes: a 3D surface)" % (
+                c.air_label()), None
         if not lifter.active:
-            return "2", "Pick a tool to draw on the ground (or Support: Scan)", None
+            return "2", "Pick a tool to draw on the ground (or Support: Scan, or a Plane in the air)", None
         return "2", "Pick a tool to draw on the scan", None
 
     def refresh(self):
@@ -1187,7 +1231,13 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         plane_on = self.ctrl.plane_mode
         scan_name = lifter.name.split("|")[-1] if lifter.active else ""
         if not lifter.active:
-            src, summary = "Ground Y = 0 (no scan)", "Ground Y = 0"
+            src, summary = ("Ground Y = 0 (no scan). Plane: draw on a plane in the air (Front, Side...): "
+                            "Fill then makes a 3D surface through lines on several planes"), "Ground Y = 0"
+        elif lifter.air:
+            label = self.ctrl.air_label()
+            src = ("%s (no scan): lines are drawn on it. Lines on several planes + Fill: "
+                   "a 3D surface through all of them" % label)
+            summary = label
         elif lifter.plane is not None:
             src = "Flat plane on \"%s\", side %s: drawings lie on it, exactly flat" % (scan_name, lifter.frame.label)
             summary = "Flat plane · %s" % lifter.frame.label
@@ -1201,7 +1251,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         if self.source.text() != src:
             self.source.setText(src)
         self.sec_support.set_summary(summary)
-        which = self.sup_plane if plane_on else (self.sup_scan if lifter.active else self.sup_ground)
+        which = self.sup_plane if plane_on else (self.sup_scan if lifter.scan is not None else self.sup_ground)
         if not which.isChecked():
             which.setChecked(True)
         self.sup_plane.setEnabled(lifter.scan is not None)
@@ -1211,8 +1261,23 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             "The plane is kept: Scan then Flat plane brings it back."
             + ("" if lifter.scan is not None else
                "\n\nPick a scan first. On the ground Y = 0, drawings are already flat."))
-        self.side_row.setVisible(lifter.active)
-        self.offset_row.setVisible(lifter.active)
+        self.side_row.setVisible(lifter.scan is not None)
+        self.offset_row.setVisible(lifter.scan is not None)
+        self.air_row.setVisible(lifter.scan is None)
+        if lifter.scan is None:
+            self._air_sync = True
+            key = lifter.frame.name if lifter.air else "+Y"
+            at = lifter.plane.d if lifter.air else 0.0
+            i = self.air_axis.findData(key)
+            if i >= 0 and i != self.air_axis.currentIndex():
+                self.air_axis.setCurrentIndex(i)
+            if not self.air_at.hasFocus() and abs(self.air_at.value() - at) > 1e-9:
+                self.air_at.setValue(at)
+            self._air_sync = False
+            busy_air = self.session.pending is not None or self.session.editing is not None
+            self.air_axis.setEnabled(not busy_air)
+            self.air_at.setEnabled(not busy_air)
+            self.air_mid.setEnabled(not busy_air)
         self.plane_row.setVisible(lifter.scan is not None and plane_on)
         self.plane_grid_row.setVisible(lifter.scan is not None and plane_on)
         self.plane_cells.setEnabled(self.plane_grid.isChecked())

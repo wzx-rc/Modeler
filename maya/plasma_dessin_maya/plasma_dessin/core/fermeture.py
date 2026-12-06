@@ -43,8 +43,17 @@ def _clean(points):
     return out
 
 
-def _all_inside(points, loop):
-    return all(point_in_polygon((float(p[0]), float(p[1])), loop) for p in points)
+def _all_inside(points, loop, tol=0.0):
+    """Every point inside the loop, or on its edge (within tol): a line drawn
+    from one side of a shape to the other stays inside it."""
+    for p in points:
+        q = (float(p[0]), float(p[1]))
+        if point_in_polygon(q, loop):
+            continue
+        if tol <= 0 or not any(_project(q, loop[i], loop[(i + 1) % len(loop)])[0] <= tol
+                               for i in range(len(loop))):
+            return False
+    return True
 
 
 def _seg_inter(a, b, c, d, eps=1e-12):
@@ -173,11 +182,16 @@ def close_open(components, snap=0.01, overshoot=0.35, extend=0.2):
             "trimmed": n, "loops": n, "ids": [...]}"""
     opens = [c for c in components
              if not c.get("closed") and not is_guide(c) and len(c.get("points") or ()) >= 2]
-    # A line drawn inside a closed shape is not a border: it stays out (as before
-    # v0.22.0), otherwise its fictive closure would become a hole.
+    # A line drawn inside a closed shape (its ends may touch the edge) is not a
+    # border: it stays out (as before v0.22.0), otherwise its fictive closure
+    # would become a hole.
     shapes = [c["points"] for c in components
               if c.get("closed") and not is_guide(c) and len(c.get("points") or ()) >= 3]
-    opens = [c for c in opens if not any(_all_inside(c["points"], sh) for sh in shapes)]
+    if shapes:
+        span = [q for sh in shapes for q in sh]
+        ext = max(max(q[0] for q in span) - min(q[0] for q in span),
+                  max(q[1] for q in span) - min(q[1] for q in span), 1e-9)
+        opens = [c for c in opens if not any(_all_inside(c["points"], sh, snap * ext) for sh in shapes)]
     if not opens:
         return components, None
     curves = []

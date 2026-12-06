@@ -222,6 +222,9 @@ class MayaScene:
             return [(q[0], q[1]) for q in data["points"]], data
         if surf.get("points3d"):
             p3 = [tuple(q) for q in surf["points3d"]]
+        elif not surf and data.get("points"):
+            # A drawing of the ground seen from another plane (v0.23.0: planes in the air).
+            p3 = [(float(q[0]), 0.0, float(q[1])) for q in data["points"]]
         else:
             sel = om.MSelectionList()
             sel.add(node)
@@ -257,14 +260,37 @@ class MayaScene:
             try:
                 data = self._data(holder)
                 pts, data2 = self._drawn(node, data)
+                p3, normal = self.points3(data)
                 out.append({"id": cmds.ls(node, uuid=True)[0], "name": node,
                             "type": data.get("type"), "closed": bool(data.get("closed")),
                             "points": pts, "data": data2,
                             "axis": (data.get("surface") or {}).get("axis", "+Y"),
-                            "node": holder != node})
+                            "node": holder != node, "points3": p3, "support_normal": normal})
             except Exception:
                 continue
         return out
+
+    @staticmethod
+    def points3(data):
+        """(3D points matching the drawing's own points, normal of the plane it
+        was drawn on) — for the Fill between lines on several planes (v0.23.0).
+        Ground: (x, 0, z) and +Y. On a scan or a plane: its lifted points."""
+        surf = data.get("surface") or {}
+        pts = data.get("points") or []
+        p3 = surf.get("points3d") or []
+        if surf and len(p3) == len(pts) and p3:
+            pts3 = [tuple(map(float, q[:3])) for q in p3]
+        elif surf and data.get("draw3d"):
+            pts3 = [tuple(map(float, q[:3])) for q in data["draw3d"]]
+        else:
+            pts3 = [(float(q[0]), 0.0, float(q[1])) for q in pts]
+        if surf.get("plane"):
+            normal = tuple(surf["plane"].get("normal") or (0.0, 1.0, 0.0))
+        elif surf:
+            normal = surf_core.Frame(surf.get("axis", "+Y")).w()
+        else:
+            normal = (0.0, 1.0, 0.0)
+        return pts3, normal
 
     def find(self, comp_id):
         """(transform, porteur, données) du composant d'identifiant comp_id, ou None."""
@@ -486,7 +512,7 @@ class MayaScene:
             pts.pop()
         return pts, closed
 
-    def create_mesh(self, vertices, faces, planes=None, source=None, name=None, fixed=None):
+    def create_mesh(self, vertices, faces, planes=None, source=None, name=None, fixed=None, verts3d=None):
         """Maillage de quads via la commande annulable du plug-in.
 
         Avec un mesh source, les sommets sont relevés sur le scan et décalés.
@@ -499,8 +525,11 @@ class MayaScene:
             while cmds.objExists(name):
                 count += 1
                 name = "plasma_quads_%02d" % count
-        verts = self.lifter.lift_all(vertices) if self.lifter.active else \
-            [(v[0], 0.0, v[1]) for v in vertices]
+        if verts3d is not None:
+            verts = [tuple(v) for v in verts3d]     # v0.23.0: already in 3D (lines on several planes)
+        else:
+            verts = self.lifter.lift_all(vertices) if self.lifter.active else \
+                [(v[0], 0.0, v[1]) for v in vertices]
         for i, q in (fixed or {}).items():
             verts[i] = q   # on the outline of a flat circle / rectangle
         data = {"name": name, "vertices": [list(v) for v in verts], "faces": [list(f) for f in faces]}
@@ -805,6 +834,9 @@ class MayaScene:
                         "points3d": [list(q) for q in self.lifter.lift_all(pts2)]}
             if self.lifter.plane is not None:
                 surf["plane"] = self.lifter.plane.to_dict()  # tracé sur le plan de dessin
+            if self.lifter.air:
+                surf["air"] = True        # v0.23.0: plane in the air (Top / Front / Side), no scan
+                surf["offset"] = 0.0
             data["surface"] = surf
         else:
             draw = [(x, 0.0, z) for x, z in pts2]
