@@ -1,0 +1,11 @@
+{
+ "version": "0.21.1",
+ "date": "2026-12-06 11:21:17",
+ "resultat": "Maya de test plante pendant essai_deplacer.run : Windows fatal exception: access violation",
+ "ligne": "essai_deplacer.py ligne 94 : cmds.redo(), juste apres le cmds.undo() de l'etape 2",
+ "deplacer_json": "non ecrit (le script n'est pas arrive au bout)",
+ "dmp": "MayaCrashLog261206.1121.dmp (1 660 114 octets) dans %TEMP%",
+ "recovered": "HEAD_BOSS_copie_essai[Recovered-wzx.2026-12-06-11.21].ma dans %TEMP%",
+ "lancement": "un seul, prefs maya_app_v0182b, MAYA_DISABLE_CER=1, pas relance",
+ "remarque": "userSetup de test ouvre la copie HEAD_BOSS avant l'essai ; l'essai fait ensuite file new"
+}
