@@ -322,6 +322,9 @@ pub fn sync_out(st: &mut AppState) {
     let Some(p) = st.fpoly.as_mut() else { return };
     if let Some(back) = p.host_undo.take() {
         let picks = p.picked();
+        // an Array open stays open through Ctrl + Z / Y while its step is
+        // there (its grips and window on the values undone)
+        let was = p.open_array().map(|(o, k, _)| (o, k));
         if back {
             let at = st.undo.len().saturating_sub(1);
             st.undo();
@@ -340,6 +343,9 @@ pub fn sync_out(st: &mut AppState) {
             if let (Some(pk), Some(p)) = (pk, st.fpoly.as_mut()) {
                 p.put_picked(pk);
             }
+        }
+        if let (Some((o, k)), Some(p)) = (was, st.fpoly.as_mut()) {
+            p.reopen_array(o, k);
         }
         return;
     }

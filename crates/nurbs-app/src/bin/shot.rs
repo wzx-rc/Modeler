@@ -2043,6 +2043,9 @@ fn main() {
     if want("p6list") {
         poly_six(&mut h);
     }
+    if want("p6b") {
+        poly_six_b(&mut h);
+    }
     if want("pbevel") {
         poly_bevel(&mut h);
     }
@@ -14540,14 +14543,19 @@ fn poly_six(h: &mut Harness) {
         }
     };
 
-    // 1. Tab: Raycast, the selection painted under a stroke (faces, then
-    // edges); Tab again: the rectangle
+    // 1. Tab held: Raycast (Softimage's supra mode, 15 h 48: "un maintien
+    // pas un switch"), the selection painted under a stroke (faces, then
+    // edges); Tab let go: the rectangle
     let o = pt_cube(h, 0.0);
     h.key_now(Key::Num3);
     h.key_now(Key::Tab);
     h.steps(2);
+    let tapped = h.st.fpoly.as_ref().unwrap().raycast;
+    bad(&mut log, !tapped, "Tab pressed and let go left Raycast on");
+    h.key_hold(Key::Tab, true);
+    h.steps(2);
     let on = h.st.fpoly.as_ref().unwrap().raycast;
-    bad(&mut log, on, "Tab did not turn Raycast on");
+    bad(&mut log, on, "Tab held did not turn Raycast on");
     let m = pt_obj(h, o);
     let (a, b, c) = (pt_screen(h, m.face_centre(pt_face(&m, y))), pt_screen(h, m.face_centre(pt_face(&m, z))), pt_screen(h, m.face_centre(pt_face(&m, x))));
     h.press(a, true);
@@ -14562,7 +14570,7 @@ fn poly_six(h: &mut Harness) {
     h.steps(2);
     let n = h.st.fpoly.as_ref().unwrap().sel_faces.len();
     bad(&mut log, n == 3, &format!("the stroke over the top, front and right faces picked {n} faces"));
-    log.note(h, &format!("Tab (Raycast on: {on}), a stroke over the top, the front and the right faces: {n} faces picked"), o, Some(true), "02-raycast-faces");
+    log.note(h, &format!("Tab held (Raycast on: {on}; a tap left it on: {tapped}), a stroke over the top, the front and the right faces: {n} faces picked"), o, Some(true), "02-raycast-faces");
     h.key_now(Key::Num2);
     let top_front = pt_edge(&m, DVec3::new(m.face_centre(pt_face(&m, z)).x, m.bounds().unwrap().1.y, m.bounds().unwrap().1.z));
     let (p0, p1) = (pt_screen(h, m.pos[top_front.0 as usize]), pt_screen(h, m.pos[top_front.1 as usize]));
@@ -14573,10 +14581,10 @@ fn poly_six(h: &mut Harness) {
     let has = es.iter().any(|&(a, b)| forme_poly::mesh::ekey(a, b) == forme_poly::mesh::ekey(top_front.0, top_front.1));
     bad(&mut log, has, "the stroke along the top front edge did not pick it");
     log.note(h, &format!("Edge mode, a stroke along the top front edge: {} edges picked (that one: {has})", es.len()), o, Some(true), "03-raycast-edges");
-    h.key_now(Key::Tab);
+    h.key_hold(Key::Tab, false);
     h.steps(2);
     let off = !h.st.fpoly.as_ref().unwrap().raycast;
-    bad(&mut log, off, "Tab again did not turn Raycast off");
+    bad(&mut log, off, "Tab let go did not turn Raycast off");
 
     // 2. The middle button on a gizmo's arrow: that axis taken (yellow),
     // the drag moves along it only
@@ -14768,6 +14776,239 @@ fn poly_six(h: &mut Harness) {
     let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
     let _ = std::fs::write(format!("{}/p6list.txt", h.out), text);
     eprintln!("p6list: {} problem line(s)", log.bad);
+}
+
+/// Romain, 6 Dec., 15 h 48: Raycast held (no buttons, no trail, the
+/// arrow for a cursor), the symmetry's plane drawn as the Forme tab's
+/// Mirror plane, border edges thick and blue (XSI), the Array with
+/// Plasticity's grips and its attribute window. By keys and pointer, each
+/// gesture logged in `p6b.txt`, shots `p6b/NN-…`.
+fn poly_six_b(h: &mut Harness) {
+    use egui::Key;
+    use forme_poly::history::EditOp;
+    use forme_poly::tools::{Array, ArrayKind};
+    use nurbs_app::fpoly::arrays::Grip;
+    use nurbs_app::fpoly::state::Prim;
+    use nurbs_app::fpoly::sym::{SymSpace, Symmetry};
+    h.reset(Doc::default(), "Poly list of 6 Dec., 15 h 48");
+    h.key(Key::F3);
+    h.steps(30);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "p6b" };
+    let y = DVec3::Y;
+    let bad = |log: &mut PtLog, ok: bool, what: &str| {
+        if !ok {
+            log.bad += 1;
+            log.lines.push(format!("!! {what}"));
+            eprintln!("p6b: !! {what}");
+        }
+    };
+    // the object's Array step (none: an empty one, count 0)
+    let array_of = |h: &Harness, o: u32| -> Array {
+        let none = Array { kind: ArrayKind::Linear, count: 0, axis: [1.0, 0.0, 0.0], rel: 0.0, gap: 0.0, angle: 0.0, centre: [0.0; 3], merge: false };
+        h.st.fpoly.as_ref().unwrap().scene.get(o).and_then(|o| {
+            o.edits.iter().find_map(|e| match &e.op {
+                EditOp::Array(a) => Some(a.clone()),
+                _ => None,
+            })
+        }).unwrap_or(none)
+    };
+    let grip = |h: &Harness, g: Grip| -> Option<Pos2> { h.st.fpoly.as_ref().unwrap().array_grips().iter().find(|x| x.grip == g).map(|x| pt_screen(h, x.at)) };
+
+    // 1. Raycast held: Tab down, the pointer over the cube (the arrow, no
+    // ring, no trail), a stroke; let go: off
+    let o = pt_cube(h, 0.0);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let a = pt_screen(h, m.face_centre(pt_face(&m, y)));
+    let b = pt_screen(h, m.face_centre(pt_face(&m, DVec3::Z)));
+    h.move_to(a);
+    h.key_hold(Key::Tab, true);
+    h.press(a, true);
+    for i in 1..=10 {
+        h.move_to(a + (b - a) * (i as f32 / 10.0));
+    }
+    let on = h.st.fpoly.as_ref().unwrap().raycast;
+    bad(&mut log, on, "Tab held did not turn Raycast on");
+    h.shot("p6b/01-raycast-held");
+    h.press(b, false);
+    h.key_hold(Key::Tab, false);
+    h.steps(2);
+    let n = h.st.fpoly.as_ref().unwrap().sel_faces.len();
+    let off = !h.st.fpoly.as_ref().unwrap().raycast;
+    bad(&mut log, n == 2 && off, &format!("Raycast held: {n} faces, off after: {off}"));
+    log.note(h, &format!("Tab held, a stroke from the top to the front: {n} faces picked, no ring, no trail; Tab let go: Raycast off ({off})"), o, Some(true), "02-raycast-let-go");
+
+    // 2. The symmetry's plane: World X through the origin, then Object X
+    // through a cube moved off it
+    h.key_now(Key::Num4);
+    h.st.fpoly.as_mut().unwrap().set_symmetry(Some(Symmetry { axis: 0, space: SymSpace::World }));
+    pt_look(h, Vec3::new(0.0, 10.0, 0.0), 170.0, 0.7, 0.45);
+    log.note(h, "symmetry X (World): its plane drawn red, dashed, round the objects", o, Some(true), "03-sym-world");
+    let o2 = pt_cube(h, 70.0);
+    h.st.fpoly.as_mut().unwrap().set_symmetry(Some(Symmetry { axis: 2, space: SymSpace::Object }));
+    h.key_now(Key::Num3);
+    pt_look(h, Vec3::new(70.0, 10.0, 0.0), 150.0, 0.7, 0.45);
+    log.note(h, "symmetry Z (Object) on the second cube: its plane blue through its middle", o2, Some(true), "04-sym-object");
+    h.st.fpoly.as_mut().unwrap().set_symmetry(None);
+    h.steps(2);
+
+    // 3. Border edges: a cube's top deleted, a plane
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o2);
+    pt_click_face(h, o2, pt_face(&m, y), false);
+    h.key(Key::Delete);
+    h.steps(2);
+    let nb = nurbs_app::fpoly::draw::borders(&pt_obj(h, o2)).len();
+    bad(&mut log, nb == 4, &format!("the open box has {nb} border edges"));
+    pt_look(h, Vec3::new(70.0, 10.0, 0.0), 130.0, 0.7, 0.8);
+    log.note(h, &format!("the second cube's top deleted: {nb} border edges, thick and blue"), o2, Some(false), "05-borders-box");
+    let pl = p5_prim(h, Prim::Plane, 150.0);
+    let np = nurbs_app::fpoly::draw::borders(&pt_obj(h, pl)).len();
+    bad(&mut log, np >= 4, &format!("the plane has {np} border edges"));
+    h.key_now(Key::Num4);
+    let m = pt_obj(h, pl);
+    h.click(pt_screen(h, m.face_centre(0)));
+    log.note(h, &format!("a plane, picked in Object mode: {np} border edges blue over its yellow wire"), pl, Some(false), "06-borders-plane");
+    let nc = nurbs_app::fpoly::draw::borders(&pt_obj(h, o)).len();
+    bad(&mut log, nc == 0, &format!("the closed cube has {nc} border edges"));
+
+    // 4. The Array (Ctrl + Shift + D): its grips and its window beside it
+    let c = pt_cube(h, 260.0);
+    h.key_now(Key::Num4);
+    pt_keys(h, Modifiers::CTRL | Modifiers::SHIFT, Key::D);
+    h.steps(3);
+    let (lo, hi) = pt_obj(h, c).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 200.0, 0.45, 0.45);
+    let open = h.st.fpoly.as_ref().unwrap().open_array().is_some();
+    let gs = h.st.fpoly.as_ref().unwrap().array_grips().len();
+    bad(&mut log, open && gs == 2, &format!("the Array open: {open}, {gs} grips"));
+    let a0 = array_of(h, c);
+    log.note(h, &format!("Ctrl + Shift + D: an Array of {} ({} grips, its window beside it, no move gizmo)", a0.count, gs), c, Some(true), "07-array-open");
+    // the step's square dragged out along X
+    if let Some(s) = grip(h, Grip::Step) {
+        h.move_to(s);
+        h.steps(2);
+        h.shot("p6b/08-step-hover");
+        h.drag(s, s + egui::vec2(60.0, 0.0), 12, false);
+        h.shot("p6b/09-step-drag");
+        h.press(s + egui::vec2(60.0, 0.0), false);
+        h.steps(2);
+    } else {
+        bad(&mut log, false, "no step grip");
+    }
+    let a1 = array_of(h, c);
+    bad(&mut log, a1.gap > a0.gap + 1.0, &format!("the step dragged: gap {:.2} → {:.2}", a0.gap, a1.gap));
+    log.note(h, &format!("the step's square dragged 60 points right: gap {:.2} → {:.2} mm", a0.gap, a1.gap), c, Some(true), "10-step-done");
+    // the count's arrow pulled out
+    let (lo, hi) = pt_obj(h, c).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3() + Vec3::new(40.0, 0.0, 0.0), 300.0, 0.45, 0.45);
+    if let Some(s) = grip(h, Grip::Count) {
+        let to = s + egui::vec2(160.0, 0.0);
+        h.drag(s, to, 16, false);
+        h.shot("p6b/11-count-drag");
+        h.press(to, false);
+        h.steps(2);
+    } else {
+        bad(&mut log, false, "no count grip");
+    }
+    let a2 = array_of(h, c);
+    bad(&mut log, a2.count > a1.count, &format!("the count's arrow pulled: {} → {}", a1.count, a2.count));
+    let (lo, hi) = pt_obj(h, c).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 360.0, 0.45, 0.45);
+    log.note(h, &format!("the arrow pulled out 160 points: {} → {} copies, x from {:.1} to {:.1}", a1.count, a2.count, lo.x, hi.x), c, Some(true), "12-count-done");
+    // one undo step per drag
+    pt_keys(h, Modifiers::CTRL, Key::Z);
+    h.steps(3);
+    let a3 = array_of(h, c);
+    bad(&mut log, a3.count == a1.count && (a3.gap - a1.gap).abs() < 1e-9, &format!("Ctrl + Z after the count drag: {} copies, gap {:.2}", a3.count, a3.gap));
+    log.note(h, &format!("Ctrl + Z: back to {} copies, gap {:.2} (one step per drag)", a3.count, a3.gap), c, Some(true), "13-undo");
+    pt_keys(h, Modifiers::CTRL, Key::Y);
+    h.steps(3);
+
+    // 5. Radial (its window's switch, set here as a click would): the
+    // first copy's square sets the count, the arrow the angle, the dot the
+    // centre
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        if let Some((obj, key, a)) = p.open_array() {
+            let (mid, size) = p.array_source().unwrap();
+            p.checkpoint("Array");
+            p.set_array(Array { kind: ArrayKind::Radial, count: 6, axis: [0.0, 1.0, 0.0], centre: (mid - DVec3::X * size.x.max(size.z) * 1.8).to_array(), angle: 360.0, ..a });
+            let _ = (obj, key);
+        } else {
+            log.bad += 1;
+            log.lines.push("!! the Array was not open for Radial".into());
+        }
+    }
+    h.steps(3);
+    let ar = array_of(h, c);
+    let ctr = DVec3::from_array(ar.centre);
+    // far enough that the arc's arrow is not under the help box
+    pt_look(h, ctr.as_vec3() + Vec3::new(10.0, 10.0, 0.0), 380.0, 0.6, 1.0);
+    log.note(h, &format!("Radial, {} round Y: the first copy's square, the arc's arrow, the centre's dot", ar.count), c, Some(true), "14-radial");
+    if let (Some(s), Some(cs)) = (grip(h, Grip::Count), Some(pt_screen(h, ctr))) {
+        // turned closer to the source: more copies
+        let v = s - cs;
+        let rot = |v: egui::Vec2, t: f32| egui::vec2(v.x * t.cos() - v.y * t.sin(), v.x * t.sin() + v.y * t.cos());
+        let mut last = s;
+        for i in 1..=12 {
+            last = cs + rot(v, 0.5 * i as f32 / 12.0);
+            if i == 1 {
+                h.press(s, true);
+            }
+            h.move_to(last);
+        }
+        h.shot("p6b/15-radial-count-drag");
+        h.press(last, false);
+        h.steps(2);
+    }
+    let ar2 = array_of(h, c);
+    bad(&mut log, ar2.count != ar.count, &format!("the first copy turned: {} → {}", ar.count, ar2.count));
+    log.note(h, &format!("the first copy's square turned towards the source: {} → {} copies", ar.count, ar2.count), c, Some(true), "16-radial-count");
+    if let (Some(s), Some(cs)) = (grip(h, Grip::Angle), Some(pt_screen(h, ctr))) {
+        let v = s - cs;
+        let rot = |v: egui::Vec2, t: f32| egui::vec2(v.x * t.cos() - v.y * t.sin(), v.x * t.sin() + v.y * t.cos());
+        h.press(s, true);
+        let mut last = s;
+        for i in 1..=16 {
+            last = cs + rot(v, 1.6 * i as f32 / 16.0);
+            h.move_to(last);
+        }
+        h.shot("p6b/17-radial-angle-drag");
+        h.press(last, false);
+        h.steps(2);
+    }
+    let ar3 = array_of(h, c);
+    bad(&mut log, (ar3.angle - ar2.angle).abs() > 10.0, &format!("the arc's arrow turned: {:.0}° → {:.0}°", ar2.angle, ar3.angle));
+    log.note(h, &format!("the arc's arrow turned back: {:.0}° → {:.0}° ({} copies)", ar2.angle, ar3.angle, ar3.count), c, Some(true), "18-radial-angle");
+    if let Some(s) = grip(h, Grip::Centre) {
+        h.drag(s, s + egui::vec2(-50.0, 0.0), 10, true);
+        h.steps(2);
+    }
+    let ar4 = array_of(h, c);
+    let moved = (DVec3::from_array(ar4.centre) - DVec3::from_array(ar3.centre)).length();
+    bad(&mut log, moved > 1.0, &format!("the centre's dot dragged: moved {moved:.2} mm"));
+    log.note(h, &format!("the centre's dot dragged 50 points left: moved {moved:.2} mm"), c, Some(true), "19-radial-centre");
+
+    // 6. Closed (Enter, a click on nothing), then opened again from its
+    // step in the Sub Outliner
+    h.key(Key::Enter);
+    h.click(pos2(1300.0, 820.0));
+    h.steps(3);
+    let closed = h.st.fpoly.as_ref().unwrap().open_array().is_none();
+    bad(&mut log, closed, "the Array stayed open after a click on nothing");
+    let i = h.st.fpoly.as_ref().unwrap().scene.get(c).map(|o| o.steps().iter().position(|s| matches!(s, forme_poly::scene::Step::Edit(k) if matches!(o.edits[*k].op, EditOp::Array(_))))).flatten();
+    if let Some(i) = i {
+        h.st.select_item(nurbs_app::common::Item::Step(c, i));
+        h.steps(3);
+    }
+    let again = h.st.fpoly.as_ref().unwrap().open_array().is_some();
+    bad(&mut log, again, "the Sub Outliner's Array step did not open it again");
+    log.note(h, &format!("closed by a click on nothing ({closed}), its step clicked in the Sub Outliner: open again ({again})"), c, Some(true), "20-reopened");
+
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/p6b.txt", h.out), text);
+    eprintln!("p6b: {} problem line(s)", log.bad);
 }
 
 fn o_steps_len(p: &nurbs_app::fpoly::AppState, obj: u32) -> usize {

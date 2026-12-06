@@ -23,6 +23,7 @@ pub fn run(ctx: &egui::Context, st: &mut AppState) {
     left_panel(ctx, st);
     help_box(ctx, st, screen);
     modifier_popup(ctx, st);
+    array_pop(ctx, st);
     overlay(ctx, st, screen);
     st.refresh();
     if st.toast.as_ref().map(|t| st.now > t.until).unwrap_or(false) {
@@ -42,6 +43,7 @@ pub fn run_embedded(ctx: &egui::Context, st: &mut AppState) {
     st.screen = [screen.width(), screen.height()];
     viewport(ctx, st, screen);
     keys(ctx, st);
+    array_pop(ctx, st);
     overlay(ctx, st, screen);
     st.refresh();
 }
@@ -134,6 +136,8 @@ fn viewport(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
 
 fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
     let mut gesture = Gesture::None;
+    // an open Array's grips (Plasticity's): the left or the middle button
+    let grip = if !m.alt && (b == 0 || b == 2) && !st.raycast && st.tool != Tool::Cut { st.array_grip_at(p) } else { None };
     if m.alt {
         gesture = Gesture::Nav;
     } else {
@@ -150,6 +154,15 @@ fn pressed_at(st: &mut AppState, b: u8, p: Vec2, m: egui::Modifiers) {
             }
             0 if st.weld => {
                 gesture = if st.begin_weld(p) { Gesture::Weld } else { Gesture::Pending };
+            }
+            // Tab held (Softimage's Raycast): the press takes what is under
+            // the pointer and the drag goes on painting, over the gizmo too
+            0 if st.raycast && st.tool != Tool::Cut => {
+                st.begin_paint(p, m.shift, m.ctrl || m.command);
+                gesture = Gesture::Paint;
+            }
+            0 | 2 if grip.is_some_and(|g| st.begin_array_grip(g, p)) => {
+                gesture = Gesture::Gizmo;
             }
             0 => {
                 if st.tool != Tool::Cut {
@@ -261,18 +274,8 @@ fn moved(st: &mut AppState, pr: Press, delta: Vec2, mods: egui::Modifiers) {
         if let Some(x) = &mut st.press {
             x.moved = true;
             if x.gesture == Gesture::Pending && x.button == 0 {
-                x.gesture = if st.tool == Tool::Cut {
-                    Gesture::None
-                } else if st.raycast {
-                    Gesture::Paint
-                } else {
-                    Gesture::Marquee
-                };
+                x.gesture = if st.tool == Tool::Cut { Gesture::None } else { Gesture::Marquee };
             }
-        }
-        // Softimage's Raycast (Tab): the drag paints the selection
-        if st.press.as_ref().is_some_and(|x| x.gesture == Gesture::Paint) && st.paint.is_none() {
-            st.begin_paint(pr.at, pr.shift, pr.ctrl);
         }
     }
     match pr.gesture {
@@ -291,6 +294,8 @@ fn moved(st: &mut AppState, pr: Press, delta: Vec2, mods: egui::Modifiers) {
             let snap = if st.embedded { st.snap_default != pr.ctrl } else { pr.ctrl };
             if st.drag_is_arrow() {
                 st.update_arrow(p, snap)
+            } else if st.drag_is_array() {
+                st.update_array_grip(p, snap)
             } else if st.drag_is_offset() {
                 st.update_offset(p, snap)
             } else {
@@ -343,18 +348,20 @@ fn released(st: &mut AppState, p: Vec2, m: egui::Modifiers) {
 // ---- keys ----------------------------------------------------------------
 
 fn keys(ctx: &egui::Context, st: &mut AppState) {
-    // Tab (Softimage's Raycast): egui's focus moving to a widget undone,
-    // unless a text field is being typed in
-    if !ctx.text_edit_focused() && ctx.input(|i| i.key_pressed(Key::Tab) && !i.modifiers.any()) {
+    // Tab held: Softimage's Raycast (XSI's supra mode, Maya's Tab), let go:
+    // the rectangle again; egui's focus moving to a widget undone, unless
+    // a text field is being typed in
+    let typing = ctx.text_edit_focused();
+    if !typing && ctx.input(|i| i.key_pressed(Key::Tab)) {
         ctx.memory_mut(|m| {
             m.move_focus(egui::FocusDirection::None);
             if let Some(id) = m.focused() {
                 m.surrender_focus(id);
             }
         });
-        crate::fpoly::journal::note("key Tab".to_string());
-        st.toggle_raycast();
     }
+    let held = !typing && ctx.input(|i| i.key_down(Key::Tab));
+    st.set_raycast(held);
     if ctx.egui_wants_keyboard_input() {
         return;
     }
@@ -730,8 +737,6 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     st.array();
                 }
                 widgets::island_sep(ui);
-                select_controls(ui, st);
-                widgets::island_sep(ui);
                 sym_controls(ui, st);
                 widgets::island_sep(ui);
                 if widgets::icon_btn(ui, Icon::Undo, false, "Undo (Ctrl + Z)", 28.0).clicked() {
@@ -751,17 +756,6 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
 /// The live symmetry (Maya's): Off, X, Y, Z, and World / Object (the
 /// plane through the world's origin or the object's middle). Drawn in the
 /// app's centre island (Poly tab) and in the standalone top bar.
-/// The selection tool (the centre island, Poly's own): the rectangle or
-/// Softimage's Raycast (Tab).
-pub fn select_controls(ui: &mut egui::Ui, st: &mut AppState) {
-    let items = [(false, "RECT", ""), (true, "RAYCAST", "TAB")];
-    if let Some(r) = widgets::seg_inline(ui, "poly-raycast", &items, st.raycast) {
-        if r != st.raycast {
-            st.toggle_raycast();
-        }
-    }
-}
-
 pub fn sym_controls(ui: &mut egui::Ui, st: &mut AppState) {
     use crate::fpoly::sym::{SymSpace, Symmetry};
     let small = |ui: &mut egui::Ui, t: &str| {
@@ -811,7 +805,7 @@ fn left_panel(ctx: &egui::Context, st: &mut AppState) {
             ui.add_space(4.0);
             widgets::section(ui, "Objects");
             outliner(ui, st);
-            if st.last_open() && !matches!(st.last, Some(Last::Bevel { .. })) {
+            if st.last_open() && !matches!(st.last, Some(Last::Bevel { .. } | Last::Array { .. })) {
                 last_card(ui, st);
             }
             if st.mode == Mode::Edge {
@@ -1210,7 +1204,11 @@ pub fn dock_kind(st: &AppState) -> Option<&'static str> {
     if popup_subject(st).is_some() {
         return Some("Poly modifiers");
     }
-    // the operation just made first (a Solidify or an Array in Object mode)
+    // the operation just made first (a Solidify in Object mode); an Array
+    // has its own window beside it (`array_pop`), nothing docked meanwhile
+    if st.open_array().is_some() {
+        return None;
+    }
     if st.last_open() && !matches!(st.last, Some(Last::Bevel { .. })) {
         return Some("Poly operation");
     }
@@ -1331,18 +1329,23 @@ fn last_card(ui: &mut egui::Ui, st: &mut AppState) {
     }
 }
 
-/// Blender's Array, set from its card: Linear or Radial, the count, the
-/// axis, the offsets (relative to the source's size, and a gap in mm) or
-/// the angle and the radius round the axis, Merge.
+/// Blender's Array, set from its window (`array_pop`): Linear or Radial,
+/// the axis, the count, the offsets (relative to the source's size, and a
+/// gap in mm) or the angle and the radius round the axis, Merge. Each
+/// gesture (a slider dragged, a chip clicked) is one undo step "Array".
 fn array_card(ui: &mut egui::Ui, st: &mut AppState, a: forme_poly::tools::Array) {
     use forme_poly::tools::ArrayKind;
-    widgets::section(ui, "Array");
     let (mid, size) = st.array_source().unwrap_or((DVec3::ZERO, DVec3::splat(10.0)));
     let mut b = a.clone();
+    // a slider's drag begun: its first change is a new undo step
+    let fresh = egui::Id::new("poly-array-gesture");
+    let mut started = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if widgets::chip(ui, None, "Linear", a.kind == ArrayKind::Linear, "Each copy moved along the axis from the one before").clicked() {
+        if widgets::chip(ui, None, "Linear", a.kind == ArrayKind::Linear, "Each copy moved along the axis from the one before").clicked() && a.kind != ArrayKind::Linear {
             b.kind = ArrayKind::Linear;
+            b.axis = [1.0, 0.0, 0.0];
+            started = true;
         }
         if widgets::chip(ui, None, "Radial", a.kind == ArrayKind::Radial, "The copies turned round the axis through a centre beside the source").clicked() && a.kind != ArrayKind::Radial {
             b.kind = ArrayKind::Radial;
@@ -1351,7 +1354,12 @@ fn array_card(ui: &mut egui::Ui, st: &mut AppState, a: forme_poly::tools::Array)
             b.centre = (mid - DVec3::X * size.x.max(size.z).max(1.0)).to_array();
             b.angle = 360.0;
             b.count = b.count.max(6);
+            started = true;
         }
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(egui::RichText::new(if a.kind == ArrayKind::Linear { "Along" } else { "Round" }).font(regular(12.5)).color(LABEL()));
         ui.add_space(8.0);
         for (k, name) in ["X", "Y", "Z"].iter().enumerate() {
             let mut ax = [0.0; 3];
@@ -1359,36 +1367,47 @@ fn array_card(ui: &mut egui::Ui, st: &mut AppState, a: forme_poly::tools::Array)
             let on = DVec3::from_array(a.axis).normalize_or(DVec3::X).dot(DVec3::from_array(ax)).abs() > 0.9999;
             if widgets::chip(ui, None, name, on, "The axis: along it (Linear), round it (Radial)").clicked() && !on {
                 b.axis = ax;
+                started = true;
             }
         }
     });
     let mut n = a.count as f64;
-    if pslider(ui, "Count", &mut n, Scale::Int(2.0, 64.0, 14.0), "").0 {
-        b.count = n.round().clamp(1.0, forme_poly::tools::ARRAY_MAX as f64) as usize;
+    let (ch, st0) = pslider(ui, "Count", &mut n, Scale::Int(2.0, 64.0, 14.0), "");
+    started |= st0;
+    if ch {
+        b.count = n.round().clamp(1.0, crate::fpoly::arrays::count_max() as f64) as usize;
     }
     let ax = DVec3::from_array(a.axis).normalize_or(DVec3::X);
     match a.kind {
         ArrayKind::Linear => {
             let mut r = a.rel;
-            if pslider(ui, "Relative", &mut r, Scale::Lin(0.0, 3.0), "×").0 {
+            let (ch, st0) = pslider(ui, "Relative", &mut r, Scale::Lin(0.0, 3.0), "×");
+            started |= st0;
+            if ch {
                 b.rel = (r * 100.0).round() / 100.0;
             }
             let ext = size.dot(ax).abs().max(1.0);
             let mut g = a.gap;
-            if pslider(ui, "Gap", &mut g, Scale::Lin(-ext, ext * 2.0), "mm").0 {
+            let (ch, st0) = pslider(ui, "Gap", &mut g, Scale::Lin(-ext, ext * 2.0), "mm");
+            started |= st0;
+            if ch {
                 b.gap = round_sig(g);
             }
         }
         ArrayKind::Radial => {
             let mut an = a.angle;
-            if pslider(ui, "Angle", &mut an, Scale::Lin(0.0, 360.0), "°").0 {
+            let (ch, st0) = pslider(ui, "Angle", &mut an, Scale::Lin(0.0, 360.0), "°");
+            started |= st0;
+            if ch {
                 b.angle = an.round();
             }
             // the centre's distance from the source's middle, across the axis
             let c = DVec3::from_array(a.centre);
             let off = (c - mid) - ax * (c - mid).dot(ax);
             let mut rad = off.length().max(0.01);
-            if pslider(ui, "Radius", &mut rad, Scale::Log(0.01, 1000.0), "mm").0 {
+            let (ch, st0) = pslider(ui, "Radius", &mut rad, Scale::Log(0.01, 1000.0), "mm");
+            started |= st0;
+            if ch {
                 let way = if off.length() > 1e-9 { off / off.length() } else { ax.any_orthonormal_vector() };
                 b.centre = (mid + ax * (c - mid).dot(ax) + way * rad).to_array();
             }
@@ -1396,10 +1415,181 @@ fn array_card(ui: &mut egui::Ui, st: &mut AppState, a: forme_poly::tools::Array)
     }
     if widgets::chip(ui, None, "Merge", a.merge, "The points the copies share made one").clicked() {
         b.merge = !a.merge;
+        started = true;
+    }
+    if started {
+        ui.ctx().data_mut(|d| d.insert_temp(fresh, true));
     }
     if b != a {
+        if ui.ctx().data_mut(|d| d.remove_temp::<bool>(fresh)).unwrap_or(false) {
+            st.checkpoint("Array");
+        }
         st.set_array(b);
     }
+}
+
+/// The open Array's attribute editor (Plasticity's dialog, Maya's
+/// attribute editor): a window beside the Array on screen, placed once
+/// for each Array opened (its grip then moves it, a double-click on its
+/// title puts it back), its attributes live.
+pub fn array_pop(ctx: &egui::Context, st: &mut AppState) {
+    let Some((obj, key, a)) = st.open_array() else { return };
+    if st.press.as_ref().is_some_and(|p| p.gesture == Gesture::Marking) {
+        return;
+    }
+    const W: f32 = 268.0;
+    let view = st.view_rect.map(|v| Rect::from_min_max(pos2(v[0], v[1]), pos2(v[2], v[3]))).unwrap_or(ctx.content_rect());
+    // the Array's box on screen: the window right of it, else left of it
+    let place = || -> Pos2 {
+        let Some((l, h)) = st.mesh_of(obj).and_then(|m| m.bounds()) else { return view.center() };
+        let mut r = Rect::NOTHING;
+        for k in 0..8 {
+            let q = DVec3::new(if k & 1 == 0 { l.x } else { h.x }, if k & 2 == 0 { l.y } else { h.y }, if k & 4 == 0 { l.z } else { h.z });
+            if let Some(s) = st.view().project(q.as_vec3()) {
+                r.extend_with(pos2(s[0], s[1]));
+            }
+        }
+        if !r.is_positive() {
+            return view.center();
+        }
+        let est = 250.0;
+        let x = if r.max.x + 28.0 + W <= view.max.x - 12.0 {
+            r.max.x + 28.0
+        } else if r.min.x - 28.0 - W >= view.min.x + 12.0 {
+            r.min.x - 28.0 - W
+        } else {
+            view.max.x - 12.0 - W
+        };
+        let y = r.center().y - est * 0.5;
+        pos2(x, y.clamp(view.min.y + 12.0, (view.max.y - est - 12.0).max(view.min.y + 12.0)))
+    };
+    let id = egui::Id::new(("poly-array-pop", obj, key));
+    let at = place();
+    let reset = ctx.data_mut(|d| d.remove_temp::<bool>(id.with("reset"))).unwrap_or(false);
+    let mut area = egui::Area::new(id).order(egui::Order::Foreground).default_pos(at).movable(true).constrain_to(view);
+    if reset {
+        area = area.current_pos(at);
+    }
+    let r = area.show(ctx, |ui| {
+        widgets::op_island().show(ui, |ui| {
+            ui.set_width(W - 24.0);
+            ui.horizontal(|ui| {
+                // its grip (the whole window moves by any empty part)
+                let (gr, gresp) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::click());
+                for i in 0..3 {
+                    for j in 0..2 {
+                        ui.painter().circle_filled(pos2(gr.min.x + 2.5 + j as f32 * 5.0, gr.min.y + 3.0 + i as f32 * 5.0), 1.2, TEXT2());
+                    }
+                }
+                if gresp.double_clicked() {
+                    ctx.data_mut(|d| d.insert_temp(id.with("reset"), true));
+                }
+                ui.label(egui::RichText::new("Array").font(semibold(15.0)).color(TEXT_STRONG()));
+                let name = st.scene.get(obj).map(|o| o.name.clone()).unwrap_or_default();
+                ui.label(egui::RichText::new(name).font(regular(12.0)).color(TEXT2()));
+            });
+            ui.add_space(2.0);
+            array_card(ui, st, a);
+            if let Some(t) = &st.readout {
+                ui.label(egui::RichText::new(t.clone()).font(regular(11.5)).color(TEXT2()));
+            }
+        });
+    });
+    crate::scope::mark(ctx, r.response.rect.shrink(4.0), "Poly Array editor");
+}
+
+/// An open Array in the view (`overlay`): a dot at each copy's middle (the
+/// source's ringed) joined by a dashed line (Radial: the arc and its axis),
+/// and its grips; the one under the pointer or held lit, its value by it.
+/// True when it is shown (the manipulator is not, then).
+fn draw_array(painter: &egui::Painter, st: &AppState) -> bool {
+    use forme_poly::tools::ArrayKind;
+    let Some((a, pts)) = st.array_marks() else { return false };
+    let view = st.view();
+    let proj = |p: DVec3| view.project(p.as_vec3()).map(|s| pos2(s[0], s[1]));
+    let col = theme::accent();
+    let dash = |line: &[Pos2]| {
+        if line.len() >= 2 {
+            painter.add(egui::Shape::dashed_line(line, Stroke::new(1.2, theme::tint(col, 0.6)), 5.0, 4.0));
+        }
+    };
+    let screen: Vec<Option<Pos2>> = pts.iter().map(|q| proj(*q)).collect();
+    match a.kind {
+        ArrayKind::Linear => {
+            let line: Vec<Pos2> = screen.iter().flatten().copied().collect();
+            dash(&line);
+        }
+        ArrayKind::Radial => {
+            let (c, r0, n) = crate::fpoly::arrays::radial_frame(&a, pts[0]);
+            let total = if a.angle.abs() >= 360.0 - 1e-6 { 360.0 } else { crate::fpoly::arrays::each_angle(&a) * (a.count.max(1) - 1) as f64 };
+            let steps = ((total.abs() / 4.0).ceil() as usize).max(2);
+            let arc: Vec<Pos2> = (0..=steps).filter_map(|i| proj(c + glam::DQuat::from_axis_angle(n, (total * i as f64 / steps as f64).to_radians()) * r0)).collect();
+            dash(&arc);
+            // the axis, a little past the circle's middle
+            let reach = r0.length().max(5.0) * 0.35;
+            if let (Some(u), Some(v)) = (proj(c - n * reach), proj(c + n * reach)) {
+                painter.line_segment([u, v], Stroke::new(1.2, theme::tint(col, 0.8)));
+            }
+        }
+    }
+    for (k, s) in screen.iter().enumerate() {
+        let Some(s) = s else { continue };
+        if k == 0 {
+            painter.circle_stroke(*s, 5.0, Stroke::new(1.5, col));
+        }
+        painter.circle_filled(*s, 2.6, col);
+    }
+    let held = st.array_grip_held();
+    let hot = if st.press.is_none() { st.array_grip_at(st.pointer) } else { None };
+    let dark = Color32::from_rgb(0x20, 0x22, 0x26);
+    let mut lit = None;
+    for g in st.array_grips() {
+        if held.is_some() && held != Some(g.grip) {
+            continue;
+        }
+        let on = hot == Some(g.grip) || held == Some(g.grip);
+        let Some(q) = proj(g.at) else { continue };
+        match (g.grip, g.from.and_then(|f| proj(f))) {
+            (_, Some(f)) => {
+                painter.circle_filled(f, 2.0, col);
+                // a dark rim under it, so it reads over a light part
+                crate::gizmo::arrow(painter, f, q, dark, if on { 4.6 } else { 3.8 });
+                crate::gizmo::arrow(painter, f, q, if on { theme::HOT } else { col }, if on { 2.8 } else { 2.0 });
+            }
+            (crate::fpoly::arrays::Grip::Centre, None) => {
+                painter.circle_filled(q, if on { 6.0 } else { 5.0 }, if on { theme::HOT } else { col });
+                painter.circle_stroke(q, if on { 6.0 } else { 5.0 }, Stroke::new(1.0, dark));
+            }
+            (_, None) => {
+                let r = if on { 5.5 } else { 4.5 };
+                painter.rect(Rect::from_center_size(q, vec2(r * 2.0, r * 2.0)), 1.5, if on { theme::HOT } else { Color32::WHITE }, Stroke::new(1.0, dark), StrokeKind::Middle);
+            }
+        }
+        if on {
+            lit = Some((g.grip, q));
+        }
+    }
+    use crate::fpoly::arrays::Grip;
+    if let Some((g, q)) = lit {
+        let text = match (held, &st.readout) {
+            (Some(_), Some(t)) => t.trim_start_matches("Array · ").to_string(),
+            _ => match (g, a.kind) {
+                (Grip::Step, _) => "Step · drag along".to_string(),
+                (Grip::Count, ArrayKind::Linear) => format!("{} in all · pull: more", a.count),
+                (Grip::Count, ArrayKind::Radial) => format!("{} in all · drag round", a.count),
+                (Grip::Angle, _) => format!("Angle {}° · drag round", fmt(if a.angle.abs() >= 360.0 - 1e-6 { 360.0 } else { a.angle })),
+                (Grip::Centre, _) => "Centre · drag".to_string(),
+            },
+        };
+        let g = painter.layout_no_wrap(text, medium(12.0), theme::HOT);
+        let r = Rect::from_min_size(q + vec2(14.0, 12.0), g.size() + vec2(14.0, 8.0));
+        painter.rect(r, 6.0, PANEL(), Stroke::new(1.0, theme::HOT), StrokeKind::Inside);
+        painter.galley(r.min + vec2(7.0, 4.0), g, theme::HOT);
+    } else if let Some(Some(last)) = screen.last() {
+        let kind = if a.kind == ArrayKind::Linear { "Linear" } else { "Radial" };
+        crate::viewport::chip(painter, *last + vec2(12.0, -10.0), Align2::LEFT_BOTTOM, &format!("Array · {kind} · {}", a.count), col, col);
+    }
+    true
 }
 
 /// How a slider's track maps its value: Width over ratios (a log scale:
@@ -1556,10 +1746,10 @@ pub fn help_lines(st: &AppState) -> (&'static str, Vec<(&'static str, &'static s
     let lines: &[(&str, &str)] = match (st.tool, st.mode) {
         (Tool::Create(_), _) => &[("Move", "it follows the pointer: on a face (its middle catches), else the ground"), ("Click", "put there"), ("Ctrl", "no catch"), ("Esc / right click", "cancel")],
         (Tool::Cut, _) => &[("S / K", "Multi-Cut (Maya's Knife)"), ("Click", "a point on an edge (a corner catches), joined to the one before"), ("Shift", "steps of 25 %"), ("Ctrl + click", "an edge loop (shown first)"), ("First point", "closes the chain"), ("Backspace", "the last point back"), ("Enter / Esc / Q / W", "done")],
-        (_, Mode::Object) => &[("1 2 3", "Vertex, Edge, Face"), ("Right drag", "marking menu"), ("Pick 2+", "Union / Sub: live, the cutters stay movable"), ("Q W E R", "select, move, rotate, scale"), ("Alt + drag", "orbit, pan, zoom"), ("Ctrl + I", "isolate"), ("Alt + M", "mirror across X"), ("Alt + S", "solidify"), ("Ctrl + Shift + D", "array"), ("Ctrl + D", "duplicate")],
-        (_, Mode::Face) => &[("Ctrl + E", "extrude, in: it cuts"), ("Shift + drag", "extrude (on the gizmo: along its arrow)"), ("I", "inset"), ("B / Ctrl + B", "bevel its border"), ("Shift + B", "bridge two faces"), ("Shift + C", "connect: a cross in each"), ("S", "Multi-Cut"), ("Shift + A", "fill hole"), ("Alt + C", "circularize the border"), ("Alt + S", "solidify"), ("Ctrl + D", "copy the faces apart"), ("Del", "delete"), ("Middle drag", "the last operation's size"), ("Double-click", "the faces joined")],
-        (_, Mode::Edge) => &[("Shift + C", "connect: the ring's middles joined"), ("Ctrl + E", "extrude border edges"), ("Shift + drag", "quick edge extrude (on the gizmo: along its arrow)"), ("Shift + B", "bridge two runs of border edges"), ("Shift + M", "merge each piece to one point"), ("Shift + A", "fill the hole"), ("Alt + C", "circularize a loop"), ("B / Ctrl + B", "bevel"), ("S", "Multi-Cut"), ("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("Del", "delete edge: its faces made one"), ("Middle drag", "the last operation's size"), ("Shift + middle drag", "slide the edges (a bevel or Connect open: its segments)")],
-        (_, Mode::Vertex) => &[("Click", "the point nearest the pointer, even from the middle of a face"), ("W E R", "move, rotate, scale"), ("Shift + M", "merge (middle drag: the threshold)"), ("Shift + C", "connect two points of a face"), ("Shift + middle drag", "slide along an edge"), ("Alt + C", "circularize"), ("B", "bevel the edges between them"), ("S", "Multi-Cut"), ("Del", "delete: the faces round made one"), ("4", "Object mode")],
+        (_, Mode::Object) => &[("1 2 3", "Vertex, Edge, Face"), ("Tab held + drag", "Raycast: what the pointer passes over"), ("Right drag", "marking menu"), ("Pick 2+", "Union / Sub: live, the cutters stay movable"), ("Q W E R", "select, move, rotate, scale"), ("Alt + drag", "orbit, pan, zoom"), ("Ctrl + I", "isolate"), ("Alt + M", "mirror across X"), ("Alt + S", "solidify"), ("Ctrl + Shift + D", "array"), ("Ctrl + D", "duplicate")],
+        (_, Mode::Face) => &[("Tab held + drag", "Raycast: the faces the pointer passes over"), ("Ctrl + E", "extrude, in: it cuts"), ("Shift + drag", "extrude (on the gizmo: along its arrow)"), ("I", "inset"), ("B / Ctrl + B", "bevel its border"), ("Shift + B", "bridge two faces"), ("Shift + C", "connect: a cross in each"), ("S", "Multi-Cut"), ("Shift + A", "fill hole"), ("Alt + C", "circularize the border"), ("Alt + S", "solidify"), ("Ctrl + D", "copy the faces apart"), ("Del", "delete"), ("Middle drag", "the last operation's size"), ("Double-click", "the faces joined")],
+        (_, Mode::Edge) => &[("Tab held + drag", "Raycast: the edges the pointer passes over"), ("Shift + C", "connect: the ring's middles joined"), ("Ctrl + E", "extrude border edges"), ("Shift + drag", "quick edge extrude (on the gizmo: along its arrow)"), ("Shift + B", "bridge two runs of border edges"), ("Shift + M", "merge each piece to one point"), ("Shift + A", "fill the hole"), ("Alt + C", "circularize a loop"), ("B / Ctrl + B", "bevel"), ("S", "Multi-Cut"), ("H", "every hard edge"), ("Shift + H", "the booleans' seams"), ("Double-click", "a hard edge's run (a rim), else the loop"), ("> <", "grow, shrink"), ("Del", "delete edge: its faces made one"), ("Middle drag", "the last operation's size"), ("Shift + middle drag", "slide the edges (a bevel or Connect open: its segments)")],
+        (_, Mode::Vertex) => &[("Click", "the point nearest the pointer, even from the middle of a face"), ("Tab held + drag", "Raycast: the points the pointer passes over"), ("W E R", "move, rotate, scale"), ("Shift + M", "merge (middle drag: the threshold)"), ("Shift + C", "connect two points of a face"), ("Shift + middle drag", "slide along an edge"), ("Alt + C", "circularize"), ("B", "bevel the edges between them"), ("S", "Multi-Cut"), ("Del", "delete: the faces round made one"), ("4", "Object mode")],
     };
     let title = match (st.tool, st.mode) {
         (Tool::Create(k), _) => k.name(),
@@ -1601,10 +1791,75 @@ fn help_box(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
 
 /// Over the view: the vertices, the gizmo, the cut's line, the rectangle,
 /// the readout by the pointer, the toast, the marking menu.
+/// The live symmetry's plane as a pane round what it acts on, in its
+/// axis's colour (the Forme tab's Mirror plane, `viewport::draw_mirror`):
+/// World, round every object shown; Object, round the object worked on
+/// (else the first picked).
+fn sym_pane(st: &AppState) -> Option<(usize, [DVec3; 4])> {
+    use crate::fpoly::sym::SymSpace;
+    let s = st.symmetry?;
+    let a = s.axis.min(2);
+    let shown: Vec<u32> = st.scene.objects.iter().filter(|o| st.shown(o) && o.tool_of.is_none()).map(|o| o.id).collect();
+    let (ids, plane_of): (Vec<u32>, Option<u32>) = match s.space {
+        SymSpace::World => (shown.clone(), shown.first().copied()),
+        SymSpace::Object => {
+            let obj = st.active.or_else(|| st.sel_objs.first().copied()).filter(|o| shown.contains(o))?;
+            (vec![obj], Some(obj))
+        }
+    };
+    let pl = match plane_of {
+        Some(o) => st.sym_plane(o)?,
+        None => crate::fpoly::sym::Plane { p: DVec3::ZERO, n: crate::fpoly::state::AXES[a] },
+    };
+    let mut lo = DVec3::splat(f64::INFINITY);
+    let mut hi = DVec3::splat(f64::NEG_INFINITY);
+    for id in ids {
+        if let Some((l, h)) = st.mesh_of(id).and_then(|m| m.bounds()) {
+            lo = lo.min(l);
+            hi = hi.max(h);
+        }
+    }
+    if !lo.is_finite() || !hi.is_finite() {
+        lo = DVec3::splat(-20.0);
+        hi = DVec3::splat(20.0);
+    }
+    let pad = (hi - lo).max_element().max(10.0) * 0.12;
+    let (lo, hi) = (lo - DVec3::splat(pad), hi + DVec3::splat(pad));
+    let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+    let corner = |su: bool, sv: bool| {
+        let mut q = DVec3::ZERO;
+        q[a] = pl.p[a];
+        q[u] = if su { hi[u] } else { lo[u] };
+        q[v] = if sv { hi[v] } else { lo[v] };
+        q
+    };
+    Some((a, [corner(false, false), corner(true, false), corner(true, true), corner(false, true)]))
+}
+
+fn draw_sym_plane(painter: &egui::Painter, st: &AppState) {
+    let Some((a, q)) = sym_pane(st) else { return };
+    let view = st.view();
+    let pts: Vec<Pos2> = q.iter().filter_map(|w| view.project(w.as_vec3()).map(|s| pos2(s[0], s[1]))).collect();
+    if pts.len() != 4 {
+        return;
+    }
+    let col = [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z][a];
+    painter.add(egui::Shape::convex_polygon(pts.clone(), theme::tint(col, 0.07), Stroke::NONE));
+    for i in 0..4 {
+        painter.add(egui::Shape::dashed_line(&[pts[i], pts[(i + 1) % 4]], Stroke::new(1.2, theme::tint(col, 0.75)), 6.0, 4.0));
+    }
+    // its name by the pane's highest corner on screen
+    let top = pts.iter().copied().fold(pts[0], |b, p| if p.y < b.y { p } else { b });
+    let space = st.symmetry.map(|s| s.space.name()).unwrap_or("World");
+    crate::viewport::chip(painter, top + vec2(8.0, -6.0), Align2::LEFT_BOTTOM, &format!("Symmetry {} · {}", ["X", "Y", "Z"][a], space), col, col);
+}
+
 fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("poly-over")));
     let view = st.view();
     let proj = |p: glam::DVec3| view.project(p.as_vec3()).map(|s| pos2(s[0], s[1]));
+    // the live symmetry's plane, drawn as the Forme tab's Mirror plane
+    draw_sym_plane(&painter, st);
     // vertices
     if st.mode == Mode::Vertex {
         if let Some(m) = st.active.and_then(|a| st.mesh_of(a)) {
@@ -1728,8 +1983,11 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             }
         }
     }
+    // an open Array's copies and grips (Plasticity's), in place of the
+    // manipulator
+    let array = draw_array(&painter, st);
     match st.tool {
-        _ if arrow.is_some() => {}
+        _ if arrow.is_some() || array => {}
         Tool::Move => {
             if let Some((c, tips)) = st.gizmo_tips() {
                 crate::gizmo::draw_move(&painter, c, &tips, over, held, picked);
@@ -1760,17 +2018,6 @@ fn overlay(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             let r = Rect::from_two_pos(p2(pr.at), p2(st.pointer));
             painter.rect(r, 0.0, theme::tint(theme::accent(), 0.08), Stroke::new(1.0, theme::tint(theme::accent(), 0.8)), StrokeKind::Middle);
         }
-    }
-    // the Raycast stroke (Tab): its trail, and a small ring at the
-    // pointer while Raycast is on
-    if let Some(s) = &st.paint {
-        let pts: Vec<Pos2> = s.trail.iter().map(|v| p2(*v)).collect();
-        if pts.len() > 1 {
-            painter.add(egui::Shape::line(pts, Stroke::new(1.5, theme::tint(crate::fpoly::draw::XSI_SEL, 0.75))));
-        }
-    }
-    if st.raycast && st.tool != Tool::Cut && !matches!(st.tool, Tool::Create(_)) && st.press.as_ref().is_none_or(|p| p.gesture == Gesture::Paint) && st.view_rect.is_none_or(|v| st.pointer.x > v[0] && st.pointer.x < v[2] && st.pointer.y > v[1] && st.pointer.y < v[3]) {
-        painter.circle_stroke(p2(st.pointer), 4.0, Stroke::new(1.2, theme::tint(crate::fpoly::draw::XSI_SEL, 0.9)));
     }
     // the readout by the pointer
     if let Some(t) = st.shown_readout().map(str::to_string) {

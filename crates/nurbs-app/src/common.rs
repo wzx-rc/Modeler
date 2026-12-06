@@ -300,6 +300,10 @@ impl AppState {
                 self.with_poly(|p| {
                     p.sel_objs = vec![id];
                     p.active = Some(id);
+                    // an Array: its grips and its attribute window again
+                    if key.is_some_and(|k| p.reopen_array(id, k)) {
+                        return;
+                    }
                     match key.and_then(|k| p.edit_made(id, k).ok()) {
                         Some(m) if !m.faces.is_empty() => {
                             p.set_mode(Mode::Face);

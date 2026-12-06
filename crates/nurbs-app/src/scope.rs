@@ -99,10 +99,10 @@ pub const ELEMENTS: &[Element] = &[
     el("Sculpt tools", SCULPT, "the brushes, new clay"),
     // Poly's own
     el("Poly tools", POLY, "Create, Booleans, Bevel, Inset, Extrude, Multi-Cut, Connect, Bridge, Merge, Fill Hole, Slide, Solidify, Circularize, Array, Mirror"),
-    el("Poly selection", POLY, "RECT / RAYCAST: the rectangle or Softimage's Raycast (Tab) (the centre island)"),
     el("Poly symmetry", POLY, "the live symmetry: Off, X, Y, Z, World / Object (the centre island)"),
     el("Poly modifiers", POLY, "an object's booleans and bevels, live (the operation window)"),
     el("Poly edges", POLY, "Hard, Seams, Grow, Shrink (the operation window, Edge mode)"),
+    el("Poly Array editor", POLY, "the open Array's attributes, a window beside it (Plasticity's), with its grips in the view"),
     el("Poly operation", POLY, "the last operation's settings: Extrude, Inset, Connect, Bridge, Merge, Slide, Solidify, Circularize, Array (the operation window)"),
     el("Poly marking menu", POLY, "the right button's menu on the Poly objects"),
     el("Poly status", POLY, "objects, faces, evaluation time"),

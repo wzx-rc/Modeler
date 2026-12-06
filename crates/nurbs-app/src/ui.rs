@@ -365,12 +365,6 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 crate::tab_anim::enter(ui, vec2(0.0, -6.0), |ui| match st.workspace {
                     Workspace::Sculpt => marked(ui, "Sculpt controls", |ui| sculpt_controls(ui, st)),
                     Workspace::Poly if shell => {
-                        marked(ui, "Poly selection", |ui| {
-                            island_sep(ui);
-                            if let Some(p) = poly_ed(st) {
-                                crate::fpoly::ui::select_controls(ui, p);
-                            }
-                        });
                         marked(ui, "Poly symmetry", |ui| {
                             island_sep(ui);
                             if let Some(p) = poly_ed(st) {

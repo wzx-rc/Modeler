@@ -8,6 +8,7 @@
 
 #![allow(deprecated)]
 
+pub mod arrays;
 pub mod draw;
 pub mod host;
 pub mod journal;

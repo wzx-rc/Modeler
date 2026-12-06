@@ -73,7 +73,7 @@ pub const H_SCALE_ALL: usize = 23;
 /// R's side squares (the common manipulator's, Forme's): 30 + 2 a + (the
 /// + side), the side across staying.
 pub const H_SIDE: usize = 30;
-const AXES: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z];
+pub const AXES: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z];
 
 /// The manipulator's frame (Maya's Axis Orientation, W, E or R held with a
 /// left click): the world's, the object's own, or the picked components'
@@ -226,6 +226,10 @@ pub enum Drag {
     /// Shift + middle press on picked points or edges: a Slide once the
     /// pointer has moved (its way picks the points' edges).
     SlidePending { start: Vec2 },
+    /// An open Array's grip dragged (Plasticity's, `fpoly::arrays`): the
+    /// Array as it was, where the drag began along what the grip moves,
+    /// the source's middle and size along the axis.
+    ArrayGrip { grip: crate::fpoly::arrays::Grip, a0: forme_poly::tools::Array, grab: DVec3, mid: DVec3, size: f64, scene_before: Scene },
 }
 
 pub struct Marking {
@@ -274,7 +278,8 @@ pub enum Gesture {
     Place,
     /// Target Weld: a point or an edge dragged onto another.
     Weld,
-    /// Softimage's Raycast (Tab on): the drag paints the selection.
+    /// Softimage's Raycast (Tab held, XSI's supra mode): the press and the
+    /// drag paint the selection.
     Paint,
     None,
 }
@@ -431,8 +436,10 @@ pub struct AppState {
     /// The closed groups' objects (the app's groups, `crate::groups`): a
     /// click on one of them takes them all, as in the other tabs.
     pub groups: Vec<Vec<u32>>,
-    /// Softimage XSI's Raycast selection (Tab): a drag paints what the
-    /// pointer passes over, only what is seen; off: the rectangle.
+    /// Softimage XSI's Raycast selection, while Tab is held (Maya's Tab,
+    /// XSI's U in supra mode: held, never a switch): a press or a drag
+    /// paints what the pointer passes over, only what is seen; let go,
+    /// the rectangle again.
     pub raycast: bool,
     /// A Raycast stroke under way: what it has touched already (each
     /// element toggled once by Shift), and whether it cleared first.
@@ -447,8 +454,9 @@ pub struct PaintStroke {
     pub shift: bool,
     pub ctrl: bool,
     pub before: Option<Picked>,
-    /// The points the pointer went through (the stroke drawn).
-    pub trail: Vec<Vec2>,
+    /// Where the pointer was last read (a quick sweep is read every 3
+    /// points in between). Nothing of the stroke is drawn (XSI).
+    pub last: Vec2,
 }
 
 impl AppState {
@@ -605,8 +613,12 @@ impl AppState {
             let now = std::mem::replace(&mut self.scene, s);
             let q = self.picked();
             self.redo.push((label.clone(), now, q));
+            let was = self.open_array().map(|(o, k, _)| (o, k));
             self.after_history();
             self.put_picked(p);
+            if let Some((o, k)) = was {
+                self.reopen_array(o, k);
+            }
             self.toast(format!("Undo {label}"), false);
         }
     }
@@ -620,8 +632,12 @@ impl AppState {
             let now = std::mem::replace(&mut self.scene, s);
             let q = self.picked();
             self.undo.push((label.clone(), now, q));
+            let was = self.open_array().map(|(o, k, _)| (o, k));
             self.after_history();
             self.put_picked(p);
+            if let Some((o, k)) = was {
+                self.reopen_array(o, k);
+            }
             self.toast(format!("Redo {label}"), false);
         }
     }
@@ -1885,6 +1901,13 @@ impl AppState {
         self.last = Some(last);
     }
 
+    /// A step's card opened again (`arrays::reopen_array`): as when it
+    /// was made, what it made picked.
+    pub(crate) fn reopen_last(&mut self, last: Last, made: &Made) {
+        self.took(last, made);
+        self.last_picked = Some(self.picked());
+    }
+
     /// The last operation made again at another size (and segments).
     pub fn redo_last(&mut self, v: f64, seg: usize) {
         self.redo_last_inner(v, seg);
@@ -2436,7 +2459,7 @@ impl AppState {
 
     // ---- picking ----------------------------------------------------------
 
-    fn screen_of(&self, p: DVec3) -> Option<Vec2> {
+    pub(crate) fn screen_of(&self, p: DVec3) -> Option<Vec2> {
         self.view().project(p.as_vec3()).map(|s| Vec2::new(s[0], s[1]))
     }
 
@@ -2753,13 +2776,13 @@ impl AppState {
 
     // ---- Raycast selection (Softimage XSI) ---------------------------------
 
-    /// Tab: the Raycast selection on or off (XSI's F10): a drag then
-    /// takes what the pointer passes over, seen only, in place of the
-    /// rectangle.
-    pub fn toggle_raycast(&mut self) {
-        self.raycast = !self.raycast;
-        let t = if self.raycast { "Raycast selection: drag over what to pick (Tab: the rectangle)" } else { "Rectangle selection (Tab: Raycast)" };
-        self.toast(t.to_string(), false);
+    /// Tab held or let go (`keys`): the Raycast selection while it is
+    /// held (a stroke under way goes on to its release).
+    pub fn set_raycast(&mut self, on: bool) {
+        if on != self.raycast {
+            crate::fpoly::journal::note(format!("Raycast {}", if on { "held" } else { "let go" }));
+        }
+        self.raycast = on;
     }
 
     /// A Raycast stroke begins at `at` (the press): with no Shift nor Ctrl
@@ -2774,20 +2797,20 @@ impl AppState {
                 Mode::Vertex => self.sel_verts.clear(),
             }
         }
-        self.paint = Some(PaintStroke { seen: Vec::new(), shift, ctrl, before: Some(before), trail: vec![at] });
+        self.paint = Some(PaintStroke { seen: Vec::new(), shift, ctrl, before: Some(before), last: at });
         self.paint_at(at);
     }
 
     /// The pointer moved during a stroke: every 3 points along its way
     /// read (a quick sweep skips nothing).
     pub fn update_paint(&mut self, p: Vec2) {
-        let Some(last) = self.paint.as_ref().and_then(|s| s.trail.last().copied()) else { return };
+        let Some(last) = self.paint.as_ref().map(|s| s.last) else { return };
         let n = ((p - last).length() / 3.0).ceil().max(1.0) as usize;
         for i in 1..=n {
             self.paint_at(last.lerp(p, i as f32 / n as f32));
         }
         if let Some(s) = self.paint.as_mut() {
-            s.trail.push(p);
+            s.last = p;
         }
     }
 
@@ -2956,6 +2979,10 @@ impl AppState {
     /// The symmetry turned on across an axis (None: off), said.
     pub fn set_symmetry(&mut self, s: Option<crate::fpoly::sym::Symmetry>) {
         self.symmetry = s;
+        // the WORLD / OBJECT switch shows the space it is in
+        if let Some(s) = s {
+            self.sym_space = s.space;
+        }
         match s {
             Some(s) => {
                 let before = Picked::default();
@@ -3362,6 +3389,10 @@ impl AppState {
     }
 
     pub fn gizmo_handle_at(&self, p: Vec2) -> Option<usize> {
+        // an open Array's grips stand in for the manipulator (Plasticity)
+        if self.open_array().is_some() {
+            return None;
+        }
         let q = egui::pos2(p.x, p.y);
         let part = match self.tool {
             Tool::Move => {
@@ -3677,6 +3708,12 @@ impl AppState {
                     self.push_undo(label, scene_before);
                     self.put_picked(now);
                     self.last_picked = Some(self.picked());
+                }
+            }
+            Some(Drag::ArrayGrip { scene_before, .. }) => {
+                // one undo step per drag (the Array made before stays one)
+                if scene_before != self.scene {
+                    self.push_undo("Array", scene_before);
                 }
             }
             Some(Drag::Arrow { scene_before, .. }) | Some(Drag::Offset { scene_before, .. }) => {

@@ -87,6 +87,34 @@ pub const XSI_SEL: egui::Color32 = egui::Color32::from_rgb(0xF2, 0x2E, 0x26);
 pub const XSI_HOT: egui::Color32 = egui::Color32::from_rgb(0xFF, 0x96, 0x8A);
 pub const XSI_OBJ: egui::Color32 = egui::Color32::from_rgb(0xFF, 0xD8, 0x3C);
 pub const XSI_OBJ_HOT: egui::Color32 = egui::Color32::from_rgb(0xE6, 0xDC, 0xA8);
+/// Border edges (an edge of one face only: a hole's rim, an open
+/// surface's outline) drawn thick and blue, Softimage's boundaries
+/// (Romain, 6 Dec., 15 h 48).
+pub const XSI_BORDER: egui::Color32 = egui::Color32::from_rgb(0x1E, 0x70, 0xFF);
+pub const BORDER_W: f32 = 2.6;
+
+/// A mesh's border edges: its half-edges whose way back no face has.
+pub fn borders(m: &Mesh) -> Vec<Vec<[f32; 3]>> {
+    let mut half: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+    for f in &m.faces {
+        for l in &f.loops {
+            for i in 0..l.len() {
+                half.insert((l[i], l[(i + 1) % l.len()]));
+            }
+        }
+    }
+    let mut out: Vec<(u32, u32)> = half.iter().copied().filter(|&(a, b)| a != b && !half.contains(&(b, a))).collect();
+    out.sort_unstable();
+    out.into_iter().map(|(a, b)| seg(m, a, b)).collect()
+}
+
+fn border_lines(m: &Mesh, out: &mut Vec<LineVertex>) {
+    let b = borders(m);
+    if !b.is_empty() {
+        let c = XSI_BORDER;
+        line_vertices(&b, [c.r(), c.g(), c.b(), 245], BORDER_W, out);
+    }
+}
 
 fn rgb(c: egui::Color32) -> [f32; 3] {
     [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0]
@@ -122,6 +150,7 @@ pub fn part(st: &AppState, slot0: u32, verts: &mut Vec<MeshVertex>, edges: &mut 
         }
         let lines: Vec<Vec<[f32; 3]>> = m.edges().iter().map(|&(a, b)| vec![m.pos[a as usize].as_vec3().to_array(), m.pos[b as usize].as_vec3().to_array()]).collect();
         line_vertices(&lines, [14, 15, 18, 235], 1.0, edges);
+        border_lines(m, edges);
     }
 }
 
@@ -195,13 +224,17 @@ pub fn overlay(st: &AppState, over: &mut Vec<LineVertex>) {
             let Some(m) = st.mesh_of(o.id) else { continue };
             let c = if picked { XSI_OBJ } else { XSI_OBJ_HOT };
             line_vertices(&wire(m), [c.r(), c.g(), c.b(), if picked { 235 } else { 150 }], if picked { 1.4 } else { 1.0 }, over);
+            // its borders stay blue over the wire
+            border_lines(m, over);
         }
     }
     if let Some(obj) = st.active {
         if let Some(m) = st.mesh_of(obj) {
             if st.mode == Mode::Edge || st.mode == Mode::Vertex || st.mode == Mode::Face {
-                // the active object's edges a little brighter
+                // the active object's edges a little brighter, its borders
+                // blue over them
                 line_vertices(&wire(m), [120, 126, 136, 120], 0.8, over);
+                border_lines(m, over);
             }
             let sel: Vec<Vec<[f32; 3]>> = st.sel_edges.iter().filter(|&&(a, b)| (a as usize) < m.pos.len() && (b as usize) < m.pos.len()).map(|&(a, b)| seg(m, a, b)).collect();
             let c = XSI_SEL;
