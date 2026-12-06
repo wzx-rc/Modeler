@@ -107,8 +107,9 @@ def style(prepared, status):
     base = GUIDE if guide else BORD
     color = {"lead": LEAD, "active": ACTIVE, "template": TEMPLATE}.get(status, base)
     selected = status in ("lead", "active")
-    # v0.19: lines twice as thick (Romain: "traits x2 plus gros").
-    width = (6.0 if selected else 3.0 if guide else 4.0)
+    # v0.19: lines twice as thick (Romain: "traits x2 plus gros"); v0.29.0: 30 %
+    # thinner (Romain, 6 Dec 2026 15 h 02: « Fait les traits 30% plus fin »).
+    width = (4.2 if selected else 2.1 if guide else 2.8)
     dot = 7.0 if selected else 5.0
     return {"color": color, "width": width, "dashed": guide, "dot": dot, "dot_color": base if selected else color}
 

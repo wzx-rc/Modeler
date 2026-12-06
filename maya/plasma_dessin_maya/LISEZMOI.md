@@ -1,4 +1,16 @@
-# PLASMA · Force Lines (v0.28.1)
+# PLASMA · Force Lines (v0.29.0)
+
+Fait en v0.29.0 (Romain, 6 déc 2026 15 h 02) :
+- **Ctrl+Z pendant le dessin** annule le dernier pas du dessin en cours : point posé, point ou poignée déplacé, trait à main levée ou sa continuation, rayon. Jusqu'au premier point, puis le dessin disparaît. Sans dessin en cours, Ctrl+Z reste celui de Maya.
+- **Bouton du milieu** :
+  - glisser sur un point du dessin en cours le déplace ;
+  - glisser sur un point d'un trait **déjà validé** le déplace aussi. Le trait est enregistré au relâché et son maillage suit (Ctrl+Z de Maya annule). Ça marche quel que soit l'outil, **et l'outil éteint** (page QUAD MESH ou BAKE) : un clic du milieu ailleurs que sur un trait reste celui de Maya. Sur un scan, le côté du trait revient tout seul quand Auto est coché.
+  - **glisser ailleurs pendant un Bevel ou un rectangle** règle le rayon : à droite plus rond, à gauche moins (jusqu'au coin vif).
+  - Maj + milieu règle toujours les segments, Alt + milieu reste la caméra.
+- **Traits 30 % plus fins** (traits validés, trait en cours, main levée, Classic).
+
+
+# Avant : v0.28.1
 
 Fait en v0.28.1 (d'après l'essai de la 0.28.0 dans Maya) :
 - **Fill d'une Draw Curve** : le bord du maillage garde au moins autant de points que la courbe tracée. Avant, il en gardait 22 pour une courbe de 41 et coupait la courbe par endroits. Sur la courbe de l'essai, l'angle minimum passe de 21° à 64° au sol (236 quads) et à 59° pour la même courbe sur la face avant, vue à plat.

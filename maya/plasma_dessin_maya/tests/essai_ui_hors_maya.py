@@ -743,6 +743,47 @@ assert not c.active and pal.pages.currentIndex() == 1 and pal.step_buttons[1].is
 pal.step_buttons[0].click()
 assert pal.pages.currentIndex() == 0
 c.deactivate()
+# 11. v0.29.0: middle drag on a point of a validated line with the tool off (QUAD MESH page):
+#     the point moves, the drawing is saved at the release, the tool goes back off.
+from plasma_dessin.core.session import Pointer as _Ptr
+pal.step_buttons[1].click()
+assert not c.active and c._mmb_filter is not None
+_sn = [q for q in s._snaps()]
+c.clear_source()                    # the drawings of this test lie on the ground
+c.scene.lifter.set_plane(None)
+c.scene.lifter.set_frame("+Y")
+c.scene.invalidate()
+_sn = [q for q in s._snaps()]
+_on_ground = [q for q in _sn if not (c.scene.find(q.comp_id) or (0, 0, {}))[2].get("surface")
+              and (c.scene.find(q.comp_id) or (0, 0, {}))[2].get("type") in ("trace", "path", "rect", "segment")]
+assert _on_ground, ("a line on the ground", sorted({(c.scene.find(q.comp_id) or (0, 0, {}))[2].get("type") for q in _sn}))
+_target = _on_ground[0]
+_sn = [q for q in _sn if q.comp_id == _target.comp_id]
+_cid = _target.comp_id
+_before = json.dumps(c.scene.find(_cid)[2].get("points"))
+_proj = lambda p: (p[0] * 20.0, p[1] * 20.0)
+def _fake_ptr(view, root, event):
+    lp = event.position()
+    return _Ptr((lp.x(), lp.y()), (lp.x() / 20.0, lp.y() / 20.0), _proj, middle=True)
+c._mmb_pointer = _fake_ptr
+c._view_under = lambda gp: ("view", "root", None)
+s._snaps = lambda: _sn
+def _mev(t, x, y):
+    held = QtCore.Qt.NoButton if t == QtCore.QEvent.MouseButtonRelease else QtCore.Qt.MiddleButton
+    return QtGui.QMouseEvent(t, QtCore.QPointF(x, y), QtCore.QPointF(x, y), QtCore.Qt.MiddleButton, held,
+                             QtCore.Qt.NoModifier)
+x0, y0 = _proj(_target.pos)
+assert not c._mmb_event(None, _mev(QtCore.QEvent.MouseButtonPress, x0 + 500, y0 + 500))   # off the lines
+assert c._mmb_event(None, _mev(QtCore.QEvent.MouseButtonPress, x0, y0)), s.message
+assert c._passive is not None and s.editing == _cid and s.gesture.get("autosave"), (s.message, s.gesture)
+for k in range(1, 5):
+    assert c._mmb_event(None, _mev(QtCore.QEvent.MouseMove, x0 + 6 * k, y0 + 4 * k))
+assert c._mmb_event(None, _mev(QtCore.QEvent.MouseButtonRelease, x0 + 24, y0 + 16))
+assert c._passive is None and s.pending is None and s.editing is None and not c.active, (s.message, c.active)
+assert "Point moved" in s.message, s.message
+assert json.dumps(c.scene.find(_cid)[2].get("points")) != _before
+del c._mmb_pointer, c._view_under, s._snaps
+pal.step_buttons[0].click()
 
 print("ESSAI UI OK : nœuds, chemin, remplissage lié, édition, Bevel point, Arc, Bevel, infobulles, ancienne courbe")
 

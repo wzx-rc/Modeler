@@ -23,6 +23,7 @@ Mode édition des courbes, commun à Segment et Main levée (avant W) :
     de segments (comme les curseurs virtuels de Maya) ; les points
     se répartissent à intervalles égaux le long de la courbe.
 """
+import copy
 import math
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
@@ -729,6 +730,10 @@ class Session:
         # Posé par la couche Maya : begin_edit(comp_id) vérifie le support et
         # appelle edit() ; sert à l'outil Bevel point (édition d'un clic).
         self.begin_edit = None
+        # v0.29.0: Ctrl+Z while drawing undoes the last step (point placed, point
+        # moved, stroke...): the drawing in progress as it was before each press.
+        self.pose_undo = []
+        self._press_before = None
         # Bevel point: the corner under the cursor, highlighted before the press.
         self.fillet_hover = None
         # One-click fits on the scan (Circle, Arc, Bevel), like plasma_retopo.
@@ -746,6 +751,8 @@ class Session:
 
     # ------------------------------------------------------------ utilitaires
     def _changed(self):
+        if self.pending is None and self.pose_undo:
+            self.pose_undo = []     # validated, cancelled or fully undone: a new drawing starts clean
         if self.on_change:
             self.on_change()
 
@@ -1162,17 +1169,22 @@ class Session:
     def on_press(self, ev):
         self.message = ""
         self.gesture = None
+        if ev.middle and not ev.shift and self.pending is None and self.tool in (CLASSIC, BEVEL_PATH) \
+                and (self.tool != CLASSIC or self.classic.empty()):
+            return self._middle_press(ev)
         if self.tool == CLASSIC:
             return self._classic_press(ev)
         if self.tool == BEVEL_PATH:
             return self._bevel_press(ev)
         s = self.settings
         p = self.pending
+        self._press_before = (copy.deepcopy(p), self.editing)
         if ev.middle:
-            # Bouton du milieu : seul Maj + milieu sert (segments). Sans Maj, rien
-            # (Alt + milieu reste la caméra de Maya, qui ne nous parvient pas).
+            # Bouton du milieu : Maj + milieu = segments ; sans Maj (v0.29.0) :
+            # déplacer un point, ou le rayon du bevel. Alt + milieu reste la
+            # caméra de Maya, qui ne nous parvient pas.
             if not ev.shift:
-                return
+                return self._middle_press(ev)
             if p is not None and p.segmentable():
                 self.gesture = {"mode": "segments", "x0": ev.screen[0], "n0": p.segments}
                 self._changed()
@@ -1253,6 +1265,84 @@ class Session:
                 ", straight to this one" if i in p.straight else "")
         self._changed()
 
+    # ------------------------------------------------------------ bouton du milieu (v0.29.0)
+    def _grab_under(self, ev, radius=None):
+        """Ref of the drawing in progress under the cursor: a point or a handle,
+        else (curves) a point of the line, or None."""
+        p = self.pending
+        radius = radius or self.settings.snap_px
+        best = None
+        for ref, pos in p.grab_points():
+            sc = ev.project(pos)
+            if sc is None:
+                continue
+            d = geo.dist(sc, ev.screen)
+            if d <= radius and (best is None or d < best[0] - 1e-6):
+                best = (d, ref)
+        if best is not None:
+            return best[1]
+        if p.editable_curve():
+            hit = p.curve_hit(ev.project, ev.screen, radius)
+            if hit is not None:
+                return ("curve", hit[2], hit[3])
+        return None
+
+    def _start_grab(self, ref, ev, autosave=False):
+        p = self.pending
+        self.gesture = {"mode": "grab", "index": ref, "press": ev.screen, "dragging": False,
+                        "origin": list(p.points), "ctrl": _copy(p.ctrl), "bent": p.bent,
+                        "refs": dict(p.refs), "autosave": autosave,
+                        "anchor": p.ref_pos(ref) if isinstance(ref, tuple) else p.points[ref]}
+
+    def _middle_press(self, ev):
+        """Romain, 6 déc 2026 15 h 02 : « MMB déplace des points d'une courbe, même
+        déjà posée et validée » et « MMB + drag permet de set le radius du bevel ».
+        Middle drag on a point of the drawing in progress moves it; on a Bevel or a
+        rectangle elsewhere, sets the radius; on a point of a validated line, moves
+        it and saves at the release (its mesh follows), whatever the tool."""
+        p = self.pending
+        if ev.world is None or ev.project is None:
+            return
+        if p is not None:
+            ref = self._grab_under(ev)
+            if ref is not None:
+                self._start_grab(ref, ev)
+                self._changed()
+                return
+            if (p.kind == BEVEL and len(p.points) == 3) or (p.kind == RECT and len(p.points) == 2):
+                c = p.points[1] if p.kind == BEVEL else p.points[0]
+                a, b = ev.project(c), ev.project((c[0] + 1.0, c[1]))
+                ppu = geo.dist(a, b) if (a is not None and b is not None) else 0.0
+                self.gesture = {"mode": "radius", "x0": ev.screen[0], "r0": p.bevel_radius(),
+                                "ppu": ppu or 20.0}
+                self.message = "Bevel radius: drag right to round more, left for less"
+                self._changed()
+                return
+            self._warn("Middle drag: on a point to move it")
+            return
+        best = None
+        for snap in self._snaps():
+            sc = ev.project(snap.pos)
+            if sc is None:
+                continue
+            d = geo.dist(sc, ev.screen)
+            if d <= 1.5 * self.settings.snap_px and (best is None or d < best[0]):
+                best = (d, snap.comp_id)
+        if best is None or self.begin_edit is None:
+            return
+        if not self.begin_edit(best[1]) or self.pending is None:
+            return
+        ref = self._grab_under(ev, 1.5 * self.settings.snap_px)
+        if ref is None or (isinstance(ref, tuple) and ref[0] == "move"):
+            self.pending = None
+            self._end_edit()
+            self._warn("Middle drag: press on a point of the line to move it")
+            return
+        self._press_before = None     # one Maya undo step, not a drawing step
+        self._start_grab(ref, ev, autosave=True)
+        self.message = "Middle drag: move the point, release to save"
+        self._changed()
+
     def _curve_ctrl_press(self, ev):
         """Draw Curve, Ctrl + click: on a point, removes it; on a handle, gives the
         point its automatic handles back. False when nothing is under the cursor."""
@@ -1284,6 +1374,7 @@ class Session:
         """Segment placed and a click elsewhere (v0.19, Romain: segments chain):
         it is validated and the next one starts at its end, joined to it, and
         ends at the click. W ends the chain, Esc drops only the last one."""
+        self._press_before = None      # the previous segment is validated: not an undo step
         p = self.pending
         ok, reason = p.check(self.settings.min_length)
         if not ok:
@@ -1344,6 +1435,15 @@ class Session:
                 if sc is not None and geo.dist(sc, ev.screen) <= s.drag_px:
                     world = self._fillet_corner_pos(g)   # revenu sur le coin : coin vif
                 self._drag_fillet(g, world)
+            self._changed()
+            return
+        if g is not None and g["mode"] == "radius":
+            r = max(0.0, g["r0"] + (ev.screen[0] - g["x0"]) / g["ppu"])
+            p.bevel = r
+            p.bevel = p.bevel_radius()          # clamped to what the corner allows
+            if p.kind == BEVEL and p.segments < 2 and p.bevel > 0:
+                p.segments = max(p.segments, 4)
+            self.hover = Target(ev.world, "free") if ev.world is not None else self.hover
             self._changed()
             return
         if g is not None and g["mode"] == "stroke":
@@ -1705,6 +1805,23 @@ class Session:
         if g["mode"] == "fillet":
             self._finish_fillet(g)
             return
+        if g["mode"] == "radius":
+            self.message = "Bevel radius %s" % self._fmt(p.bevel_radius())
+            self._push_undo()
+            self._changed()
+            return
+        if g.get("autosave"):
+            if not g["dragging"]:
+                self.pending = None
+                self._end_edit()
+                self.message = ""
+                self._changed()
+                return
+            if self.on_key(VALIDATE):
+                self.message = "Point moved (Ctrl+Z to undo)" + (
+                    self.message.split(")", 1)[1] if ")" in self.message else "")
+                self._changed()
+            return
         if g["mode"] == "stroke":
             self._finish_stroke(g, ev)
         elif g["mode"] == "grab":
@@ -1733,7 +1850,20 @@ class Session:
             if p.kind == CIRCLE and len(p.points) == 2:
                 p.edge, p.edge_ref = None, None   # from now on: center + rim, like any circle
             p.default_bevel()
+        self._push_undo()
         self._changed()
+
+    def _push_undo(self):
+        """The drawing as it was before this press goes on the Ctrl+Z stack when
+        the gesture changed it (v0.29.0)."""
+        before, self._press_before = self._press_before, None
+        if before is None:
+            return
+        snap, editing = before
+        if editing != self.editing or snap == self.pending:
+            return
+        self.pose_undo.append(snap)
+        del self.pose_undo[:-200]
 
     # ------------------------------------------------------------ clavier
     def on_key(self, action):
@@ -1746,6 +1876,21 @@ class Session:
             return True
         if action == ENTER:
             action = VALIDATE
+        if action == UNDO and (self.pending is not None or self.pose_undo):
+            # v0.29.0 (Romain, 15 h 02: « Le Ctrl+Z doit annuler la pose de point
+            # pendant le draw »): one step of the drawing in progress.
+            self.gesture = None
+            if not self.pose_undo:
+                self._warn("Nothing more to undo in this drawing: Esc cancels it, W validates it")
+                return True
+            self.pending = self.pose_undo.pop()
+            if self.pending is None:
+                self.message = "%s dropped (Ctrl+Z)" % LABELS.get(self.tool, "Drawing")
+            else:
+                self.message = "Undone (Ctrl+Z): %d point%s" % (
+                    len(self.pending.points), "s" if len(self.pending.points) != 1 else "")
+            self._changed()
+            return True
         if action in (DELETE, UNDO, REDO):
             return False
         self.gesture = None

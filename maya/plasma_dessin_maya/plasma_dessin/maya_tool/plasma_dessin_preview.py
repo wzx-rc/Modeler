@@ -242,7 +242,7 @@ class PreviewOverride(omr.MPxDrawOverride):
                 except Exception:
                     pass
                 dm.setLineStyle(omr.MUIDrawManager.kDashed if guide else omr.MUIDrawManager.kSolid)
-                dm.setLineWidth(4.0)
+                dm.setLineWidth(2.8)
                 dm.setColor(accent)
                 arr = om.MPointArray([om.MPoint(*q) for q in classic["curve"]])
                 if classic.get("closed"):
@@ -306,7 +306,7 @@ class PreviewOverride(omr.MPxDrawOverride):
                     strip([(c[0] + r * math.cos(2 * math.pi * k / 64), c[1] + r * math.sin(2 * math.pi * k / 64))
                            for k in range(64)], True, flat=True)
         dm.setColor(accent)
-        dm.setLineWidth(3.0)
+        dm.setLineWidth(2.1)
         for a, b in ov.ghost_lines:
             strip([a, b], False)
         for pts in getattr(ov, "ghost_strips", ()):
@@ -357,15 +357,15 @@ class PreviewOverride(omr.MPxDrawOverride):
         dm.setLineStyle(omr.MUIDrawManager.kSolid)
         if len(ov.raw_stroke) >= 2:  # crayon : le trait brut suit la main
             dm.setColor(accent)
-            dm.setLineWidth(4.0)
+            dm.setLineWidth(2.8)
             # Chaque point du trait est relevé une fois puis gardé : pas de
             # redécoupe ni de lissage à chaque image pendant que la main dessine.
             dm.lineStrip(om.MPointArray([w3(p) for p in ov.raw_stroke]), False)
         if len(ov.smooth_curve) >= 2:  # courbe idéale fine sous la ligne segmentée
             dm.setColor(accent_dim)
-            dm.setLineWidth(2.0)
+            dm.setLineWidth(1.4)
             strip(ov.smooth_curve, False)
-        dm.setLineWidth(5.0)
+        dm.setLineWidth(3.5)   # v0.29.0: lines 30 % thinner
         dm.setColor(accent)
         if len(ov.pending_line) >= 2:
             if guide:  # ligne guide : violette et en tirets, pour ne pas la confondre avec un bord
@@ -657,7 +657,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.28.1", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.29.0", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

@@ -1034,6 +1034,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
 
         self._sync_settings()
         self.ctrl.add_listener(self.refresh)
+        self.ctrl.start_passive()   # v0.29.0: middle drag on line points, tool off too
         self._watch_selection()
         self._read_states()
         self.refresh()
@@ -1611,6 +1612,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         _PALETTE[0] = None
         self.ctrl.remove_listener(self.refresh)
         self.ctrl.deactivate()
+        self.ctrl.stop_passive()
 
 
 def _on_selection_changed(*_):

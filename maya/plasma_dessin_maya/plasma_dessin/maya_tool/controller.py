@@ -25,7 +25,7 @@ from ..core import assembly, bevel_path, chemin, fill
 from ..core import move as move_core
 from ..core import straighten as st
 from ..core import geometry as geo
-from ..core.session import (BACK, BEVEL_PATH, CANCEL, CLASSIC, DELETE, ENTER, FILLET, GUIDE, REDO, UNDO,
+from ..core.session import (BACK, BEVEL_PATH, CANCEL, CLASSIC, DELETE, ENTER, FILLET, GUIDE, REDO, UNDO,  # noqa: F401
                             TRACE, VALIDATE,
                             LifterFitter, Pointer, Session)
 from ..core import surface as surf_core
@@ -394,6 +394,10 @@ class Controller:
         self.scene.update_note = self.refill_note
         self._last_refill = ([], [])
         self._validate_key_at = 0.0   # last W / Enter handled by the tool (time.time())
+        # v0.29.0: middle drag on a point of a line while the tool is off (QUAD MESH,
+        # BAKE...): (view, root, was_active) during the gesture.
+        self._passive = None
+        self._mmb_filter = None
 
     # ---------------------------------------------------------- écouteurs UI
     def add_listener(self, fn):
@@ -624,7 +628,14 @@ class Controller:
         except Exception:  # noqa: BLE001
             pass
         self.listeners = []
-        for name in ("_hover_timer", "_ui_timer", "_app_filter"):
+        try:
+            app = QtWidgets.QApplication.instance()
+            if app is not None and self._mmb_filter is not None:
+                app.removeEventFilter(self._mmb_filter)
+        except Exception:  # noqa: BLE001
+            pass
+        self._passive = None
+        for name in ("_hover_timer", "_ui_timer", "_app_filter", "_mmb_filter"):
             obj = getattr(self, name, None)
             setattr(self, name, None)
             if obj is None:
@@ -1152,6 +1163,8 @@ class Controller:
             return False
         if self.session.tool == CLASSIC and self._classic_key_event(t, event, key):
             return True
+        if self.session.tool != CLASSIC and self._pose_undo_key(t, event, key):
+            return True
         action = KEY_ACTIONS.get(key)
         if action is None or _typing_widget():
             return False
@@ -1174,6 +1187,129 @@ class Controller:
             if action in (VALIDATE, ENTER):
                 self._validate_key_at = time.time()
             self.session.on_key(action)
+        return True
+
+    def _pose_undo_key(self, t, event, key):
+        """v0.29.0 (Romain: « Le Ctrl+Z doit annuler la pose de point pendant le
+        draw »): while a drawing is in progress, Ctrl+Z undoes its last step
+        (point placed or moved, stroke...) instead of Maya's undo."""
+        if key != QtCore.Qt.Key_Z or _typing_widget():
+            return False
+        mods = event.modifiers()
+        if not _has(mods, QtCore.Qt.ControlModifier) or _has(mods, QtCore.Qt.AltModifier) \
+                or _has(mods, QtCore.Qt.ShiftModifier):
+            return False
+        s = self.session
+        if s.pending is None and not s.pose_undo:
+            return False
+        if t == Q.ShortcutOverride:
+            event.accept()   # Maya's undo does not run
+            return True
+        if t == Q.KeyPress:
+            s.on_key(UNDO)
+        return True
+
+    # ---------------------------------------------------------- milieu, outil éteint (v0.29.0)
+    def start_passive(self):
+        """Middle drag on the points of the lines works with the tool off too
+        (Romain: « même en QUAD MESH »). An application filter that only looks at
+        middle presses; everything else goes on to Maya."""
+        app = QtWidgets.QApplication.instance()
+        if app is None or self._mmb_filter is not None:
+            return
+        self._mmb_filter = _Filter(self._mmb_event)
+        app.installEventFilter(self._mmb_filter)
+
+    def stop_passive(self):
+        app = QtWidgets.QApplication.instance()
+        if app is not None and self._mmb_filter is not None:
+            app.removeEventFilter(self._mmb_filter)
+        self._mmb_filter = None
+        self._passive = None
+
+    def _mmb_pointer(self, view, root, event):
+        gp = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else event.globalPos()
+        local = root.mapFromGlobal(gp)
+        ratio = view.portWidth() / float(max(1, root.width()))
+        ptr = self._make_pointer(view, root, local.x() * ratio, view.portHeight() - local.y() * ratio)
+        ptr.middle = True
+        return ptr
+
+    def _mmb_event(self, obj, event):
+        t = event.type()
+        if t not in (Q.MouseButtonPress, Q.MouseMove, Q.MouseButtonRelease):
+            return False
+        g = self._passive
+        if g is None:
+            if self.active or t != Q.MouseButtonPress or event.button() != QtCore.Qt.MiddleButton:
+                return False
+            if event.modifiers() != QtCore.Qt.NoModifier:
+                return False   # Alt + middle: Maya's camera; Shift + middle: Maya's own use
+            return self._mmb_press(event)
+        view, root, was_active = g
+        try:
+            if t == Q.MouseMove:
+                self._moving = True
+                self._move_view = view
+                try:
+                    self.session.on_move(self._mmb_pointer(view, root, event))
+                finally:
+                    self._moving = False
+                return True
+            if t == Q.MouseButtonRelease and event.button() == QtCore.Qt.MiddleButton:
+                self._passive = None
+                try:
+                    self.session.on_release(self._mmb_pointer(view, root, event))
+                finally:
+                    self.middle_down = False
+                    if not was_active and self.active and self.session.pending is None:
+                        self.deactivate()
+                    self._refresh_views()
+                    self._notify()
+                return True
+        except Exception:  # noqa: BLE001
+            log(traceback.format_exc())
+            self._passive = None
+        return t != Q.MouseButtonPress
+
+    def _mmb_press(self, event):
+        gp = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else event.globalPos()
+        if not self.views:
+            try:
+                self._collect_views()
+            except Exception:  # noqa: BLE001
+                return False
+        found = self._view_under(gp)
+        if found is None:
+            return False
+        view, root, _local = found
+        if self.session.pending is not None or self.picking_plane:
+            return False
+        try:
+            ptr = self._mmb_pointer(view, root, event)
+            s = self.session
+            near = False
+            for snap in s._snaps():
+                sc = ptr.project(snap.pos) if ptr.project else None
+                if sc is not None and geo.dist(sc, ptr.screen) <= 1.5 * s.settings.snap_px:
+                    near = True
+                    break
+            if not near:
+                return False      # not on a line: Maya's middle button as usual
+            was_active = self.active
+            self._passive = (view, root, was_active)
+            self.middle_down = True
+            s.on_press(ptr)
+            if s.gesture is None or not s.gesture.get("autosave"):
+                self._passive = None
+                self.middle_down = False
+                if not was_active and self.active and s.pending is None:
+                    self.deactivate()
+            self._notify()
+        except Exception:  # noqa: BLE001
+            log(traceback.format_exc())
+            self._passive = None
+            return False
         return True
 
     def _classic_key_event(self, t, event, key):
@@ -2313,9 +2449,14 @@ class Controller:
             self.session._warn("This drawing is on the ground Y = 0: remove the source mesh to edit it")
             return False
         if surf and surf.get("axis", "+Y") != lifter.frame.name:
-            self.session._warn("This drawing was made in the %s projection: choose that projection to edit it"
-                               % surf.get("axis"))
-            return False
+            if self.auto_side and lifter.plane is None:
+                # v0.29.0: Side on Auto: the drawing's own side comes back.
+                lifter.set_frame(surf.get("axis", "+Y"))
+                self.scene.invalidate()
+            else:
+                self.session._warn("This drawing was made in the %s projection: choose that projection to "
+                                   "edit it" % surf.get("axis"))
+                return False
         if not self.active and not self.activate():
             return False
         if lifter.active:

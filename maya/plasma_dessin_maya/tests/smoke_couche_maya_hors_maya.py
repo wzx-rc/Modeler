@@ -165,6 +165,18 @@ ov = ctl.current_overlay()
 assert ov.control_lines and any(r == "tangent" for _p, r in ov.handles)
 key(QtCore.Qt.Key_W)
 assert s.pending is None and created[-1].startswith("plasma_curve"), created
+# v0.29.0: Ctrl+Z while drawing, then a middle drag on a validated line with the tool off.
+pal.tool_buttons["trace"].click()
+for q in ((120, 120), (220, 120), (220, 200)):
+    mouse(child, M, *q); mouse(child, P, *q); mouse(child, R, *q)
+assert s.pending is not None and len(s.pending.points) == 3, (s.pending, s.message, s.tool, c.active, c.scene.lifter.active)
+CT = QtCore.Qt.ControlModifier
+key(QtCore.Qt.Key_Z, CT)
+assert s.pending is not None and len(s.pending.points) == 2, s.pending
+key(QtCore.Qt.Key_W)
+assert s.pending is None and created[-1].startswith("plasma_trace"), created
+
+c.activate()
 # rectangle + circle -> fill in quads via the palette button
 import json as _json
 recorded = []
