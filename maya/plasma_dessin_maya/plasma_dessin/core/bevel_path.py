@@ -718,7 +718,7 @@ def arc_row(a, na, b, nb, count, dense=48):
     return out
 
 
-def strip(surface, bp, rounding=4, size=0.0, offset=0.0, step=None, lay=False):
+def strip(surface, bp, rounding=4, size=0.0, offset=0.0, step=None, lay=True):
     """Quads de l'arrondi : (sommets, faces, info). rounding : segments pour
     90 degrés en travers ; size : longueur des quads le long (0 = carrés)."""
     st = bp.stations
@@ -767,7 +767,7 @@ def strip(surface, bp, rounding=4, size=0.0, offset=0.0, step=None, lay=False):
         A, B = st[lo % n], st[hi % n]
         return (_lerp(A.a, B.a, f), _unit(_lerp(A.na, B.na, f)), _lerp(A.b, B.b, f), _unit(_lerp(A.nb, B.nb, f)),
                 _unit(_lerp(A.t, B.t, f)), _unit(_lerp(A.nc, B.nc, f)))
-    verts, missed, read = [], 0, 0
+    all_rows, missed, read = [], 0, 0
     for x in cols:
         a, na, b, nb, t, nc = station_at(x)
         row = arc_row(a, na, b, nb, across)
@@ -784,19 +784,43 @@ def strip(surface, bp, rounding=4, size=0.0, offset=0.0, step=None, lay=False):
                     row.append((_lerp(a, b, f), _unit(_lerp(na, nb, f))))
             if path is None:
                 missed += 1
-        if row is not None and lay and width > 1e-9:
-            # v0.32.1 (PC test of 0.32.0: face edge moved in 1.2 cm, the strip went
-            # half under the scan): the regular arc only spaces the rows; each row
-            # is then laid on the scan under it (flat part on the face, the rest
-            # on the real rounding), not on a wider arc cutting into it.
-            reach = 0.6 * _len(_sub(b, a))
-            laid = []
+        all_rows.append((row, 0.6 * _len(_sub(b, a))))
+    lifted = 0
+    if lay and all_rows:
+        # v0.32.2 (PC tests of 0.32.0 / 0.32.1: flat lines moved in, a third of the
+        # strip under the scan, 0.76 cm at worst): a regular arc wider than the
+        # scan's own rounding cuts into it. Each inner point is pushed out along
+        # its normal by how deep it is under the scan, that depth smoothed over
+        # the neighbouring columns (no dents from the scan's facets).
+        count = len(all_rows)
+        depth = []
+        for row, reach in all_rows:
+            d = [0.0] * len(row)
+            for j in range(len(row)):            # both edges too (the read edge can sit under a bump)
+                p, up = row[j]
+                f = foot(surface, p, up, reach)
+                if f is not None:
+                    d[j] = max(0.0, -_dot(_sub(p, f[0]), up))
+            depth.append(d)
+        reach_cols = 3
+        for i, (row, _r) in enumerate(all_rows):
+            out = []
             for j, (p, up) in enumerate(row):
-                f = foot(surface, p, up, reach) if 0 < j < len(row) - 1 else None
-                # only the points under the scan (deeper than half the offset: they would
-                # not show) are brought up onto it
-                laid.append((f[0], up) if f is not None and _dot(_sub(p, f[0]), up) < -0.5 * offset else (p, up))
-            row = laid
+                acc, wsum = 0.0, 0.0
+                for k in range(-reach_cols, reach_cols + 1):
+                    ii = (i + k) % count if bp.closed else i + k
+                    if 0 <= ii < count and j < len(depth[ii]):
+                        w = 1.0 / (1 + abs(k))
+                        acc += depth[ii][j] * w
+                        wsum += w
+                dj = acc / wsum if wsum else 0.0
+                if dj > 2e-3:          # under 0.02 mm: left as it is
+                    lifted += 1
+                    p = _add(p, _mul(up, dj))
+                out.append((p, up))
+            all_rows[i] = (out, _r)
+    verts = []
+    for row, _r in all_rows:
         for p, up in row:
             verts.append(_add(p, _mul(up, offset)) if offset else p)
     rows = across + 1
@@ -815,7 +839,7 @@ def strip(surface, bp, rounding=4, size=0.0, offset=0.0, step=None, lay=False):
         if _dot(nrm, st[0].nc) < 0:
             faces = [tuple(reversed(q)) for q in faces]
     info = {"columns": count, "segments": across, "turn": round(turn, 1), "width": round(width, 4),
-            "closed": bp.closed, "ticks": len(bp.ticks), "unread": missed, "scan_cut": read}
+            "closed": bp.closed, "ticks": len(bp.ticks), "unread": missed, "scan_cut": read, "lifted": lifted}
     return verts, faces, info
 
 

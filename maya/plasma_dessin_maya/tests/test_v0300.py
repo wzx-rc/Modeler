@@ -166,6 +166,15 @@ class BevelPathStraight(unittest.TestCase):
         moved = bpm.rebuild(f2)
         worst = max(abs(getattr(st, side)[2] - 8.0) for st in moved.stations)
         self.assertLess(worst, 0.1)
+        # v0.32.2: its strip is not under the slab (rows pushed out where the
+        # wider arc cuts into the rounding)
+        v, f, info = bpm.strip(slab(), moved, rounding=4)
+        deep = 0.0
+        for q in v:
+            h = slab().ray_hit((q[0], q[1], 60.0), (0.0, 0.0, -1.0))
+            if h is not None and abs(q[0]) < 14.0 and abs(q[1]) < 19.0:
+                deep = max(deep, h[0][2] - q[2])
+        self.assertLess(deep, 0.05)
 
     def test_round_all_along_is_kept_as_read(self):
         bp = traced()

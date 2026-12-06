@@ -1,4 +1,11 @@
-# PLASMA · Force Lines (v0.32.1)
+# PLASMA · Force Lines (v0.32.2)
+
+Fait en v0.32.2 (retours de l'essai 0.32.1) :
+- Bande du Bevel Path : un arc régulier plus large que l'arrondi du scan passait dessous. Chaque sommet est maintenant poussé au-dessus du scan, de la profondeur où il était, lissée sur les colonnes voisines pour éviter les creux des facettes. Hors Maya, avec les lignes de plan rentrées de 1,2 cm : 60 sommets sur 1 050 sous le scan au lieu de 721, angles inchangés (79-103°).
+- Aperçu en édition : les bords rouges / jaunes sont dessinés un peu au-dessus du scan. Un bord à fleur de la face était caché par lui, ce qui donnait les morceaux manquants et les virages seuls.
+
+
+# Avant : v0.32.1
 
 Fait en v0.32.1 (retours de l'essai 0.32.0) :
 - Bevel Path : quand les lignes de plan sont rentrées, le bord intérieur des virages restait sous la face (0,6 cm), d'où des lignes rouges qui ne rejoignaient plus les jaunes et une bande à moitié cachée. La coupe tourne maintenant avec le virage : le bord reste à 0,15 cm de la face au pire (hors Maya, lignes rentrées de 1,2 cm).

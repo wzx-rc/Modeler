@@ -966,11 +966,20 @@ class Session:
         if bp is not None:
             st = bp.stations
             n = len(st)
+            # v0.32.2 (PC test of 0.32.1: moved-in lines missing, turns alone): an
+            # edge a hair under the scan is hidden by it; the preview is lifted
+            # along the normals a little (and by the drawing offset)
+            lf = self.access.lifter
+            lift = 0.06 + float(getattr(lf, "offset", 0.0) or 0.0)
+
+            def up(i, side):
+                s_ = st[i % n]
+                return bpm._add(getattr(s_, side), bpm._mul(getattr(s_, "n" + side), lift))
             for i0, i1, kind in bp.pieces or ():
                 for side in ("a", "b"):
-                    out.append(([getattr(st[i % n], side) for i in range(i0, i1 + 1)], kind))
+                    out.append(([up(i, side) for i in range(i0, i1 + 1)], kind))
             for i in bp.ticks:
-                out.append(([st[i % n].a, st[i % n].b], "cut"))
+                out.append(([up(i, "a"), up(i, "b")], "cut"))
         self._bevel_prev = (key, out)
         return out
 
