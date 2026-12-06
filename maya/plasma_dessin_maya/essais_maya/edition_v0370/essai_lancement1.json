@@ -1,0 +1,550 @@
+{
+ "version": "0.37.0",
+ "etapes": [
+  {
+   "etape": "0_import",
+   "import": "|scan_jerrycan"
+  },
+  {
+   "etape": "a_bevel_edition",
+   "clics": [
+    {
+     "monde": [
+      17.41,
+      20.0,
+      7.71
+     ],
+     "message": "Bevel Path: rounding of 88 deg, 1.55 cm wide, 1.12e+03 cm, 48 corner marks (no straight ru",
+     "cree": true
+    }
+   ],
+   "noeud": "|PLASMA_lines|plasma_bevel_path_01",
+   "apres_creation": {
+    "outil": "bevel_path",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "tube_edit": false,
+    "poignees": null,
+    "message": "Bevel Path: rounding of 88 deg, 1.55 cm wide, 1.12e+03 cm, 48 corner marks (no straight run: kept as read)  ·  QUAD MESH > Fill makes its quads",
+    "actif": true
+   },
+   "edition_auto": false,
+   "force_au_depart": {
+    "corners": [],
+    "radii": []
+   },
+   "a1_coin_W": {
+    "erreur": "Traceback (most recent call last):\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_edition_0370.py\", line 443, in run\n    try: d[tag] = essai(tag, garde, delta, fin)\n                  ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_edition_0370.py\", line 414, in essai\n    for r, pos in p.grab_points():\n                  ^^^^^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'grab_points'\n"
+   },
+   "a2_poignee_bleue_W": {
+    "erreur": "Traceback (most recent call last):\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_edition_0370.py\", line 443, in run\n    try: d[tag] = essai(tag, garde, delta, fin)\n                  ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_edition_0370.py\", line 414, in essai\n    for r, pos in p.grab_points():\n                  ^^^^^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'grab_points'\n"
+   },
+   "a3_coin_Echap": {
+    "erreur": "Traceback (most recent call last):\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_edition_0370.py\", line 443, in run\n    try: d[tag] = essai(tag, garde, delta, fin)\n                  ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_edition_0370.py\", line 414, in essai\n    for r, pos in p.grab_points():\n                  ^^^^^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'grab_points'\n"
+   },
+   "a4_coin_clic_ailleurs": {
+    "erreur": "Traceback (most recent call last):\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_edition_0370.py\", line 443, in run\n    try: d[tag] = essai(tag, garde, delta, fin)\n                  ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_edition_0370.py\", line 414, in essai\n    for r, pos in p.grab_points():\n                  ^^^^^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'grab_points'\n"
+   },
+   "a5_poignee_bleue_clic_ailleurs": {
+    "erreur": "Traceback (most recent call last):\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_edition_0370.py\", line 443, in run\n    try: d[tag] = essai(tag, garde, delta, fin)\n                  ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_edition_0370.py\", line 414, in essai\n    for r, pos in p.grab_points():\n                  ^^^^^^^^^^^^^\nAttributeError: 'NoneType' object has no attribute 'grab_points'\n"
+   }
+  },
+  {
+   "etape": "b_edition_auto",
+   "tube": {
+    "cree": [
+     "|PLASMA_lines|plasma_tube_path_02"
+    ],
+    "apres_creation": {
+     "outil": "tube_path",
+     "pending": null,
+     "points": null,
+     "editing": "F83FFEE5-46A1-A141-1A8A-01812343868A",
+     "tube_edit": true,
+     "poignees": null,
+     "message": "Tube Path: 19.5 cm long, radius 1.13 cm, 38 cuts  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+     "actif": true
+    },
+    "apres_clic_ailleurs": {
+     "outil": "tube_path",
+     "pending": null,
+     "points": null,
+     "editing": "9B66A1CD-4D52-F56F-F68A-82B6FD4E20A2",
+     "tube_edit": true,
+     "poignees": null,
+     "message": "Tube Path: 15.6 cm long, radius 11.1 cm, 5 cuts  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+     "actif": true
+    }
+   },
+   "polyline": {
+    "avant_W": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 3,
+     "editing": null,
+     "tube_edit": false,
+     "poignees": 3,
+     "message": "",
+     "actif": true
+    },
+    "touche_W": {
+     "override": [
+      true,
+      true
+     ],
+     "press": [
+      true,
+      true
+     ],
+     "release": [
+      true,
+      true
+     ]
+    },
+    "cree": [
+     "|PLASMA_lines|plasma_trace_04"
+    ],
+    "apres_W": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 3,
+     "editing": "9F2C7B12-48DC-4FAC-751F-A8AFC449EC86",
+     "tube_edit": false,
+     "poignees": 3,
+     "message": "Polyline validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+     "actif": true
+    },
+    "edition_auto": true,
+    "apres_clic_ailleurs": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 1,
+     "editing": null,
+     "tube_edit": false,
+     "poignees": 1,
+     "message": "Polyline unchanged",
+     "actif": true
+    },
+    "noms_apres": [
+     "|PLASMA_lines|plasma_trace_04"
+    ]
+   }
+  },
+  {
+   "etape": "c_clic_sur_la_ligne",
+   "lignes": {
+    "D636C717-4F9E-7599-34F6-5CA68772C25F": [
+     2613,
+     48
+    ],
+    "9F2C7B12-48DC-4FAC-751F-A8AFC449EC86": [
+     61,
+     3
+    ],
+    "F83FFEE5-46A1-A141-1A8A-01812343868A": [
+     39,
+     2
+    ],
+    "9B66A1CD-4D52-F56F-F68A-82B6FD4E20A2": [
+     6,
+     2
+    ]
+   },
+   "polyline_outil_polyline": {
+    "monde": [
+     -2.0,
+     16.0,
+     8.29
+    ],
+    "etat": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 3,
+     "editing": "9F2C7B12-48DC-4FAC-751F-A8AFC449EC86",
+     "tube_edit": false,
+     "poignees": 3,
+     "message": "Editing: move the points, W to save, Esc to leave it as it was",
+     "actif": true
+    },
+    "en_edition": true
+   },
+   "bevel_outil_bevel": {
+    "monde": [
+     -16.96,
+     15.63,
+     6.95
+    ],
+    "etat": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 6,
+     "editing": "247DFFF1-4F24-4806-1220-139E0922A629",
+     "tube_edit": false,
+     "poignees": 30,
+     "message": "Bevel Path: rounding of 88 deg, 1.55 cm wide, 143 cm (closed loop), 6 straight runs, 6 turns, 6 force points (edit: move them)  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+     "actif": true
+    },
+    "en_edition": false
+   },
+   "polyline_outil_bevel": {
+    "monde": [
+     -2.0,
+     16.0,
+     8.29
+    ],
+    "etat": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 3,
+     "editing": "9F2C7B12-48DC-4FAC-751F-A8AFC449EC86",
+     "tube_edit": false,
+     "poignees": 3,
+     "message": "Editing: move the points, W to save, Esc to leave it as it was",
+     "actif": true
+    },
+    "en_edition": true
+   },
+   "bevel_outil_polyline": {
+    "monde": [
+     -16.96,
+     15.63,
+     6.95
+    ],
+    "etat": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 1,
+     "editing": null,
+     "tube_edit": false,
+     "poignees": 1,
+     "message": "This Bevel Path was read before 0.30 (no force points): click the rounding again for an editable one, Delete removes this one",
+     "actif": true
+    },
+    "en_edition": false
+   },
+   "outliner_polyline": {
+    "avant": {
+     "ctx": "selectSuperContext",
+     "actif": true,
+     "page": 0
+    },
+    "etat": {
+     "outil": "trace",
+     "pending": null,
+     "points": null,
+     "editing": null,
+     "tube_edit": false,
+     "poignees": null,
+     "message": "Polyline cancelled",
+     "actif": true
+    },
+    "ctx_apres": "selectSuperContext",
+    "en_edition": false
+   },
+   "outliner_bevel": {
+    "avant": {
+     "ctx": "selectSuperContext",
+     "actif": true,
+     "page": 0
+    },
+    "etat": {
+     "outil": "trace",
+     "pending": null,
+     "points": null,
+     "editing": null,
+     "tube_edit": false,
+     "poignees": null,
+     "message": "Polyline cancelled",
+     "actif": true
+    },
+    "ctx_apres": "selectSuperContext",
+    "en_edition": false
+   }
+  },
+  {
+   "etape": "d_tube_maj_vers_le_coude",
+   "message_creation": "Tube Path: drag a white cut along the tube (start / end), the sand handle for its radius. W saves, Esc leaves it",
+   "erreur": "Traceback (most recent call last):\n  File \"C:\\Users/wzx/AppData/Local/Temp/claude/s/770438299519/scratchpad/maya_app_v0182b/scripts\\essai_edition_0370.py\", line 499, in run\n    crelease(wpx(pts[-1])); pump(2); d[\"message_creation\"] = s.message; node = sorted(names() - n0)[0]; d[\"edition_auto\"] = s.tube_edit is not None\n                                                                               ~~~~~~~~~~~~~~~~~~~~^^^\nIndexError: list index out of range\n"
+  },
+  {
+   "etape": "e_draw_curve_auto_path",
+   "case_visible": true,
+   "case_texte": "Auto Path",
+   "cochee_au_depart": false,
+   "curve_auto": true,
+   "message_case": "Draw Curve, Auto Path: drag a stroke, it becomes a clean curve with few points (a click still places a point)",
+   "message_pendant": "",
+   "apres_le_trait": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 6,
+    "editing": null,
+    "tube_edit": false,
+    "poignees": 16,
+    "message": "Draw Curve, Auto Path: 6 points  ·  click: next point  ·  drag a point or its handles to correct  ·  W",
+    "actif": true
+   },
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_06"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 6,
+    "editing": "21ADF71B-435A-6920-EFDF-80AA94E362F3",
+    "tube_edit": false,
+    "poignees": 16,
+    "message": "Draw Curve validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+    "actif": true
+   },
+   "type": [
+    "curve"
+   ],
+   "points_du_dessin": [
+    41
+   ]
+  },
+  {
+   "etape": "t0_tete_import",
+   "import_s": 5.5,
+   "noeuds": [
+    "|HEAD_GPT_Origin1"
+   ],
+   "tete": "|HEAD_GPT_Origin1",
+   "sommets": 1190698,
+   "faces": 2381348,
+   "source": "|HEAD_GPT_Origin1",
+   "set_source_s": 0.0,
+   "message": "Source mesh: HEAD_GPT_Origin1. Drawings lie on it, offset by 0.1",
+   "bbox": [
+    -27.1,
+    60.3,
+    -36.9,
+    27.1,
+    134.1,
+    36.9
+   ]
+  },
+  {
+   "etape": "t1_tete_polyline_edition_auto",
+   "avant_W": {
+    "outil": "trace",
+    "pending": "trace",
+    "points": 3,
+    "editing": null,
+    "tube_edit": false,
+    "poignees": 3,
+    "message": "",
+    "actif": true
+   },
+   "cote": "+Z",
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_trace_07"
+   ],
+   "apres_W": {
+    "outil": "trace",
+    "pending": "trace",
+    "points": 3,
+    "editing": "38BE1EDB-47E9-080F-72B0-9C9CA8D24726",
+    "tube_edit": false,
+    "poignees": 3,
+    "message": "Polyline validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+    "actif": true
+   },
+   "edition_auto": true,
+   "apres_clic_ailleurs": {
+    "outil": "trace",
+    "pending": "trace",
+    "points": 1,
+    "editing": null,
+    "tube_edit": false,
+    "poignees": 1,
+    "message": "Polyline unchanged",
+    "actif": true
+   },
+   "noms_apres": [
+    "|PLASMA_lines|plasma_trace_07"
+   ]
+  },
+  {
+   "etape": "t2_tete_clic_sur_la_ligne",
+   "lignes": {
+    "38BE1EDB-47E9-080F-72B0-9C9CA8D24726": [
+     33,
+     3
+    ]
+   },
+   "monde": [
+    -1.6,
+    99.12,
+    26.06
+   ],
+   "polyline_outil_polyline": {
+    "etat": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 3,
+     "editing": "38BE1EDB-47E9-080F-72B0-9C9CA8D24726",
+     "tube_edit": false,
+     "poignees": 3,
+     "message": "Editing: move the points, W to save, Esc to leave it as it was",
+     "actif": true
+    },
+    "en_edition": true
+   },
+   "polyline_outil_curve": {
+    "etat": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 3,
+     "editing": "38BE1EDB-47E9-080F-72B0-9C9CA8D24726",
+     "tube_edit": false,
+     "poignees": 3,
+     "message": "Editing: move the points, W to save, Esc to leave it as it was",
+     "actif": true
+    },
+    "en_edition": true
+   },
+   "polyline_outil_bevel": {
+    "etat": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 3,
+     "editing": "38BE1EDB-47E9-080F-72B0-9C9CA8D24726",
+     "tube_edit": false,
+     "poignees": 3,
+     "message": "Editing: move the points, W to save, Esc to leave it as it was",
+     "actif": true
+    },
+    "en_edition": true
+   },
+   "outliner_polyline": {
+    "avant": {
+     "ctx": "selectSuperContext",
+     "actif": true,
+     "page": 0
+    },
+    "etat": {
+     "outil": "bevel_path",
+     "pending": null,
+     "points": null,
+     "editing": null,
+     "tube_edit": false,
+     "poignees": null,
+     "message": "Editing dropped: the drawing stays as it was",
+     "actif": false
+    },
+    "ctx_apres": "selectSuperContext",
+    "en_edition": false
+   }
+  },
+  {
+   "etape": "t3_tete_draw_curve_auto_path",
+   "case_visible": true,
+   "curve_auto": true,
+   "message_case": "Draw Curve, Auto Path: drag a stroke, it becomes a clean curve with few points (a click still places a point)",
+   "message_pendant": "",
+   "apres_le_trait": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 4,
+    "editing": null,
+    "tube_edit": false,
+    "poignees": 10,
+    "message": "Draw Curve, Auto Path: 4 points  ·  click: next point  ·  drag a point or its handles to correct  ·  W",
+    "actif": true
+   },
+   "ligne_points": 25,
+   "ligne_z": [
+    33.97,
+    34.3,
+    33.27,
+    32.17,
+    31.0,
+    25.4,
+    35.6,
+    36.05,
+    36.33,
+    36.58,
+    36.04,
+    27.9,
+    26.91,
+    22.16,
+    24.04,
+    26.61,
+    35.03,
+    35.64,
+    35.46,
+    35.18,
+    34.13,
+    30.22,
+    30.31,
+    30.39,
+    30.52
+   ],
+   "ligne_plus_grand_saut_cm": 10.21,
+   "ligne_longueur_cm": 62.08,
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_08"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 4,
+    "editing": "18E152F2-4B9B-A3E1-02A5-1FBA6A67B554",
+    "tube_edit": false,
+    "poignees": 10,
+    "message": "Draw Curve validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+    "actif": true
+   },
+   "type": [
+    "curve"
+   ]
+  }
+ ],
+ "erreurs": [],
+ "termine": true
+}

@@ -1,0 +1,1121 @@
+{
+ "version": "0.37.0",
+ "etapes": [
+  {
+   "etape": "0_import",
+   "import": "|scan_jerrycan"
+  },
+  {
+   "etape": "a_bevel_edition",
+   "clics": [
+    {
+     "monde": [
+      17.41,
+      20.0,
+      7.71
+     ],
+     "message": "Bevel Path: rounding of 88 deg, 1.55 cm wide, 1.12e+03 cm, 48 corner marks (no straight ru",
+     "cree": true
+    },
+    {
+     "monde": [
+      -16.96,
+      15.63,
+      6.95
+     ],
+     "message": "Bevel Path: rounding of 88 deg, 1.55 cm wide, 143 cm (closed loop), 6 straight runs, 6 turns, 6 force points (edit: move them)  ·  editing it: drag its handles,",
+     "cree": true,
+     "edition": true
+    }
+   ],
+   "premier_non_editable": {
+    "noeud": "|PLASMA_lines|plasma_bevel_path_01",
+    "message": "Bevel Path: rounding of 88 deg, 1.55 cm wide, 1.12e+03 cm, 48 corner marks (no straight run: kept as read)  ·  QUAD MESH > Fill makes its quads"
+   },
+   "noeud": "|PLASMA_lines|plasma_bevel_path_02",
+   "apres_creation": {
+    "outil": "trace",
+    "pending": "trace",
+    "points": 6,
+    "editing": "41B62529-475F-79F8-4128-679C43F57B98",
+    "tube_edit": false,
+    "poignees": 30,
+    "message": "Bevel Path: rounding of 88 deg, 1.55 cm wide, 143 cm (closed loop), 6 straight runs, 6 turns, 6 force points (edit: move them)  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+    "actif": true
+   },
+   "edition_auto": true,
+   "refs": [
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "('cut', 0, 0)",
+    "('cut', 0, 1)",
+    "('cut', 1, 0)",
+    "('cut', 1, 1)",
+    "('cut', 2, 0)",
+    "('cut', 2, 1)",
+    "('cut', 3, 0)",
+    "('cut', 3, 1)",
+    "('cut', 4, 0)",
+    "('cut', 4, 1)",
+    "('cut', 5, 0)",
+    "('cut', 5, 1)",
+    "('edge', 0, 'a')",
+    "('edge', 0, 'b')",
+    "('edge', 1, 'a')",
+    "('edge', 1, 'b')",
+    "('edge', 2, 'a')",
+    "('edge', 2, 'b')",
+    "('edge', 3, 'a')",
+    "('edge', 3, 'b')",
+    "('edge', 4, 'a')",
+    "('edge', 4, 'b')",
+    "('edge', 5, 'a')",
+    "('edge', 5, 'b')"
+   ],
+   "force_au_depart": {
+    "corners": [
+     [
+      -16.6149,
+      34.0231,
+      7.8325
+     ],
+     [
+      -4.834,
+      38.8261,
+      8.086
+     ],
+     [
+      5.6637,
+      39.1837,
+      7.8317
+     ],
+     [
+      17.5589,
+      48.7416,
+      8.0756
+     ],
+     [
+      17.3434,
+      0.4675,
+      7.9877
+     ],
+     [
+      -16.7787,
+      0.5698,
+      7.8676
+     ]
+    ],
+    "radii": [
+     4.7592,
+     10.8786,
+     4.3842,
+     3.3882,
+     4.2897,
+     4.7187
+    ]
+   },
+   "a1_coin_W": {
+    "fin": "W",
+    "en_edition": true,
+    "poignee": "0",
+    "px": [
+     1238,
+     1195,
+     1283,
+     1225
+    ],
+    "message_apres_glisser": "",
+    "en_edition_apres_glisser": true,
+    "points_bouges_en_edition": 8.0868,
+    "sections_changees_en_edition": false,
+    "touche": {
+     "override": [
+      true,
+      true
+     ],
+     "press": [
+      true,
+      true
+     ],
+     "release": [
+      true,
+      true
+     ]
+    },
+    "message": "Bevel Path modified: 6 straight runs, 6 turns (Ctrl+Z to undo)",
+    "etat": {
+     "outil": "bevel_path",
+     "pending": null,
+     "points": null,
+     "editing": null,
+     "tube_edit": false,
+     "poignees": null,
+     "message": "Bevel Path modified: 6 straight runs, 6 turns (Ctrl+Z to undo)",
+     "actif": true
+    },
+    "coins_avant_apres": [
+     6,
+     6
+    ],
+    "coin_deplace_max_cm": 8.0908,
+    "sections_changees": false,
+    "radii_changes": true,
+    "donnees_changees": true
+   },
+   "a2_poignee_bleue_W": {
+    "fin": "W",
+    "edition_par_selection": false,
+    "edit_selected": true,
+    "en_edition": true,
+    "poignee": "('edge', 0, 'a')",
+    "px": [
+     1331,
+     1255,
+     1349,
+     1267
+    ],
+    "message_apres_glisser": "Bevel Path: edge moved along its face, rounding 1.47 cm wide",
+    "en_edition_apres_glisser": true,
+    "points_bouges_en_edition": 0.0,
+    "sections_changees_en_edition": true,
+    "touche": {
+     "override": [
+      true,
+      true
+     ],
+     "press": [
+      true,
+      true
+     ],
+     "release": [
+      true,
+      true
+     ]
+    },
+    "message": "Bevel Path modified: 6 straight runs, 6 turns (Ctrl+Z to undo)",
+    "etat": {
+     "outil": "bevel_path",
+     "pending": null,
+     "points": null,
+     "editing": null,
+     "tube_edit": false,
+     "poignees": null,
+     "message": "Bevel Path modified: 6 straight runs, 6 turns (Ctrl+Z to undo)",
+     "actif": true
+    },
+    "coins_avant_apres": [
+     6,
+     6
+    ],
+    "coin_deplace_max_cm": 0.0,
+    "sections_changees": true,
+    "radii_changes": false,
+    "donnees_changees": true
+   },
+   "a3_coin_Echap": {
+    "fin": "Esc",
+    "edition_par_selection": false,
+    "edit_selected": true,
+    "en_edition": true,
+    "poignee": "0",
+    "px": [
+     1281,
+     1224,
+     1326,
+     1254
+    ],
+    "message_apres_glisser": "",
+    "en_edition_apres_glisser": true,
+    "points_bouges_en_edition": 2.1697,
+    "sections_changees_en_edition": false,
+    "touche": {
+     "override": [
+      true,
+      true
+     ],
+     "press": [
+      true,
+      true
+     ],
+     "release": [
+      true,
+      true
+     ]
+    },
+    "message": "Editing dropped: the drawing stays as it was",
+    "etat": {
+     "outil": "bevel_path",
+     "pending": null,
+     "points": null,
+     "editing": null,
+     "tube_edit": false,
+     "poignees": null,
+     "message": "Editing dropped: the drawing stays as it was",
+     "actif": true
+    },
+    "coins_avant_apres": [
+     6,
+     6
+    ],
+    "coin_deplace_max_cm": 0.0,
+    "sections_changees": false,
+    "radii_changes": false,
+    "donnees_changees": false
+   },
+   "a4_coin_clic_ailleurs": {
+    "fin": "clic",
+    "edition_par_selection": false,
+    "edit_selected": true,
+    "en_edition": true,
+    "poignee": "0",
+    "px": [
+     1281,
+     1224,
+     1236,
+     1194
+    ],
+    "message_apres_glisser": "",
+    "en_edition_apres_glisser": true,
+    "points_bouges_en_edition": 2.4052,
+    "sections_changees_en_edition": false,
+    "message": "Bevel Path: no rounding under the cursor. Click on the rounding itself, between its two flat sides",
+    "etat": {
+     "outil": "bevel_path",
+     "pending": null,
+     "points": null,
+     "editing": null,
+     "tube_edit": false,
+     "poignees": null,
+     "message": "Bevel Path: no rounding under the cursor. Click on the rounding itself, between its two flat sides",
+     "actif": true
+    },
+    "coins_avant_apres": [
+     6,
+     6
+    ],
+    "coin_deplace_max_cm": 2.4052,
+    "sections_changees": false,
+    "radii_changes": false,
+    "donnees_changees": true
+   },
+   "a5_poignee_bleue_clic_ailleurs": {
+    "fin": "clic",
+    "edition_par_selection": false,
+    "edit_selected": true,
+    "en_edition": true,
+    "poignee": "('edge', 0, 'a')",
+    "px": [
+     1308,
+     1237,
+     1290,
+     1225
+    ],
+    "message_apres_glisser": "Bevel Path: edge moved along its face, rounding 1.42 cm wide",
+    "en_edition_apres_glisser": true,
+    "points_bouges_en_edition": 0.0,
+    "sections_changees_en_edition": true,
+    "message": "Bevel Path: no rounding under the cursor. Click on the rounding itself, between its two flat sides",
+    "etat": {
+     "outil": "bevel_path",
+     "pending": null,
+     "points": null,
+     "editing": null,
+     "tube_edit": false,
+     "poignees": null,
+     "message": "Bevel Path: no rounding under the cursor. Click on the rounding itself, between its two flat sides",
+     "actif": true
+    },
+    "coins_avant_apres": [
+     6,
+     6
+    ],
+    "coin_deplace_max_cm": 0.0,
+    "sections_changees": true,
+    "radii_changes": false,
+    "donnees_changees": true
+   }
+  },
+  {
+   "etape": "d_tube_maj_vers_le_coude",
+   "message_creation": "Tube Path: 7.94 cm long, radius 1.13 cm, 38 cuts  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+   "edition_auto": true,
+   "avant": {
+    "start": 5.917,
+    "end": 13.859,
+    "lu": 19.224,
+    "coupes": 38,
+    "rayon": 1.129,
+    "joints": [],
+    "start_scale": 1.0,
+    "end_scale": 1.0,
+    "around": null,
+    "along": 1.0,
+    "bout_debut": [
+     -2.99,
+     44.23,
+     6.33
+    ],
+    "bout_fin": [
+     4.95,
+     44.24,
+     6.28
+    ],
+    "axe_fin": [
+     1.0,
+     -0.01,
+     -0.03
+    ]
+   },
+   "sous_le_curseur": {
+    "poignee": "'start'",
+    "anneau": "'start'"
+   },
+   "message_a_l_appui": "Tube Path: new extension, drag it out (the ring left behind is a joint)",
+   "prise": "{'ref': 'start', 'scale0': 1.0, 'shift': True}",
+   "message_pendant": "Tube Path: start cut moved, 15.08 cm long (20.26 cm read on the scan, 0.18 cm carried on straight)",
+   "message": "Tube Path: start cut moved, 15.08 cm long (20.26 cm read on the scan, 0.18 cm carried on straight)",
+   "mouvements": [
+    {
+     "px": [
+      1126,
+      1205
+     ],
+     "on_move_s": 0.0244,
+     "bout_debut": [
+      -3.55,
+      44.19,
+      6.32
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 5.353,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      1088,
+      1202
+     ],
+     "on_move_s": 0.0221,
+     "bout_debut": [
+      -3.74,
+      44.17,
+      6.31
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 5.162,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      1050,
+      1198
+     ],
+     "on_move_s": 0.0218,
+     "bout_debut": [
+      -4.11,
+      44.13,
+      6.31
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 4.788,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      1013,
+      1195
+     ],
+     "on_move_s": 0.0232,
+     "bout_debut": [
+      -4.48,
+      44.06,
+      6.3
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 4.421,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      975,
+      1192
+     ],
+     "on_move_s": 0.0224,
+     "bout_debut": [
+      -4.84,
+      43.97,
+      6.28
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 4.048,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      937,
+      1188
+     ],
+     "on_move_s": 0.022,
+     "bout_debut": [
+      -5.15,
+      43.86,
+      6.27
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 3.723,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      899,
+      1184
+     ],
+     "on_move_s": 0.0221,
+     "bout_debut": [
+      -5.43,
+      43.7,
+      6.25
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 3.398,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      874,
+      1156
+     ],
+     "on_move_s": 0.0214,
+     "bout_debut": [
+      -5.69,
+      43.49,
+      6.23
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 3.062,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      848,
+      1128
+     ],
+     "on_move_s": 0.022,
+     "bout_debut": [
+      -5.95,
+      43.27,
+      6.21
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 2.72,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      823,
+      1100
+     ],
+     "on_move_s": 0.022,
+     "bout_debut": [
+      -6.16,
+      43.01,
+      6.19
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 2.384,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      799,
+      1071
+     ],
+     "on_move_s": 0.041,
+     "bout_debut": [
+      -6.31,
+      42.75,
+      6.17
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 2.08,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      797,
+      1033
+     ],
+     "on_move_s": 0.0398,
+     "bout_debut": [
+      -6.43,
+      42.46,
+      6.16
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 1.768,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      796,
+      995
+     ],
+     "on_move_s": 0.0396,
+     "bout_debut": [
+      -6.51,
+      42.1,
+      6.14
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 1.397,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      795,
+      958
+     ],
+     "on_move_s": 0.022,
+     "bout_debut": [
+      -6.57,
+      41.74,
+      6.13
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 1.032,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      794,
+      920
+     ],
+     "on_move_s": 0.0218,
+     "bout_debut": [
+      -6.61,
+      41.38,
+      6.11
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 0.676,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      793,
+      882
+     ],
+     "on_move_s": 0.022,
+     "bout_debut": [
+      -6.62,
+      41.0,
+      6.09
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 0.296,
+     "end": 13.859,
+     "lu": 19.224,
+     "coupes": 38
+    },
+    {
+     "px": [
+      792,
+      844
+     ],
+     "on_move_s": 0.0872,
+     "bout_debut": [
+      -6.63,
+      40.63,
+      6.07
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 0.955,
+     "end": 14.899,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "px": [
+      791,
+      806
+     ],
+     "on_move_s": 0.0242,
+     "bout_debut": [
+      -6.65,
+      40.25,
+      6.05
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 0.574,
+     "end": 14.899,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "px": [
+      790,
+      768
+     ],
+     "on_move_s": 0.0241,
+     "bout_debut": [
+      -6.68,
+      39.88,
+      6.03
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": 0.203,
+     "end": 14.899,
+     "lu": 20.263,
+     "coupes": 40
+    },
+    {
+     "px": [
+      789,
+      730
+     ],
+     "on_move_s": 0.0412,
+     "bout_debut": [
+      -6.7,
+      39.5,
+      6.01
+     ],
+     "bout_fin": [
+      4.95,
+      44.24,
+      6.28
+     ],
+     "start": -0.177,
+     "end": 14.899,
+     "lu": 20.263,
+     "coupes": 40
+    }
+   ],
+   "on_move_max_s": 0.0872,
+   "apres": {
+    "start": -0.177,
+    "end": 14.899,
+    "lu": 20.263,
+    "coupes": 40,
+    "rayon": 1.129,
+    "joints": [
+     [
+      6.957,
+      1.0
+     ]
+    ],
+    "start_scale": 1.0,
+    "end_scale": 1.0,
+    "around": null,
+    "along": 1.0,
+    "bout_debut": [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    "bout_fin": [
+     4.95,
+     44.24,
+     6.28
+    ],
+    "axe_fin": [
+     1.0,
+     -0.01,
+     -0.03
+    ]
+   },
+   "piles": [
+    1,
+    0
+   ],
+   "ligne_centrale": [
+    [
+     -6.7,
+     39.5,
+     6.01
+    ],
+    [
+     -6.63,
+     40.75,
+     6.08
+    ],
+    [
+     -6.53,
+     42.0,
+     6.14
+    ],
+    [
+     -6.06,
+     43.15,
+     6.2
+    ],
+    [
+     -5.07,
+     43.89,
+     6.27
+    ],
+    [
+     -3.84,
+     44.16,
+     6.31
+    ],
+    [
+     -2.59,
+     44.25,
+     6.33
+    ],
+    [
+     -1.33,
+     44.27,
+     6.35
+    ],
+    [
+     -0.07,
+     44.27,
+     6.36
+    ],
+    [
+     1.18,
+     44.26,
+     6.35
+    ],
+    [
+     2.44,
+     44.26,
+     6.34
+    ],
+    [
+     3.69,
+     44.25,
+     6.32
+    ],
+    [
+     4.95,
+     44.24,
+     6.28
+    ]
+   ],
+   "W": true,
+   "message_W": "Tube Path modified: 15.08 cm long, radius 1.13 cm (Ctrl+Z to undo)",
+   "etat_apres_W": {
+    "outil": "tube_path",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "tube_edit": false,
+    "poignees": null,
+    "message": "Tube Path modified: 15.08 cm long, radius 1.13 cm (Ctrl+Z to undo)",
+    "actif": true
+   },
+   "data": {
+    "closed": false,
+    "start": -0.17745,
+    "end": 14.89858,
+    "scale": 1.0,
+    "joints": [
+     [
+      6.95667,
+      1.0
+     ]
+    ],
+    "cuts": 40
+   }
+  },
+  {
+   "etape": "c2_outliner",
+   "apres_W": {
+    "outil": "trace",
+    "pending": "trace",
+    "points": 3,
+    "editing": "95D44BDD-45B4-3F38-2A1B-E79DCC9A6050",
+    "tube_edit": false,
+    "poignees": 3,
+    "message": "Polyline validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+    "actif": true
+   },
+   "touche_echap": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "apres_echap": {
+    "outil": "trace",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "tube_edit": false,
+    "poignees": null,
+    "message": "Editing dropped: the drawing stays as it was",
+    "actif": true
+   },
+   "outil_plasma": {
+    "avant": {
+     "ctx": "plasmaDessinCtx",
+     "page": 0,
+     "etat": {
+      "outil": "trace",
+      "pending": null,
+      "points": null,
+      "editing": null,
+      "tube_edit": false,
+      "poignees": null,
+      "message": "Editing dropped: the drawing stays as it was",
+      "actif": true
+     }
+    },
+    "suivi": [
+     {
+      "en_edition": false,
+      "message": "Editing dropped: the drawing stays as it was",
+      "actif": true,
+      "ctx": "plasmaDessinCtx"
+     },
+     {
+      "en_edition": false,
+      "message": "Editing dropped: the drawing stays as it was",
+      "actif": true,
+      "ctx": "plasmaDessinCtx"
+     },
+     {
+      "en_edition": true,
+      "message": "Editing: move the points, W to save, Esc to leave it as it was",
+      "actif": true,
+      "ctx": "plasmaDessinCtx"
+     },
+     {
+      "en_edition": true,
+      "message": "Editing: move the points, W to save, Esc to leave it as it was",
+      "actif": true,
+      "ctx": "plasmaDessinCtx"
+     },
+     {
+      "en_edition": true,
+      "message": "Editing: move the points, W to save, Esc to leave it as it was",
+      "actif": true,
+      "ctx": "plasmaDessinCtx"
+     },
+     {
+      "en_edition": true,
+      "message": "Editing: move the points, W to save, Esc to leave it as it was",
+      "actif": true,
+      "ctx": "plasmaDessinCtx"
+     }
+    ],
+    "etat": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 3,
+     "editing": "95D44BDD-45B4-3F38-2A1B-E79DCC9A6050",
+     "tube_edit": false,
+     "poignees": 3,
+     "message": "Editing: move the points, W to save, Esc to leave it as it was",
+     "actif": true
+    },
+    "apres_deselection": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 3,
+     "editing": "95D44BDD-45B4-3F38-2A1B-E79DCC9A6050",
+     "tube_edit": false,
+     "poignees": 3,
+     "message": "Editing: move the points, W to save, Esc to leave it as it was",
+     "actif": true
+    }
+   },
+   "outil_select": {
+    "avant": {
+     "ctx": "selectSuperContext",
+     "page": 0,
+     "etat": {
+      "outil": "trace",
+      "pending": null,
+      "points": null,
+      "editing": null,
+      "tube_edit": false,
+      "poignees": null,
+      "message": "Editing dropped: the drawing stays as it was",
+      "actif": false
+     }
+    },
+    "suivi": [
+     {
+      "en_edition": false,
+      "message": "Editing dropped: the drawing stays as it was",
+      "actif": false,
+      "ctx": "selectSuperContext"
+     },
+     {
+      "en_edition": true,
+      "message": "Editing: move the points, W to save, Esc to leave it as it was",
+      "actif": true,
+      "ctx": "plasmaDessinCtx"
+     },
+     {
+      "en_edition": true,
+      "message": "Editing: move the points, W to save, Esc to leave it as it was",
+      "actif": true,
+      "ctx": "plasmaDessinCtx"
+     },
+     {
+      "en_edition": true,
+      "message": "Editing: move the points, W to save, Esc to leave it as it was",
+      "actif": true,
+      "ctx": "plasmaDessinCtx"
+     },
+     {
+      "en_edition": true,
+      "message": "Editing: move the points, W to save, Esc to leave it as it was",
+      "actif": true,
+      "ctx": "plasmaDessinCtx"
+     },
+     {
+      "en_edition": true,
+      "message": "Editing: move the points, W to save, Esc to leave it as it was",
+      "actif": true,
+      "ctx": "plasmaDessinCtx"
+     }
+    ],
+    "etat": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 3,
+     "editing": "95D44BDD-45B4-3F38-2A1B-E79DCC9A6050",
+     "tube_edit": false,
+     "poignees": 3,
+     "message": "Editing: move the points, W to save, Esc to leave it as it was",
+     "actif": true
+    },
+    "apres_deselection": {
+     "outil": "trace",
+     "pending": "trace",
+     "points": 3,
+     "editing": "95D44BDD-45B4-3F38-2A1B-E79DCC9A6050",
+     "tube_edit": false,
+     "poignees": 3,
+     "message": "Editing: move the points, W to save, Esc to leave it as it was",
+     "actif": true
+    }
+   }
+  }
+ ],
+ "erreurs": [],
+ "termine": true
+}
