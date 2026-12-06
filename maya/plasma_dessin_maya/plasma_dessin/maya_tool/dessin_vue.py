@@ -184,7 +184,7 @@ def draw(dm, prepared, status, frameContext=None):
         for a, col in xarr:
             if col is not None:
                 dm.setColor(om.MColor(col + (1.0,)))
-                dm.setLineWidth(max(1.4, st["width"] * 0.6))
+                dm.setLineWidth(st["width"] + 0.7)   # v0.30.2: readable (PC test of 0.30.1)
                 dm.lineStrip(a, False)
     if darr is not None:
         dm.setColor(om.MColor(st["dot_color"] + (1.0,)))

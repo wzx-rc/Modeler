@@ -4,6 +4,7 @@ Fait en v0.30.2 (Romain, 6 déc 2026 15 h 44 : « Il y a encore plein de points 
 - Les points d'accroche d'un dessin fait sur un autre côté du scan (ou au sol) étaient replacés dans la vue courante le long de son axe, là où ils ne sont pas. Par exemple, une Draw Curve tracée au sol devenait une rangée de points à travers le bidon, et les coins d'un Bevel Path de face flottaient vus de côté. Seuls restent ceux qui retombent à leur vraie place, comme une arête vue des deux côtés.
 - Les points de force d'un Bevel Path (coins, dans le vide à l'extérieur de chaque virage) ne s'affichent que quand il est sélectionné ou édité.
 - Un point qui ne touche rien et n'a pas de voisin posé reste à mi-profondeur du scan, plus au sol (y = 0 en vue de dessus).
+- Rouge et jaune du Bevel Path plus épais (peu lisibles en 0.30.1).
 
 
 # Avant : v0.30.1
