@@ -1,4 +1,12 @@
-# PLASMA · Force Lines (v0.28.0)
+# PLASMA · Force Lines (v0.28.1)
+
+Fait en v0.28.1 (d'après l'essai de la 0.28.0 dans Maya) :
+- **Fill d'une Draw Curve** : le bord du maillage garde au moins autant de points que la courbe tracée. Avant, il en gardait 22 pour une courbe de 41 et coupait la courbe par endroits. Sur la courbe de l'essai, l'angle minimum passe de 21° à 64° au sol (236 quads) et à 59° pour la même courbe sur la face avant, vue à plat.
+- **Draw Curve, plus de crochet** : une poignée tirée sur un point voisin d'un morceau droit garde sa longueur mais se couche le long du morceau droit. La courbe le rejoint sans cassure.
+- Messages : « Draw Curve: N points » pendant la pose. Freehand avec Auto Path : « N points, M control points between the two ends » (avant, seuls ceux du milieu étaient comptés).
+
+
+# Avant : v0.28.0
 
 Fait en v0.28.0 (suite de la liste de Romain, 6 déc 2026 13 h 48) :
 - **Freehand plus simple** : par défaut le trait reste tel qu'on l'a dessiné, un point tous les 16 pixels environ, chaque point déplaçable. La case **Auto Path** (rangée Stroke, visible avec Freehand) remet la vectorisation d'avant, qui devine une courbe propre avec peu de points.

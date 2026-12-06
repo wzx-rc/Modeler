@@ -700,6 +700,7 @@ def _curve_of(comp, samples=256):
 
 
 SEGMENTED = ("circle", "freehand", "segment", "bevel", "arc")
+DRAWN_CURVES = ("curve",)   # v0.28.1: Draw Curve, its border follows the drawn line
 
 
 def is_guide(comp):
@@ -925,6 +926,10 @@ def fill_single(comp, rings=0, respect_segments=True, density=None):
                             "count (%d or %d), or turn off \"Keep segments\"" % (n, n - 1, n + 1))
     else:
         base = density or max(8, int(round(perim / (math.sqrt(area) / 4.0))))
+        if comp.get("type") in DRAWN_CURVES and not density:
+            # v0.28.1: a Draw Curve keeps at least as many border points as its
+            # drawn line, so the mesh edge stays on the curve (it cut across before).
+            base = max(base, len(outer))
         n = max(base, len(corners))
         n = _round_to_multiple(n, [k for k in (len(corners),) if 2 <= k <= 8])
         if not density:

@@ -286,8 +286,6 @@ class Pending:
         """Handle offset of point i: the one pulled by the artist, else automatic
         (Catmull-Rom: the curve goes smoothly through the points; next to a
         straight span, along it, so the join has no kink)."""
-        if i in self.tangents:
-            return self.tangents[i]
         pts, n = self.points, len(self.points)
         has_prev = self.closed or i > 0
         has_next = self.closed or i < n - 1
@@ -295,6 +293,17 @@ class Pending:
         nxt = pts[(i + 1) % n] if has_next else None
         in_straight = has_prev and i in self.straight
         out_straight = has_next and ((i + 1) % n) in self.straight
+        if i in self.tangents:
+            t = self.tangents[i]
+            # v0.28.1: next to a straight span, a pulled handle keeps its length but
+            # lies along the straight line, so the curve joins it without a hook.
+            if in_straight != out_straight:
+                a, b = (prev, pts[i]) if in_straight else (pts[i], nxt)
+                d = geo.dist(a, b)
+                if d > 0:
+                    ln = math.hypot(t[0], t[1])
+                    return ((b[0] - a[0]) / d * ln, (b[1] - a[1]) / d * ln)
+            return t
         if in_straight and nxt is not None and not out_straight:
             d = geo.dist(prev, pts[i]) or 1.0
             ln = geo.dist(pts[i], nxt) / 3.0
@@ -1239,6 +1248,9 @@ class Session:
             i = g["index"]
             if ev.shift and i > 0:
                 p.straight.add(i)
+            self.message = "Draw Curve: %d point%s%s" % (
+                len(p.points), "s" if len(p.points) > 1 else "",
+                ", straight to this one" if i in p.straight else "")
         self._changed()
 
     def _curve_ctrl_press(self, ev):
@@ -1580,7 +1592,8 @@ class Session:
         if s.freehand_auto:
             p.segments = self.curve_segments()
             n = len(ctrl) - 2
-            self.message = "Stroke vectorized: %d control point%s" % (n, "s" if n > 1 else "")
+            self.message = "Stroke vectorized: %d points, %d control point%s between the two ends" % (
+                len(ctrl), n, "s" if n > 1 else "")
         else:
             p.segments = geo.clamp(len(ctrl) - 1, self.curve_segments(), s.curve_max)
             self.message = ("Stroke %s: %d points  ·  Ctrl+click a point: remove it  ·  "

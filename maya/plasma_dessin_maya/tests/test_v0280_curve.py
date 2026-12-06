@@ -141,3 +141,28 @@ class DrawCurve(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Fixes0281(unittest.TestCase):
+    def test_pulled_handle_next_to_straight_has_no_hook(self):
+        from plasma_dessin.core.session import Pending
+        p = Pending(CURVE, [(0.0, 0.0), (4.0, 0.0), (8.0, 4.0)], segments=8)
+        p.straight = {2}
+        p.tangents = {1: (0.0, -2.0)}              # pulled across the straight line
+        t = p.tangent(1)
+        d = (4.0 / 32 ** 0.5, 4.0 / 32 ** 0.5)
+        self.assertAlmostEqual(t[0], 2.0 * d[0])
+        self.assertAlmostEqual(t[1], 2.0 * d[1])
+
+    def test_fill_keeps_the_drawn_curve(self):
+        from plasma_dessin.core import assembly, fill
+        cv = {"points": [[-8.0, 5.0], [-9.0, -3.0], [-3.0, -7.0], [4.0, -6.0], [8.0, -1.0], [5.0, 6.0]],
+              "tangents": {"0": [-1.6, -0.97], "4": [0.94, -0.63]}, "straight": [5], "segments": 8}
+        data = {"type": "curve", "closed": True, "curve": cv, "points": [], "refs": {}}
+        p, _ = pending_from_data(data)
+        pts, _closed = p.polyline()
+        data["points"] = [list(q) for q in pts]
+        res = assembly.fill_regions([{"id": "c", "type": "curve", "closed": True, "points": data["points"],
+                                      "data": data}])
+        q = fill.quality(res)
+        self.assertGreater(q["min_angle"], 45.0)
