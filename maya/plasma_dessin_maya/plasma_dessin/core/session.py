@@ -3060,8 +3060,18 @@ class Session:
             def dist(x):
                 q = proj(tp.at(x)[0])
                 return float("inf") if q is None else math.hypot(q[0] - ev.screen[0], q[1] - ev.screen[1])
+            # v0.35.2 (PC test of 0.35.1: the extension stuck 0.56 cm past its
+            # joint): Maya gives no screen place for a point out of the view,
+            # so the far end of the search is unknown. Coarse samples first
+            # (finer near the end), then the golden section around the best
+            n = 48
+            xs = [x0 + (x1 - x0) * (k / float(n)) ** 2 for k in range(n + 1)]
+            ds = [dist(x) for x in xs]
+            k = min(range(n + 1), key=lambda i: ds[i])
+            if ds[k] == float("inf"):
+                continue
             g = 0.5 * (math.sqrt(5.0) - 1.0)
-            a, b = x0, x1
+            a, b = xs[max(0, k - 1)], xs[min(n, k + 1)]
             c, d = b - g * (b - a), a + g * (b - a)
             fc, fd = dist(c), dist(d)
             for _ in range(48):
@@ -3075,6 +3085,8 @@ class Session:
                     fd = dist(d)
             x = 0.5 * (a + b)
             dx = dist(x)
+            if dx > ds[k]:
+                x, dx = xs[k], ds[k]
             if best is None or dx < best:
                 best, bx = dx, x
         lo, hi = 0.0, L

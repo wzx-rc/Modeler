@@ -47,8 +47,8 @@ class TestJointRing(unittest.TestCase):
         self.assertTrue(s.on_key(VALIDATE))
         data = json.loads(json.dumps(s.scene.updated[-1][1]))
         look = dessin_vue.prepare(json.dumps(dict(data, surface={"mesh": "tube", "offset": 0.0, "axis": "+Z"})))
-        self.assertEqual(len(look["dots"]), 3)          # start, joint, end
         self.assertEqual(len(look["extra"]), 4 + 3)     # four wall lines, three rings
+        self.assertEqual(len(look["extra"][-1]), 3)      # the joint ring in its own colour
 
 
 class TestUndoReadPart(unittest.TestCase):
@@ -108,6 +108,34 @@ class TestShiftExtension(unittest.TestCase):
         self.assertTrue(s.on_key(UNDO))
         self.assertIsNone(tp.dirs[1])
         self.assertEqual(tp.joints, [])
+
+
+class TestClippedView(unittest.TestCase):
+    """v0.35.2 (PC test of 0.35.1): Maya gives no screen place for a point out
+    of the view; the straight part past the end was then never found (the
+    extension stuck 0.56 cm past its joint, the ring pulled into the void
+    stayed at the read end)."""
+
+    def test_extension_follows_the_cursor_in_a_clipped_view(self):
+        from test_v0320_tube import Pointer, S
+
+        def clip(q):
+            if not (-3.0 <= q[0] <= 14.0 and -12.0 <= q[1] <= 4.0):
+                return None
+            return (q[0] * S, -q[1] * S)
+
+        def pc(x, y, shift=False):
+            return Pointer((x * S, -y * S), (x, y), lambda q: (q[0] * S, -q[1] * S), shift=shift,
+                           ray=((x, y, 100.0), (0.0, 0.0, -1.0)), project3=clip)
+        s = session()
+        tp = short_tube(s, 6.0)
+        h = dict(s._tube_handle_pos())["end"]
+        s.on_press(pc(h[0], h[1], True))
+        for k in range(1, 11):
+            s.on_move(pc(h[0] + 0.6 * k, h[1], True))
+        s.on_release(pc(h[0] + 6.0, h[1], True))
+        self.assertEqual(len(tp.joints), 1)
+        self.assertAlmostEqual(tp.at(tp.end)[0][0], h[0] + 6.0, delta=0.3)
 
 
 if __name__ == "__main__":

@@ -106,13 +106,14 @@ def _prepare(text):
                 extra.append((w, False))
             if not closed:
                 a, b = tp.span()
-                extra.append((tp.ring(a), False))
-                extra.append((tp.ring(b), False))
-                # v0.35.1: the joint rings (Shift extensions) stay where they are
+                # v0.35.2 (PC test of 0.35.1: after W the joint ring was not
+                # seen, under the scan where the tube swells): the rings are
+                # drawn a little out of the wall, the joints turquoise
+                extra.append((tp.ring(a, 32, 0.06), False))
+                extra.append((tp.ring(b, 32, 0.06), False))
                 for x, _f in tp.joints:
                     if a < x < b:
-                        extra.append((tp.ring(x), False))
-                        dots.append(tp.at(x)[0])
+                        extra.append((tp.ring(x, 32, 0.08), False, (0.30, 0.86, 0.84)))
         except Exception:  # noqa: BLE001 - shown as its plain line
             pass
     return {
