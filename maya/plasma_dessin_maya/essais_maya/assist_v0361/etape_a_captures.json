@@ -1,0 +1,315 @@
+{
+ "etape": "a_captures",
+ "ASSIST_FLIP": false,
+ "vendor": "C:\\Users\\wzx\\.plasma_dessin\\vendor",
+ "cle_dans_l_environnement": false,
+ "outil_actif_a_la_capture": true,
+ "outil": "trace",
+ "face": {
+  "taille": [
+   1453,
+   792
+  ],
+  "port": [
+   3237,
+   1764
+  ],
+  "octets": 114938,
+  "centre": [
+   0.0,
+   0.0,
+   -9999.9
+  ],
+  "contexte": {
+   "scan": "scan_jerrycan",
+   "unit": "cm",
+   "bbox": [
+    [
+     -17.016199111938477,
+     0.0013876929879188538,
+     -8.8612642288208
+    ],
+    [
+     18.016786575317383,
+     45.51738357543945,
+     8.313124656677246
+    ]
+   ],
+   "view": "front, looking along (0.00, 0.00, -1.00)",
+   "drawings": {}
+  }
+ },
+ "rayons_face": {
+  "pixels": [
+   {
+    "uv": [
+     0,
+     0
+    ],
+    "px_py": [
+     1.11,
+     1762.89
+    ],
+    "ecart_angle_deg": 0.0,
+    "distance_origine_au_rayon_maya_cm": 0.00159,
+    "origine_unproject": [
+     -14.489,
+     49.708,
+     149.9
+    ],
+    "origine_maya": [
+     -14.49,
+     49.709,
+     149.9
+    ]
+   },
+   {
+    "uv": [
+     1452,
+     0
+    ],
+    "px_py": [
+     3235.89,
+     1762.89
+    ],
+    "ecart_angle_deg": 0.0,
+    "distance_origine_au_rayon_maya_cm": 0.00159,
+    "origine_unproject": [
+     17.489,
+     49.708,
+     149.9
+    ],
+    "origine_maya": [
+     17.49,
+     49.709,
+     149.9
+    ]
+   },
+   {
+    "uv": [
+     0,
+     791
+    ],
+    "px_py": [
+     1.11,
+     1.11
+    ],
+    "ecart_angle_deg": 0.0,
+    "distance_origine_au_rayon_maya_cm": 0.00159,
+    "origine_unproject": [
+     -14.489,
+     32.292,
+     149.9
+    ],
+    "origine_maya": [
+     -14.49,
+     32.291,
+     149.9
+    ]
+   },
+   {
+    "uv": [
+     1452,
+     791
+    ],
+    "px_py": [
+     3235.89,
+     1.11
+    ],
+    "ecart_angle_deg": 0.0,
+    "distance_origine_au_rayon_maya_cm": 0.00159,
+    "origine_unproject": [
+     17.489,
+     32.292,
+     149.9
+    ],
+    "origine_maya": [
+     17.49,
+     32.291,
+     149.9
+    ]
+   },
+   {
+    "uv": [
+     726,
+     396
+    ],
+    "px_py": [
+     1618.5,
+     880.89
+    ],
+    "ecart_angle_deg": 0.0,
+    "distance_origine_au_rayon_maya_cm": 0.00507,
+    "origine_unproject": [
+     1.5,
+     40.989,
+     149.9
+    ],
+    "origine_maya": [
+     1.495,
+     40.99,
+     149.9
+    ]
+   }
+  ],
+  "z_ndc_plan_proche_et_loin": {
+   "proche": -1.0,
+   "loin": 1.0
+  },
+  "convention_opengl": true
+ },
+ "capturing_apres": false,
+ "3_4": {
+  "taille": [
+   1453,
+   792
+  ],
+  "port": [
+   3237,
+   1764
+  ],
+  "octets": 166531,
+  "centre": [
+   -4352.821,
+   -3746.0285,
+   -8186.4657
+  ],
+  "contexte": {
+   "scan": "scan_jerrycan",
+   "unit": "cm",
+   "bbox": [
+    [
+     -17.016199111938477,
+     0.0013876929879188538,
+     -8.8612642288208
+    ],
+    [
+     18.016786575317383,
+     45.51738357543945,
+     8.313124656677246
+    ]
+   ],
+   "view": "front, looking along (-0.44, -0.37, -0.82) (three-quarter view)",
+   "drawings": {}
+  }
+ },
+ "rayons_3_4": {
+  "pixels": [
+   {
+    "uv": [
+     0,
+     0
+    ],
+    "px_py": [
+     1.11,
+     1762.89
+    ],
+    "ecart_angle_deg": 0.00221,
+    "distance_origine_au_rayon_maya_cm": 0.0,
+    "origine_unproject": [
+     15.906,
+     51.988,
+     23.933
+    ],
+    "origine_maya": [
+     15.906,
+     51.988,
+     23.933
+    ]
+   },
+   {
+    "uv": [
+     1452,
+     0
+    ],
+    "px_py": [
+     3235.89,
+     1762.89
+    ],
+    "ecart_angle_deg": 0.00221,
+    "distance_origine_au_rayon_maya_cm": 0.0,
+    "origine_unproject": [
+     15.997,
+     51.988,
+     23.885
+    ],
+    "origine_maya": [
+     15.997,
+     51.988,
+     23.885
+    ]
+   },
+   {
+    "uv": [
+     0,
+     791
+    ],
+    "px_py": [
+     1.11,
+     1.11
+    ],
+    "ecart_angle_deg": 0.00221,
+    "distance_origine_au_rayon_maya_cm": 0.0,
+    "origine_unproject": [
+     15.916,
+     51.937,
+     23.952
+    ],
+    "origine_maya": [
+     15.916,
+     51.937,
+     23.952
+    ]
+   },
+   {
+    "uv": [
+     1452,
+     791
+    ],
+    "px_py": [
+     3235.89,
+     1.11
+    ],
+    "ecart_angle_deg": 0.00221,
+    "distance_origine_au_rayon_maya_cm": 0.0,
+    "origine_unproject": [
+     16.007,
+     51.937,
+     23.903
+    ],
+    "origine_maya": [
+     16.007,
+     51.937,
+     23.903
+    ]
+   },
+   {
+    "uv": [
+     726,
+     396
+    ],
+    "px_py": [
+     1618.5,
+     880.89
+    ],
+    "ecart_angle_deg": 0.00934,
+    "distance_origine_au_rayon_maya_cm": 2e-05,
+    "origine_unproject": [
+     15.956,
+     51.963,
+     23.918
+    ],
+    "origine_maya": [
+     15.956,
+     51.963,
+     23.918
+    ]
+   }
+  ],
+  "z_ndc_plan_proche_et_loin": {
+   "proche": -1.0,
+   "loin": 1.0
+  },
+  "convention_opengl": true
+ }
+}

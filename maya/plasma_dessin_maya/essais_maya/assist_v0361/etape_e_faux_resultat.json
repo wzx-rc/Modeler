@@ -1,0 +1,194 @@
+{
+ "etape": "e_faux_resultat",
+ "pixel_tube": [
+  657.5,
+  250.5
+ ],
+ "essais_bevel_seul": [
+  {
+   "monde_xy": [
+    14.5,
+    43.6
+   ],
+   "pixel": [
+    1316.0,
+    277.4
+   ],
+   "assist_finish_s": 0.725,
+   "message": "Assist proposes 1 Bevel Path  ·  W keeps them, Esc drops them · test",
+   "propositions": {
+    "gardees": [
+     {
+      "label": "Bevel Path",
+      "why": "arrondi",
+      "lignes": [
+       292,
+       292
+      ]
+     }
+    ],
+    "ratees": [],
+    "mots": "test"
+   },
+   "lu": true,
+   "message_esc": "Assist: proposals dropped"
+  },
+  {
+   "monde_xy": [
+    15.5,
+    42.5
+   ],
+   "pixel": [
+    1361.4,
+    327.7
+   ],
+   "assist_finish_s": 0.98,
+   "message": "Assist proposes 1 Bevel Path  ·  W keeps them, Esc drops them · test",
+   "propositions": {
+    "gardees": [
+     {
+      "label": "Bevel Path",
+      "why": "arrondi",
+      "lignes": [
+       291,
+       291
+      ]
+     }
+    ],
+    "ratees": [],
+    "mots": "test"
+   },
+   "lu": true,
+   "message_esc": "Assist: proposals dropped"
+  },
+  {
+   "monde_xy": [
+    13.2,
+    44.5
+   ],
+   "pixel": [
+    1257.2,
+    236.6
+   ],
+   "assist_finish_s": 0.68,
+   "message": "Assist proposes 1 Bevel Path  ·  W keeps them, Esc drops them · test",
+   "propositions": {
+    "gardees": [
+     {
+      "label": "Bevel Path",
+      "why": "arrondi",
+      "lignes": [
+       304,
+       304
+      ]
+     }
+    ],
+    "ratees": [],
+    "mots": "test"
+   },
+   "lu": true,
+   "message_esc": "Assist: proposals dropped"
+  },
+  {
+   "monde_xy": [
+    16.5,
+    41.0
+   ],
+   "pixel": [
+    1406.7,
+    395.5
+   ],
+   "assist_finish_s": 0.757,
+   "message": "Assist proposes 1 Bevel Path  ·  W keeps them, Esc drops them · test",
+   "propositions": {
+    "gardees": [
+     {
+      "label": "Bevel Path",
+      "why": "arrondi",
+      "lignes": [
+       343,
+       343
+      ]
+     }
+    ],
+    "ratees": [],
+    "mots": "test"
+   },
+   "lu": true,
+   "message_esc": "Assist: proposals dropped"
+  },
+  {
+   "monde_xy": [
+    6.0,
+    37.6
+   ],
+   "pixel": [
+    930.0,
+    549.9
+   ],
+   "assist_finish_s": 0.348,
+   "message": "Assist: nothing usable proposed: bevel (no rounding under the cursor) · test",
+   "propositions": null,
+   "lu": false
+  },
+  {
+   "monde_xy": [
+    -3.0,
+    36.5
+   ],
+   "pixel": [
+    521.5,
+    600.2
+   ],
+   "assist_finish_s": 0.336,
+   "message": "Assist: nothing usable proposed: bevel (no rounding under the cursor) · test",
+   "propositions": null,
+   "lu": false
+  }
+ ],
+ "pixel_bevel": [
+  1316.0,
+  277.4
+ ],
+ "assist_finish_s": 1.012,
+ "message": "Assist proposes 1 Bevel Path, 1 Tube Path  ·  W keeps them, Esc drops them · test",
+ "propositions": {
+  "gardees": [
+   {
+    "label": "Tube Path",
+    "why": "poignée",
+    "lignes": [
+     39,
+     25,
+     25
+    ]
+   },
+   {
+    "label": "Bevel Path",
+    "why": "arrondi",
+    "lignes": [
+     292,
+     292
+    ]
+   }
+  ],
+  "ratees": [],
+  "mots": "test"
+ },
+ "composants_avant_W": 0,
+ "W": true,
+ "message_W": "Assist: 2 drawings made (Ctrl+Z to undo)  ·  QUAD MESH > Fill makes the quads",
+ "faits": [
+  "|PLASMA_lines|plasma_bevel_path_02",
+  "|PLASMA_lines|plasma_tube_path_01"
+ ],
+ "undo_name_juste_apres_W": "PLASMA: Assist",
+ "existent_apres_un_undo": [
+  false,
+  false
+ ],
+ "existent_apres_redo": [
+  true,
+  true
+ ]
+}
