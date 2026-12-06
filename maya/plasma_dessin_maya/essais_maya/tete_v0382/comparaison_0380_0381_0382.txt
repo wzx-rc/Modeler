@@ -1,0 +1,128 @@
+﻿## snap coche | levre_nez | b_polyline_romain
+  0.38.0 clic_max=0.706 ancres=0 ecran_px=74.5 derriere=16/104 (max -2.277) devant_max=5.499 saut=2.594 angle=167.3 long=48.409 pts_courbe=None
+  0.38.1 clic_max=0.706 ancres=0 ecran_px=13.7 derriere=14/107 (max -2.438) devant_max=5.283 saut=2.012 angle=168.3 long=44.483 pts_courbe=None
+  0.38.2 clic_max=0.24 ancres=5 ecran_px=5.6 derriere=15/109 (max -2.928) devant_max=5.144 saut=1.655 angle=166.4 long=42.25 pts_courbe=None
+## snap coche | levre_nez | b_polyline_face
+  0.38.0 clic_max=0.709 ancres=0 ecran_px=22.7 derriere=0/61 (max 0.077) devant_max=3.769 saut=0.76 angle=103.1 long=22.267 pts_courbe=None
+  0.38.1 clic_max=0.709 ancres=0 ecran_px=8.8 derriere=0/63 (max 0.216) devant_max=2.25 saut=0.786 angle=98.8 long=24.861 pts_courbe=None
+  0.38.2 clic_max=0.24 ancres=5 ecran_px=8.5 derriere=0/62 (max 0.126) devant_max=2.814 saut=0.678 angle=99.0 long=22.635 pts_courbe=None
+## snap coche | levre_nez | c1_draw_curve_5_clics_romain
+  0.38.0 clic_max=- ancres=0 ecran_px=- derriere=15/120 (max -2.98) devant_max=5.503 saut=1.81 angle=149.9 long=47.514 pts_courbe=5
+  0.38.1 clic_max=- ancres=0 ecran_px=- derriere=52/135 (max -7.972) devant_max=7.169 saut=2.822 angle=171.6 long=59.15 pts_courbe=5
+  0.38.2 clic_max=- ancres=5 ecran_px=- derriere=20/125 (max -3.728) devant_max=5.217 saut=1.597 angle=132.8 long=42.991 pts_courbe=5
+## snap coche | levre_nez | c1_draw_curve_5_clics_face
+  0.38.0 clic_max=- ancres=0 ecran_px=- derriere=0/77 (max 0.038) devant_max=2.129 saut=0.75 angle=74.0 long=24.57 pts_courbe=5
+  0.38.1 clic_max=- ancres=0 ecran_px=- derriere=0/81 (max 0.027) devant_max=2.135 saut=0.943 angle=159.2 long=27.471 pts_courbe=5
+  0.38.2 clic_max=- ancres=5 ecran_px=- derriere=2/79 (max -0.394) devant_max=2.824 saut=0.657 angle=63.4 long=24.088 pts_courbe=5
+## snap coche | levre_nez | c2_draw_curve_auto_path_romain
+  0.38.0 clic_max=- ancres=2 ecran_px=- derriere=72/138 (max -7.717) devant_max=0.604 saut=3.96 angle=159.3 long=48.188 pts_courbe=10
+  0.38.1 clic_max=- ancres=2 ecran_px=- derriere=29/158 (max -5.039) devant_max=7.746 saut=1.782 angle=151.4 long=46.777 pts_courbe=10
+  0.38.2 clic_max=- ancres=2 ecran_px=- derriere=24/149 (max -4.81) devant_max=7.842 saut=1.769 angle=151.2 long=42.088 pts_courbe=10
+## snap coche | levre_nez | c2_draw_curve_auto_path_face
+  0.38.0 clic_max=- ancres=2 ecran_px=- derriere=2/121 (max -1.1) devant_max=1.247 saut=1.292 angle=71.3 long=24.694 pts_courbe=16
+  0.38.1 clic_max=- ancres=2 ecran_px=- derriere=5/146 (max -2.069) devant_max=2.624 saut=0.633 angle=129.1 long=31.945 pts_courbe=16
+  0.38.2 clic_max=- ancres=2 ecran_px=- derriere=5/146 (max -2.069) devant_max=2.624 saut=0.633 angle=129.1 long=31.945 pts_courbe=16
+## snap coche | viseur | b_polyline_romain
+  0.38.0 clic_max=6.632 ancres=0 ecran_px=48.1 derriere=1/26 (max -4.283) devant_max=1.027 saut=4.646 angle=141.5 long=12.01 pts_courbe=None
+  0.38.1 clic_max=6.632 ancres=0 ecran_px=137.8 derriere=2/33 (max -0.988) devant_max=1.098 saut=0.973 angle=74.0 long=13.098 pts_courbe=None
+  0.38.2 clic_max=0.24 ancres=3 ecran_px=6.6 derriere=2/32 (max -0.969) devant_max=1.01 saut=0.791 angle=66.6 long=12.641 pts_courbe=None
+## snap coche | viseur | b_polyline_face
+  0.38.0 clic_max=0.974 ancres=0 ecran_px=9.1 derriere=8/39 (max -0.281) devant_max=0.837 saut=0.341 angle=101.6 long=13.792 pts_courbe=None
+  0.38.1 clic_max=0.974 ancres=0 ecran_px=9.2 derriere=0/39 (max 0.265) devant_max=1.143 saut=0.413 angle=102.9 long=14.226 pts_courbe=None
+  0.38.2 clic_max=0.24 ancres=5 ecran_px=7.2 derriere=0/38 (max 0.125) devant_max=0.672 saut=0.356 angle=93.6 long=13.208 pts_courbe=None
+## snap coche | viseur | c1_draw_curve_5_clics_romain
+  0.38.0 clic_max=- ancres=0 ecran_px=- derriere=0/45 (max 0.408) devant_max=2.208 saut=0.829 angle=81.1 long=14.03 pts_courbe=3
+  0.38.1 clic_max=- ancres=0 ecran_px=- derriere=0/49 (max 0.408) devant_max=2.418 saut=0.881 angle=113.6 long=15.099 pts_courbe=3
+  0.38.2 clic_max=- ancres=3 ecran_px=- derriere=0/47 (max 0.128) devant_max=1.935 saut=0.349 angle=81.0 long=13.676 pts_courbe=3
+## snap coche | viseur | c1_draw_curve_5_clics_face
+  0.38.0 clic_max=- ancres=0 ecran_px=- derriere=0/63 (max 0.265) devant_max=1.515 saut=0.337 angle=101.1 long=16.491 pts_courbe=5
+  0.38.1 clic_max=- ancres=0 ecran_px=- derriere=0/65 (max 0.265) devant_max=1.255 saut=0.667 angle=144.3 long=17.046 pts_courbe=5
+  0.38.2 clic_max=- ancres=5 ecran_px=- derriere=1/64 (max -0.076) devant_max=0.679 saut=0.414 angle=134.5 long=15.408 pts_courbe=5
+## snap coche | viseur | c2_draw_curve_auto_path_romain
+  0.38.0 clic_max=- ancres=2 ecran_px=- derriere=23/78 (max -8.766) devant_max=0.592 saut=4.145 angle=60.2 long=25.437 pts_courbe=10
+  0.38.1 clic_max=- ancres=2 ecran_px=- derriere=9/100 (max -1.59) devant_max=4.669 saut=1.114 angle=178.4 long=28.195 pts_courbe=10
+  0.38.2 clic_max=- ancres=2 ecran_px=- derriere=11/97 (max -1.269) devant_max=4.789 saut=1.002 angle=152.6 long=25.716 pts_courbe=10
+## snap coche | viseur | c2_draw_curve_auto_path_face
+  0.38.0 clic_max=- ancres=2 ecran_px=- derriere=0/73 (max 0.105) devant_max=0.66 saut=0.181 angle=53.9 long=12.863 pts_courbe=10
+  0.38.1 clic_max=- ancres=2 ecran_px=- derriere=0/75 (max 0.215) devant_max=0.991 saut=0.561 angle=135.9 long=15.191 pts_courbe=10
+  0.38.2 clic_max=- ancres=2 ecran_px=- derriere=0/75 (max 0.215) devant_max=0.991 saut=0.561 angle=135.7 long=15.187 pts_courbe=10
+## snap coche | viseur | d_polyline_face_vers_cote
+  0.38.0 clic_max=4.982 ancres=0 ecran_px=83.6 derriere=1/90 (max -6.714) devant_max=1.069 saut=6.979 angle=152.7 long=45.251 pts_courbe=None
+  0.38.1 clic_max=4.982 ancres=0 ecran_px=91.0 derriere=1/116 (max -0.756) devant_max=14.695 saut=1.094 angle=61.1 long=44.336 pts_courbe=None
+  0.38.2 clic_max=0.24 ancres=5 ecran_px=5.9 derriere=3/115 (max -0.572) devant_max=3.182 saut=0.863 angle=53.8 long=44.881 pts_courbe=None
+## snap coche | viseur | f_cercle_start
+  0.38.0 clic_max=- ancres=None ecran_px=- derriere=2/16 (max -0.063) devant_max=0.899 saut=1.027 angle=22.5 long=20.484 pts_courbe=None | from=corner fit_apres=None rayon=3.5/3.583 coin=True
+  0.38.1 clic_max=- ancres=None ecran_px=- derriere=0/64 (max 0.173) devant_max=1.039 saut=0.258 angle=23.1 long=21.418 pts_courbe=None | from=corner fit_apres=False rayon=3.5/3.583 coin=True
+  0.38.2 clic_max=- ancres=None ecran_px=- derriere=0/64 (max 2.599) devant_max=3.911 saut=0.304 angle=23.4 long=23.006 pts_courbe=None | from=corner fit_apres=False rayon=3.583/3.583 coin=True
+## snap coche | viseur | f_cercle_zone_plate
+  0.38.1 clic_max=- ancres=None ecran_px=- derriere=0/32 (max 0.363) devant_max=1.999 saut=0.16 angle=24.4 long=9.226 pts_courbe=None | from=corner fit_apres=None rayon=1.5/1.5 coin=False
+  0.38.2 clic_max=- ancres=None ecran_px=- derriere=0/32 (max -0.0) devant_max=2.562 saut=0.323 angle=29.8 long=9.787 pts_courbe=None | from=corner fit_apres=None rayon=1.5/1.5 coin=True
+## snap decoche | levre_nez | b_polyline_romain
+  0.38.0 clic_max=0.24 ancres=5 ecran_px=5.6 derriere=15/109 (max -3.03) devant_max=4.985 saut=1.818 angle=166.2 long=42.253 pts_courbe=None
+  0.38.1 clic_max=0.24 ancres=5 ecran_px=5.6 derriere=15/109 (max -2.928) devant_max=5.144 saut=1.655 angle=166.4 long=42.25 pts_courbe=None
+  0.38.2 clic_max=0.24 ancres=5 ecran_px=5.6 derriere=15/109 (max -2.928) devant_max=5.144 saut=1.655 angle=166.4 long=42.25 pts_courbe=None
+## snap decoche | levre_nez | b_polyline_face
+  0.38.0 clic_max=0.24 ancres=5 ecran_px=8.5 derriere=0/62 (max 0.106) devant_max=2.776 saut=0.691 angle=98.9 long=22.605 pts_courbe=None
+  0.38.1 clic_max=0.24 ancres=5 ecran_px=8.5 derriere=0/62 (max 0.126) devant_max=2.814 saut=0.678 angle=99.0 long=22.635 pts_courbe=None
+  0.38.2 clic_max=0.24 ancres=5 ecran_px=8.5 derriere=0/62 (max 0.126) devant_max=2.814 saut=0.678 angle=99.0 long=22.635 pts_courbe=None
+## snap decoche | levre_nez | c1_draw_curve_5_clics_romain
+  0.38.0 clic_max=- ancres=5 ecran_px=- derriere=19/123 (max -3.759) devant_max=4.845 saut=1.572 angle=134.0 long=42.132 pts_courbe=5
+  0.38.1 clic_max=- ancres=5 ecran_px=- derriere=49/139 (max -8.118) devant_max=7.678 saut=3.205 angle=145.9 long=61.031 pts_courbe=5
+  0.38.2 clic_max=- ancres=5 ecran_px=- derriere=20/125 (max -3.728) devant_max=5.217 saut=1.597 angle=132.8 long=42.991 pts_courbe=5
+## snap decoche | levre_nez | c1_draw_curve_5_clics_face
+  0.38.0 clic_max=- ancres=5 ecran_px=- derriere=3/76 (max -0.307) devant_max=2.647 saut=0.503 angle=58.2 long=23.204 pts_courbe=5
+  0.38.1 clic_max=- ancres=5 ecran_px=- derriere=0/80 (max 0.146) devant_max=3.009 saut=0.598 angle=88.9 long=24.638 pts_courbe=5
+  0.38.2 clic_max=- ancres=5 ecran_px=- derriere=2/79 (max -0.394) devant_max=2.824 saut=0.657 angle=63.4 long=24.088 pts_courbe=5
+## snap decoche | levre_nez | c2_draw_curve_auto_path_romain
+  0.38.0 clic_max=- ancres=2 ecran_px=- derriere=72/138 (max -7.717) devant_max=0.604 saut=3.96 angle=159.3 long=48.188 pts_courbe=10
+  0.38.1 clic_max=- ancres=2 ecran_px=- derriere=29/158 (max -5.039) devant_max=7.746 saut=1.782 angle=151.4 long=46.777 pts_courbe=10
+  0.38.2 clic_max=- ancres=2 ecran_px=- derriere=24/149 (max -4.81) devant_max=7.842 saut=1.769 angle=151.2 long=42.088 pts_courbe=10
+## snap decoche | levre_nez | c2_draw_curve_auto_path_face
+  0.38.0 clic_max=- ancres=2 ecran_px=- derriere=2/121 (max -1.1) devant_max=1.247 saut=1.292 angle=71.3 long=24.694 pts_courbe=16
+  0.38.1 clic_max=- ancres=2 ecran_px=- derriere=5/146 (max -2.069) devant_max=2.624 saut=0.633 angle=129.1 long=31.945 pts_courbe=16
+  0.38.2 clic_max=- ancres=2 ecran_px=- derriere=5/146 (max -2.069) devant_max=2.624 saut=0.633 angle=129.1 long=31.945 pts_courbe=16
+## snap decoche | viseur | b_polyline_romain
+  0.38.0 clic_max=0.24 ancres=3 ecran_px=6.6 derriere=2/32 (max -0.979) devant_max=1.0 saut=0.802 angle=66.6 long=12.521 pts_courbe=None
+  0.38.1 clic_max=0.24 ancres=3 ecran_px=6.6 derriere=2/32 (max -0.969) devant_max=1.01 saut=0.791 angle=66.6 long=12.641 pts_courbe=None
+  0.38.2 clic_max=0.24 ancres=3 ecran_px=6.6 derriere=2/32 (max -0.969) devant_max=1.01 saut=0.791 angle=66.6 long=12.641 pts_courbe=None
+## snap decoche | viseur | b_polyline_face
+  0.38.0 clic_max=0.24 ancres=5 ecran_px=7.2 derriere=0/38 (max 0.027) devant_max=0.671 saut=0.256 angle=93.5 long=13.122 pts_courbe=None
+  0.38.1 clic_max=0.24 ancres=5 ecran_px=7.2 derriere=0/38 (max 0.125) devant_max=0.672 saut=0.356 angle=93.6 long=13.208 pts_courbe=None
+  0.38.2 clic_max=0.24 ancres=5 ecran_px=7.2 derriere=0/38 (max 0.125) devant_max=0.672 saut=0.356 angle=93.6 long=13.208 pts_courbe=None
+## snap decoche | viseur | c1_draw_curve_5_clics_romain
+  0.38.0 clic_max=- ancres=3 ecran_px=- derriere=2/42 (max -0.945) devant_max=1.173 saut=0.711 angle=37.6 long=12.563 pts_courbe=3
+  0.38.1 clic_max=- ancres=3 ecran_px=- derriere=0/47 (max 0.128) devant_max=2.3 saut=0.342 angle=83.8 long=14.629 pts_courbe=3
+  0.38.2 clic_max=- ancres=3 ecran_px=- derriere=0/47 (max 0.128) devant_max=1.935 saut=0.349 angle=81.0 long=13.676 pts_courbe=3
+## snap decoche | viseur | c1_draw_curve_5_clics_face
+  0.38.0 clic_max=- ancres=5 ecran_px=- derriere=0/51 (max 0.024) devant_max=0.653 saut=0.238 angle=38.9 long=13.41 pts_courbe=5
+  0.38.1 clic_max=- ancres=5 ecran_px=- derriere=1/65 (max -0.076) devant_max=0.77 saut=0.415 angle=134.6 long=15.581 pts_courbe=5
+  0.38.2 clic_max=- ancres=5 ecran_px=- derriere=1/64 (max -0.076) devant_max=0.679 saut=0.414 angle=134.5 long=15.408 pts_courbe=5
+## snap decoche | viseur | c2_draw_curve_auto_path_romain
+  0.38.0 clic_max=- ancres=2 ecran_px=- derriere=23/78 (max -8.766) devant_max=0.592 saut=4.145 angle=60.2 long=25.437 pts_courbe=10
+  0.38.1 clic_max=- ancres=2 ecran_px=- derriere=9/100 (max -1.59) devant_max=4.669 saut=1.114 angle=178.4 long=28.195 pts_courbe=10
+  0.38.2 clic_max=- ancres=2 ecran_px=- derriere=11/97 (max -1.269) devant_max=4.789 saut=1.002 angle=152.6 long=25.716 pts_courbe=10
+## snap decoche | viseur | c2_draw_curve_auto_path_face
+  0.38.0 clic_max=- ancres=2 ecran_px=- derriere=0/73 (max 0.105) devant_max=0.66 saut=0.181 angle=53.9 long=12.863 pts_courbe=10
+  0.38.1 clic_max=- ancres=2 ecran_px=- derriere=0/75 (max 0.215) devant_max=0.991 saut=0.561 angle=135.7 long=15.187 pts_courbe=10
+  0.38.2 clic_max=- ancres=2 ecran_px=- derriere=0/75 (max 0.215) devant_max=0.991 saut=0.561 angle=135.7 long=15.187 pts_courbe=10
+## snap decoche | viseur | d_polyline_face_vers_cote
+  0.38.0 clic_max=0.24 ancres=5 ecran_px=5.9 derriere=8/115 (max -0.787) devant_max=3.125 saut=0.928 angle=55.1 long=44.495 pts_courbe=None
+  0.38.1 clic_max=0.24 ancres=5 ecran_px=5.9 derriere=3/115 (max -0.572) devant_max=3.182 saut=0.863 angle=53.8 long=44.881 pts_courbe=None
+  0.38.2 clic_max=0.24 ancres=5 ecran_px=5.9 derriere=3/115 (max -0.572) devant_max=3.182 saut=0.863 angle=53.8 long=44.881 pts_courbe=None
+## snap decoche | viseur | f_cercle_start
+  0.38.0 clic_max=- ancres=None ecran_px=- derriere=0/16 (max 2.011) devant_max=4.139 saut=1.052 angle=22.5 long=20.969 pts_courbe=None | from=corner fit_apres=None rayon=3.583/3.583 coin=True
+  0.38.1 clic_max=- ancres=None ecran_px=- derriere=0/16 (max 2.011) devant_max=4.139 saut=1.052 angle=22.5 long=20.969 pts_courbe=None | from=corner fit_apres=False rayon=3.583/3.583 coin=True
+  0.38.2 clic_max=- ancres=None ecran_px=- derriere=0/64 (max 2.599) devant_max=3.911 saut=0.304 angle=23.4 long=23.006 pts_courbe=None | from=corner fit_apres=False rayon=3.583/3.583 coin=True
+## snap decoche | viseur | f_cercle_zone_plate
+  0.38.1 clic_max=- ancres=None ecran_px=- derriere=0/32 (max -0.0) devant_max=2.562 saut=0.323 angle=29.8 long=9.787 pts_courbe=None | from=corner fit_apres=None rayon=1.5/1.5 coin=True
+  0.38.2 clic_max=- ancres=None ecran_px=- derriere=0/32 (max -0.0) devant_max=2.562 saut=0.323 angle=29.8 long=9.787 pts_courbe=None | from=corner fit_apres=None rayon=1.5/1.5 coin=True
+0.38.2 coche levre_nez version 0.38.2 erreurs 0 []
+   snap {'grid': True, 'lines': True} auto_side False offset 0.24 cote +Z
+0.38.2 coche viseur version 0.38.2 erreurs 0 []
+   snap {'grid': True, 'lines': True} auto_side False offset 0.24 cote +Z
+   edition [0.0, 0.0, 5.1217, 0.0, 0.0] {'points': [12, 12], 'ecart_max_cm': 0.0}
+0.38.2 decoche levre_nez version 0.38.2 erreurs 0 []
+   snap {'grid': False, 'lines': False} auto_side False offset 0.24 cote +Z
+0.38.2 decoche viseur version 0.38.2 erreurs 0 []
+   snap {'grid': False, 'lines': False} auto_side False offset 0.24 cote +Z
+   edition [0.0, 0.0, 5.1217, 0.0, 0.0] {'points': [12, 12], 'ecart_max_cm': 0.0}
