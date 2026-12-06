@@ -1,4 +1,14 @@
-# PLASMA · Force Lines (v0.33.0)
+# PLASMA · Force Lines (v0.33.1)
+
+Fait en v0.33.1 (retours de l'essai 0.33.0 dans Maya, suite de « Essaie de continuer la longueur du tube ») :
+- Le coude et le montant gauche de la poignée sont suivis quel que soit le clic. Hors Maya, six clics sur la barre (x −4 à +5) : le tube descend jusqu'à y 39,4-41,2 (le bidon est à ~39). Le coude choisi est le plus tourné qui tombe sur une coupe ronde. Les bouts sont jugés sur leur vraie forme : le montant, plus rond que la barre, n'est plus rogné.
+- Le bout droit s'arrête avant la jonction des trois barres, là où le tube enfle (rayon > 1,15 × le sien). C'était la cause de la marche vue au prolongement (bout de 1,4 au lieu de 1,13) et des angles 36-140° du Fill.
+- Les coupes ouvertes d'un côté ne tournent plus (35° au plus) et ne vont pas plus loin que 4 rayons : le tube ne part plus le long de la plaque vers la barre suivante.
+- Hors Maya : 560 à 688 quads selon le clic, angles 81-101° partout ; prolongé de 3 cm, 83-98°.
+- Limite : le bout droit s'arrête 2 cm plus ou moins loin selon le clic (x 7,0 à 9,0) ; glisser la coupe de fin pour l'ajuster.
+
+
+# Avant : v0.33.0
 
 Fait en v0.33.0 (Romain, 6 déc 2026 17 h 14 : « Essaie de continuer la longueur du tube ») :
 - Le Tube Path suit maintenant les coudes serrés et les morceaux ouverts d'un côté. Aux bouts de la poignée du bidon, les trois barres se rejoignent, et la coupe n'y est plus un rond fermé : le mur qui reste est ajusté par un cercle, et la forme du tube est gardée. Un coude où aucune coupe n'est ronde est franchi d'un saut (arc de 45 à 90°), puis rempli de coupes. Hors Maya, sur la poignée avant : 44 coupes, 21,2 cm, du montant gauche jusqu'au raccord droit (12,3 cm en 0.32). Le Fill fait 768 quads, angles 79-102°. La longueur lue dépend encore de l'endroit du clic (15 à 21 cm selon les clics essayés).

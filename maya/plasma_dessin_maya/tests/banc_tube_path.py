@@ -13,7 +13,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(HERE)
-OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "essais_hors_maya", "tube_path_v0330")
+OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "essais_hors_maya", "tube_path_v0331")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 _argv, sys.argv = sys.argv, sys.argv[:1]
@@ -23,7 +23,7 @@ sys.argv = _argv
 from plasma_dessin.core import assembly              # noqa: E402
 from plasma_dessin.core import tube_path as tpm      # noqa: E402
 
-CLICKS = ((0.0, 44.2), (5.0, 44.2), (-2.0, 44.2))     # vus de face (+Z), sur la poignée
+CLICKS = ((0.0, 44.2), (5.0, 44.2), (-2.0, 44.2), (2.0, 44.2), (-4.0, 44.2), (3.0, 44.2))  # de face (+Z), sur la poignée
 GREEN, WHITE, GREY, SAND = (80, 230, 120), (250, 250, 250), (140, 145, 150), (242, 190, 115)
 
 
@@ -99,6 +99,7 @@ def overlay(tp, read_all=True):
 def main():
     surf = bj.load_scan()
     found = None
+    every = []
     for x, y in CLICKS:
         p, n = hit_front(surf, x, y)
         t0 = time.time()
@@ -108,8 +109,12 @@ def main():
             print("clic (%.1f, %.1f) : rien (%s)" % (x, y, tpm.trace.why))
             continue
         ends = tp.centre_line()
-        print("clic (%.1f, %.1f) : %d coupes en %.2f s, %.2f cm de long, rayon %.2f, de x %.2f à %.2f" % (
-            x, y, len(tp.cuts), dt, tp.length(), tp.radius(), ends[0][0], ends[-1][0]))
+        vv, ff, _i = tpm.tube_mesh(tp, around=16, offset=0.05)
+        rr = assembly.mesh_report(vv, ff)
+        print("clic (%.1f, %.1f) : %d coupes en %.2f s, %.2f cm de long, rayon %.2f, de (%.2f, %.2f) à (%.2f, %.2f),"
+              " %d quads %.0f-%.0f°" % (x, y, len(tp.cuts), dt, tp.length(), tp.radius(), ends[0][0], ends[0][1],
+                                        ends[-1][0], ends[-1][1], rr["quads"], rr["min_angle"], rr["max_angle"]))
+        every.append((x, tp, vv, ff, rr))
         if found is None or tp.length() > found.length():
             found = tp                  # the longest read is shown
     tp = found
@@ -136,6 +141,18 @@ def main():
             render(os.path.join(OUT, "3_fill_%s.png" % name), surf, v2, f2, [], yaw, pitch, size, scale, c)
         render(os.path.join(OUT, "0_bidon_entier.png"), surf, v2, f2, overlay(tp2), 25, -15, (900, 1000), 19.0,
                (0.5, 23.0, 0.0))
+        # v0.33.1: the tube read from each click (same handle, six clicks)
+        for x, t, vv, ff, rr in every:
+            render(os.path.join(OUT, "4_clic_x%+.0f.png" % x), surf, vv, ff, overlay(t), 25, -15, (700, 520), 50.0,
+                   tp.at(0.5 * L)[0])
+        # carried on 3 cm past the read end (the end cut dragged out)
+        t3 = tpm.TubePath.from_dict(every[1][1].to_dict())
+        t3.end = t3.length() + 3.0
+        v3, f3, _i = tpm.tube_mesh(t3, around=16, offset=0.05)
+        r3 = assembly.mesh_report(v3, f3)
+        print("prolongé de 3 cm : %d quads, angles %.0f-%.0f°" % (r3["quads"], r3["min_angle"], r3["max_angle"]))
+        render(os.path.join(OUT, "5_prolonge.png"), surf, v3, f3, overlay(t3), 25, -15, (900, 650), 50.0,
+               tp.at(0.5 * L)[0])
         print("planches :", OUT)
     return tp
 
