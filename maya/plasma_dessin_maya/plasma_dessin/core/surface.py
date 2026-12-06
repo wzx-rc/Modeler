@@ -1042,15 +1042,14 @@ class Lifter:
             # Sur un plan net, une ligne droite reste droite : rien à redécouper.
             return self.lift_all(points, near=False)
         anchors = [self.anchor(p) for p in points]
-        # v0.38.1: a point without an anchor (points of an Auto Path curve,
-        # between the points of a Draw Curve) takes its depth from where the
-        # cursor went near it. v0.38.2 (PC test of 0.38.1): only right next to
-        # it (one ring): farther, the cursor's other passes (another layer of
-        # the scan) made Draw Curve wave and Auto Path float
-        rings = 1
-        hints = [None if a is not None else self.near_anchor(p, rings) for p, a in zip(points, anchors)]
-        if any(a is not None for a in anchors) or \
-                sum(1 for h in hints if h is not None) >= max(1, len(points) // 4):
+        # v0.38.3 (PC tests of 0.38.1 / 0.38.2: Draw Curve waved, 135 deg, and
+        # Auto Path floated when the points between took the depth of the
+        # cursor's passes): as in 0.38.0, a line with anchors is laid between
+        # them only; the cursor's passes guide a line that has none
+        if any(a is not None for a in anchors):
+            return self._lay(points, anchors, closed, coarse)
+        hints = [self.near_anchor(p) for p in points]
+        if sum(1 for h in hints if h is not None) >= max(1, len(points) // 4):
             return self._lay(points, anchors, closed, coarse, hints)
         step = self.drape_step() * coarse
         pts = list(points) + ([points[0]] if closed else [])

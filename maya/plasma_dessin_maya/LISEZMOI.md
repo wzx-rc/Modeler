@@ -1,4 +1,9 @@
-# PLASMA · Force Lines (v0.38.2)
+# PLASMA · Force Lines (v0.38.3)
+
+Fait en v0.38.3 (essai de la 0.38.2) : Draw Curve et Auto Path reviennent à la pose de la 0.38.0 (les points entre les points cliqués prennent la profondeur interpolée entre eux, pas celle des passages du curseur : en 0.38.1 / 0.38.2 la courbe ondulait jusqu'à 135° et Auto Path flottait). Snap Grid reste ignoré sur un scan (0.38.2), donc les points cliqués gardent leur ancre. 443 tests.
+
+
+# Avant : v0.38.2
 
 Fait en v0.38.2 (essai de la 0.38.1 sur la tête) :
 - **Snap Grid ignoré sur un scan** : la grille, plate le long de l'axe du côté, déplaçait les points jusqu'à 6,6 cm du clic et leur faisait perdre leur place sur le scan. Elle reste active sur le sol et sur un plan plat. Snap Lines (accroche aux points des autres traits) reste actif.
