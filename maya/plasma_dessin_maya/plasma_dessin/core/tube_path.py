@@ -11,6 +11,7 @@ un cercle est ajusté sur les points touchés. On s'arrête où le tube n'est pl
 un tube (il rejoint le corps, il s'élargit, la coupe n'est plus ronde) : ce sont
 les coupes de début et de fin, que l'on peut ensuite glisser le long du tube.
 """
+import copy
 import math
 
 from .surface import ray_near
@@ -82,6 +83,25 @@ class Cut:
         f = k - int(k)
         return self.profile[i] * (1 - f) + self.profile[(i + 1) % len(self.profile)] * f
 
+
+
+class _CutsSnap(list):
+    """Cuts kept for undo: equal when the centres and radii are (copies of the
+    same cuts compare equal, so an untouched tube makes no undo step)."""
+
+    def _sig(self):
+        return [(tuple(round(v, 9) for v in q.c), round(q.r, 9)) for q in self]
+
+    def __eq__(self, other):
+        if not isinstance(other, list):
+            return NotImplemented
+        return len(self) == len(other) and self._sig() == _CutsSnap(other)._sig()
+
+    def __ne__(self, other):
+        eq = self.__eq__(other)
+        return eq if eq is NotImplemented else not eq
+
+    __hash__ = None
 
 def _rays(surface, c, u, v, reach, lo, hi):
     out = []
@@ -284,6 +304,9 @@ class TubePath:
         self.end_scale = 1.0
         self.around = None                 # None: from Rounding (BAKE page)
         self.along = 1.0                   # quad length factor along the tube
+        # v0.35.1: direction of the straight part past each end (None: the
+        # curve's own tangent). A Shift extension keeps the depth it is drawn at.
+        self.dirs = [None, None]           # [before the start, past the end]
 
     def centre(self):
         return [c.c for c in self.cuts]
@@ -328,16 +351,25 @@ class TubePath:
         return self.radius() * f
 
     def state(self):
-        """What the edit changes (for undo)."""
+        """What the edit changes (for undo). v0.35.1 (PC test of 0.35.0: Ctrl+Z
+        gave the end back but not the read part a pulled ring had cut): the
+        cuts read on the scan are part of it."""
         return {"start": self.start, "end": self.end, "scale": self.scale,
                 "joints": [list(j) for j in self.joints], "start_scale": self.start_scale,
-                "end_scale": self.end_scale, "around": self.around, "along": self.along}
+                "end_scale": self.end_scale, "around": self.around, "along": self.along,
+                "cuts": _CutsSnap(copy.deepcopy(self.cuts)), "grow": copy.deepcopy(self._grow),
+                "dirs": list(self.dirs)}
 
     def set_state(self, st):
         self.start, self.end, self.scale = st["start"], st["end"], st["scale"]
         self.joints = [list(j) for j in st["joints"]]
         self.start_scale, self.end_scale = st["start_scale"], st["end_scale"]
         self.around, self.along = st["around"], st["along"]
+        if "cuts" in st:
+            self.cuts = copy.deepcopy(list(st["cuts"]))
+            self._grow = copy.deepcopy(st.get("grow") or {})
+            self._rad = None
+        self.dirs = list(st.get("dirs") or [None, None])
 
     def cuts_at(self, x):
         """(cut before, cut after, fraction) at abscissa x (an end cut past the ends)."""
@@ -366,7 +398,21 @@ class TubePath:
             if x < 0.0 or x > L:
                 end = self.cuts[0] if x < 0.0 else self.cuts[-1]
                 over = x if x < 0.0 else x - L
+                own = self.dirs[1 if x > L else 0]
                 ax = self.at(L if x > L else 0.0)[1]     # the curve's own tangent: no kink
+                if own is not None and _dot(own, ax) < 1.0 - 1e-9:
+                    # v0.35.1: a Shift extension bends from the tangent to its
+                    # own direction over a few radii (a kink folds the quads)
+                    t0, t1 = ax, tuple(own)
+                    b = 3.0 * max(self.read_radius(), 1e-6) * (1.0 if over > 0 else -1.0)
+                    k = min(1.0, over / b)
+                    m = min(abs(over), abs(b)) * (1.0 if over > 0 else -1.0)
+                    pos = _add(_add(end.c, _mul(t0, m)), _mul(_sub(t1, t0), m * m / (2.0 * b)))
+                    if abs(over) > abs(b):
+                        pos = _add(pos, _mul(t1, over - b))
+                    return pos, _unit(_add(_mul(t0, 1.0 - k), _mul(t1, k))), self.radius_at(x)
+                if own is not None:
+                    ax = tuple(own)
                 return _add(end.c, _mul(ax, over)), ax, self.radius_at(x)
         pts = self.centre() + ([self.cuts[0].c] if self.closed else [])
         cuts = self.cuts + ([self.cuts[0]] if self.closed else [])
@@ -419,6 +465,7 @@ class TubePath:
         self.cuts = kept
         self._rad = None
         self._grow[bool(keep_end)] = {"leg": True, "done": True, "run": 0.0, "axis": None}
+        self.dirs[1 if keep_end else 0] = None
         if keep_end:
             return 0.0
         # the abscissas of the part kept shift by what went before it
@@ -435,12 +482,15 @@ class TubePath:
         d = _unit(_sub(d, _mul(ax, _dot(d, ax))))
         return _add(c, _mul(d, r))
 
-    def ring(self, x, count=24):
-        """The wall around the tube at abscissa x (closed polyline, first point repeated)."""
-        c, ax, _r = self.at(x)
+    def ring(self, x, count=24, lift=0.0):
+        """The wall around the tube at abscissa x (closed polyline, first point
+        repeated). lift: drawn that much out of the wall (a fraction of the
+        radius), so it is seen over the scan the tube lies on (v0.35.1)."""
+        c, ax, r = self.at(x)                 # once (v0.35.1: not per point)
         u, v = _basis(ax)
-        out = [self.wall(x, _add(_mul(u, math.cos(2.0 * math.pi * k / count)),
-                                  _mul(v, math.sin(2.0 * math.pi * k / count)))) for k in range(count)]
+        rr = r * (1.0 + lift)
+        out = [_add(c, _mul(_add(_mul(u, math.cos(2.0 * math.pi * k / count)),
+                                 _mul(v, math.sin(2.0 * math.pi * k / count))), rr)) for k in range(count)]
         return out + out[:1]
 
     def centre_line(self, x0=None, x1=None, count=None):
@@ -451,7 +501,7 @@ class TubePath:
         count = count or max(2, min(200, len(self.cuts) + 1))
         return [self.at(x0 + (x1 - x0) * i / float(count - 1))[0] for i in range(count)]
 
-    def wall_lines(self, lines=4, count=None):
+    def wall_lines(self, lines=4, count=None, lift=0.0):
         """A few lines along the wall of the kept part (parallel-transported, no twist)."""
         a, b = self.span()
         count = count or max(2, min(120, len(self.cuts) + 1))
@@ -459,7 +509,8 @@ class TubePath:
         frame_u = None
         for i in range(count):
             x = a + (b - a) * i / float(count - 1)
-            _c, ax, _r = self.at(x)
+            c, ax, r = self.at(x)                 # once per place (v0.35.1)
+            rr = r * (1.0 + lift)
             if frame_u is None:
                 frame_u = _basis(ax)[0]
             u = _unit(_sub(frame_u, _mul(ax, _dot(frame_u, ax))))
@@ -469,7 +520,7 @@ class TubePath:
             v = _cross(ax, u)
             for k in range(lines):
                 t = 2.0 * math.pi * k / lines
-                out[k].append(self.wall(x, _add(_mul(u, math.cos(t)), _mul(v, math.sin(t)))))
+                out[k].append(_add(c, _mul(_add(_mul(u, math.cos(t)), _mul(v, math.sin(t))), rr)))
         return out
 
     def nearest(self, q):
@@ -501,6 +552,8 @@ class TubePath:
             d["around"] = int(self.around)
         if self.along != 1.0:
             d["along"] = round(self.along, 5)
+        if any(v is not None for v in self.dirs):
+            d["dirs"] = [r(v) if v is not None else None for v in self.dirs]
         return d
 
     @classmethod
@@ -514,6 +567,7 @@ class TubePath:
         tp.start_scale, tp.end_scale = float(rs[0]), float(rs[1])
         tp.around = int(d["around"]) if d.get("around") else None
         tp.along = float(d.get("along", 1.0) or 1.0)
+        tp.dirs = [tuple(v) if v else None for v in (d.get("dirs") or (None, None))]
         return tp
 
 
@@ -996,6 +1050,8 @@ def extend(surface, tp, at_end, need, max_steps=8):
     if tp.closed or surface is None or len(tp.cuts) < 2 or need <= 0:
         return 0.0
     st = tp._grow.setdefault(bool(at_end), {"leg": False, "done": False, "run": 0.0, "axis": None})
+    if tp.dirs[1 if at_end else 0] is not None:
+        return 0.0          # v0.35.1: a Shift extension, straight on: not read further
     if st["done"]:
         return 0.0
     way = 1.0 if at_end else -1.0

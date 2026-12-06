@@ -241,7 +241,7 @@ class PreviewOverride(omr.MPxDrawOverride):
             begin()
             try:
                 for line, kind in bev:
-                    if len(line) < 2:
+                    if len(line) < 2 or kind in ("ring", "joint"):
                         continue
                     col = {"line": (0.92, 0.24, 0.20, 1.0), "turn": (0.98, 0.78, 0.16, 1.0),
                            "tube": (0.27, 0.77, 0.55, 1.0),              # v0.32.0 Tube Path wall
@@ -253,6 +253,25 @@ class PreviewOverride(omr.MPxDrawOverride):
             except Exception:
                 pass
             dm.endDrawable()
+            rings = [(line, kind) for line, kind in bev if kind in ("ring", "joint") and len(line) >= 2]
+            if rings:
+                # v0.35.1 (Romain 18 h 38: the ring left behind must stay visible):
+                # Tube Path rings drawn whole, over the scan the tube lies on
+                begin()
+                xr = hasattr(dm, "beginDrawInXray")
+                try:
+                    if xr:
+                        dm.beginDrawInXray()
+                    for line, kind in rings:
+                        dm.setColor(om.MColor((0.30, 0.86, 0.84, 1.0) if kind == "joint"
+                                              else (0.95, 0.95, 0.95, 1.0)))
+                        dm.setLineWidth(2.6)
+                        dm.lineStrip(om.MPointArray([om.MPoint(*q) for q in line]), False)
+                    if xr:
+                        dm.endDrawInXray()
+                except Exception:
+                    pass
+                dm.endDrawable()
 
         classic = getattr(ov, "classic", None)
         if classic and len(classic.get("curve") or ()) >= 2:
@@ -690,7 +709,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.35.0", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.35.1", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

@@ -1213,21 +1213,27 @@ class Controller:
         """v0.29.0 (Romain: « Le Ctrl+Z doit annuler la pose de point pendant le
         draw »): while a drawing is in progress, Ctrl+Z undoes its last step
         (point placed or moved, stroke...) instead of Maya's undo."""
-        if key != QtCore.Qt.Key_Z or _typing_widget():
+        if key not in (QtCore.Qt.Key_Z, QtCore.Qt.Key_Y) or _typing_widget():
             return False
         mods = event.modifiers()
-        if not _has(mods, QtCore.Qt.ControlModifier) or _has(mods, QtCore.Qt.AltModifier) \
-                or _has(mods, QtCore.Qt.ShiftModifier):
+        if not _has(mods, QtCore.Qt.ControlModifier) or _has(mods, QtCore.Qt.AltModifier):
             return False
         s = self.session
-        tube = s.tube_edit is not None and bool(s.tube_edit.get("undo"))   # v0.32.1: Tube Path being edited
-        if s.pending is None and not s.pose_undo and not tube:
-            return False
+        redo = key == QtCore.Qt.Key_Y or _has(mods, QtCore.Qt.ShiftModifier)
+        if redo:
+            # v0.35.1 (PC test of 0.35.0: the Ctrl+Y key did nothing on a Tube
+            # Path being edited): redo of the tube's own steps
+            if s.tube_edit is None or not s.tube_edit.get("redo"):
+                return False
+        else:
+            tube = s.tube_edit is not None and bool(s.tube_edit.get("undo"))   # v0.32.1: Tube Path being edited
+            if s.pending is None and not s.pose_undo and not tube:
+                return False
         if t == Q.ShortcutOverride:
-            event.accept()   # Maya's undo does not run
+            event.accept()   # Maya's undo / redo does not run
             return True
         if t == Q.KeyPress:
-            s.on_key(UNDO)
+            s.on_key(REDO if redo else UNDO)
         return True
 
     # ---------------------------------------------------------- milieu, outil éteint (v0.29.0)
@@ -1941,10 +1947,12 @@ class Controller:
             except Exception:  # noqa: BLE001 - the mesh stays at the root
                 log(traceback.format_exc())
         rep = assembly.mesh_report(verts, faces)
-        self.session._warn("%d quads on the tube%s (%s, %d around, min angle %d deg): Ctrl+Z to undo" % (
+        # v0.35.1: the count around of each tube (its own segmentation, Ctrl + drag)
+        self.session._warn("%d quads on the tube%s (%s, min angle %d deg): Ctrl+Z to undo" % (
             len(faces), "s" * (len(notes) > 1),
-            ", ".join("%d rings%s" % (i["rings"], ", closed loop" if i.get("closed") else "") for i in notes),
-            around, round(rep["min_angle"])))
+            ", ".join("%d rings x %d around%s" % (i["rings"], i.get("around", around),
+                                                  ", closed loop" if i.get("closed") else "") for i in notes),
+            round(rep["min_angle"])))
         return made
 
     AIR_AXES = (("+Y", "Top", "Y"), ("+Z", "Front", "Z"), ("+X", "Side", "X"))

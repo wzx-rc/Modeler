@@ -1,4 +1,15 @@
-# PLASMA · Force Lines (v0.35.0)
+# PLASMA · Force Lines (v0.35.1)
+
+Fait en v0.35.1 (Romain, 6 déc 2026 18 h 38 : « si on crée un nouvel anneau il faut que l'ancien reste visible et editable la ou il était dans le tube » ; essai de la 0.35.0 dans Maya) :
+- **Anneaux toujours visibles** : en édition, les anneaux de début, de fin et de jonction sont dessinés en entier par-dessus le scan (avant, le tube ayant le rayon du scan, ils passaient dessous). L'anneau de jonction est turquoise, comme sa pastille ; il se glisse le long du tube et Maj + glisser son cercle change son rayon. Après W, il reste affiché sur le tube avec son point.
+- **Anneau tiré dans le vide** : il ne recule plus le long du tube (essai : saut à x −0,4 et partie lue coupée de 19,5 à 5,2 cm). Il quitte la partie lue une fois par glissé, puis va tout droit.
+- **Ctrl+Z / Ctrl+Y** rendent aussi la partie lue sur le scan, et la touche Ctrl+Y (ou Ctrl+Maj+Z) refait en édition du tube.
+- **Extension Maj** : elle va aussi loin que le curseur (avant : bornée à 1,75 fois la partie lue). Tirée depuis un anneau placé dans la partie lue, elle coupe la lecture au-delà et part tout droit, à la profondeur où on la tire (elle ne suit plus la barre qui tourne vers l'arrière), avec un raccord arrondi sur 3 rayons.
+- **Ctrl + glisser** : plus de maillage construit pendant le glissé (0,16 s → 0,01 s par mouvement). Le message du Fill donne le vrai nombre de quads autour.
+- Hors Maya, sur le jerrycan : extension Maj depuis x 8 jusqu'à x 11,5, anneau de fin ×0,6, Fill 800 quads 84-97°. 412 tests.
+
+
+# Avant : v0.35.0
 
 Fait en v0.35.0 (Romain, 6 déc 2026 18 h 25 : « Avec shift on peut faire une nouvelle extension dans la continuité, avec un nouvel anneau qu'on peut scale [en rayon] avec Shift + drag. CTRL + Drag change la segmentation de tout le mesh ») :
 - **Maj + glisser l'anneau de début ou de fin** : une nouvelle extension dans la continuité. L'ancien anneau reste en place (anneau de jonction) et un nouvel anneau part au bout, tout droit dans la tangente du tube (pas de lecture du scan pendant ce geste). Un Maj+clic sans glisser ne laisse aucun anneau en trop.

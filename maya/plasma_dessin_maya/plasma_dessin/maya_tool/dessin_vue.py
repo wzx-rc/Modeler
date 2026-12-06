@@ -108,6 +108,11 @@ def _prepare(text):
                 a, b = tp.span()
                 extra.append((tp.ring(a), False))
                 extra.append((tp.ring(b), False))
+                # v0.35.1: the joint rings (Shift extensions) stay where they are
+                for x, _f in tp.joints:
+                    if a < x < b:
+                        extra.append((tp.ring(x), False))
+                        dots.append(tp.at(x)[0])
         except Exception:  # noqa: BLE001 - shown as its plain line
             pass
     return {

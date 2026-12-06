@@ -1,0 +1,114 @@
+"""v0.35.1 (Romain, 6 déc 2026 18 h 38 : « si on crée un nouvel anneau il faut
+que l'ancien reste visible et editable la ou il était dans le tube » ; essai PC
+de la 0.35.0 : anneau tiré dans le vide qui reculait, Ctrl+Z qui ne rendait pas
+la partie lue, extension Maj bornée et partie en profondeur)."""
+import json
+import math
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, HERE)
+
+from plasma_dessin.core import tube_path as tpm  # noqa: E402
+from plasma_dessin.core.session import REDO, UNDO, VALIDATE  # noqa: E402
+from plasma_dessin.maya_tool import dessin_vue  # noqa: E402
+from test_v0320_tube import session  # noqa: E402
+from test_v0340_tube_edit import short_tube  # noqa: E402
+from test_v0350_tube_rings import drag  # noqa: E402
+
+
+def extended(s, tp, by=3.0):
+    h = dict(s._tube_handle_pos())["end"]
+    drag(s, (h[0], h[1]), (h[0] + by, h[1]), shift=True)
+    return h
+
+
+class TestJointRing(unittest.TestCase):
+    def test_joint_ring_drawn_whole_and_kept_after_save(self):
+        s = session()
+        tp = short_tube(s, 6.0)
+        extended(s, tp)
+        self.assertEqual(len(tp.joints), 1)
+        kinds = [k for _l, k in s.overlay().bevel3d]
+        self.assertEqual(kinds.count("joint"), 1)      # its own ring, drawn over the scan
+        self.assertEqual(kinds.count("ring"), 2)
+        ring = [l for l, k in s.overlay().bevel3d if k == "joint"][0]
+        c, _ax, r = tp.at(tp.joints[0][0])
+        self.assertGreater(tpm._len(tpm._sub(ring[0], c)), r)   # lifted off the wall
+        # still a handle: dragged along the tube
+        x0 = tp.joints[0][0]
+        j = tp.at(x0)[0]
+        drag(s, (j[0], j[1]), (j[0] - 1.0, j[1]))
+        self.assertLess(tp.joints[0][0], x0 - 0.5)
+        # saved: shown with its ring and its dot
+        self.assertTrue(s.on_key(VALIDATE))
+        data = json.loads(json.dumps(s.scene.updated[-1][1]))
+        look = dessin_vue.prepare(json.dumps(dict(data, surface={"mesh": "tube", "offset": 0.0, "axis": "+Z"})))
+        self.assertEqual(len(look["dots"]), 3)          # start, joint, end
+        self.assertEqual(len(look["extra"]), 4 + 3)     # four wall lines, three rings
+
+
+class TestUndoReadPart(unittest.TestCase):
+    def test_undo_gives_the_read_part_back(self):
+        from test_v0340_tube_edit import TestTurnOff
+        t = TestTurnOff()
+        s, tp = t.full_u()
+        L0, n0 = tp.length(), len(tp.cuts)
+        h = dict(s._tube_handle_pos())["end"]
+        drag(s, (h[0], h[1]), (16.0, -9.0), steps=10)
+        self.assertLess(tp.length(), L0 - 0.5)          # the ring turned off: read part cut
+        self.assertTrue(s.on_key(UNDO))
+        self.assertAlmostEqual(tp.length(), L0, places=6)
+        self.assertEqual(len(tp.cuts), n0)
+        self.assertTrue(s.on_key(REDO))
+        self.assertLess(tp.length(), L0 - 0.5)
+
+    def test_pulled_on_into_the_void_the_ring_does_not_run_back(self):
+        from test_v0340_tube_edit import TestTurnOff
+        s, tp = TestTurnOff().full_u()
+        L0 = tp.length()
+        h = dict(s._tube_handle_pos())["end"]
+        # out to the right, then on and up into the void, in many small moves
+        drag(s, (h[0], h[1]), (16.0, -9.0), steps=10)
+        L1 = tp.length()
+        h = dict(s._tube_handle_pos())["end"]
+        drag(s, (h[0], h[1]), (22.0, -6.0), steps=30)
+        self.assertGreater(tp.length(), L1 - 2.5 * tp.read_radius())   # cut once, not again and again
+        self.assertGreater(tp.at(tp.end)[0][0], 18.0)
+        self.assertLess(L1, L0)
+
+
+class TestShiftExtension(unittest.TestCase):
+    def test_extension_goes_as_far_as_the_cursor(self):
+        s = session()
+        tp = short_tube(s, 2.0)                         # a short read part
+        L = tp.length()
+        h = dict(s._tube_handle_pos())["end"]
+        drag(s, (h[0], h[1]), (h[0] + 4.0 * L, h[1]), steps=15, shift=True)
+        self.assertAlmostEqual(tp.at(tp.end)[0][0], h[0] + 4.0 * L, delta=0.3)
+
+    def test_extension_from_inside_the_read_part_is_straight_and_saved(self):
+        from test_v0340_tube_edit import TestTurnOff
+        s, tp = TestTurnOff().full_u()
+        # end ring moved back onto the straight bar, then a Shift extension
+        h = dict(s._tube_handle_pos())["end"]
+        drag(s, (h[0], h[1]), (8.0, 0.0), steps=10)
+        h = dict(s._tube_handle_pos())["end"]
+        drag(s, (h[0], h[1]), (14.0, 0.0), steps=10, shift=True)
+        c = tp.at(tp.end)[0]
+        self.assertAlmostEqual(c[1], 0.0, delta=0.3)    # straight on, not down the bend
+        self.assertGreater(c[0], 13.0)
+        self.assertIsNotNone(tp.dirs[1])
+        back = tpm.TubePath.from_dict(json.loads(json.dumps(tp.to_dict())))
+        self.assertLess(tpm._len(tpm._sub(back.at(back.end)[0], c)), 1e-3)
+        # undo: the bend read before is back
+        self.assertTrue(s.on_key(UNDO))
+        self.assertIsNone(tp.dirs[1])
+        self.assertEqual(tp.joints, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

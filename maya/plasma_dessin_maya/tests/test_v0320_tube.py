@@ -206,7 +206,7 @@ class TestTool(unittest.TestCase):
         self.assertGreater(tp.start, a0)
         ov = s.overlay()
         kinds = [k for _l, k in ov.bevel3d]
-        self.assertEqual(kinds.count("cut"), 2)
+        self.assertEqual(kinds.count("ring"), 2)
         self.assertIn("trace", kinds)                  # the part read but not kept
         self.assertTrue(s.on_key(VALIDATE))
         self.assertEqual(len(s.scene.updated), 1)
