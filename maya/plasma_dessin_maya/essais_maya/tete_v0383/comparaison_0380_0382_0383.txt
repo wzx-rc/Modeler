@@ -62,3 +62,33 @@
 0.38.3 coche viseur version 0.38.3 erreurs 0 []
    snap {'grid': True, 'lines': True} auto_side False offset 0.24 cote +Z
    edition [0.0, 0.0, 5.1217, 0.0, 0.0] {'points': [12, 12], 'ecart_max_cm': 0.0}
+
+# Reference 0.38.0 Snap decoche (ancres reelles, reglages de Romain)
+## snap decoche | levre_nez | b_polyline_romain
+  0.38.0 clic_max=0.24 ancres=5 ecran_px=5.6 derriere=15/109 (max -3.03) devant_max=4.985 saut=1.818 angle=166.2 long=42.253 pts_courbe=None
+## snap decoche | levre_nez | b_polyline_face
+  0.38.0 clic_max=0.24 ancres=5 ecran_px=8.5 derriere=0/62 (max 0.106) devant_max=2.776 saut=0.691 angle=98.9 long=22.605 pts_courbe=None
+## snap decoche | levre_nez | c1_draw_curve_5_clics_romain
+  0.38.0 clic_max=- ancres=5 ecran_px=- derriere=19/123 (max -3.759) devant_max=4.845 saut=1.572 angle=134.0 long=42.132 pts_courbe=5
+## snap decoche | levre_nez | c1_draw_curve_5_clics_face
+  0.38.0 clic_max=- ancres=5 ecran_px=- derriere=3/76 (max -0.307) devant_max=2.647 saut=0.503 angle=58.2 long=23.204 pts_courbe=5
+## snap decoche | levre_nez | c2_draw_curve_auto_path_romain
+  0.38.0 clic_max=- ancres=2 ecran_px=- derriere=72/138 (max -7.717) devant_max=0.604 saut=3.96 angle=159.3 long=48.188 pts_courbe=10
+## snap decoche | levre_nez | c2_draw_curve_auto_path_face
+  0.38.0 clic_max=- ancres=2 ecran_px=- derriere=2/121 (max -1.1) devant_max=1.247 saut=1.292 angle=71.3 long=24.694 pts_courbe=16
+## snap decoche | viseur | b_polyline_romain
+  0.38.0 clic_max=0.24 ancres=3 ecran_px=6.6 derriere=2/32 (max -0.979) devant_max=1.0 saut=0.802 angle=66.6 long=12.521 pts_courbe=None
+## snap decoche | viseur | b_polyline_face
+  0.38.0 clic_max=0.24 ancres=5 ecran_px=7.2 derriere=0/38 (max 0.027) devant_max=0.671 saut=0.256 angle=93.5 long=13.122 pts_courbe=None
+## snap decoche | viseur | c1_draw_curve_5_clics_romain
+  0.38.0 clic_max=- ancres=3 ecran_px=- derriere=2/42 (max -0.945) devant_max=1.173 saut=0.711 angle=37.6 long=12.563 pts_courbe=3
+## snap decoche | viseur | c1_draw_curve_5_clics_face
+  0.38.0 clic_max=- ancres=5 ecran_px=- derriere=0/51 (max 0.024) devant_max=0.653 saut=0.238 angle=38.9 long=13.41 pts_courbe=5
+## snap decoche | viseur | c2_draw_curve_auto_path_romain
+  0.38.0 clic_max=- ancres=2 ecran_px=- derriere=23/78 (max -8.766) devant_max=0.592 saut=4.145 angle=60.2 long=25.437 pts_courbe=10
+## snap decoche | viseur | c2_draw_curve_auto_path_face
+  0.38.0 clic_max=- ancres=2 ecran_px=- derriere=0/73 (max 0.105) devant_max=0.66 saut=0.181 angle=53.9 long=12.863 pts_courbe=10
+## snap decoche | viseur | d_polyline_face_vers_cote
+  0.38.0 clic_max=0.24 ancres=5 ecran_px=5.9 derriere=8/115 (max -0.787) devant_max=3.125 saut=0.928 angle=55.1 long=44.495 pts_courbe=None
+## snap decoche | viseur | f_cercle_start
+  0.38.0 clic_max=- ancres=None ecran_px=- derriere=0/16 (max 2.011) devant_max=4.139 saut=1.052 angle=22.5 long=20.969 pts_courbe=None | from=corner fit_apres=None rayon=3.583/3.583 coin=True
