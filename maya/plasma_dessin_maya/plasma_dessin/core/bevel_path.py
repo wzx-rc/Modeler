@@ -1049,8 +1049,14 @@ def rectify(bp, tol=None):
 
 
 def _clamp_radii(corners, radii, closed):
+    """Radii that fit: on each run, the two turns at its ends share its length.
+    v0.32.0 (PC test of 0.31.0: moving a corner changed its radius, 3.42 -> 3.15):
+    a turn may use more than half a run when the other end uses less; only when
+    both do not fit are both reduced, in proportion."""
     m = len(corners)
-    out = list(radii)
+    out = list(radii) + [0.0] * max(0, m - len(radii))
+    out = out[:m]
+    tans = [0.0] * m
     for j in range(m):
         if not closed and (j == 0 or j == m - 1):
             out[j] = 0.0
@@ -1058,14 +1064,20 @@ def _clamp_radii(corners, radii, closed):
         P, A, B = corners[j], corners[(j - 1) % m], corners[(j + 1) % m]
         d1, d2 = _unit(_sub(P, A)), _unit(_sub(B, P))
         phi = math.acos(max(-1.0, min(1.0, _dot(d1, d2))))
-        if phi < 1e-3:
+        if phi < 1e-3 or out[j] <= 0.0:
             out[j] = 0.0
             continue
-        share_a = 0.5 if (closed or j - 1 > 0) else 1.0
-        share_b = 0.5 if (closed or j + 1 < m - 1) else 1.0
-        tmax = min(_len(_sub(P, A)) * share_a, _len(_sub(B, P)) * share_b) * 0.98
-        out[j] = max(0.0, min(out[j], tmax / math.tan(0.5 * phi)))
-    return out
+        tans[j] = math.tan(0.5 * phi)
+    factor = [1.0] * m
+    for k in range(m if closed else m - 1):
+        j0, j1 = k, (k + 1) % m
+        L = 0.98 * _len(_sub(corners[j1], corners[j0]))
+        need = out[j0] * tans[j0] + out[j1] * tans[j1]
+        if need > L and need > 1e-12:
+            f = L / need
+            factor[j0] = min(factor[j0], f)
+            factor[j1] = min(factor[j1], f)
+    return [max(0.0, out[j] * factor[j]) for j in range(m)]
 
 
 def _sec_lerp(s1, s2, f):
@@ -1107,6 +1119,26 @@ def rebuild(force, ups=None):
         if r <= 1e-9 or phi < 1e-3:
             tangent_pts.append((P, P, None))
             continue
+        # v0.32.0 (PC test of 0.31.0: a face edge moved 1 cm in on every run, the
+        # quads of the turns went to 62-130 deg): an edge on the inner side of a
+        # turn cannot come nearer its centre than 25 % of the radius, the turn
+        # grows instead (then fits its runs again).
+        inner = 0.0
+        bis0 = _unit(_sub(d2, d1))
+        for k_ in ((j - 1) % runs, j % runs):
+            if not closed and not (0 <= k_ < runs):
+                continue
+            sec_ = sections[k_]
+            up_ = _unit(tuple(sec_["up"]))
+            x_ = _cross(up_, d1 if k_ == (j - 1) % runs else d2)
+            sgn = 1.0 if _dot(x_, bis0) > 0 else -1.0
+            for side in ("a", "b"):
+                inner = max(inner, sgn * float(sec_[side][0]))
+        if inner > 0.75 * r:
+            r = inner / 0.75
+            T_max = 0.98 * min(_len(_sub(P, A)), _len(_sub(B, P)))
+            r = min(r, T_max / math.tan(0.5 * phi))
+            radii[j] = r
         T = r * math.tan(0.5 * phi)
         ta, tb = _sub(P, _mul(d1, T)), _add(P, _mul(d2, T))
         bis = _unit(_sub(d2, d1))

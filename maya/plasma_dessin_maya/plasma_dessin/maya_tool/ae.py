@@ -14,7 +14,7 @@ ICONS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 DATA_ATTR = "plasmaData"
 NAMES = {"segment": "Segment", "freehand": "Freehand", "trace": "Polyline", "rect": "Rectangle",
          "circle": "Circle", "arc": "Arc", "bevel": "Bevel", "path": "Path", "classic": "Classic curve",
-         "curve": "Draw Curve", "bevel_path": "Bevel Path"}
+         "curve": "Draw Curve", "bevel_path": "Bevel Path", "tube_path": "Tube Path"}
 
 _MEL = r'''
 global proc AEplasmaDessinTemplate(string $nodeName)

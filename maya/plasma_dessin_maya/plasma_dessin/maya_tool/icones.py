@@ -8,7 +8,7 @@ VIOLET = "#ab8cff"
 SAND = "#f2bf73"
 BLUE = "#5c9dff"      # polygonal: the meshes PLASMA makes (Fill, Thickness), v0.20.4
 KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "fillet", "classic",
-         "bevel_path", "curve")
+         "bevel_path", "curve", "tube_path")
 
 
 def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
@@ -123,6 +123,18 @@ def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
             g.drawPath(path)
         g.setPen(QtGui.QPen(QtGui.QColor(SAND), 1.6 * weight, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
         g.drawLine(QtCore.QPointF(12, 12), QtCore.QPointF(13, 20.5))
+        g.setPen(pen)
+    elif kind == "tube_path":
+        # Tube Path (v0.32.0): a bent tube (two walls) with a ring across at each end.
+        for off in (0.0, 6.0):
+            path = QtGui.QPainterPath(QtCore.QPointF(3, 20 - off))
+            path.lineTo(14, 20 - off)
+            path.quadTo(23 - off, 20 - off, 23 - off, 11 - off * 0.3)
+            path.lineTo(23 - off, 3)
+            g.drawPath(path)
+        g.setPen(QtGui.QPen(QtGui.QColor(SAND), 1.6 * weight, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap))
+        g.drawEllipse(QtCore.QRectF(1.6, 13.4, 3.2, 7.2))
+        g.drawEllipse(QtCore.QRectF(16.4, 1.4, 7.2, 3.2))
         g.setPen(pen)
     elif kind == "group":
         # Espace de rangement : un dossier avec un trait de dessin dedans.

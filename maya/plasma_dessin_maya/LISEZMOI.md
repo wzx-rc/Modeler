@@ -1,4 +1,20 @@
-# PLASMA · Force Lines (v0.31.0)
+# PLASMA · Force Lines (v0.32.0)
+
+Fait en v0.32.0 (Romain, 6 déc 2026 16 h 20 : « Pour les cylindre il faut un composant aussi [...] un click et détection autant avec des coupe end start qu'on peut ajuster », choix « Clic + détection ») : outil **Tube Path** (dernier bouton de DRAW LINES).
+- **Clic** sur un tube du scan (poignée, durite, barreau) : l'axe et le rayon sont lus sous le curseur, puis le tube est suivi dans les deux sens, une coupe en travers à chaque pas, jusqu'à ce qu'il ne soit plus un tube (il rejoint le corps, s'élargit ou n'est plus rond). Les coupes gardent la forme lue (rond ou ovale). **Glisser** le long du tube : seul ce morceau est gardé.
+- Affiché : l'axe, quatre lignes le long de la paroi, un anneau blanc à la coupe de début et à celle de fin.
+- **Edit** : glisser les poignées de début / fin le long du tube (la partie lue mais pas gardée reste en gris), la poignée sable pour le rayon. Ctrl+Z annule un geste, W enregistre, Échap laisse comme avant.
+- **QUAD MESH > Fill** avec le Tube Path sélectionné : un tube de quads entre les deux coupes, 4 × Rounding de la page BAKE autour (16 par défaut), quads carrés le long (ou Size). Ouvert aux deux bouts. Le maillage suit quand on modifie le Tube Path.
+- Limites : un coude serré de la poignée arrête le suivi (le tube s'arrête avant le coude) ; pas encore de soudure au corps.
+
+Retours de l'essai 0.31.0, corrigés en 0.32.0 :
+- Une ligne de plan glissée suit maintenant sa face. Avant, elle glissait dans l'axe penché de la coupe et la bande montait hors de la face (z 9,3 pour 8,6), avec des quads à 62-130°. Hors Maya, la face rentrée de 0,65 cm sur tous les morceaux donne 81-101° et ne monte plus. Une ligne dont la face est vue de profil ne bouge pas, et le message le dit.
+- Déplacer un coin ne change plus son rayon : les deux virages d'un morceau se partagent sa longueur, au lieu de la moitié chacun.
+- En édition d'un Bevel Path ouvert, plus de trait pointillé du dernier point vers le curseur.
+- Poignées plus lisibles : coupes = disques sable, lignes de plan = losanges bleus, sur un anneau sombre.
+
+
+# Avant : v0.31.0
 
 Fait en v0.31.0 (Romain, 6 déc 2026 16 h 20 : « Descendre les point de coupe, ajuster les ligne de plan, régler les radius etc… avec des handle viewport ») : un Bevel Path en édition (Edit, ou glisser du milieu sur un coin quand il est sélectionné) a ses poignées dans la vue.
 - **Coins** (points de force) : on les glisse, et ils ne s'aimantent plus à la grille.

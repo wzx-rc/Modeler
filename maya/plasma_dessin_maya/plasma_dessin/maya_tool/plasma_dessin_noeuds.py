@@ -236,7 +236,7 @@ def _decorate(*_args):
 def initializePlugin(obj):
     _icons_on_path()
     _ae_template()
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.31.0", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.32.0", "Any")
     plugin.registerNode(NODE_NAME, NODE_ID, DessinNode.creator, DessinNode.initialize,
                         om.MPxNode.kLocatorNode, DB_CLASS)
     omr.MDrawRegistry.registerDrawOverrideCreator(DB_CLASS, REGISTRANT, DessinOverride.creator)

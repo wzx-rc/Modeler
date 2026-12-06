@@ -18,7 +18,7 @@ from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
 from .. import __version__ as VERSION
 from ..core.surface import AXES
 from ..core.session import (ARC, BEVEL, BEVEL_PATH, CANCEL, CIRCLE, CLASSIC, FILLET, FREEHAND, LABELS, RECT,
-                            SEGMENT, TRACE, VALIDATE, CURVE)
+                            SEGMENT, TRACE, VALIDATE, CURVE, TUBE_PATH)
 from ..core import classic as classic_core
 from . import controller as ctl
 from . import icones
@@ -712,8 +712,14 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                         "corner's radius. Drag along the rounding: only that stretch.\n"
                         "QUAD MESH > Fill with the Bevel Path selected: the quads of the rounding\n"
                         "(Rounding of the BAKE page: segments for 90 degrees).",
+            TUBE_PATH: "Tube Path (scan): click a tube of the scan (handle, hose, bar). It is followed\n"
+                       "both ways, one cut across at each step, until it stops being a tube (it meets the\n"
+                       "body, widens, or is no longer round). Drag along it: only that stretch.\n"
+                       "Edit: drag its start / end cuts along the tube, the sand handle for its radius.\n"
+                       "QUAD MESH > Fill with the Tube Path selected: a tube of quads\n"
+                       "(around: 4 x the Rounding of the BAKE page).",
         }
-        for kind in (CLASSIC, FREEHAND, TRACE, CURVE, RECT, CIRCLE, ARC, BEVEL, FILLET, BEVEL_PATH):
+        for kind in (CLASSIC, FREEHAND, TRACE, CURVE, RECT, CIRCLE, ARC, BEVEL, FILLET, BEVEL_PATH, TUBE_PATH):
             b = QtWidgets.QToolButton()
             b.setProperty("role", "tool")
             b.setProperty("kind", kind)
@@ -725,7 +731,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             b.setCursor(QtCore.Qt.PointingHandCursor)
             b.setToolTip(tips[kind])
             b.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-            b.setMinimumWidth(22)
+            b.setMinimumWidth(20)   # v0.32.0: 11 tools in the row (the palette stays 270 px)
             b.clicked.connect(lambda _=False, k=kind: self._pick(k))
             self.tool_group.addButton(b)
             self.tool_buttons[kind] = b
@@ -1438,7 +1444,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.classic_row.setVisible(classic)
         mode = s.classic.c.mode if (classic and not s.classic.empty()) else s.settings.classic_mode
         (self.classic_linear if mode == classic_core.LINEAR else self.classic_curve).setChecked(True)
-        bevel_path = tool == BEVEL_PATH
+        bevel_path = tool in (BEVEL_PATH, TUBE_PATH)
         self.seg_row.setVisible(not classic and not bevel_path)
         self.snap_row.setVisible(not classic and not bevel_path)
         self.from_row.setEnabled(not fit_on and not (p is not None and p.kind == CIRCLE and len(p.points) == 2))

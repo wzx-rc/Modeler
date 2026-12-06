@@ -362,17 +362,33 @@ class BevelPathHandles0310(unittest.TestCase):
     def test_moving_a_flat_line_moves_that_edge(self):
         s = self.edit()
         secs0 = json.loads(json.dumps(s.pending.bevel_edit["sections"]))
-        a = self.handle(s, "edge", 0, "a")
+        # v0.32.0: the edge on the front face (b here) slides along that face
+        a = self.handle(s, "edge", 0, "b")
         c = _mid(s.pending.points[0], s.pending.points[1])
-        b = (a[0] + (a[0] - c[0]) * 2.0, a[1] + (a[1] - c[1]) * 2.0)    # outward, wider rounding
+        b = (a[0] + (c[0] - a[0]) * 0.5, a[1] + (c[1] - a[1]) * 0.5)    # inward, wider rounding
+
+        def depth(sec_):
+            a3, b3, d, x, up, to2 = s._bevel_frame3(s.pending, 0)
+            mid = bpm._mul(bpm._add(a3, b3), 0.5)
+            return bpm._add(mid, bpm._add(bpm._mul(x, sec_["b"][0]), bpm._mul(up, sec_["b"][1])))[2]
+        z0 = depth(secs0[0])
         self.drag(s, a, b)
         secs = s.pending.bevel_edit["sections"]
-        self.assertNotEqual(secs[0]["a"], secs0[0]["a"])
-        self.assertEqual(secs[1]["a"], secs0[1]["a"])                    # other runs untouched
-        self.assertEqual(secs[0]["b"], secs0[0]["b"])
+        self.assertNotEqual(secs[0]["b"], secs0[0]["b"])
+        self.assertAlmostEqual(depth(secs[0]), z0, delta=0.08)             # still on the face (read normal)
+        self.assertEqual(secs[1]["b"], secs0[1]["b"])                    # other runs untouched
+        self.assertEqual(secs[0]["a"], secs0[0]["a"])
         self.assertTrue(s.on_key(VALIDATE))
         self.assertEqual(s.scene.updated, ["c0"])
-        self.assertEqual(s.scene.created[0]["bevel_path"]["force"]["sections"][0]["a"], secs[0]["a"])
+        self.assertEqual(s.scene.created[0]["bevel_path"]["force"]["sections"][0]["b"], secs[0]["b"])
+
+    def test_edge_seen_end_on_says_so(self):
+        s = self.edit()
+        secs0 = json.loads(json.dumps(s.pending.bevel_edit["sections"]))
+        a = self.handle(s, "edge", 0, "a")                             # the flank, seen end-on from the front
+        self.drag(s, a, (a[0] + 0.5, a[1] + 0.5))
+        self.assertEqual(s.pending.bevel_edit["sections"][0]["a"], secs0[0]["a"])
+        self.assertIn("end-on", s.message)
 
     def test_shift_moves_every_run(self):
         s = self.edit()

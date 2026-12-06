@@ -33,6 +33,7 @@ from . import geometry as geo
 from . import fit as fitmod
 from . import classic as cl
 from . import bevel_path as bpm
+from . import tube_path as tpm
 
 SEGMENT = "segment"
 FREEHAND = "freehand"
@@ -47,9 +48,11 @@ PATH = "path"   # chemin : courbes jointes bout à bout (pas un outil de dessin)
 FILLET = "fillet"  # outil « Bevel point » : arrondit un coin d'un dessin déjà validé
 CLASSIC = "classic"  # v0.20: points placed like SplitIt V2 (core.classic)
 BEVEL_PATH = "bevel_path"  # v0.26.0: a rounding of the scan read by a click or a drag (core.bevel_path)
+TUBE_PATH = "tube_path"    # v0.32.0: a tube of the scan read by a click (core.tube_path)
 LABELS = {SEGMENT: "Segment", FREEHAND: "Freehand", TRACE: "Polyline", RECT: "Rectangle",
           CIRCLE: "Circle", ARC: "Arc", BEVEL: "Bevel", PATH: "Path", FILLET: "Bevel point",
-          CLASSIC: "Classic", BEVEL_PATH: "Bevel Path", CURVE: "Draw Curve"}
+          CLASSIC: "Classic", BEVEL_PATH: "Bevel Path", CURVE: "Draw Curve",
+          TUBE_PATH: "Tube Path"}
 
 
 def rect_corners(a, b):
@@ -66,6 +69,9 @@ DELETE = "delete"  # Delete (Classic only: removes the selected point)
 UNDO = "undo"     # Ctrl+Z while a Classic contour has steps to undo
 REDO = "redo"     # Ctrl+Shift+Z / Ctrl+Y
 BEVEL_PATH_KEYS = "Click: the whole rounding   Drag: a stretch of it   Esc: drop the drag   Ctrl+Z: undo"
+TUBE_PATH_KEYS = "Click: the whole tube   Drag along it: a stretch   Esc: drop the drag   Ctrl+Z: undo"
+TUBE_EDIT_KEYS = ("Drag a white cut: start / end   Drag the sand handle: radius   W save   Esc leave it   "
+                  "Ctrl+Z: undo a move")
 CLASSIC_KEYS = ("W validate   Enter close the loop   Esc clear (Ctrl+Z brings it back)   "
                 "Delete / Backspace: remove the point   Ctrl+Z: undo a point   G: guide line")
 
@@ -769,6 +775,11 @@ class Session:
         self.bevel_stroke = None
         self.bevel_last = None
         self._bevel_editing = None   # v0.30.0: force points of the Bevel Path being edited
+        # Tube Path (v0.32.0): the click / drag on the scan, the last tube read,
+        # and the tube being edited (its cuts and handles).
+        self.tube_stroke = None
+        self.tube_last = None
+        self.tube_edit = None
 
     # ------------------------------------------------------------ utilitaires
     def _changed(self):
@@ -813,6 +824,8 @@ class Session:
             return self._classic_edit(comp_id, data)
         if data.get("type") == BEVEL_PATH:
             return self._bevel_edit(comp_id, data)
+        if data.get("type") == TUBE_PATH:
+            return self._tube_edit(comp_id, data)
         if self.tool == CLASSIC and not self.classic.empty():
             self._warn("Classic contour in progress: W to validate or Esc to clear it before editing")
             return False
@@ -1019,32 +1032,59 @@ class Session:
         a, b, d, x, up, to2 = self._bevel_frame3(p, k)
         secs = p.bevel_edit["sections"]
         u, v = secs[k][side]
+        # v0.32.0 (PC test of 0.31.0: the face edge moved in went up out of the
+        # face, z 9.3 for 8.6): the edge slides along ITS face (across its normal),
+        # not along the cut's own axes, which lean with the rounding.
+        ta = self._edge_slide(secs[k], side)
         mid = bpm._mul(bpm._add(a, b), 0.5)
-        base = to2(bpm._add(mid, bpm._mul(up, v)))
-        o = to2(mid)
-        x2 = tuple(c1 - c0 for c1, c0 in zip(to2(bpm._add(mid, x)), o))
-        up2 = tuple(c1 - c0 for c1, c0 in zip(to2(bpm._add(mid, up)), o))
-        dx = (pos[0] - base[0], pos[1] - base[1])
-        n2x = x2[0] * x2[0] + x2[1] * x2[1]
-        n2u = up2[0] * up2[0] + up2[1] * up2[1]
-        if n2x >= n2u and n2x > 1e-6:
-            u = (dx[0] * x2[0] + dx[1] * x2[1]) / n2x
-        elif n2u > 1e-6:
-            base = to2(bpm._add(mid, bpm._mul(x, u)))
-            dx = (pos[0] - base[0], pos[1] - base[1])
-            v = (dx[0] * up2[0] + dx[1] * up2[1]) / n2u
+        here = bpm._add(mid, bpm._add(bpm._mul(x, u), bpm._mul(up, v)))
+        base = to2(here)
+        along3 = bpm._add(bpm._mul(x, ta[0]), bpm._mul(up, ta[1]))
+        tip = to2(bpm._add(here, along3))
+        dir2 = (tip[0] - base[0], tip[1] - base[1])
+        n2 = dir2[0] * dir2[0] + dir2[1] * dir2[1]
+        if n2 < 0.04 * self._unit2(to2, here):
+            # its face seen end-on: a slide would not show (nor be meant) in this view
+            self.message = "Bevel Path: this edge's face is seen end-on, turn the view to slide it"
+            return
+        t = ((pos[0] - base[0]) * dir2[0] + (pos[1] - base[1]) * dir2[1]) / n2
+        nu, nv = u + t * ta[0], v + t * ta[1]
         other = secs[k]["b" if side == "a" else "a"]
-        if abs(u - other[0]) < 0.05 * max(abs(other[0]), 0.1) and abs(v - other[1]) < 0.05:
+        if math.hypot(nu - other[0], nv - other[1]) < 0.1 * max(math.hypot(u - other[0], v - other[1]), 0.1):
             return          # the two edges cannot meet
         for i in (range(len(secs)) if shift else (k,)):
-            if shift and i != k:
-                # every run: the same move as this one
-                du, dv = u - secs[k][side][0], v - secs[k][side][1]
-                secs[i][side] = [secs[i][side][0] + du, secs[i][side][1] + dv]
-        secs[k][side] = [u, v]
+            if i == k:
+                continue
+            ti = self._edge_slide(secs[i], side)
+            secs[i][side] = [secs[i][side][0] + t * ti[0], secs[i][side][1] + t * ti[1]]
+        secs[k][side] = [nu, nv]
         width = math.hypot(secs[k]["a"][0] - secs[k]["b"][0], secs[k]["a"][1] - secs[k]["b"][1])
-        self.message = "Bevel Path: %s edge moved, rounding %s wide%s" % (
-            "face" if side == "a" else "flank", self._fmt(width), " (every run)" if shift else "")
+        self.message = "Bevel Path: edge moved along its face, rounding %s wide%s" % (
+            self._fmt(width), " (every run)" if shift else "")
+
+    @staticmethod
+    def _unit2(to2, q):
+        """Squared length on the view plane of a unit length at q (scale of to2)."""
+        o = to2(q)
+        best = 0.0
+        for d in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)):
+            t = to2(bpm._add(q, d))
+            best = max(best, (t[0] - o[0]) ** 2 + (t[1] - o[1]) ** 2)
+        return best
+
+    @staticmethod
+    def _edge_slide(sec_, side):
+        """Unit direction, in the cut's (across, up) axes, along the face of edge
+        `side` (across its normal), pointing away from the other edge."""
+        nrm = sec_.get("n" + side) or [0.0, 1.0]
+        ta = (nrm[1], -nrm[0])
+        ln = math.hypot(ta[0], ta[1]) or 1.0
+        ta = (ta[0] / ln, ta[1] / ln)
+        o = sec_["b" if side == "a" else "a"]
+        me = sec_[side]
+        if (me[0] - o[0]) * ta[0] + (me[1] - o[1]) * ta[1] < 0:
+            ta = (-ta[0], -ta[1])
+        return ta
 
     def _update_note(self):
         """Ce que la scène a refait après la modification (maillages liés)."""
@@ -1057,6 +1097,7 @@ class Session:
 
     def _end_edit(self):
         self._bevel_editing = None
+        self.tube_edit = None
         if self._before_edit is not None:
             self.tool, self.guide = self._before_edit
         self.editing = None
@@ -1325,9 +1366,13 @@ class Session:
             else:
                 self.on_key(CANCEL)
                 note = "Unfinished %s dropped. " % LABELS[p.kind].lower()
+        if self.tube_edit is not None and kind != TUBE_PATH:
+            self._tube_key(VALIDATE)      # v0.32.0: another tool saves the Tube Path being edited, as W
+            note = self.message + ". "
         self.tool = kind
         self.fit_a = None
         self.bevel_stroke = None
+        self.tube_stroke = None
         self.message = note.strip()
         self._changed()
         return True
@@ -1411,6 +1456,8 @@ class Session:
             return self._classic_press(ev)
         if self.tool == BEVEL_PATH:
             return self._bevel_press(ev)
+        if self.tool == TUBE_PATH:
+            return self._tube_press(ev)
         s = self.settings
         p = self.pending
         self._press_before = (copy.deepcopy(p), self.editing)
@@ -1651,6 +1698,8 @@ class Session:
             return self._classic_move(ev)
         if self.tool == BEVEL_PATH:
             return self._bevel_move(ev)
+        if self.tool == TUBE_PATH:
+            return self._tube_move(ev)
         s = self.settings
         g = self.gesture
         p = self.pending
@@ -2047,6 +2096,8 @@ class Session:
             return self._classic_release(ev)
         if self.tool == BEVEL_PATH:
             return self._bevel_release(ev)
+        if self.tool == TUBE_PATH:
+            return self._tube_release(ev)
         g = self.gesture
         self.gesture = None
         p = self.pending
@@ -2129,6 +2180,8 @@ class Session:
     def on_key(self, action):
         if self.tool == CLASSIC and action != GUIDE:
             return self._classic_key(action)
+        if self.tool == TUBE_PATH and action != GUIDE:
+            return self._tube_key(action)
         if self.tool == BEVEL_PATH and action == CANCEL and self.bevel_stroke is not None:
             self.bevel_stroke = None
             self.message = "Bevel Path: drag dropped"
@@ -2439,6 +2492,329 @@ class Session:
             "points3d": [list(map(float, q)) for q in marks],
         }
 
+    # ------------------------------------------------------------ Tube Path (v0.32.0)
+    # Romain, 16 h 20: « Pour les cylindre il faut un composant aussi [...] un click
+    # et détection autant avec des coupe end start qu'on peut ajuster (comme le
+    # bevel composant) ». A click on a tube of the scan follows it both ways until
+    # it stops being a tube; its start / end cuts and its radius are then handles.
+    def _tube_press(self, ev):
+        if ev.middle:
+            return
+        self._tube_view = tuple(ev.ray[1]) if getattr(ev, "ray", None) else None
+        ed = self.tube_edit
+        if ed is not None:
+            ref = self._tube_handle_under(ev)
+            if ref is None:
+                self.message = "Tube Path: drag a white cut (start / end) or the sand handle (radius), W saves"
+                self._changed()
+                return
+            tp = ed["tp"]
+            ed["undo"].append((tp.start, tp.end, tp.scale))
+            ed["redo"] = []
+            ed["grab"] = {"ref": ref, "scale0": tp.scale}
+            self._changed()
+            return
+        scan = self._bevel_surface()
+        if scan is None:
+            return
+        hit = self._bevel_hit(ev, scan)
+        if hit is None:
+            self._warn("Tube Path: click on the scan, on a tube (handle, hose, bar)")
+            return
+        self.tube_stroke = {"pts": [hit], "screen": [tuple(ev.screen)], "view": tuple(ev.ray[1])}
+        self._changed()
+
+    def _tube_move(self, ev):
+        if getattr(ev, "ray", None):
+            self._tube_view = tuple(ev.ray[1])
+        ed = self.tube_edit
+        if ed is not None:
+            g = ed.get("grab")
+            if g is None:
+                hot = self._tube_handle_under(ev)
+                if hot != ed.get("hover"):
+                    ed["hover"] = hot
+                    self._changed()
+                return
+            self._tube_drag(ev, g)
+            self._changed()
+            return
+        st = self.tube_stroke
+        if st is None:
+            return
+        scan = self.access.lifter.scan if self.access.lifter is not None else None
+        hit = self._bevel_hit(ev, scan) if scan is not None else None
+        last = st["screen"][-1]
+        moved = (ev.screen[0] - last[0]) ** 2 + (ev.screen[1] - last[1]) ** 2 >= 16.0
+        if hit is not None and not moved:
+            moved = self._bevel_far(st["pts"][-1][0], hit[0], scan, 1.0 / 400.0)
+        if hit is not None and moved:
+            st["pts"].append(hit)
+            st["screen"].append(tuple(ev.screen))
+            self._changed()
+
+    def _tube_release(self, ev):
+        ed = self.tube_edit
+        if ed is not None:
+            g = ed.pop("grab", None)
+            ed["grab"] = None
+            if g is not None:
+                tp = ed["tp"]
+                if ed["undo"] and ed["undo"][-1] == (tp.start, tp.end, tp.scale):
+                    ed["undo"].pop()          # nothing moved: no undo step
+            self._changed()
+            return
+        st = self.tube_stroke
+        self.tube_stroke = None
+        if st is None:
+            self._changed()
+            return
+        scan = self._bevel_surface()
+        if scan is None:
+            return
+        pts = st["pts"]
+        s0, s1 = st["screen"][0], st["screen"][-1]
+        dragged = len(pts) >= 3 and (math.hypot(s1[0] - s0[0], s1[1] - s0[1]) >= 12.0
+                                     or self._bevel_far(pts[0][0], pts[-1][0], scan, 1.0 / 100.0))
+        p, n = pts[0]
+        view = st.get("view")
+        if view is not None and n[0] * view[0] + n[1] * view[1] + n[2] * view[2] > 0:
+            n = (-n[0], -n[1], -n[2])       # the normal toward the eye
+        try:
+            tp = tpm.trace(scan, p, n)
+        except Exception as exc:  # noqa: BLE001 - said, nothing made
+            self._warn("Tube Path: the scan could not be read here (%s)" % exc)
+            return
+        if tp is None:
+            self._warn("Tube Path: %s. Click on the tube itself (a handle, a hose, a bar)" % tpm.trace.why)
+            return
+        if dragged and not tp.closed:
+            a, b = sorted((tp.nearest(pts[0][0]), tp.nearest(pts[-1][0])))
+            if b - a > tp.radius():
+                tp.start, tp.end = a, b
+        self.scene.create(self.export_tube(tp))
+        self.tube_last = tp
+        a, b = tp.span()
+        self.message = ("Tube Path: %.3g %s long, radius %.3g %s, %d cuts%s  ·  Edit: drag its start / end cuts  "
+                        "·  QUAD MESH > Fill makes its quads" % (
+                            b - a, self.unit, tp.radius(), self.unit, len(tp.cuts),
+                            " (closed loop)" if tp.closed else ""))
+        self._changed()
+
+    def export_tube(self, tp):
+        """Data of a Tube Path as a drawing: its cuts (centre, axis, wall profile),
+        start / end / scale; its points are the centres of its end cuts, its line
+        the centre line of the kept part."""
+        lf = self.access.lifter
+        if lf is not None and lf.surface is not None:
+            to2 = lf.frame.to2d
+        else:
+            def to2(q):
+                return (q[0], q[2])
+        line = tp.centre_line()
+        marks = [line[0]] if tp.closed else [line[0], line[-1]]
+        return {
+            "type": TUBE_PATH,
+            "points": [[float(x) for x in to2(q)] for q in marks],
+            "closed": bool(tp.closed),
+            "refs": {},
+            "tube_path": tp.to_dict(),
+            "curve3d": [list(map(float, q)) for q in line],
+            "points3d": [list(map(float, q)) for q in marks],
+        }
+
+    def _tube_edit(self, comp_id, data):
+        if self.pending is not None:
+            self._warn("%s in progress: W to validate or Esc to cancel before editing"
+                       % LABELS[self.pending.kind])
+            return False
+        try:
+            tp = tpm.TubePath.from_dict(data.get("tube_path") or {})
+        except (KeyError, TypeError, ValueError):
+            tp = None
+        if tp is None or len(tp.cuts) < 2:
+            self._warn("Unreadable Tube Path: click the tube again")
+            return False
+        self._before_edit = (self.tool, self.guide)
+        self.tube_edit = {"tp": tp, "orig": (tp.start, tp.end, tp.scale), "undo": [], "redo": [],
+                          "grab": None, "hover": None}
+        self.editing = comp_id
+        self._edit_type = TUBE_PATH
+        self.tool = TUBE_PATH
+        self.guide = False
+        self.gesture = None
+        self.message = ("Tube Path: drag a white cut along the tube (start / end), the sand handle for "
+                        "its radius. W saves, Esc leaves it")
+        self._changed()
+        return True
+
+    def _tube_handle_pos(self):
+        """3D handles of the tube being edited: [(ref, point)]."""
+        ed = self.tube_edit
+        tp = ed["tp"]
+        a, b = tp.span()
+        out = []
+        if not tp.closed:
+            out.append(("start", tp.at(a)[0]))
+            out.append(("end", tp.at(b)[0]))
+        out.append(("radius", self._tube_radius_point(tp)))
+        return out
+
+    def _tube_radius_point(self, tp):
+        """The wall in the middle of the kept part, on the side seen from the eye
+        (across the axis and the view): where the radius handle sits."""
+        a, b = tp.span()
+        x = 0.5 * (a + b)
+        c, ax, _r = tp.at(x)
+        view = getattr(self, "_tube_view", None)
+        d = tpm._cross(ax, view) if view is not None else (0.0, 0.0, 0.0)
+        if tpm._len(d) < 1e-6:
+            d = tpm._basis(ax)[1]
+        return tp.wall(x, tpm._unit(d))
+
+    def _tube_handle_under(self, ev, radius=14.0):
+        proj = self._p3(ev)
+        best, ref = radius, None
+        for r, q in self._tube_handle_pos():
+            s = proj(q)
+            if s is None:
+                continue
+            d = math.hypot(s[0] - ev.screen[0], s[1] - ev.screen[1])
+            if d <= best:
+                best, ref = d, r
+        return ref
+
+    def _tube_drag(self, ev, g):
+        tp = self.tube_edit["tp"]
+        proj = self._p3(ev)
+        ref = g["ref"]
+        if ref == "radius":
+            x = 0.5 * sum(tp.span())
+            c = proj(tp.at(x)[0])
+            old = tp.scale
+            tp.scale = 1.0
+            w1 = proj(self._tube_radius_point(tp))
+            tp.scale = old
+            if c is None or w1 is None:
+                return
+            full = math.hypot(w1[0] - c[0], w1[1] - c[1])
+            if full < 1.0:
+                return
+            tp.scale = max(0.3, min(3.0, math.hypot(ev.screen[0] - c[0], ev.screen[1] - c[1]) / full))
+            self.message = "Tube Path: radius %s (x%.2f of the scan)" % (self._fmt(tp.radius()), tp.scale)
+            return
+        # start / end: the abscissa of the centre line nearest to the cursor, on screen
+        L = tp.length()
+        count = max(2, min(400, 4 * len(tp.cuts)))
+        best, bx = None, None
+        prev = None
+        for i in range(count):
+            x = L * i / float(count - 1)
+            s = proj(tp.at(x)[0])
+            if s is None:
+                prev = None
+                continue
+            if prev is not None:
+                (x0, s0), (x1, s1) = prev, (x, s)
+                dx, dy = s1[0] - s0[0], s1[1] - s0[1]
+                l2 = dx * dx + dy * dy
+                t = 0.0 if l2 < 1e-12 else max(0.0, min(1.0, ((ev.screen[0] - s0[0]) * dx
+                                                              + (ev.screen[1] - s0[1]) * dy) / l2))
+                d = math.hypot(s0[0] + dx * t - ev.screen[0], s0[1] + dy * t - ev.screen[1])
+                if best is None or d < best:
+                    best, bx = d, x0 + (x1 - x0) * t
+            prev = (x, s)
+        if bx is None:
+            return
+        gap = min(2.0 * tp.radius(), 0.25 * L)
+        if ref == "start":
+            tp.start = max(0.0, min(bx, tp.end - gap))
+        else:
+            tp.end = min(L, max(bx, tp.start + gap))
+        self.message = "Tube Path: %s cut moved, %s kept of %s read" % (
+            ref, self._fmt(tp.end - tp.start), self._fmt(L))
+
+    def _tube_key(self, action):
+        ed = self.tube_edit
+        if ed is None:
+            if action == CANCEL and self.tube_stroke is not None:
+                self.tube_stroke = None
+                self.message = "Tube Path: drag dropped"
+                self._changed()
+                return True
+            return False
+        tp = ed["tp"]
+        if action in (VALIDATE, ENTER):
+            if (tp.start, tp.end, tp.scale) == ed["orig"]:
+                self.message = "Tube Path unchanged"
+            else:
+                self.scene.update(self.editing, self.export_tube(tp))
+                self.tube_last = tp
+                self.message = "Tube Path modified: %s long, radius %s (Ctrl+Z to undo)%s" % (
+                    self._fmt(tp.end - tp.start if not tp.closed else tp.length()), self._fmt(tp.radius()),
+                    self._update_note())
+            self._end_edit()
+            self._changed()
+            return True
+        if action == CANCEL:
+            self._end_edit()
+            self.message = "Editing dropped: the Tube Path stays as it was"
+            self._changed()
+            return True
+        if action in (UNDO, REDO):
+            src, dst = (ed["undo"], ed["redo"]) if action == UNDO else (ed["redo"], ed["undo"])
+            if not src:
+                return False
+            dst.append((tp.start, tp.end, tp.scale))
+            tp.start, tp.end, tp.scale = src.pop()
+            self.message = "Undo" if action == UNDO else "Redo"
+            self._changed()
+            return True
+        return False
+
+    def _tube_hint(self):
+        ed = self.tube_edit
+        if ed is not None:
+            if ed.get("grab") is not None:
+                return "Tube Path: the %s follows the cursor" % (
+                    "radius" if ed["grab"]["ref"] == "radius" else "%s cut" % ed["grab"]["ref"])
+            return "Editing Tube Path  ·  white cuts: start / end along the tube  ·  sand handle: radius  ·  W saves"
+        if self.tube_stroke is not None:
+            return "Tube Path: drag along the tube, release to keep the stretch between the two ends"
+        return ("Tube Path: click a tube of the scan (handle, hose, bar), it is followed both ways  ·  "
+                "drag along it: only that stretch")
+
+    def _tube_overlay(self, ov):
+        ed = self.tube_edit
+        if ed is None:
+            ov.keys = TUBE_PATH_KEYS
+            st = self.tube_stroke
+            if st is not None and len(st["pts"]) >= 2:
+                ov.classic = {"curve": [q for q, _n in st["pts"]], "closed": False, "handles": []}
+            return ov
+        ov.keys = TUBE_EDIT_KEYS
+        tp = ed["tp"]
+        a, b = tp.span()
+        L = tp.length()
+        lines = []
+        if not tp.closed:
+            if a > 1e-6:
+                lines.append((tp.centre_line(0.0, a, 12), "trace"))
+            if b < L - 1e-6:
+                lines.append((tp.centre_line(b, L, 12), "trace"))
+            lines.append((tp.ring(a), "cut"))
+            lines.append((tp.ring(b), "cut"))
+        for w in tp.wall_lines(4):
+            lines.append((w, "tube"))
+        ov.bevel3d = lines
+        hot = (ed.get("grab") or {}).get("ref") or ed.get("hover")
+        handles = []
+        for ref, q in self._tube_handle_pos():
+            handles.append({"p": q, "hot": ref == hot, "sharp": False, "first": False,
+                            "sand": ref == "radius"})
+        ov.classic = {"curve": tp.centre_line(), "closed": tp.closed, "handles": handles}
+        return ov
+
     # ------------------------------------------------------------ Classic (v0.20)
     def _p3(self, ev):
         """3D -> screen for the Classic handles (the Maya layer gives it)."""
@@ -2667,6 +3043,8 @@ class Session:
     def _hint(self):
         if self.tool == CLASSIC:
             return self._classic_hint()
+        if self.tool == TUBE_PATH:
+            return self._tube_hint()
         if self.tool == BEVEL_PATH:
             if self.bevel_stroke is not None:
                 return "Bevel Path: drag along the rounding, release to read it between the two ends"
@@ -2764,6 +3142,8 @@ class Session:
             ov.keys = CLASSIC_KEYS
             ov.classic = self._classic_overlay()
             return ov
+        if self.tool == TUBE_PATH:
+            return self._tube_overlay(ov)
         if self.tool == BEVEL_PATH:
             ov.keys = BEVEL_PATH_KEYS
             st = self.bevel_stroke
@@ -2834,7 +3214,7 @@ class Session:
                 ov.handles += [(pt, "hot" if i == hot else "point") for i, pt in enumerate(p.points)]
                 if p.bevel_edit is not None:
                     for ref, pos in p.bevel_edit.get("handles") or ():
-                        ov.handles.append((pos, "hot" if hot == ref else ("tangent" if ref[0] == "cut" else "anchor")))
+                        ov.handles.append((pos, "hot" if hot == ref else ("bevel_cut" if ref[0] == "cut" else "bevel_edge")))
                     ov.bevel3d = self._bevel_preview(p)
                 if p.kind == CURVE:
                     for ref, pos in p.curve_handles():
@@ -2857,7 +3237,10 @@ class Session:
                     ov.handles.append((self._fillet_corner_pos(g), "hot"))
                     ov.cursor_label = "bevel " + self._fmt(self._fillet_radius(g))
 
-            ghost_target = h.pos if (h is not None and g is None and p.needs_more()) else None
+            # v0.32.0 (PC test of 0.31.0): no line to the cursor while a Bevel Path is
+            # edited (its corners are moved, not added to)
+            ghost_target = (h.pos if (h is not None and g is None and p.needs_more() and p.bevel_edit is None)
+                            else None)
             if ghost_target is not None and p.points:
                 last = p.points[-1]
                 ov.ghost_lines.append((last, ghost_target))

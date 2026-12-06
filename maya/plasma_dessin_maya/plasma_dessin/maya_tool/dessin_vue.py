@@ -88,6 +88,28 @@ def _prepare(text):
             # v0.30.2 (Romain, 15 h 44: « plein de points volants »): the corners sit
             # out of each rounded turn, in the air: shown only while selected.
             handles = [tuple(c) for c in force.get("corners") or ()]
+    tpd = d.get("tube_path") if d.get("type") == "tube_path" else None
+    if isinstance(tpd, dict) and tpd.get("cuts"):
+        # Tube Path (v0.32.0): its centre line, four lines along its wall and a
+        # ring at its start and end cuts (the wall of the scan, offset included).
+        try:
+            from ..core import tube_path as tpm
+            tp = tpm.TubePath.from_dict(tpd)
+            off = float(surf.get("offset") or 0.0)
+            r0 = tp.radius()
+            if off and r0 > 1e-9:
+                tp.scale *= (r0 + off) / r0
+            line = tp.centre_line()
+            closed = bool(tp.closed)
+            dots = [] if closed else [line[0], line[-1]]
+            for w in tp.wall_lines(4):
+                extra.append((w, False))
+            if not closed:
+                a, b = tp.span()
+                extra.append((tp.ring(a), False))
+                extra.append((tp.ring(b), False))
+        except Exception:  # noqa: BLE001 - shown as its plain line
+            pass
     return {
         "line": [tuple(p) for p in line],
         "dots": [tuple(p) for p in dots],

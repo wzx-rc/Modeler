@@ -21,11 +21,11 @@ import maya.api.OpenMayaUI as omui
 from maya import cmds
 
 from ..core import air as air_core
-from ..core import assembly, bevel_path, chemin, fill
+from ..core import assembly, bevel_path, chemin, fill, tube_path
 from ..core import move as move_core
 from ..core import straighten as st
 from ..core import geometry as geo
-from ..core.session import (BACK, BEVEL_PATH, CANCEL, CLASSIC, DELETE, ENTER, FILLET, GUIDE, REDO, UNDO,  # noqa: F401
+from ..core.session import (TUBE_PATH, BACK, BEVEL_PATH, CANCEL, CLASSIC, DELETE, ENTER, FILLET, GUIDE, REDO, UNDO,  # noqa: F401
                             TRACE, VALIDATE,
                             LifterFitter, Pointer, Session)
 from ..core import surface as surf_core
@@ -901,7 +901,7 @@ class Controller:
         so the line lands where it is drawn, whatever the side picked before."""
         s, lf = self.session, self.scene.lifter
         if (not self.auto_side or lf.scan is None or lf.plane is not None or s.pending is not None
-                or s.editing is not None or s.tool in (CLASSIC, BEVEL_PATH, FILLET)):
+                or s.editing is not None or s.tool in (CLASSIC, BEVEL_PATH, FILLET, TUBE_PATH)):
             return
         view = omui.M3dView.active3dView()
         x, y = cmds.draggerContext(CTX, q=True, anchorPoint=True)[:2]
@@ -1553,6 +1553,14 @@ class Controller:
         if chosen:
             # Des dessins sont sélectionnés : on ne remplit qu'entre eux.
             comps = [c for c in comps if c["id"] in chosen]
+        tubes = [c for c in comps if c.get("type") == "tube_path"]
+        if tubes:
+            # v0.32.0: Tube Paths are filled on their own, a tube of quads each.
+            if len(tubes) < len(comps):
+                self.session._warn("A Tube Path is filled on its own: select only Tube Paths, or only the "
+                                   "other lines (Ctrl+click in the Outliner)")
+                return None
+            return self._fill_tubes(tubes, only, name, container)
         bevels = [c for c in comps if c.get("type") == "bevel_path"]
         if bevels:
             # v0.26.0: Bevel Paths are filled on their own, a strip of quads each.
@@ -1883,6 +1891,59 @@ class Controller:
                                          for i in notes),
                                notes[0]["segments"], round(rep["min_angle"]),
                                (", %d columns follow the cut of the scan" % cut) if cut else ""))
+        return made
+
+    def _fill_tubes(self, tubes, only, name, container):
+        """Fill of Tube Paths (v0.32.0): the quads of each tube between its start and
+        end cuts, the wall of the scan's cuts (round or oval). Around: 4 x the
+        Rounding of the BAKE page (segments for 90 degrees); along: about square
+        quads, or the Size of QUAD MESH. Open at both ends (welded to a part later)."""
+        lifter = self.scene.lifter
+        _support, size = getattr(self, "_fill_opts", (self.fill_support, self.fill_size))
+        rounding = self.join_rounding or 2
+        around = max(6, 4 * int(rounding))
+        verts, faces, notes = [], [], []
+        for c in tubes:
+            found = self.scene.find(c["id"])
+            data = found[2] if found is not None else {}
+            try:
+                tp = tube_path.TubePath.from_dict(data.get("tube_path") or {})
+            except (KeyError, TypeError, ValueError):
+                tp = None
+            if tp is None or len(tp.cuts) < 2:
+                self.session._warn("Unreadable Tube Path: click the tube again")
+                return None
+            off = float((data.get("surface") or {}).get("offset", lifter.offset) or 0.0)
+            v, f, info = tube_path.tube_mesh(tp, around=around, size=size or 0.0, offset=off)
+            k = len(verts)
+            verts += v
+            faces += [tuple(i + k for i in q) for q in f]
+            notes.append(info)
+        if not faces:
+            self.session._warn("Nothing to fill on these Tube Paths")
+            return None
+        n = len(verts)
+        planes = {"vertices": n, "groups": [{"start": 0, "end": n, "exact": False}]}
+        source = {"ids": [c["id"] for c in tubes], "rings": 0, "respect": True, "axis": "3d", "vertices": n,
+                  "size": size, "rounding": rounding, "tube": True}
+        if container:
+            source["container"] = container
+        try:
+            source["stamp"] = self.scene.drawings_stamp(list(only) if only is not None else source["ids"])
+        except Exception:  # noqa: BLE001 - the mesh is made anyway, its state is "unknown"
+            log(traceback.format_exc())
+        made = self.scene.create_mesh([(q[0], q[2]) for q in verts], faces, planes=planes, source=source,
+                                      name=name, verts3d=verts)
+        if container:
+            try:
+                made = self.scene.put_in_container(made, container)
+            except Exception:  # noqa: BLE001 - the mesh stays at the root
+                log(traceback.format_exc())
+        rep = assembly.mesh_report(verts, faces)
+        self.session._warn("%d quads on the tube%s (%s, %d around, min angle %d deg): Ctrl+Z to undo" % (
+            len(faces), "s" * (len(notes) > 1),
+            ", ".join("%d rings%s" % (i["rings"], ", closed loop" if i.get("closed") else "") for i in notes),
+            around, round(rep["min_angle"])))
         return made
 
     AIR_AXES = (("+Y", "Top", "Y"), ("+Z", "Front", "Z"), ("+X", "Side", "X"))

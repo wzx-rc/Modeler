@@ -29,6 +29,7 @@ SAND = om.MColor((0.95, 0.75, 0.45, 1.0))
 WHITE = om.MColor((0.95, 0.96, 0.97, 1.0))
 GREY = om.MColor((0.62, 0.66, 0.70, 0.9))
 DARK = om.MColor((0.08, 0.10, 0.12, 1.0))
+EDGE_BLUE = om.MColor((0.36, 0.62, 1.0, 1.0))   # v0.32.0: flat-line handles of a Bevel Path
 WARN = om.MColor((1.0, 0.62, 0.35, 1.0))
 GUIDE = om.MColor((0.67, 0.55, 1.0, 1.0))      # lignes guides internes
 GUIDE_DIM = om.MColor((0.67, 0.55, 1.0, 0.45))
@@ -242,10 +243,12 @@ class PreviewOverride(omr.MPxDrawOverride):
                 for line, kind in bev:
                     if len(line) < 2:
                         continue
-                    col = {"line": (0.92, 0.24, 0.20, 1.0), "turn": (0.98, 0.78, 0.16, 1.0)}.get(
+                    col = {"line": (0.92, 0.24, 0.20, 1.0), "turn": (0.98, 0.78, 0.16, 1.0),
+                           "tube": (0.27, 0.77, 0.55, 1.0),              # v0.32.0 Tube Path wall
+                           "trace": (0.55, 0.58, 0.62, 1.0)}.get(        # read, not kept
                         kind, (0.95, 0.95, 0.95, 1.0))
                     dm.setColor(om.MColor(col))
-                    dm.setLineWidth(3.5 if kind != "cut" else 2.0)
+                    dm.setLineWidth({"cut": 2.0, "tube": 2.0, "trace": 1.5}.get(kind, 3.5))
                     dm.lineStrip(om.MPointArray([om.MPoint(*q) for q in line]), False)
             except Exception:
                 pass
@@ -417,6 +420,18 @@ class PreviewOverride(omr.MPxDrawOverride):
             elif role == "anchor":
                 dm.setColor(accent)
                 dm.rect2d(s, om.MVector(0, 1, 0), 4.0, 4.0, True)
+            elif role in ("bevel_cut", "bevel_edge"):
+                # v0.32.0 (PC test of 0.31.0: all handles looked the same small
+                # turquoise squares): cuts of the turns = sand discs, flat lines =
+                # blue diamonds, both on a dark ring, bigger than the corners.
+                dm.setColor(DARK)
+                dm.circle2d(s, 7.5, True)
+                if role == "bevel_cut":
+                    dm.setColor(SAND)
+                    dm.circle2d(s, 5.5, True)
+                else:
+                    dm.setColor(EDGE_BLUE)
+                    dm.rect2d(s, om.MVector(1, 1, 0), 4.5, 4.5, True)
             elif role == "grip":  # point saisi sur la courbe
                 dm.setColor(SAND)
                 dm.circle2d(s, 4.0, True)
@@ -460,7 +475,7 @@ class PreviewOverride(omr.MPxDrawOverride):
                 # v0.20.1: bigger (seen at 4K in Maya, 4.5 px was hardly wider
                 # than the 4 px curve).
                 r_in, r_out = (9.0, 11.0) if hot else (7.0, 9.0)
-                fill = WHITE if hot else accent
+                fill = WHITE if hot else (SAND if h.get("sand") else accent)
                 if h.get("sharp"):
                     dm.setColor(DARK)
                     dm.rect2d(c2, om.MVector(0, 1, 0), r_out, r_out, True)
@@ -675,7 +690,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.31.0", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.32.0", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,
