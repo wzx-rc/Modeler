@@ -536,7 +536,7 @@ def heights(verts2, faces, comps3, base, size):
     return h, dict(gaps, samples=len(samples), flat=False, border_exact=len(fixed))
 
 
-def fill_3d(comps3, rings=0, respect_segments=True, density=None, normals=()):
+def fill_3d(comps3, rings=0, respect_segments=True, density=None, normals=(), relax=False):
     """Fill between lines drawn on several planes (no scan).
 
     comps3: [{"id", "type", "closed", "points3": [(x, y, z)...], "data", "role"}].
@@ -551,7 +551,7 @@ def fill_3d(comps3, rings=0, respect_segments=True, density=None, normals=()):
     size = _size(pts)
     base = choose_base(comps3, normals)
     comps2, _area = domain(_project(comps3, base))
-    res = fill_regions(comps2, rings=rings, respect_segments=respect_segments, density=density)
+    res = fill_regions(comps2, rings=rings, respect_segments=respect_segments, density=density, relax=relax)
     faces = faces_y_up(res)
     hs, hinfo = heights(res.vertices, faces, comps3, base, size)
     verts3 = [base.to3d(p[0], p[1], h) for p, h in zip(res.vertices, hs)]
@@ -578,7 +578,7 @@ def side_on(comps2, comps3, keep=0.6):
     return own > 0 and seen < keep * own
 
 
-def fill_on_scan(comps3, hit, offset, rings=0, respect_segments=True, density=None):
+def fill_on_scan(comps3, hit, offset, rings=0, respect_segments=True, density=None, relax=False):
     """v0.40.8: fill of lines drawn on a scan, made on their own mean plane
     (not the axis of the drawing), then each vertex inside pressed onto the
     scan, at the offset; the vertices of the lines stay where the lines are.
@@ -594,7 +594,7 @@ def fill_on_scan(comps3, hit, offset, rings=0, respect_segments=True, density=No
     size = _size(pts)
     base = choose_base(comps3)
     comps2, _area = domain(_project(comps3, base))
-    res = fill_regions(comps2, rings=rings, respect_segments=respect_segments, density=density)
+    res = fill_regions(comps2, rings=rings, respect_segments=respect_segments, density=density, relax=relax)
     faces = faces_y_up(res)
     hs, _hinfo = heights(res.vertices, faces, comps3, base, size)
     guess = [base.to3d(p[0], p[1], h) for p, h in zip(res.vertices, hs)]

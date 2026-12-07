@@ -469,6 +469,7 @@ class Controller:
         self.join_rounding = 4      # v0.25.0, Thickness on a scan: segments of a 90 degree rounding
         self.fill_support = 0.0
         self.fill_size = 0.0
+        self.fill_relax = False      # v0.41.2: Relax after the Fill (WZX Retopo: on)
         self.scene.update_note = self.refill_note
         self._last_refill = ([], [])
         self._validate_key_at = 0.0   # last W / Enter handled by the tool (time.time())
@@ -1600,6 +1601,9 @@ class Controller:
     def set_fill_size(self, value):
         self.fill_size = max(0.0, float(value))
 
+    def set_fill_relax(self, on):
+        self.fill_relax = bool(on)
+
     def fill_quads(self, rings=0, respect_segments=True, only=None, name=None, container=None,
                    support=None, size=None):
         """Fill (see _fill_quads); the open lines closed by the fill are told."""
@@ -1680,7 +1684,7 @@ class Controller:
             return self._fill_scan_plane(comps, rings, respect_segments, only, name, container)
         try:
             res = assembly.fill_regions(comps, rings=rings, respect_segments=respect_segments,
-                                        support=support, size=size or None)
+                                        support=support, size=size or None, relax=self.fill_relax)
         except fill.FillError as exc:
             if on_scan:
                 # v0.40.8: on the shape's own plane before giving up.
@@ -2051,7 +2055,7 @@ class Controller:
         normals = [tuple(c.get("support_normal") or (0.0, 1.0, 0.0)) for c in comps]
         try:
             verts3, faces, info, res = air_core.fill_3d(comps3, rings=rings, respect_segments=respect_segments,
-                                                        normals=normals)
+                                                        normals=normals, relax=self.fill_relax)
         except fill.FillError as exc:
             self.session._warn(str(exc))
             return None
@@ -2105,7 +2109,8 @@ class Controller:
             return None
         try:
             verts3, faces, info, res = air_core.fill_on_scan(self._comps3(comps), near, lifter.lift_offset,
-                                                             rings=rings, respect_segments=respect_segments)
+                                                             rings=rings, respect_segments=respect_segments,
+                                                             relax=self.fill_relax)
         except fill.FillError as exc:
             if not quiet:
                 self.session._warn(str(exc))

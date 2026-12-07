@@ -133,7 +133,7 @@ def alone(components):
 
 
 def fill_regions(components, rings=0, respect_segments=True, density=None, lines=True, support=0.0,
-                 size=None):
+                 size=None, relax=False):
     """Remplit les traits : les traits de bord ouverts sont d'abord fermés
     « fictivement » (v0.22.0, `fermeture.close_open`), puis les lignes de force
     (v0.24.0, `lignes.fill_lines` : traits intérieurs = arêtes du maillage),
@@ -167,6 +167,11 @@ def fill_regions(components, rings=0, respect_segments=True, density=None, lines
             res.info["lines_note"] = why
     if closing is not None:
         res.info["closing"] = closing
+    if relax:
+        # v0.41.2 (Romain, 7 déc 13 h 59: « il manquerait juste un Relax »)
+        from .relax import relax as _relax_even
+        res.vertices = _relax_even(res.vertices, res.faces, components, support)
+        res.info["relaxed"] = True
     return res
 
 

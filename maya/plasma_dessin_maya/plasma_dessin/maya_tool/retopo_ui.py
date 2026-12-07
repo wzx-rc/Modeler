@@ -450,6 +450,13 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.respect.setToolTip("On: circles and curves keep exactly their points.\n"
                                 "Off: the algorithm moves them for better matches.")
         pl.addWidget(_row("", self.respect))
+        self.relax = Check("Relax")
+        self.relax.setChecked(True)
+        self.ctrl.set_fill_relax(True)     # v0.41.2 (Romain, 7 déc 13 h 59): on by default
+        self.relax.setToolTip("On: after the Fill, the quads inside are spread out evenly\n"
+                              "(same edges; the outline and the lines drawn inside stay put).")
+        self.relax.toggled.connect(self.ctrl.set_fill_relax)
+        pl.addWidget(_row("", self.relax))
         self.auto_update = Check("Auto update")
         self.auto_update.setChecked(self.ctrl.auto_update)
         self.auto_update.setToolTip("On: when a line is saved, the meshes made with it are rebuilt.\n"

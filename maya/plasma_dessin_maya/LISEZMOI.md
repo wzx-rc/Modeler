@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.41.1)
+# PLASMA · Force Lines (v0.41.2)
+
+Fait en v0.41.2 (Romain, 7 déc 13 h 59 : « La topo produite est bien, il manquerait juste un Relax comme à droite ») : **Relax après le Fill** (`core/relax.py`, case Relax de PATCH dans WZX Retopo, cochée par défaut ; PLASMA sans) : chaque sommet libre va vers le centre des faces voisines pondéré par leur aire, les tailles s'égalisent, mêmes arêtes ; le bord, les traits intérieurs et les boucles de maintien restent en place ; recul si une face se retournerait. Un lissage laplacien ne changeait rien (le Fill l'est déjà). Sur la forme de sa sphère : rapport plus grand / plus petit quad 35 → 7,7, angle min 37 → 40°. Aussi pour Update et le Fill sur son plan propre. WZX_Retopo_0.2.2. 543 tests.
 
 Fait en v0.41.1 (Romain, 7 déc 13 h 50, sphère lue `etat_maya_sphere_1350.json`) : **point arrondi d'une Pen sur le scan** : son arc remplace le point sur la ligne et n'avait aucune place sur le scan (3 ancres pour 4 points de force) ; les deux tronçons qui le touchent partaient jusqu'à 10,6 cm de la sphère, et le Fill avec. Les points de l'arc prennent maintenant leur place sur le scan à côté du point arrondi, le long de sa normale (`Lifter.place_along`, `session._anchor_derived`). Rejeu de son dessin hors Maya : ligne entre 0,17 et 0,78 cm au-dessus de la sphère (avant : 10,65). WZX_Retopo_0.2.1. 539 tests.
 
