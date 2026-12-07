@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.15.2"
+VERSION = "0.15.3"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2894,6 +2894,7 @@ class RtNet(object):
         self.loops = []       # the other loops: (curves, line, why, the loop's curves in order)
         self._kept = {}
         self.fillet_dots = {}  # fillet point: its arc's points (the mesh's), drawn as small dots
+        self._uses = None
 
     # ---- kept in the scene
     def dump(self):
@@ -3255,11 +3256,15 @@ class RtNet(object):
         segments ("fs"): its points are points of the mesh, each curve
         taking its half (and the rest of its spans after the arc)."""
         self.fillet_dots = {}
+        self._uses = None
         for i, N in self.nodes.items():
             r = float(N.get("r") or 0.0)
-            es = self.edges_at(i)
-            if r <= 0 or len(es) != 2 or any(e not in self.curves for e in es):
+            if r <= 0:
                 continue
+            got = self.fillet_pair(i)
+            if got is None:
+                continue
+            es, inner = got
             runs = []
             for e in es:
                 E, c = self.edges[e], self.curves[e]
@@ -3317,15 +3322,80 @@ class RtNet(object):
                 pk = np.minimum((np.linspace(0, len(nrm) - 1, len(pts))).astype(int), len(nrm) - 1)
                 self.curves[e] = dict(c, line=newL, dn=dn[pick], pts=pts, nrm=nrm[pk])
             self.fillet_dots[i] = np.array(dots, float).reshape(-1, 3)
+            # the curves inside the net that end on the point: their end brought onto the arc
+            M = self.curves[es[0]]["pts"][0] if self.edges[es[0]]["a"] == i else self.curves[es[0]]["pts"][-1]
+            for e in inner:
+                E, c = self.edges[e], self.curves[e]
+                L = c["line"] if E["a"] == i else c["line"][::-1]
+                sL = _rt_along(L)
+                w = np.clip(1.0 - sL / max(3.0 * rr, 1e-9), 0.0, 1.0)
+                w = (w * w * (3 - 2 * w))[:, None]
+                L2 = L + w * (M - C)
+                if c.get("lin"):
+                    t = np.linspace(0.0, 1.0, len(L))[:, None]
+                    L2 = M + t * (L[-1] - M)
+                elif c["planes"]:
+                    L2 = rt_on_planes(L2, self._pl(c["planes"]))
+                else:
+                    Q, _ = surf.closest(L2)
+                    Mk = getattr(surf, "last_mask", None)
+                    Q = np.array(Q, float)
+                    if Mk is not None and len(Mk) == len(Q) and Mk.any():
+                        Q = np.where(Mk[:, None], L2, Q)
+                    L2 = Q
+                L2[0], L2[-1] = M, L[-1]
+                pts = _rt_resample(L2, E["n"])
+                pts[0], pts[-1] = M, L[-1]
+                if E["a"] != i:
+                    L2, pts = L2[::-1], pts[::-1]
+                self.curves[e] = dict(c, line=L2, pts=pts)
+
+    def _edge_uses(self):
+        """How many of the net's loops (inside ones, not the outside) each
+        curve bounds: 2 inside the net, 1 on its border."""
+        if self._uses is not None:
+            return self._uses
+        uses = {}
+        for face in self._faces():
+            key = frozenset(e for e, _ in face)
+            nodes = [self.edges[e]["a"] if fwd else self.edges[e]["b"] for e, fwd in face]
+            if len(set(nodes)) != len(nodes) or len(key) != len(face):
+                continue
+            line = self._side(face, "line")
+            nrm = self._side(face, "dn").mean(axis=0)
+            c = line.mean(axis=0)
+            area = 0.5 * np.cross(line[:-1] - c, line[1:] - c).sum(axis=0)
+            if area @ nrm <= 0.5 * np.linalg.norm(area):
+                continue
+            for e in key:
+                uses[e] = uses.get(e, 0) + 1
+        self._uses = uses
+        return uses
+
+    def fillet_pair(self, i):
+        """A fillet point's two rounded curves and the others: (two, inner).
+        Two curves: both; three or four: the two on the net's border (the
+        ones inside end on the arc). None when it cannot be filleted."""
+        es = [e for e in self.edges_at(i) if e in self.curves]
+        if len(es) != len(self.edges_at(i)) or len(es) < 2 or len(es) > 4:
+            return None
+        if len(es) == 2:
+            return es, []
+        uses = self._edge_uses()
+        two = [e for e in es if uses.get(e, 0) <= 1]
+        if len(two) != 2:
+            return None
+        return two, [e for e in es if e not in two]
 
     def fillet_spans(self, i):
         """Room on a fillet point's curves for its segments: a curve with too
         few spans for its half of the arc gets more (with its ring). False
         when one cannot."""
         N = self.nodes.get(i)
-        es = self.edges_at(i)
-        if N is None or len(es) != 2:
+        got = self.fillet_pair(i) if N is not None else None
+        if got is None:
             return False
+        es = got[0]
         fs = max(2, int(N.get("fs") or RT_FILLET_SEGS))
         ok = True
         for e, h in zip(es, (fs // 2, fs - fs // 2)):
@@ -4920,7 +4990,7 @@ class Retopo(QtCore.QObject):
 
     def _set_fillet_segs(self, i, fs):
         N = self.net.nodes[i]
-        if len(self.net.edges_at(i)) != 2:
+        if self.net.fillet_pair(i) is None:
             return False
         if not N.get("r"):
             self.net.solve(self.surf)
@@ -4962,8 +5032,8 @@ class Retopo(QtCore.QObject):
         if m is None or m["node"] not in self.net.nodes:
             return
         i = m["node"]
-        if len(self.net.edges_at(i)) != 2 and (m["shift"] or not m["moved"]):
-            self._say("A fillet point needs two curves (not an end, not a T)")
+        if self.net.fillet_pair(i) is None and (m["shift"] or not m["moved"]):
+            self._say("A fillet point needs two curves, or two on the net's border (a T or a cross on it)")
             self._draw(view)
             return
         if m["shift"] and not m["moved"]:
