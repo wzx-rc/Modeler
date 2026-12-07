@@ -160,7 +160,11 @@ impl AppState {
     fn face_under(&self, p: [f32; 2]) -> Option<(FeatureId, NodeId, usize)> {
         let (id, n, sh, _, hit) = self.cube_at(p)?;
         (sh.kind == PrimKind::Box).then_some(())?;
-        Some((id, n, cage::face_at(&planes_of(&sh), hit?)))
+        let hit = hit?;
+        let f = cage::face_at(&planes_of(&sh), hit);
+        // a face parted by the Knife's loops: the region under the pointer
+        let c = sh.cage.unwrap_or_default();
+        Some((id, n, if c.face_parted(f) { c.cell_at(sh.size, f, hit) } else { f }))
     }
 
     /// Whether a point of a Cube (local) is seen: on a face turned to the eye.
@@ -249,9 +253,22 @@ impl AppState {
                     self.sdf_verts.clear();
                     self.sdf_faces.clear();
                     self.sdf_edges.clear();
+                    self.sdf_cells.clear();
                 }
                 self.sdf_sel = Some((id, n));
                 self.selection = vec![id];
+                self.sdf_extrude = None;
+                if cage::is_cell(k) {
+                    // a region of a face parted by loops
+                    combo(&mut self.sdf_cells, k, shift, ctrl);
+                    if !shift && !ctrl {
+                        self.sdf_faces.clear();
+                    }
+                    return;
+                }
+                if self.sel_mode == SelMode::Face && !shift && !ctrl {
+                    self.sdf_cells.clear();
+                }
                 combo(self.sdf_set(), k, shift, ctrl);
                 if self.sel_mode == SelMode::Edge {
                     self.sdf_chamfer = self.sdf_cube().map(|c| c.2.edge_radius(k) < 0.0).unwrap_or(self.sdf_chamfer);
@@ -266,6 +283,8 @@ impl AppState {
                 }
                 if !shift && !ctrl {
                     self.sdf_set().clear();
+                    self.sdf_cells.clear();
+                    self.sdf_extrude = None;
                 }
             }
         }
@@ -339,7 +358,11 @@ impl AppState {
         let w = |v: Vec3| m.transform_point3(v).as_dvec3();
         match self.sel_mode {
             SelMode::Face => {
-                if let Some(f) = self.sdf_face() {
+                if let Some((a, b, _)) = self.sdf_extrude_arrow() {
+                    out.push((Handle::SdfExtrude, a, b));
+                    return out;
+                }
+                if let (Some(f), true) = (self.sdf_face(), self.sdf_cells.is_empty()) {
                     let (Some(mid), Some(cs)) = (cage::face_middle(&pl, f), cage::face_corners(&pl, f)) else { return out };
                     let axis = m.transform_vector3(cage::axis_of(f)).as_dvec3().normalize_or_zero();
                     let tip = crate::gizmo::push_tip(&self.view(), w(mid), axis);
@@ -459,6 +482,18 @@ impl AppState {
                 };
                 CageDrag { chamfer, sdir, mm_pt, ..base(e, mid, dir, 0.0, r.abs().min(cage::edge_max(&pl, e))) }
             }
+            Handle::SdfExtrude => {
+                let Some(x) = self.sdf_extrude.clone() else { return };
+                let Some(p) = x.parts.first() else { return };
+                let mut out = Vec3::ZERO;
+                out[p.face / 2] = if p.face % 2 == 0 { 1.0 } else { -1.0 };
+                let mid = (p.lo + p.hi) * 0.5;
+                let Some(t0) = closest_t(mid, out, ro, rd) else { return };
+                let d = base(p.face, mid, out, t0, x.depth);
+                self.begin_live("Extrude depth");
+                self.sdf_part_drag = Some(d);
+                return;
+            }
             _ => return,
         };
         let many = match self.sel_mode {
@@ -485,6 +520,17 @@ impl AppState {
         let Some(d) = self.sdf_part_drag.clone() else { return };
         let (ro, rd) = local_ray(self, &d.m, p);
         let snap = self.settings.snap && !self.snap_off;
+        if d.handle == Handle::SdfExtrude {
+            let Some(t) = closest_t(d.origin, d.dir, ro, rd) else { return };
+            let mut v = d.v0 + (t - d.t0);
+            if snap {
+                v = (v * 2.0).round() * 0.5;
+            }
+            self.set_sdf_extrude_depth(v, true);
+            let v = self.sdf_extrude.as_ref().map(|x| x.depth).unwrap_or(v);
+            self.gizmo_readout = Some(format!("{} {} mm", if v >= 0.0 { "Extrude" } else { "Pocket" }, crate::widgets::fmt_mm(v.abs())));
+            return;
+        }
         let Some(sh0) = self.sdf_cube().map(|c| c.2) else { return };
         let mut sh = sh0.clone();
         match d.handle {
@@ -586,7 +632,7 @@ impl AppState {
             }
             _ => return,
         }
-        if sh.cage.map(|c| c.is_box()).unwrap_or(false) {
+        if sh.cage.map(|c| c.is_plain()).unwrap_or(false) {
             sh.cage = None;
         }
         let (id, nid) = (d.id, d.node);
@@ -609,7 +655,7 @@ impl AppState {
         let Some((id, n, mut sh, _)) = self.sdf_cube() else { return false };
         f(&mut sh);
         if let Some(c) = sh.cage {
-            if c.is_box() {
+            if c.is_plain() {
                 sh.cage = None;
             } else if c.planes(sh.size).is_none() {
                 self.toast("The faces would cross: not taken", true);
@@ -623,6 +669,352 @@ impl AppState {
             self.edit(label, |doc| put_shape(doc, id, n, sh));
         }
         true
+    }
+}
+
+/// Where the Knife's loop would go: on the Cube under the pointer, across
+/// the edge hovered, at a fraction of the box along that edge's axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KnifeAt {
+    pub id: FeatureId,
+    pub node: NodeId,
+    pub edge: usize,
+    pub axis: usize,
+    pub t: f32,
+}
+
+/// One block of an extrusion: its node, the face it stands on and the
+/// region of that face (its corners in the Cube's frame; the face's axis
+/// at the plane it starts from).
+#[derive(Clone, Debug)]
+pub struct ExtrudePart {
+    pub node: NodeId,
+    pub face: usize,
+    pub lo: Vec3,
+    pub hi: Vec3,
+}
+
+/// The extrusion just made (Ctrl + E on faces or regions): its blocks and
+/// its depth (out an Add, in a Carve), set by its arrow or the window.
+#[derive(Clone, Debug)]
+pub struct SdfExtrude {
+    pub id: FeatureId,
+    pub cube: NodeId,
+    pub parts: Vec<ExtrudePart>,
+    pub depth: f32,
+}
+
+/// A carve starts this far outside the face, so no skin is left.
+const CARVE_PAST: f32 = 0.05;
+
+/// The block of an extrusion part at a depth: its shape, its place in the
+/// Cube's frame (centre), Add or Carve.
+fn extrude_block(part: &ExtrudePart, depth: f32) -> (Shape, Vec3, forme_core::CombineMode) {
+    let a = part.face / 2;
+    let out = if part.face % 2 == 0 { 1.0 } else { -1.0 };
+    let plane = part.lo[a];
+    let (from, to) = if depth >= 0.0 { (0.0, depth) } else { (CARVE_PAST, depth) };
+    let mut c = (part.lo + part.hi) * 0.5;
+    c[a] = plane + out * (from + to) * 0.5;
+    let mut half = ((part.hi - part.lo) * 0.5).abs();
+    half[a] = (from - to).abs() * 0.5;
+    let mut sh = Shape::new(PrimKind::Box);
+    sh.size = half;
+    (sh, c, if depth >= 0.0 { forme_core::CombineMode::Add } else { forme_core::CombineMode::Carve })
+}
+
+/// A node's transform for a point of a sibling's frame (its own frame
+/// turned and scaled as the sibling's).
+fn beside(t: &forme_core::Transform, c: Vec3) -> forme_core::Transform {
+    forme_core::Transform { pos: t.pos + t.rot * (c * t.scale), rot: t.rot, scale: t.scale }
+}
+
+impl AppState {
+    /// A Cube of an SDF object by its ids: its shape and frame.
+    fn cube_of(&self, id: FeatureId, n: NodeId) -> Option<(Shape, Mat4)> {
+        let f = self.doc.feature(id)?;
+        let scene = scene_of(f)?;
+        let sh = scene.node(n)?.shape()?.clone();
+        (sh.kind == PrimKind::Box).then(|| (sh, node_world(f, scene, n)))
+    }
+
+    /// The Knife (K): loops round a Cube, clicked across one of its edges.
+    pub fn arm_sdf_knife(&mut self) {
+        if self.workspace != Workspace::Sdf {
+            return;
+        }
+        if self.sel_mode == SelMode::Object {
+            self.set_sel_mode(SelMode::Face);
+        }
+        self.sdf_extrude = None;
+        self.sdf_knife = true;
+        self.sdf_knife_at = None;
+        self.toast("Knife: click across an edge of a Cube for a loop round it", false);
+    }
+
+    pub fn end_sdf_knife(&mut self) {
+        self.sdf_knife = false;
+        self.sdf_knife_at = None;
+    }
+
+    /// Where a loop would go under the pointer: the edge nearest it on a
+    /// Cube, the fraction where the pointer is along it on screen (its
+    /// middle within 12 points; tenths while Snap is on, unless `free`).
+    pub fn sdf_knife_point(&self, p: [f32; 2], free: bool) -> Option<KnifeAt> {
+        let (id, n, e) = self.edge_under(p)?;
+        let (sh, m) = self.cube_of(id, n)?;
+        let pl = planes_of(&sh);
+        let [plus, minus] = cage::edge_ends(&pl, e)?;
+        let v = self.view();
+        let (a, b) = (v.project(m.transform_point3(minus))?, v.project(m.transform_point3(plus))?);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = dx * dx + dy * dy;
+        if l2 < 4.0 {
+            return None;
+        }
+        let mut t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.02, 0.98);
+        let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        if (p[0] - mid[0]).hypot(p[1] - mid[1]) < 12.0 {
+            t = 0.5;
+        } else if self.settings.snap && !free {
+            t = ((t * 10.0).round() / 10.0).clamp(0.1, 0.9);
+        }
+        let [fa, fb] = cage::edge_faces(e);
+        Some(KnifeAt { id, node: n, edge: e, axis: 3 - fa / 2 - fb / 2, t })
+    }
+
+    pub fn sdf_knife_hover(&mut self, p: Option<[f32; 2]>, free: bool) {
+        self.sdf_knife_at = p.and_then(|p| self.sdf_knife_point(p, free));
+    }
+
+    /// A click with the Knife: the loop made (one undo step), its Cube
+    /// picked; the Knife stays on for the next one.
+    pub fn sdf_knife_click(&mut self, p: [f32; 2], free: bool) {
+        let Some(k) = self.sdf_knife_point(p, free) else {
+            if self.sdf_pick_at(p).is_some() {
+                self.toast("Loops: across an edge of a Cube", false);
+            }
+            return;
+        };
+        let Some((mut sh, _)) = self.cube_of(k.id, k.node) else { return };
+        let mut c = sh.cage.unwrap_or_default();
+        if c.leans() {
+            self.toast("A Cube with a scaled face takes no loop: reset its scale first", true);
+            return;
+        }
+        if !c.cuts.add(k.axis, k.t) {
+            let full = c.cuts.n[k.axis] as usize >= cage::MAX_CUTS;
+            self.toast(if full { "8 loops at most along one axis" } else { "A loop is there already" }, true);
+            return;
+        }
+        sh.cage = Some(c);
+        let (id, n) = (k.id, k.node);
+        self.edit("Loop cut", |doc| put_shape(doc, id, n, sh));
+        if self.sdf_sel != Some((id, n)) {
+            self.sdf_verts.clear();
+            self.sdf_faces.clear();
+            self.sdf_edges.clear();
+        }
+        self.sdf_sel = Some((id, n));
+        self.selection = vec![id];
+        // the regions are counted again
+        self.sdf_cells.clear();
+        self.sdf_tick();
+    }
+
+    /// The picked Cube's loops taken away.
+    pub fn sdf_remove_loops(&mut self) {
+        self.sdf_cells.clear();
+        self.sdf_cube_edit("Remove loops", false, |s| {
+            if let Some(c) = s.cage.as_mut() {
+                c.cuts = cage::Cuts::default();
+            }
+        });
+    }
+
+    /// The regions to extrude: each picked face whole, the picked regions
+    /// of a face joined when they make one rectangle (else each its own).
+    fn extrude_regions(&self, sh: &Shape) -> Result<Vec<(usize, Vec3, Vec3)>, &'static str> {
+        let c = sh.cage.unwrap_or_default();
+        if c.leans() && !self.sdf_faces.is_empty() {
+            return Err("Extrude: not on a Cube with a scaled face (its faces lean)");
+        }
+        let (lo, hi) = c.extents(sh.size);
+        let mut out = vec![];
+        for f in &self.sdf_faces {
+            let a = f / 2;
+            let (mut x, mut y) = (lo, hi);
+            let plane = if f % 2 == 0 { hi[a] } else { lo[a] };
+            x[a] = plane;
+            y[a] = plane;
+            out.push((*f, x, y));
+        }
+        for f in 0..6 {
+            if self.sdf_faces.contains(&f) {
+                continue;
+            }
+            let cells: Vec<(usize, usize)> = self.sdf_cells.iter().map(|k| cage::cell_parts(*k)).filter(|x| x.0 == f).map(|x| (x.1, x.2)).collect();
+            if cells.is_empty() {
+                continue;
+            }
+            let (u0, u1) = (cells.iter().map(|x| x.0).min().unwrap(), cells.iter().map(|x| x.0).max().unwrap());
+            let (v0, v1) = (cells.iter().map(|x| x.1).min().unwrap(), cells.iter().map(|x| x.1).max().unwrap());
+            let rect = (u0..=u1).all(|i| (v0..=v1).all(|j| cells.contains(&(i, j))));
+            let mut boxes = vec![];
+            if rect {
+                let (Some(a), Some(b)) = (c.cell_box(sh.size, cage::cell(f, u0, v0)), c.cell_box(sh.size, cage::cell(f, u1, v1))) else { continue };
+                boxes.push((a.0.min(b.0), a.1.max(b.1)));
+            } else {
+                for (i, j) in &cells {
+                    if let Some(b) = c.cell_box(sh.size, cage::cell(f, *i, *j)) {
+                        boxes.push(b);
+                    }
+                }
+            }
+            for (x, y) in boxes {
+                out.push((f, x.min(y), x.max(y)));
+            }
+        }
+        if out.is_empty() {
+            return Err("Extrude: pick faces first (3), or regions after the Knife (K)");
+        }
+        Ok(out)
+    }
+
+    /// Extrude (Ctrl + E) on the picked Cube's faces or regions: a block
+    /// added on each, right after the Cube (as long as the face, 20 % of the
+    /// Cube's smallest side out); its arrow then sets the depth, in for a
+    /// pocket. Again while it is open: from its ends, as Poly's.
+    pub fn sdf_extrude_picked(&mut self) {
+        let Some((id, n, sh, _)) = self.sdf_cube() else {
+            self.toast("Extrude: pick a Cube's faces first (3)", false);
+            return;
+        };
+        let again = self.sdf_extrude.clone().filter(|x| x.id == id && x.cube == n && x.depth > 0.0);
+        let regions: Vec<(usize, Vec3, Vec3)> = match &again {
+            Some(x) => x
+                .parts
+                .iter()
+                .map(|p| {
+                    let a = p.face / 2;
+                    let d = if p.face % 2 == 0 { x.depth } else { -x.depth };
+                    let (mut lo, mut hi) = (p.lo, p.hi);
+                    lo[a] += d;
+                    hi[a] += d;
+                    (p.face, lo, hi)
+                })
+                .collect(),
+            None => match self.extrude_regions(&sh) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.toast(e, true);
+                    return;
+                }
+            },
+        };
+        let (lo, hi) = sh.cage.unwrap_or_default().extents(sh.size);
+        let depth = again.as_ref().map(|x| x.depth).unwrap_or_else(|| (((hi - lo).min_element() * 0.2) * 2.0).round().max(2.0) * 0.5);
+        let mut parts: Vec<ExtrudePart> = regions.iter().map(|(f, lo, hi)| ExtrudePart { node: 0, face: *f, lo: *lo, hi: *hi }).collect();
+        let mut made: Vec<NodeId> = vec![];
+        self.edit(if parts.len() > 1 { "Extrude faces" } else { "Extrude face" }, |d| {
+            let Some(md) = d.feature_mut(id).and_then(|f| f.mesh.as_mut()).and_then(|m| m.make_mut().sdf.as_mut()) else { return };
+            let s = &mut md.scene;
+            let Some(cube) = s.node(n).cloned() else { return };
+            let Some(parent) = s.parent_of(n) else { return };
+            // after the Cube and the blocks already right after it
+            let mut index = s.node(parent).and_then(|p| p.children().iter().position(|c| *c == n)).map(|i| i + 1).unwrap_or(0);
+            let shown = md.marker.map(|m| nurbs_kernel::mesh::sdf_shapes(s).iter().position(|x| *x == n).map(|k| k < m).unwrap_or(false));
+            for p in &parts {
+                let (shape, c, mode) = extrude_block(p, depth);
+                let name = crate::sdf::d_name(s, "Extrude");
+                let mut spec = forme_core::NodeSpec::shape(&name, shape).mode(mode).blend(0.0);
+                spec.transform = beside(&cube.transform, c);
+                spec.material = cube.material;
+                made.push(s.insert(parent, spec, Some(index)));
+                index += 1;
+            }
+            if let (Some(m), Some(true)) = (md.marker, shown) {
+                md.marker = Some(m + made.len());
+            }
+        });
+        if made.len() != parts.len() {
+            return;
+        }
+        for (p, node) in parts.iter_mut().zip(&made) {
+            p.node = *node;
+        }
+        self.sdf_extrude = Some(SdfExtrude { id, cube: n, parts, depth });
+        self.sdf_tick();
+        self.mesh_gen += 1;
+    }
+
+    /// The open extrusion's depth (out an Add, in a Carve; never 0).
+    pub fn set_sdf_extrude_depth(&mut self, depth: f32, live: bool) {
+        let Some(mut x) = self.sdf_extrude.clone() else { return };
+        let depth = if depth.abs() < 0.1 { if depth < 0.0 { -0.1 } else { 0.1 } } else { depth };
+        let Some(f) = self.doc.feature(x.id) else { return };
+        let Some(scene) = scene_of(f) else { return };
+        let Some(cube) = scene.node(x.cube).cloned() else { return };
+        let blocks: Vec<(NodeId, Shape, forme_core::Transform, forme_core::CombineMode)> = x
+            .parts
+            .iter()
+            .map(|p| {
+                let (sh, c, mode) = extrude_block(p, depth);
+                (p.node, sh, beside(&cube.transform, c), mode)
+            })
+            .collect();
+        let id = x.id;
+        let apply = move |doc: &mut nurbs_kernel::Doc| {
+            let Some(s) = doc.feature_mut(id).and_then(|ft| ft.mesh.as_mut()).and_then(|m| m.make_mut().sdf.as_mut()).map(|md| &mut md.scene) else { return };
+            for (node, sh, t, mode) in &blocks {
+                if let Some(nd) = s.node_mut(*node) {
+                    nd.transform = *t;
+                    nd.combine.mode = *mode;
+                    if let Some(x) = nd.shape_mut() {
+                        x.size = sh.size;
+                    }
+                }
+            }
+        };
+        if live {
+            self.begin_live("Extrude depth");
+            self.live(apply);
+        } else {
+            self.edit("Extrude depth", apply);
+        }
+        x.depth = depth;
+        self.sdf_extrude = Some(x);
+        self.sdf_tick();
+    }
+
+    /// The open extrusion, kept while its Cube is the one picked in Face
+    /// mode and its blocks are all there (an undo takes them away).
+    pub fn sdf_extrude_check(&mut self) {
+        let Some(x) = &self.sdf_extrude else { return };
+        let ok = self.workspace == Workspace::Sdf
+            && self.sel_mode == SelMode::Face
+            && self.sdf_sel == Some((x.id, x.cube))
+            && self.doc.feature(x.id).and_then(scene_of).map(|s| x.parts.iter().all(|p| s.node(p.node).is_some())).unwrap_or(false);
+        if !ok {
+            self.sdf_extrude = None;
+        }
+    }
+
+    /// The extrusion's arrow: from the middle of its first block's region
+    /// out along the face's axis, its tip at the depth.
+    pub fn sdf_extrude_arrow(&self) -> Option<(DVec3, DVec3, Vec3)> {
+        let x = self.sdf_extrude.as_ref()?;
+        let p = x.parts.first()?;
+        let (_, m) = self.cube_of(x.id, x.cube)?;
+        let a = p.face / 2;
+        let mut out = Vec3::ZERO;
+        out[a] = if p.face % 2 == 0 { 1.0 } else { -1.0 };
+        let mid = (p.lo + p.hi) * 0.5;
+        let w = |v: Vec3| m.transform_point3(v).as_dvec3();
+        let tip = mid + out * x.depth;
+        // always out of the face, from the block's end (a pocket's floor)
+        let axis = m.transform_vector3(out).as_dvec3().normalize_or_zero();
+        Some((w(tip), crate::gizmo::push_tip(&self.view(), w(tip), axis), mid))
     }
 }
 
@@ -697,6 +1089,55 @@ mod tests {
         st.sdf_tick();
         assert!((top_y(&st, id) - y0).abs() < 0.3, "undone");
         assert!(st.sdf_cube().unwrap().2.cage.is_none(), "back to the plain box");
+    }
+
+    /// A loop round the Cube along X, the top's +X region extruded 4 mm
+    /// (a block added beside the Cube, the top there 4 higher), then made
+    /// a pocket, then undone.
+    #[test]
+    fn a_region_between_loops_extruded() {
+        let (mut st, id) = cube();
+        st.set_sel_mode(SelMode::Face);
+        let (lo0, hi0) = crate::meshes::world_bounds(st.doc.feature(id).unwrap()).unwrap();
+        assert!(st.sdf_cube_edit("Loop cut", false, |s| {
+            let mut c = s.cage.unwrap_or_default();
+            assert!(c.cuts.add(0, 0.5));
+            s.cage = Some(c);
+        }));
+        let (_, n, sh, _) = st.sdf_cube().unwrap();
+        assert!(sh.cage.unwrap().face_parted(2), "the top is parted");
+        assert!(sh.cage_planes().is_none(), "a loop alone keeps the plain box");
+        st.sdf_cells = vec![cage::cell(2, 0, 1)];
+        st.sdf_extrude_picked();
+        let x = st.sdf_extrude.clone().expect("an extrusion open");
+        assert_eq!(x.parts.len(), 1);
+        st.set_sdf_extrude_depth(4.0, false);
+        st.sdf_tick();
+        let (lo1, hi1) = crate::meshes::world_bounds(st.doc.feature(id).unwrap()).unwrap();
+        assert!((hi1.y - hi0.y - 4.0).abs() < 0.6, "top {} → {}", hi0.y, hi1.y);
+        assert!((lo1.x - lo0.x).abs() < 0.3 && (hi1.x - hi0.x).abs() < 0.3, "same width");
+        let f = st.doc.feature(id).unwrap();
+        let scene = crate::sdf::scene_of(f).unwrap();
+        let block = scene.node(x.parts[0].node).unwrap();
+        let w = node_world(f, scene, x.parts[0].node);
+        let c = w.transform_point3(Vec3::ZERO);
+        let cube_c = node_world(f, scene, n).transform_point3(Vec3::ZERO);
+        assert!(c.x > cube_c.x, "the block on the +X half");
+        assert_eq!(block.combine.mode, forme_core::CombineMode::Add);
+        // in: a pocket, the top back where it was
+        st.set_sdf_extrude_depth(-3.0, false);
+        st.sdf_tick();
+        let f = st.doc.feature(id).unwrap();
+        assert_eq!(crate::sdf::scene_of(f).unwrap().node(x.parts[0].node).unwrap().combine.mode, forme_core::CombineMode::Carve);
+        let (_, hi2) = crate::meshes::world_bounds(f).unwrap();
+        assert!((hi2.y - hi0.y).abs() < 0.4, "a pocket: the top {} as before", hi2.y);
+        st.undo();
+        st.undo();
+        st.sdf_tick();
+        let f = st.doc.feature(id).unwrap();
+        assert!(crate::sdf::scene_of(f).unwrap().node(x.parts[0].node).is_none(), "undone");
+        st.sdf_extrude_check();
+        assert!(st.sdf_extrude.is_none());
     }
 
     /// The top face scaled to 50 %: its corners come in, the bottom stays.

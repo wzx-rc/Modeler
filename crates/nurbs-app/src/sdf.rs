@@ -853,7 +853,7 @@ pub fn scale_shape(sh: &mut Shape, k: Vec3) {
 }
 
 /// A fresh name in the scene: "Cube", "Cube 2"…
-fn d_name(s: &Scene, base: &str) -> String {
+pub(crate) fn d_name(s: &Scene, base: &str) -> String {
     let taken = |n: &str| s.nodes.values().any(|x| x.name == n);
     if !taken(base) {
         return base.to_string();

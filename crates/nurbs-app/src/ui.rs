@@ -1482,10 +1482,54 @@ fn sdf_cube_rows(ui: &mut Ui, st: &mut AppState, sh: &forme_core::Shape) -> bool
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
         ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
     };
+    // the Knife's loops, in every mode of the Cube's parts
+    let loops = |ui: &mut Ui, st: &mut AppState| {
+        ui.horizontal(|ui| {
+            if secondary_btn(ui, if st.sdf_knife { "Knife on (K)" } else { "Knife (K)" }, 96.0).clicked() {
+                if st.sdf_knife {
+                    st.end_sdf_knife();
+                } else {
+                    st.arm_sdf_knife();
+                }
+            }
+            let n: usize = c.cuts.n.iter().map(|x| *x as usize).sum();
+            if n > 0 && secondary_btn(ui, &format!("Remove {n} loop{}", if n == 1 { "" } else { "s" }), 116.0).clicked() {
+                st.sdf_remove_loops();
+            }
+        });
+    };
+    if st.sel_mode == SelMode::Face {
+        if let Some(x) = st.sdf_extrude.clone() {
+            let n = x.parts.len();
+            section(ui, &if n > 1 { format!("Extrude · {n} blocks") } else { "Extrude".to_string() });
+            let (lo, hi) = c.extents(sh.size);
+            let reach = (hi - lo).max_element().max(10.0);
+            let mut v = x.depth;
+            if slider_row(ui, "Depth", &mut v, -reach..=reach, 0.5, "mm").0 && (v - x.depth).abs() > 1e-5 {
+                st.set_sdf_extrude_depth(v, true);
+                live = true;
+            }
+            note(ui, "Out: a block · in: a pocket · Ctrl + E: again");
+            if secondary_btn(ui, "Done", 70.0).clicked() {
+                st.sdf_extrude = None;
+            }
+            return live;
+        }
+        if st.sdf_face().is_none() && !st.sdf_cells.is_empty() {
+            let n = st.sdf_cells.len();
+            section(ui, &if n > 1 { format!("{n} regions") } else { "Region".to_string() });
+            if secondary_btn(ui, "Extrude (Ctrl + E)", 140.0).clicked() {
+                st.sdf_extrude_picked();
+            }
+            loops(ui, st);
+            return false;
+        }
+    }
     match st.sel_mode {
         SelMode::Face => {
             let Some(f) = st.sdf_face() else {
                 note(ui, "Click one of the Cube's faces in the view (Shift: more)");
+                loops(ui, st);
                 return false;
             };
             let all = st.sdf_faces.clone();
@@ -1529,6 +1573,12 @@ fn sdf_cube_rows(ui: &mut Ui, st: &mut AppState, sh: &forme_core::Shape) -> bool
                     st.sdf_cube_edit("Back to a box", false, |s| s.cage = None);
                 }
             });
+            ui.horizontal(|ui| {
+                if secondary_btn(ui, "Extrude (Ctrl + E)", 140.0).clicked() {
+                    st.sdf_extrude_picked();
+                }
+            });
+            loops(ui, st);
         }
         SelMode::Vertex => {
             let Some(cn) = st.sdf_vert() else {
@@ -1588,6 +1638,7 @@ fn sdf_cube_rows(ui: &mut Ui, st: &mut AppState, sh: &forme_core::Shape) -> bool
                     });
                 }
             });
+            loops(ui, st);
         }
         _ => {
             let edges = (0..12).filter(|k| sh.edge_radius(*k) != sh.round).count();
@@ -7176,6 +7227,15 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
                 st.make_bevel();
             }
         }
+        // the SDF Cube's Extrude (its faces or the regions between loops)
+        if pressed(Key::E) && space == Workspace::Sdf {
+            st.end_sdf_knife();
+            if st.sel_mode != SelMode::Face {
+                st.toast("Extrude: in Face mode (3), on faces or regions of a Cube", false);
+            } else {
+                st.sdf_extrude_picked();
+            }
+        }
         // Maya: Ctrl + E extrudes (E is the rotate gizmo)
         if pressed(Key::E) && st.push.is_none() && space == Workspace::Forme {
             let at = ctx.input(|i| i.pointer.hover_pos()).map(|p| [p.x, p.y]);
@@ -7203,6 +7263,12 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
             st.sketch_back();
             return;
         }
+    }
+    if pressed(Key::Escape) && (st.sdf_knife || st.sdf_extrude.is_some()) {
+        // the SDF Knife or an extrusion's arrow put away, the rest kept
+        st.end_sdf_knife();
+        st.sdf_extrude = None;
+        return;
     }
     if pressed(Key::Escape) && st.poly_pull.is_some() {
         st.cancel_poly_pull();
@@ -7379,9 +7445,15 @@ fn tab_keys(ctx: &egui::Context, st: &mut AppState, space: Workspace, shift: boo
     use egui::Key;
     let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
     let alt = ctx.input(|i| i.modifiers.alt);
+    let ctrl_held = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
     for (k, g) in [(Key::Q, GizmoMode::Select), (Key::W, GizmoMode::Move), (Key::E, GizmoMode::Rotate), (Key::R, GizmoMode::Scale)] {
-        if pressed(k) {
+        // Ctrl + E is the SDF Cube's Extrude, not the rings
+        if pressed(k) && !(space == Workspace::Sdf && ctrl_held && k == Key::E) {
             st.set_gizmo(g);
+            // Q, W end the SDF Knife (it keeps its loops)
+            if space == Workspace::Sdf && matches!(k, Key::Q | Key::W) {
+                st.end_sdf_knife();
+            }
         }
     }
     if alt && pressed(Key::X) {
@@ -7449,6 +7521,22 @@ fn tab_keys(ctx: &egui::Context, st: &mut AppState, space: Workspace, shift: boo
         }
         Workspace::Sdf => {
             use crate::sdf::{prim_key, SDF_PRIMS};
+            // the Cube's Knife (K) and Extrude (Ctrl + E)
+            if pressed(Key::K) && !alt {
+                if st.sdf_knife {
+                    st.end_sdf_knife();
+                } else {
+                    st.arm_sdf_knife();
+                }
+            }
+            if st.sdf_knife && (pressed(Key::Escape) || pressed(Key::Enter)) {
+                st.end_sdf_knife();
+                return;
+            }
+            if st.sdf_extrude.is_some() && (pressed(Key::Escape) || pressed(Key::Enter)) {
+                st.sdf_extrude = None;
+            }
+
             // the modes as everywhere: 1 a Cube's corners, 2 its edges, 3 its
             // faces, 4 (²) whole shapes; Ctrl + 2 / 3 / 4 convert (Ctrl + 1
             // stays Isolate)

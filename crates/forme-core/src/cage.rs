@@ -23,12 +23,87 @@ pub struct Cage {
     pub moves: [f32; 6],
     /// Each face's scale about its middle (1: as the box).
     pub scales: [f32; 6],
+    /// The Knife's loops round the Cube (7 Dec., night: "un Knife et
+    /// Extrude tool comme ceux de Poly"): they change nothing of the shape,
+    /// they part its faces into regions to extrude.
+    #[serde(default, skip_serializing_if = "Cuts::is_empty")]
+    pub cuts: Cuts,
 }
 
 impl Default for Cage {
     fn default() -> Self {
-        Cage { moves: [0.0; 6], scales: [1.0; 6] }
+        Cage { moves: [0.0; 6], scales: [1.0; 6], cuts: Cuts::default() }
     }
+}
+
+/// The most loops along one axis.
+pub const MAX_CUTS: usize = 8;
+
+/// Loops round a Cube, per axis: each a fraction (0 to 1) of the way from
+/// its −axis face to its +axis face, so they follow the faces' moves.
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct Cuts {
+    pub n: [u8; 3],
+    pub t: [[f32; MAX_CUTS]; 3],
+}
+
+impl Cuts {
+    pub fn is_empty(&self) -> bool {
+        self.n == [0; 3]
+    }
+
+    /// The loops along axis `a`, in order.
+    pub fn along(&self, a: usize) -> Vec<f32> {
+        let mut v: Vec<f32> = self.t[a][..self.n[a] as usize].to_vec();
+        v.sort_by(f32::total_cmp);
+        v
+    }
+
+    /// A loop added along axis `a` at fraction `t` (refused next to another
+    /// one, at an end, or past `MAX_CUTS`).
+    pub fn add(&mut self, a: usize, t: f32) -> bool {
+        let k = self.n[a] as usize;
+        if k >= MAX_CUTS || !(0.005..=0.995).contains(&t) || self.along(a).iter().any(|x| (x - t).abs() < 0.005) {
+            return false;
+        }
+        self.t[a][k] = t;
+        self.n[a] += 1;
+        let v = self.along(a);
+        self.t[a][..v.len()].copy_from_slice(&v);
+        true
+    }
+
+    /// The fractions bounding the regions along axis `a`: 0, the loops, 1.
+    pub fn bounds(&self, a: usize) -> Vec<f32> {
+        let mut v = vec![0.0];
+        v.extend(self.along(a));
+        v.push(1.0);
+        v
+    }
+}
+
+/// A region of a face between the loops: the face, its place along the
+/// face's first axis across (u = (axis + 1) % 3) and its second (v).
+/// Encoded with `CELL` set so it is never taken for a face (0 to 5).
+pub const CELL: usize = 1 << 12;
+
+pub fn cell(f: usize, iu: usize, iv: usize) -> usize {
+    CELL | f | (iu << 3) | (iv << 7)
+}
+
+pub fn is_cell(k: usize) -> bool {
+    k & CELL != 0
+}
+
+/// A cell's face, place along u, place along v.
+pub fn cell_parts(k: usize) -> (usize, usize, usize) {
+    (k & 7, (k >> 3) & 15, (k >> 7) & 15)
+}
+
+/// The two axes across face `f`.
+pub fn face_axes(f: usize) -> (usize, usize) {
+    let a = f / 2;
+    ((a + 1) % 3, (a + 2) % 3)
 }
 
 /// The two axes of each pair of edges, as `box_edges`.
@@ -192,6 +267,77 @@ pub fn valid(pl: &[Plane; 6]) -> bool {
 }
 
 impl Cage {
+    /// No face moved or scaled and no loop: the plain box.
+    pub fn is_plain(&self) -> bool {
+        self.is_box() && self.cuts.is_empty()
+    }
+
+    /// Some face scaled (its sides lean: the loops cannot be laid).
+    pub fn leans(&self) -> bool {
+        self.scales.iter().any(|s| (s - 1.0).abs() > 1e-6)
+    }
+
+    /// The box's extent along each axis, its faces moved (no face scaled).
+    pub fn extents(&self, size: Vec3) -> (Vec3, Vec3) {
+        let lo = Vec3::new(-(size.x + self.moves[1]), -(size.y + self.moves[3]), -(size.z + self.moves[5]));
+        let hi = Vec3::new(size.x + self.moves[0], size.y + self.moves[2], size.z + self.moves[4]);
+        (lo, hi)
+    }
+
+    /// Whether face `f` is parted by loops (no face scaled).
+    pub fn face_parted(&self, f: usize) -> bool {
+        let (u, v) = face_axes(f);
+        !self.leans() && (self.cuts.n[u] > 0 || self.cuts.n[v] > 0)
+    }
+
+    /// A region of a face: its corners' coordinates (lo, hi; the face's
+    /// own axis at its plane in both).
+    pub fn cell_box(&self, size: Vec3, k: usize) -> Option<(Vec3, Vec3)> {
+        let (f, iu, iv) = cell_parts(k);
+        let (u, v) = face_axes(f);
+        let (bu, bv) = (self.cuts.bounds(u), self.cuts.bounds(v));
+        if iu + 1 >= bu.len() || iv + 1 >= bv.len() {
+            return None;
+        }
+        let (lo, hi) = self.extents(size);
+        let a = f / 2;
+        let plane = if f % 2 == 0 { hi[a] } else { lo[a] };
+        let (mut x, mut y) = (Vec3::ZERO, Vec3::ZERO);
+        x[a] = plane;
+        y[a] = plane;
+        x[u] = lo[u] + bu[iu] * (hi[u] - lo[u]);
+        y[u] = lo[u] + bu[iu + 1] * (hi[u] - lo[u]);
+        x[v] = lo[v] + bv[iv] * (hi[v] - lo[v]);
+        y[v] = lo[v] + bv[iv + 1] * (hi[v] - lo[v]);
+        Some((x, y))
+    }
+
+    /// The region of face `f` holding a point on it.
+    pub fn cell_at(&self, size: Vec3, f: usize, p: Vec3) -> usize {
+        let (u, v) = face_axes(f);
+        let (lo, hi) = self.extents(size);
+        let place = |a: usize| {
+            let t = (p[a] - lo[a]) / (hi[a] - lo[a]).max(1e-6);
+            self.cuts.along(a).iter().filter(|x| **x < t).count()
+        };
+        cell(f, place(u), place(v))
+    }
+
+    /// The four corners of a loop along axis `a` at fraction `t`, in order
+    /// round it.
+    pub fn loop_corners(&self, size: Vec3, a: usize, t: f32) -> [Vec3; 4] {
+        let (lo, hi) = self.extents(size);
+        let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+        let x = lo[a] + t * (hi[a] - lo[a]);
+        let mut out = [Vec3::ZERO; 4];
+        for (k, (su, sv)) in [(0, 0), (1, 0), (1, 1), (0, 1)].into_iter().enumerate() {
+            out[k][a] = x;
+            out[k][u] = if su == 0 { lo[u] } else { hi[u] };
+            out[k][v] = if sv == 0 { lo[v] } else { hi[v] };
+        }
+        out
+    }
+
     pub fn is_box(&self) -> bool {
         self.moves.iter().all(|m| m.abs() < 1e-6) && self.scales.iter().all(|s| (s - 1.0).abs() < 1e-6)
     }
@@ -333,6 +479,34 @@ mod tests {
         assert!(hexa(Vec3::new(0.0, 16.0, 0.0), &pl, &|_| 0.0) > 0.9);
         // a side face leans: a point at the old box's corner is outside
         assert!(hexa(Vec3::new(9.5, 14.0, 0.0), &pl, &|_| 0.0) > 0.0);
+    }
+
+    #[test]
+    fn loops_part_the_faces() {
+        let s = Vec3::new(10.0, 5.0, 8.0);
+        let mut c = Cage::default();
+        c.moves[0] = 4.0; // +X out 4: x from −10 to 14
+        assert!(c.cuts.add(0, 0.5));
+        assert!(!c.cuts.add(0, 0.501));
+        assert!(c.cuts.add(0, 0.25));
+        assert_eq!(c.cuts.along(0), vec![0.25, 0.5]);
+        assert!(c.is_box() == false && !c.is_plain());
+        // the top (+Y) is parted along X (its u is Z, its v X)
+        assert!(c.face_parted(2));
+        assert!(!c.face_parted(0));
+        let k = c.cell_at(s, 2, Vec3::new(5.0, 5.0, 0.0));
+        assert_eq!(cell_parts(k), (2, 0, 2));
+        let (lo, hi) = c.cell_box(s, k).unwrap();
+        assert!((lo - Vec3::new(2.0, 5.0, -8.0)).length() < 1e-4, "{lo:?}");
+        assert!((hi - Vec3::new(14.0, 5.0, 8.0)).length() < 1e-4, "{hi:?}");
+        let l = c.loop_corners(s, 0, 0.5);
+        assert!(l.iter().all(|p| (p.x - 2.0).abs() < 1e-4));
+        // a loop alone keeps the shape a plain box
+        let mut b = Cage::default();
+        b.cuts.add(1, 0.5);
+        assert!(b.is_box() && !b.is_plain());
+        let txt = serde_json::to_string(&Cage::default()).unwrap();
+        assert!(!txt.contains("cuts"));
     }
 
     #[test]

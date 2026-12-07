@@ -447,6 +447,8 @@ pub enum Handle {
     /// The SDF tab's Cube in Vertex mode: the picked corner's arrow along
     /// the Cube's axis X, Y or Z (its three faces follow).
     SdfCorner(u8),
+    /// The SDF Cube's extrusion just made: its depth along the face's axis.
+    SdfExtrude,
 }
 
 /// The directions a move handle may take: along its axis, in its plane, or
@@ -1038,6 +1040,14 @@ pub struct AppState {
     pub sdf_verts: Vec<usize>,
     pub sdf_faces: Vec<usize>,
     pub sdf_edges: Vec<usize>,
+    /// The regions of faces parted by the Knife's loops, picked in Face
+    /// mode (`forme_core::cage::cell`), the Knife (K) armed with where its
+    /// loop would go under the pointer, and the extrusion just made
+    /// (Ctrl + E), whose arrow sets its depth.
+    pub sdf_cells: Vec<usize>,
+    pub sdf_knife: bool,
+    pub sdf_knife_at: Option<crate::sdf_cage::KnifeAt>,
+    pub sdf_extrude: Option<crate::sdf_cage::SdfExtrude>,
     pub sdf_hover_part: Option<(FeatureId, forme_core::NodeId, usize)>,
     pub sdf_part_drag: Option<crate::sdf_cage::CageDrag>,
     pub sdf_chamfer: bool,
@@ -1219,6 +1229,10 @@ impl AppState {
             sdf_verts: vec![],
             sdf_faces: vec![],
             sdf_edges: vec![],
+            sdf_cells: vec![],
+            sdf_knife: false,
+            sdf_knife_at: None,
+            sdf_extrude: None,
             sdf_hover_part: None,
             sdf_part_drag: None,
             sdf_chamfer: false,
@@ -2978,6 +2992,8 @@ impl AppState {
             self.sdf_verts.clear();
             self.sdf_faces.clear();
             self.sdf_edges.clear();
+            self.sdf_cells.clear();
+            self.sdf_extrude = None;
             self.sdf_hover_part = None;
             let keep = |f: &Feature| {
                 (sdf_tab && crate::sdf::is_sdf(f))
@@ -4845,7 +4861,7 @@ impl AppState {
                 let n = (self.view().eye.as_dvec3() - pivot).try_normalize()?;
                 BasePlane::new(pivot, n, None).hit(ro, rd)
             }
-            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) | Handle::SdfMove | Handle::SdfScale | Handle::SdfEdge | Handle::SdfCorner(_) => None,
+            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) | Handle::SdfMove | Handle::SdfScale | Handle::SdfEdge | Handle::SdfCorner(_) | Handle::SdfExtrude => None,
             Handle::Rot(a) => BasePlane::new(pivot, self.gizmo_rot() * DVec3::AXES[a], None).hit(ro, rd),
             Handle::Scale(a) => {
                 let axis = self.scale_frame()? * DVec3::AXES[a];
@@ -5067,7 +5083,7 @@ impl AppState {
                     crate::objects::put_objects(doc, &d.objects, Some(nurbs_kernel::Sim { t: delta, ..Default::default() }), None, None);
                 });
             }
-            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) | Handle::SdfMove | Handle::SdfScale | Handle::SdfEdge | Handle::SdfCorner(_) => {}
+            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) | Handle::SdfMove | Handle::SdfScale | Handle::SdfEdge | Handle::SdfCorner(_) | Handle::SdfExtrude => {}
             Handle::Rot(a) => {
                 // the world's axis (E), the box's own (Y: its frame)
                 let axis = self.gizmo_rot() * DVec3::AXES[a];

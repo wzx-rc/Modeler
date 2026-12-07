@@ -35,6 +35,7 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
         draw_brush(p, st, ctx.input(|i| i.pointer.hover_pos()), resp.hovered() || resp.dragged());
         draw_push(p, st);
         draw_sdf_parts(p, st);
+        draw_sdf_knife(p, st);
         draw_shell(p, st);
         draw_mirror(p, st);
         draw_array(p, st);
@@ -787,7 +788,21 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
 
     // the SDF tab in Face or Edge mode: the Cube's faces and edges
     // (`sdf_cage.rs`): a click picks one, its arrow, square or dot dragged
+    // the SDF tab's Knife (K): a loop round a Cube across the edge clicked
+    if st.workspace == crate::workspace::Workspace::Sdf && st.tool == Tool::Select && st.sdf_knife {
+        st.sdf_knife_hover(hover.map(p2), ctrl);
+        if resp.clicked_by(PointerButton::Primary) {
+            if let Some(p) = resp.interact_pointer_pos().or(hover) {
+                st.sdf_knife_click(p2(p), ctrl);
+            }
+        }
+        if resp.clicked_by(PointerButton::Secondary) {
+            st.end_sdf_knife();
+        }
+        return;
+    }
     if st.workspace == crate::workspace::Workspace::Sdf && st.tool == Tool::Select && st.sdf_parts_mode() {
+        st.sdf_extrude_check();
         if st.sdf_part_drag.is_none() {
             st.sdf_part_hover(hover.map(p2));
         }
@@ -2205,7 +2220,7 @@ fn sdf_part_handle_at(st: &AppState, p: Pos2) -> Option<Handle> {
         }
     }
     for (h, a, b) in &hs {
-        if matches!(h, Handle::SdfMove | Handle::SdfCorner(_)) {
+        if matches!(h, Handle::SdfMove | Handle::SdfCorner(_) | Handle::SdfExtrude) {
             if let (Some(a), Some(b)) = (world(st, *a), world(st, *b)) {
                 if crate::gizmo::push_at(a, b, p) {
                     return Some(*h);
@@ -2253,11 +2268,26 @@ fn draw_sdf_parts(p: &Painter, st: &AppState) {
         p.circle_filled(c, r, col);
         p.circle_stroke(c, r, Stroke::new(1.0, chip_bg()));
     };
+    // a region of a face parted by the Knife's loops, in the world
+    let cell_quad = |id: nurbs_kernel::FeatureId, n: forme_core::NodeId, k: usize| -> Option<[DVec3; 4]> {
+        let f = st.doc.feature(id)?;
+        let scene = crate::sdf::scene_of(f)?;
+        let sh = scene.node(n)?.shape()?.clone();
+        let m = crate::sdf::node_world(f, scene, n);
+        let (lo, hi) = sh.cage?.cell_box(sh.size, k)?;
+        Some(quad_of(lo, hi).map(|v| m.transform_point3(v).as_dvec3()))
+    };
     // the hovered part (on any Cube)
     if let Some((id, n, k)) = st.sdf_hover_part {
-        let picked = st.sdf_sel == Some((id, n)) && set.contains(&k);
+        let picked = st.sdf_sel == Some((id, n)) && (set.contains(&k) || st.sdf_cells.contains(&k));
         if let (Some((faces, edges, corners, _)), false) = (cube(id, n), picked || st.sdf_part_drag.is_some()) {
             match mode {
+                SelMode::Face if forme_core::cage::is_cell(k) => {
+                    if let Some(q) = cell_quad(id, n, k).and_then(|q| poly(&q)) {
+                        p.add(Shape::convex_polygon(q.clone(), tint(XSI_HOT, 0.16), Stroke::NONE));
+                        p.add(Shape::closed_line(q, Stroke::new(1.4, XSI_HOT)));
+                    }
+                }
                 SelMode::Face => {
                     if let Some(q) = poly(&faces[k]) {
                         p.add(Shape::convex_polygon(q.clone(), tint(XSI_HOT, 0.16), Stroke::NONE));
@@ -2283,6 +2313,20 @@ fn draw_sdf_parts(p: &Painter, st: &AppState) {
     for e in &edges {
         if let Some(s) = seg(e) {
             p.line_segment(s, Stroke::new(1.0, Color32::from_rgba_unmultiplied(235, 238, 242, 110)));
+        }
+    }
+    // its loops (the Knife's), yellow on the faces seen, faint behind
+    if let Some(c) = sh.cage.filter(|c| !c.leans()) {
+        let m = crate::sdf::node_world(st.doc.feature(id).unwrap(), crate::sdf::scene_of(st.doc.feature(id).unwrap()).unwrap(), n);
+        for a in 0..3 {
+            for t in c.cuts.along(a) {
+                for (x, y, f) in loop_sides(&c, sh.size, a, t) {
+                    if let (Some(x), Some(y)) = (world(st, m.transform_point3(x).as_dvec3()), world(st, m.transform_point3(y).as_dvec3())) {
+                        let alpha = if seen[f] { 200 } else { 45 };
+                        p.line_segment([x, y], Stroke::new(if seen[f] { 1.4 } else { 1.0 }, Color32::from_rgba_unmultiplied(0xF2, 0xC9, 0x4C, alpha)));
+                    }
+                }
+            }
         }
     }
     // its corners in Vertex mode (the ones seen), as Poly's points
@@ -2314,7 +2358,21 @@ fn draw_sdf_parts(p: &Painter, st: &AppState) {
                     p.add(Shape::closed_line(q, Stroke::new(2.0, XSI_SEL)));
                 }
             }
-            let Some(f) = st.sdf_face() else { return };
+            for k in st.sdf_cells.iter().filter(|_| st.sdf_extrude.is_none()) {
+                if let Some(q) = cell_quad(id, n, *k).and_then(|q| poly(&q)) {
+                    p.add(Shape::convex_polygon(q.clone(), tint(XSI_SEL, 0.22), Stroke::NONE));
+                    p.add(Shape::closed_line(q, Stroke::new(2.0, XSI_SEL)));
+                }
+            }
+            if let (Some((a, b)), Some(x)) = (at(Handle::SdfExtrude), st.sdf_extrude.as_ref()) {
+                let col = [AXIS_X, AXIS_Y, AXIS_Z][x.parts.first().map(|p| p.face / 2).unwrap_or(1)];
+                crate::gizmo::draw_push(p, a, b, col, chip_bg(), lit(Handle::SdfExtrude));
+                if st.gizmo_readout.is_none() {
+                    let what = if x.depth >= 0.0 { "Extrude" } else { "Pocket" };
+                    chip(p, b + vec2(14.0, -6.0), Align2::LEFT_BOTTOM, &format!("{what} {} mm", fmt_mm(x.depth.abs())), col, col);
+                }
+            }
+            let Some(f) = st.sdf_face().filter(|_| st.sdf_cells.is_empty() && st.sdf_extrude.is_none()) else { return };
             let col = [AXIS_X, AXIS_Y, AXIS_Z][f / 2];
             if let Some((a, b)) = at(Handle::SdfMove) {
                 crate::gizmo::draw_push(p, a, b, col, chip_bg(), lit(Handle::SdfMove));
@@ -2366,6 +2424,69 @@ fn draw_sdf_parts(p: &Painter, st: &AppState) {
     }
     if let (Some(txt), Some(h)) = (&st.gizmo_readout, st.sdf_part_drag.as_ref().and(p.ctx().input(|i| i.pointer.latest_pos()))) {
         chip(p, h + vec2(16.0, 16.0), Align2::LEFT_TOP, txt, HOT, HOT);
+    }
+}
+
+/// The four corners of a face region from its two opposite corners (the
+/// face's axis the same in both).
+fn quad_of(lo: glam::Vec3, hi: glam::Vec3) -> [glam::Vec3; 4] {
+    let a = (0..3).find(|i| (hi[*i] - lo[*i]).abs() < 1e-6).unwrap_or(1);
+    let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+    let mut q = [lo; 4];
+    q[1][u] = hi[u];
+    q[2][u] = hi[u];
+    q[2][v] = hi[v];
+    q[3][v] = hi[v];
+    q
+}
+
+/// A loop's four sides, each with the face it lies on.
+fn loop_sides(c: &forme_core::cage::Cage, size: glam::Vec3, a: usize, t: f32) -> [(glam::Vec3, glam::Vec3, usize); 4] {
+    let q = c.loop_corners(size, a, t);
+    let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+    [(q[0], q[1], 2 * v + 1), (q[1], q[2], 2 * u), (q[2], q[3], 2 * v), (q[3], q[0], 2 * u + 1)]
+}
+
+/// The SDF Knife: the picked or hovered Cube's edges, and the loop that a
+/// click would make, yellow, with the edge it goes across.
+fn draw_sdf_knife(p: &Painter, st: &AppState) {
+    if !st.sdf_knife || st.workspace != crate::workspace::Workspace::Sdf {
+        return;
+    }
+    let Some(k) = st.sdf_knife_at else { return };
+    let Some(f) = st.doc.feature(k.id) else { return };
+    let Some(scene) = crate::sdf::scene_of(f) else { return };
+    let Some(sh) = scene.node(k.node).and_then(|x| x.shape()).cloned() else { return };
+    let m = crate::sdf::node_world(f, scene, k.node);
+    let w = |v: glam::Vec3| world(st, m.transform_point3(v).as_dvec3());
+    let (_, edges) = crate::sdf_cage::cube_lines(&sh, &m);
+    for e in &edges {
+        if let (Some(a), Some(b)) = (world(st, e[0]), world(st, e[1])) {
+            p.line_segment([a, b], Stroke::new(1.0, Color32::from_rgba_unmultiplied(235, 238, 242, 110)));
+        }
+    }
+    if let (Some(a), Some(b)) = (world(st, edges[k.edge][0]), world(st, edges[k.edge][1])) {
+        p.line_segment([a, b], Stroke::new(2.4, crate::fpoly::draw::XSI_HOT));
+    }
+    let c = sh.cage.unwrap_or_default();
+    let pl = crate::sdf_cage::planes_of(&sh);
+    let eye = m.inverse().transform_point3(st.view().eye);
+    let col = Color32::from_rgb(0xF2, 0xC9, 0x4C);
+    for (x, y, f) in loop_sides(&c, sh.size, k.axis, k.t) {
+        let seen = glam::Vec3::new(pl[f][0], pl[f][1], pl[f][2]).dot(eye) > pl[f][3];
+        if let (Some(x), Some(y)) = (w(x), w(y)) {
+            p.line_segment([x, y], if seen { Stroke::new(2.0, col) } else { Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xF2, 0xC9, 0x4C, 60)) });
+        }
+    }
+    {
+        // where it crosses the edge hovered, and how far along it
+        if let Some([plus, minus]) = forme_core::cage::edge_ends(&crate::sdf_cage::planes_of(&sh), k.edge) {
+            if let Some(at) = w(minus + (plus - minus) * k.t) {
+                p.circle_filled(at, 4.0, col);
+                p.circle_stroke(at, 4.0, Stroke::new(1.0, chip_bg()));
+                chip(p, at + vec2(12.0, -8.0), Align2::LEFT_BOTTOM, &format!("{:.0} %", k.t * 100.0), col, col);
+            }
+        }
     }
 }
 
@@ -2960,10 +3081,16 @@ fn sculpt_poly_hint(st: &AppState) -> Option<String> {
     if st.sdf_part_drag.is_some() {
         return Some("Release: keep it · Ctrl: Chamfer instead of Bevel (an edge) · the faces stay flat".into());
     }
+    if st.sdf_knife && st.workspace == Workspace::Sdf {
+        return Some("Click across a Cube's edge: a loop round it (middle caught, tenths with Snap, Ctrl: free) · Then 3: pick the regions, Ctrl + E: extrude · Esc, Enter, K, right click: done".into());
+    }
+    if st.sdf_extrude.is_some() && st.workspace == Workspace::Sdf {
+        return Some("Arrow: the depth (in: a pocket) · Ctrl + E: again from its end · Esc or a click: done".into());
+    }
     if st.sdf_parts_mode() && st.tool == Tool::Select {
         let combos = "Shift: toggle · Ctrl: take away · Ctrl + Shift: add · Ctrl + 2 3 4 or Ctrl + click a mode: convert · Right button: modes · Shift + right: tools";
         return Some(match st.sel_mode {
-            SelMode::Face => format!("Click a Cube's face · Arrow: move them along the Cube's axis · Square: scale them · {combos} · 1: corners · 2: edges · 4: whole shapes"),
+            SelMode::Face => format!("Click a Cube's face (or a region between its loops) · Arrow: move them along the Cube's axis · Square: scale them · Ctrl + E: extrude · K: Knife loops · {combos} · 1: corners · 2: edges · 4: whole shapes"),
             SelMode::Vertex => format!("Click a Cube's corner · Arrows: move its three faces · {combos} · 2: edges · 3: faces · 4: whole shapes"),
             _ => format!("Drag on an edge: its Bevel at once · Click: pick it · Dot: drag in · Ctrl while dragging: Chamfer · {combos} · 1: corners · 3: faces · 4: whole shapes"),
         });

@@ -105,6 +105,9 @@ pub enum Act {
     /// The SDF Cube's picked edges: Bevel (round) or Chamfer (flat).
     SdfEdgeKind(bool),
     SdfSharp,
+    /// The SDF Cube's Knife (K) and Extrude (Ctrl + E).
+    SdfKnife,
+    SdfExtrude,
     SdfSameAll,
     /// The SDF Cube's picked faces back as they were, or the whole Cube
     /// back to a box.
@@ -158,6 +161,7 @@ pub fn items(st: &AppState, ctx: Ctx) -> Vec<Item> {
                     it(1, "Chamfer", chamfer, Act::SdfEdgeKind(true)),
                     it(3, "Same on all 12", false, Act::SdfSameAll),
                     it(4, "Sharp", false, Act::SdfSharp),
+                    it(5, "Knife", st.sdf_knife, Act::SdfKnife),
                     it(6, "Deselect", false, Act::Deselect),
                     it(7, "Frame", false, Act::Frame),
                 ];
@@ -165,6 +169,8 @@ pub fn items(st: &AppState, ctx: Ctx) -> Vec<Item> {
             Ctx::SdfTools(..) if m == SelMode::Face => {
                 return vec![
                     it(0, "Reset faces", false, Act::SdfReset),
+                    it(2, "Extrude", false, Act::SdfExtrude),
+                    it(1, "Knife", st.sdf_knife, Act::SdfKnife),
                     it(4, "Back to a box", false, Act::SdfBox),
                     it(6, "Deselect", false, Act::Deselect),
                     it(7, "Frame", false, Act::Frame),
@@ -283,6 +289,7 @@ fn run(st: &mut AppState, act: Act, ctx: Ctx, at: [f32; 2]) {
             st.sdf_verts.clear();
             st.sdf_edges.clear();
             st.sdf_faces.clear();
+            st.sdf_cells.clear();
         }
         Act::Convert(m) => st.sdf_convert(m),
         Act::SdfEdgeKind(chamfer) => {
@@ -295,6 +302,14 @@ fn run(st: &mut AppState, act: Act, ctx: Ctx, at: [f32; 2]) {
                 }
             });
         }
+        Act::SdfKnife => {
+            if st.sdf_knife {
+                st.end_sdf_knife();
+            } else {
+                st.arm_sdf_knife();
+            }
+        }
+        Act::SdfExtrude => st.sdf_extrude_picked(),
         Act::SdfSharp => {
             let all = st.sdf_edges.clone();
             st.sdf_cube_edit("Sharp edge", false, |s| {

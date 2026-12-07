@@ -2018,6 +2018,9 @@ fn main() {
     if want("sdf7") {
         sdf_7dec(&mut h);
     }
+    if want("sdf-knife") {
+        sdf_knife(&mut h);
+    }
     if want("sdfx") {
         sdf_more(&mut h);
     }
@@ -15428,6 +15431,144 @@ fn poly_tools(h: &mut Harness) {
 /// the bevel dragged straight on an edge, the white centre of R, the
 /// transparency, the raymarcher's edges, a shape dragged from one SDF
 /// object to another in the Sub Outliner, the eye, the outliner's bottom.
+/// The SDF Cube's Knife and Extrude (7 Dec., night: "sur le cube… un Knife
+/// et Extrude tool comme ceux de Poly"), by keys and pointer: K, loops
+/// across three edges, regions of the top picked, Ctrl + E, the arrow up,
+/// Ctrl + E again from its end, a pocket in the front, raymarched, undo.
+fn sdf_knife(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF Knife");
+    h.key(Key::F4);
+    h.steps(3);
+    h.key(Key::B);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.st.sdf_edit_node("Size", |n| {
+        if let Some(s) = n.shape_mut() {
+            s.size = Vec3::new(16.0, 10.0, 12.0);
+        }
+    });
+    h.st.sdf_settle();
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.dist *= 2.2;
+    h.steps(3);
+    let world = |h: &Harness, v: Vec3| {
+        let (_, _, _, m) = h.st.sdf_cube().unwrap();
+        m.transform_point3(v)
+    };
+    let handle = |h: &Harness, k: Handle| h.st.sdf_part_handles().into_iter().find(|x| x.0 == k).map(|x| (x.1.as_vec3(), x.2.as_vec3()));
+    let log = |h: &Harness, what: &str| {
+        let c = h.st.sdf_cube().and_then(|c| c.2.cage);
+        eprintln!("{what}: loops {:?} cells {:?} faces {:?} extrude {:?} toast {:?}", c.map(|c| [c.cuts.along(0), c.cuts.along(1), c.cuts.along(2)]), h.st.sdf_cells, h.st.sdf_faces, h.st.sdf_extrude.as_ref().map(|x| (x.parts.len(), x.depth)), h.st.toast.as_ref().map(|t| t.text.clone()));
+    };
+    h.key_now(Key::Num3);
+    h.steps(2);
+    // K: across the top front edge at 3/10, the right front edge in its
+    // middle, the top right edge in its middle
+    h.key_now(Key::K);
+    h.steps(2);
+    let p = h.screen_of(world(h, Vec3::new(-6.4, 10.0, 12.0)));
+    h.move_to(p);
+    h.steps(2);
+    h.shot("sdf-knife-01-hover");
+    h.click(p);
+    for v in [Vec3::new(16.0, 0.0, 12.0), Vec3::new(16.0, 10.0, 0.0)] {
+        let p = h.screen_of(world(h, v));
+        h.move_to(p);
+        h.steps(1);
+        h.click(p);
+    }
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "three loops");
+    h.shot("sdf-knife-02-loops");
+    h.key_now(Key::Escape);
+    h.steps(2);
+    // the top's two +X regions, the second with Shift: one block
+    h.click(h.screen_of(world(h, Vec3::new(4.0, 10.0, 6.0))));
+    h.hold(Modifiers::SHIFT);
+    h.click(h.screen_of(world(h, Vec3::new(4.0, 10.0, -6.0))));
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    log(h, "regions picked");
+    h.shot("sdf-knife-03-regions");
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::E);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "extruded");
+    h.shot("sdf-knife-04-extruded");
+    if let Some((a0, b0)) = handle(h, Handle::SdfExtrude) {
+        let g = a0 + (b0 - a0) * 0.7;
+        h.drag(h.screen_of(g), h.screen_of(g + Vec3::Y * 4.0), 10, false);
+        h.steps(1);
+        h.shot("sdf-knife-05-arrow-live");
+        h.press(h.screen_of(g + Vec3::Y * 4.0), false);
+        h.st.sdf_settle();
+        h.steps(2);
+    }
+    log(h, "arrow dragged");
+    // again: from its end, narrower step
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::E);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "again");
+    h.shot("sdf-knife-06-again");
+    h.key_now(Key::Escape);
+    h.steps(1);
+    // the front's lower right region pushed in: a pocket
+    h.click(h.screen_of(world(h, Vec3::new(8.0, -5.0, 12.0))));
+    h.steps(1);
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::E);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(2);
+    if let Some((a0, b0)) = handle(h, Handle::SdfExtrude) {
+        let g = a0 + (b0 - a0) * 0.7;
+        h.drag(h.screen_of(g), h.screen_of(g - Vec3::Z * 9.0), 12, true);
+        h.st.sdf_settle();
+        h.steps(2);
+    }
+    log(h, "pocket");
+    h.shot("sdf-knife-07-pocket");
+    h.key_now(Key::Escape);
+    h.st.settings.sdf_raymarch = true;
+    h.steps(3);
+    h.shot("sdf-knife-08-ray");
+    h.st.camera.yaw -= 0.35;
+    h.st.camera.pitch = (h.st.camera.pitch - 0.15).max(0.1);
+    h.st.camera.dist *= 0.7;
+    h.steps(3);
+    h.shot("sdf-knife-09-ray-turned");
+    h.st.settings.sdf_raymarch = false;
+    // the shapes in the Sub Outliner, then undo the pocket and its depth
+    h.key_now(Key::Num4);
+    h.steps(3);
+    h.shot("sdf-knife-10-object");
+    // Ctrl + Z goes back through the selections too: until the pocket goes
+    let id = h.st.selection.first().copied();
+    let count = |h: &Harness| id.and_then(|id| h.st.doc.feature(id)).and_then(nurbs_app::sdf::scene_of).map(|s| nurbs_app::sdf::shapes(s).len()).unwrap_or(0);
+    let n0 = count(h);
+    h.hold(Modifiers::CTRL);
+    for _ in 0..6 {
+        if count(h) < n0 {
+            break;
+        }
+        h.key_now(Key::Z);
+    }
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(3);
+    eprintln!("after the undos: {} shapes", id.and_then(|id| h.st.doc.feature(id)).and_then(nurbs_app::sdf::scene_of).map(|s| nurbs_app::sdf::shapes(s).len()).unwrap_or(0));
+    h.shot("sdf-knife-11-undone");
+}
+
 fn sdf_7dec(h: &mut Harness) {
     use egui::{Key, Modifiers};
     use nurbs_app::state::Handle;
