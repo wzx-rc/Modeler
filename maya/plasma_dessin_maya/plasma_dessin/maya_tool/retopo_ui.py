@@ -725,9 +725,11 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             which.setChecked(True)
         self.sup_plane.setEnabled(lifter.scan is not None)
         off = float(lifter.offset)
-        sel = self.session.selection_offset()
-        if sel is not None:
-            off = sel
+        # v0.41.9: its own name (0.41.6 reused `sel`, the selection read for PATCH
+        # below: the palette did not open)
+        sel_off = self.session.selection_offset()
+        if sel_off is not None:
+            off = sel_off
         if abs(self.offset.value() - off) > 1e-9 and not self.offset.hasFocus() and not self.offset_row.slider.isSliderDown():
             self.offset.blockSignals(True)
             self.offset.setValue(off)
@@ -758,9 +760,9 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         elif active and not s.drawing:
             hint = "Edit mode: click a line to edit it. Pen, Circle or Rectangle: draw a new one."
         elif active and s.tool in self.tool_buttons:
-            hint = {CURVE: "Pen: click = corner, click-drag = smooth point. Shift + drag a point: round it;\n"
-                           "its orange handle: drag = radius, Ctrl + drag = segments.\n"
-                           "Click a point: drag an arrow to move it along that axis.",
+            hint = {CURVE: "Pen: click = corner, click-drag = smooth point. Shift + click the line: add a point.\n"
+                           "Shift + drag a point: round it; its handle: drag = radius, Shift + drag = segments.\n"
+                           "Click a point of another line: the new one starts there.",
                     CIRCLE: "Circle: click the start, drag the size.",
                     RECT: "Rectangle: click two opposite corners."}[s.tool]
         else:

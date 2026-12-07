@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.41.8)
+# PLASMA · Force Lines (v0.41.9)
+
+Fait en v0.41.9 (essai PC, 7 déc 16 h 20) : **la palette WZX ne s'ouvrait plus depuis la 0.41.6** (`refresh` réutilisait `sel`, la sélection, pour l'offset de la sélection, puis `sel.get(...)` plantait). Nom propre `sel_off`, test `test_v0419_palette_opens`. Texte d'aide du Pen mis à jour (Maj + clic = ajout de point, poignée d'arrondi, départ sur le point d'une autre ligne). WZX_Retopo_0.2.9.
 
 Fait en v0.41.8 (Romain, 7 déc 15 h 45, relevé `etat_maya_scan_1547.json`) : **enchaîner une courbe sur une existante** : outil allumé (WZX), un clic sur un dessin enregistré commence le nouveau dessin là, accroché à son point (il ouvrait l'autre en édition) ; `draw_with` ne laisse plus d'édition en cours. **Arête partagée** (`core/mitoyen.py`, `assembly._fill_shared`) : un trait ouvert dont les deux bouts sont sur une forme fermée, tracé hors d'elle, dessine sa voisine avec le tronçon de cette forme ; elle est remplie avec les sommets mêmes du maillage de l'hôte sur l'arête, le tout soudé en un seul maillage (pas de sommet en T) ; voisine d'une voisine aussi. Seul le trait sélectionné : la forme hôte vient en contexte (`mitoyen.hosts_of`, lu en 3D), seul le côté du trait est rempli, avec les points de l'hôte sur l'arête. Sur le scan, les sommets de l'arête partagée restent sur la ligne. Non géré : un trait posé sur deux formes différentes. WZX_Retopo_0.2.8. 591 tests.
 
