@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.15.6"
+VERSION = "0.15.7"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2750,6 +2750,51 @@ def rt_harmonic(D, fixed, pairs, iters=400, start=True):
     return D
 
 
+def rt_grid_angle(X):
+    """A grid's worst quad corner (degrees), -1 when a quad is turned over
+    (its normal against the grid's mean one)."""
+    X = np.asarray(X, float)
+    if X.shape[0] < 2 or X.shape[1] < 2:
+        return 90.0
+    P = (X[:-1, :-1], X[:-1, 1:], X[1:, 1:], X[1:, :-1])
+    n = np.cross(P[2] - P[0], P[3] - P[1])
+    mean = n.reshape(-1, 3).sum(0)
+    if float(np.linalg.norm(mean)) > 1e-12 and np.any((n.reshape(-1, 3) @ mean) <= 0.0):
+        return -1.0
+    worst = 180.0
+    for k in range(4):
+        a, b = P[(k + 1) % 4] - P[k], P[(k - 1) % 4] - P[k]
+        la, lb = np.linalg.norm(a, axis=-1), np.linalg.norm(b, axis=-1)
+        c = (a * b).sum(-1) / np.maximum(la * lb, 1e-12)
+        worst = min(worst, float(np.degrees(np.arccos(np.clip(c, -1.0, 1.0))).min()))
+    return worst
+
+
+def rt_grid_better(X):
+    """The Coons grid X, or its smoothed inside when that has a wider worst
+    corner: a side that turns (a fillet arc, a rounded corner) bends the
+    rows next to it, the smoothing spreads the turn over the whole patch."""
+    if X.shape[0] < 3 or X.shape[1] < 3:
+        return X
+    R = rt_relax_grid(X)
+    a, b = rt_grid_angle(X), rt_grid_angle(R)
+    return R if b > a + RT_RELAX_GAIN else X
+
+
+def rt_relax_grid(X, iters=None):
+    """A grid's inside made smooth (each point the mean of its four
+    neighbours), its border kept: in a wide corner the Coons blend throws
+    the first points out past the border, this brings them back in."""
+    X = np.array(X, float)
+    rows, cols = X.shape[0], X.shape[1]
+    if rows < 3 or cols < 3:
+        return X
+    n = iters or min(120, 3 * max(rows, cols))
+    for _ in range(n):
+        X[1:-1, 1:-1] = 0.25 * (X[:-2, 1:-1] + X[2:, 1:-1] + X[1:-1, :-2] + X[1:-1, 2:])
+    return X
+
+
 def rt_unmask_points(X0, X, M, pairs):
     """Points X0 put on the scan (X); where they are on masked faces (M),
     their offset to the scan made smooth from the points round them."""
@@ -3572,6 +3617,8 @@ class RtNet(object):
         v = (0.5 * (par(L) + par(R)))[:, None, None]
         X = ((1 - v) * B[None] + v * T[None] + (1 - u) * L[:, None] + u * R[:, None]
              - ((1 - u) * (1 - v) * B[0] + u * (1 - v) * B[-1] + (1 - u) * v * T[0] + u * v * T[-1]))
+        X[0], X[-1], X[:, 0], X[:, -1] = B, T, L, R
+        X = rt_grid_better(X)
         if X.shape[0] > 2 and X.shape[1] > 2 and not flat:
             inner = X[1:-1, 1:-1].reshape(-1, 3)
             if p["planes"]:
@@ -4030,6 +4077,7 @@ RT_FILL_VAR = "formePlaceRtFill"   # optionVar: the fill chosen (grid / plasma)
 RT_FOLLOW_VAR = "formePlaceRtFollow"  # optionVar: Follow Scan Tension (1 / 0)
 RT_TRI_TURN = 35.0                 # a loop with three corners turning this much (or more) ...
 RT_TRI_FLAT = 22.0                 # ... and the others less than this: a triangle
+RT_RELAX_GAIN = 2.0                # a grid smoothed only when its worst corner gains this (degrees)
 RT_FILLET_SEGS = 4                 # a fillet point's arc: its segments at first
 RT_MASK_SG = "Forme_Mask_SG"       # the scan's faces painted black (masked): ignored by the net
 RT_MASK_MAT = "Forme_Mask_Mat"
