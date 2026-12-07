@@ -14,6 +14,7 @@ from maya import cmds
 
 from ..core.session import LABELS, SnapPoint
 from ..core import surface as surf_core
+from ..core import hauteurs
 from ..core.surface import Lifter
 
 GROUP = "PLASMA_lines"
@@ -370,6 +371,8 @@ class MayaScene:
         p3 = surf.get("points3d") or []
         if surf and len(p3) == len(pts) and p3:
             pts3 = [tuple(map(float, q[:3])) for q in p3]
+        elif data.get("heights") and len(data.get("draw3d") or ()) == len(pts) and pts:
+            pts3 = [tuple(map(float, q[:3])) for q in data["draw3d"]]     # v0.40.3: raised on the ground
         elif surf and data.get("draw3d"):
             pts3 = [tuple(map(float, q[:3])) for q in data["draw3d"]]
         else:
@@ -942,6 +945,19 @@ class MayaScene:
         """Données complétées : surface (scan, plan, axe, points 3D) et ligne
         affichée `draw3d` (qui épouse le scan si le dessin y est posé)."""
         data = {k: v for k, v in data.items() if k not in ("surface", "draw3d")}
+        rise = hauteurs.rise_from_data(data) if self.lifter.scan is None else None
+        if rise is not None:
+            # v0.40.3: points raised above the ground: the saved line is raised
+            # like the one drawn (the Lifter adds the heights)
+            old = (self.lifter.rise, self.lifter.rise_key)
+            self.lifter.rise = rise
+            try:
+                return self._with_surface_flat(data)
+            finally:
+                self.lifter.rise, self.lifter.rise_key = old
+        return self._with_surface_flat(data)
+
+    def _with_surface_flat(self, data):
         if data.get("type") in ("classic", "bevel_path", "tube_path") and data.get("curve3d"):
             # Classic tool (v0.20): the line is already on the support, glued
             # point by point in 3D (camera rays): kept as it is, never draped.
@@ -995,6 +1011,8 @@ class MayaScene:
             data["surface"] = surf
         else:
             draw = [(x, 0.0, z) for x, z in pts2]
+            if self.lifter.rise is not None:
+                draw = self.lifter.lift_all(pts2)      # v0.40.3: raised points
         data["draw3d"] = [list(q) for q in draw]
         return data
 

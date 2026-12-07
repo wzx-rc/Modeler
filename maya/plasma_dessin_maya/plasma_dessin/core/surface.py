@@ -773,6 +773,38 @@ class Lifter:
         # v0.38.0: (eye, view direction, ortho) of the view the cursor is in:
         # lines are pressed on the scan along the line of sight (pose3d.lay)
         self.view = None
+        # v0.40.3: heights of the drawing in progress above its plane, without
+        # a scan (core.hauteurs.Rise, or None); rise_key changes with it
+        self.rise = None
+        self.rise_key = 0
+
+    def set_rise(self, rise, key=None):
+        """v0.40.3: the Rise of the drawing in progress (None: flat)."""
+        if rise is None and self.rise is None:
+            return
+        self.rise = rise
+        self.rise_key += 1
+
+    def _rising(self):
+        """A Rise to add (no scan, not already inside a raised call)."""
+        return self.rise is not None and self.scan is None and not getattr(self, "_in_rise", False)
+
+    def raised(self, q, p=None):
+        """3D point q raised by the Rise at (u, v) p (its own (u, v) when None),
+        along the plane's normal. Unchanged on a scan or without a Rise."""
+        r = self.rise
+        if r is None or self.scan is not None or q is None:
+            return q
+        if p is None:
+            p = self.frame.to2d(q)
+        try:
+            h = float(r(p))
+        except Exception:  # noqa: BLE001 - a wrong height never stops the drawing
+            return q
+        if not h:
+            return q
+        w = self.frame.w()
+        return (q[0] + w[0] * h, q[1] + w[1] * h, q[2] + w[2] * h)
 
     # ---- v0.38.0: anchors (the place a point was taken on the scan)
     def remember(self, p, p3, n):
@@ -978,6 +1010,16 @@ class Lifter:
 
     def to3d(self, p, fallback=None):
         """Point 3D décalé. Hors du mesh : profondeur `fallback` (ou 0), sans décalage."""
+        if not self._rising():
+            return self._to3d(p, fallback)
+        self._in_rise = True
+        try:
+            q = self._to3d(p, fallback)
+        finally:
+            self._in_rise = False
+        return self.raised(q, p)
+
+    def _to3d(self, p, fallback=None):
         if self.surface is None:
             return (p[0], 0.0, p[1])
         a = self.anchor(p)
@@ -1019,6 +1061,16 @@ class Lifter:
         return None
 
     def lift_all(self, points, near=True):
+        if not self._rising():
+            return self._lift_all(points, near)
+        self._in_rise = True
+        try:
+            out = self._lift_all(points, near)
+        finally:
+            self._in_rise = False
+        return [self.raised(q, p) for q, p in zip(out, points)]
+
+    def _lift_all(self, points, near=True):
         """Relève une liste. Un point juste à côté du scan prend la hauteur du
         scan voisin (sample_near) ; sinon la profondeur du voisin relevé le
         plus proche dans la liste. near=False (aperçu pendant un geste) : pas
@@ -1250,6 +1302,21 @@ class Lifter:
         return p3, pose3d._unit(n, sv)
 
     def drape_preview(self, points, closed=False, moving=False):
+        if not self._rising():
+            return self._drape_preview(points, closed, moving)
+        self._in_rise = True
+        try:
+            out = self._drape_preview(points, closed, moving)
+        finally:
+            self._in_rise = False
+        raised = [self.raised(q) for q in out]
+        at = getattr(out, "at", None)
+        if at is not None:
+            from .pose3d import Laid
+            raised = Laid(raised, at)
+        return raised
+
+    def _drape_preview(self, points, closed=False, moving=False):
         """Ligne relevée pour l'aperçu de la vue, redemandée à chaque image.
 
         Tant que les points ne changent pas, la ligne déjà calculée est rendue

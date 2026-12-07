@@ -271,6 +271,11 @@ def current_overlay():
     ov.active = True
     lifter = c.scene.lifter
     ov.mode = ""
+    if not lifter.active and getattr(lifter, "rise", None) is not None:
+        # v0.40.3: on the ground, a drawing whose points are raised
+        ov.lift = lifter.to3d
+        ov.lift_many = lambda pts: lifter.lift_all(pts, near=False)
+        ov.drape = lambda pts, closed: lifter.lift_all(pts, near=False)
     if lifter.active:
         ov.lift = lifter.to3d
         # Several points lifted together: one off the scan (a curve's control
@@ -900,7 +905,8 @@ class Controller:
             key = (tuple(view.modelViewMatrix()), tuple(view.projectionMatrix()), view.portWidth(), port_h,
                    id(lifter.surface), lifter.offset, lifter.frame.name,
                    len(getattr(lifter, "_anchors", ())), lifter.view,   # v0.38.6: handles on their anchors
-                   len(getattr(lifter, "_floats", ())))                  # v0.39.4: handles in the air
+                   len(getattr(lifter, "_floats", ())),                  # v0.39.4: handles in the air
+                   getattr(lifter, "rise_key", 0))                       # v0.40.3: points raised
         except Exception:  # noqa: BLE001 - vue sans matrices lisibles : pas de mémoire
             return None
         if key != self._proj_key:

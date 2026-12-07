@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.40.2)
+# PLASMA · Force Lines (v0.40.3)
+
+Fait en v0.40.3 (Romain, 7 déc 9 h 43) : **WZX Retopo, mode dessin / mode édition** : un dessin fini (Pen fermée, cercle, rectangle), W, ou un nouveau clic sur l'outil allumé = le dessin est enregistré et reste en édition, aucun bouton Pen / Circle / Rectangle allumé (mode édition : un clic dans le vide ne dessine rien, un clic sur une ligne l'édite) ; recliquer un outil pour dessiner un nouveau composant (`settings.edit_after_draw`, `session.drawing`, `draw_with` / `draw_off`, palette PLASMA inchangée). **Ground : points en 3D** : sans scan, le manipulateur a une 3e flèche (normale du plan) qui lève le point ; la ligne prend une hauteur interpolée entre les points, cercle et rectangle montent entiers (`core/hauteurs.py`, `Lifter.rise`, data `heights`) ; un point levé saisi reste à sa hauteur sous la souris ; le Fill passe alors par le remplissage « traits dans l'air ». WZX_Retopo_0.1.3. 510 tests.
 
 Fait en v0.40.2 (Romain, 7 déc 9 h 17) : **manipulateur de point de Curve** : un clic sur un point de la Curve en cours le sélectionne, deux flèches de 56 px apparaissent (axes U / V du plan de dessin, couleurs des axes Maya, jaune au survol) ; glisser une flèche déplace le point sur cet axe seul, un Ctrl+Z par déplacement. WZX_Retopo_0.1.2. 500 tests.
 

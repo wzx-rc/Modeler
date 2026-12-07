@@ -105,9 +105,10 @@ AXIS_COLORS = (om.MColor((0.93, 0.27, 0.27, 1.0)), om.MColor((0.40, 0.85, 0.30, 
 AXIS_HOT = om.MColor((1.0, 0.92, 0.35, 1.0))
 
 
-def _draw_gizmo(dm, gz, pxc, w3c):
+def _draw_gizmo(dm, gz, pxc, w3c, px3=None):
     """Two arrows from the point, gz["px"] pixels long, the colour of the
-    world axis each one runs along (X red, Y green, Z blue), yellow when hot."""
+    world axis each one runs along (X red, Y green, Z blue), yellow when hot.
+    v0.40.3: a third one along gz["up"] (the plane's normal, no scan)."""
     at = gz["at"]
     c = pxc(at)
     if c is None:
@@ -115,9 +116,12 @@ def _draw_gizmo(dm, gz, pxc, w3c):
     a3 = w3c(at)
     length = float(gz.get("px", 56.0))
     eps = 1e-3
-    for k, (ux, uy) in enumerate(gz["axes"]):
-        q2 = (at[0] + ux * eps, at[1] + uy * eps)
-        t = pxc(q2)
+    tips = [(k, w3c((at[0] + ux * eps, at[1] + uy * eps))) for k, (ux, uy) in enumerate(gz["axes"])]
+    up = gz.get("up")
+    if up and px3 is not None:
+        tips.append((2, om.MPoint(a3.x + up[0] * eps, a3.y + up[1] * eps, a3.z + up[2] * eps)))
+    for k, q3 in tips:
+        t = px3(q3) if px3 is not None else pxc((at[0] + gz["axes"][k][0] * eps, at[1] + gz["axes"][k][1] * eps))
         if t is None:
             continue
         vx_, vy_ = t.x - c.x, t.y - c.y
@@ -125,7 +129,7 @@ def _draw_gizmo(dm, gz, pxc, w3c):
         if L < 1e-9:
             continue
         vx_, vy_ = vx_ / L, vy_ / L
-        d3 = w3c(q2) - a3
+        d3 = q3 - a3
         comp = [abs(d3.x), abs(d3.y), abs(d3.z)]
         col = AXIS_HOT if gz.get("hot") == k else AXIS_COLORS[comp.index(max(comp))]
         tip = om.MPoint(c.x + vx_ * length, c.y + vy_ * length)
@@ -556,7 +560,12 @@ class PreviewOverride(omr.MPxDrawOverride):
         # point, two arrows along the drawing plane, coloured like Maya's axes
         gz = getattr(ov, "gizmo", None)
         if gz:
-            _draw_gizmo(dm, gz, pxc, w3c)
+            def px3(q):
+                r = q * vpm
+                if r.w <= 1e-9:
+                    return None
+                return om.MPoint(vx + (r.x / r.w + 1.0) * 0.5 * vw, vy + (r.y / r.w + 1.0) * 0.5 * vh)
+            _draw_gizmo(dm, gz, pxc, w3c, px3)
 
         # Classic handles: always on top, a fixed size in pixels (SplitIt V2):
         # a dark ring under a green disc, white and bigger when hot, a square for
@@ -790,7 +799,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.40.2", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.40.3", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

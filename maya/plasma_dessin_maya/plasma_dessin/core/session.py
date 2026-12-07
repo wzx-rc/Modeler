@@ -35,6 +35,7 @@ from . import fit as fitmod
 from . import classic as cl
 from . import bevel_path as bpm
 from . import tube_path as tpm
+from . import hauteurs
 
 SEGMENT = "segment"
 FREEHAND = "freehand"
@@ -62,6 +63,7 @@ def rect_corners(a, b):
 CURVES = (SEGMENT, FREEHAND)
 
 VALIDATE = "validate"
+AXIS_NAMES = ("U", "V", "height")   # v0.40.3: the manipulator's arrows
 CANCEL = "cancel"
 BACK = "back"
 GUIDE = "guide"   # bascule ligne de bord / ligne guide
@@ -131,6 +133,7 @@ class Settings:
     freehand_auto: bool = False            # v0.27: Auto Path (vectorize the stroke); off = kept as drawn
     curve_auto: bool = False               # v0.37.0: Draw Curve, Auto Path: a dragged stroke becomes its points
     auto_edit: bool = True                 # v0.37.0: a drawing just made stays in edit (its handles)
+    edit_after_draw: bool = False          # v0.40.3 WZX Retopo: a drawing done -> edit mode, no tool armed
     pick_px: float = 8.0                   # v0.37.0: a click this near a saved drawing's line edits it
     freehand_step_px: float = 16.0         # Freehand without Auto Path: a point every ... pixels
     arc_segments: int = 8
@@ -262,6 +265,7 @@ class Pending:
     bevel_edit: Optional[dict] = None   # v0.31.0: Bevel Path being edited (sections, handles in view)
     mode: str = "points"           # v0.39.0 Draw Curve: points / pen / rounded / arcs / lazy
     tin: dict = field(default_factory=dict)   # v0.39.0 Pen: point -> its own incoming handle (broken)
+    heights: dict = field(default_factory=dict)   # v0.40.3: point -> height above the plane (no scan)
 
     # ------------------------------------------------------------ état
     def needs_more(self):
@@ -450,6 +454,8 @@ class Pending:
 
     def sync(self):
         """Après une pose : un segment de deux points devient une courbe droite."""
+        if self.heights:
+            self.heights = {k: v for k, v in self.heights.items() if k < len(self.points)}
         if self.kind == CURVE:
             n = len(self.points)
             self.tangents = {k: v for k, v in self.tangents.items() if k < n}
@@ -781,6 +787,7 @@ class Pending:
         self.tin = shift(self.tin)
         self.fillets = shift(self.fillets)
         self.fillet_segs = shift(self.fillet_segs)
+        self.heights = shift(self.heights)
         self.refs = {(k - 1 if isinstance(k, int) and k > i else k): v for k, v in self.refs.items() if k != i}
         self.straight = {(k - 1 if k > i else k) for k in self.straight if k != i}
         if self.closed and len(self.points) < 3:
@@ -1125,6 +1132,7 @@ def pending_from_data(data):
     else:
         p = Pending(TRACE, pts, closed=bool(data.get("closed")))
     p.refs = {k: v for k, v in refs.items() if k in ("start", "end") or (isinstance(k, int) and k < len(p.points))}
+    p.heights = hauteurs.clean(data.get("heights"), len(p.points))     # v0.40.3
     return p, guide
 
 
@@ -1197,6 +1205,9 @@ class Session:
         self.point_sel = None        # v0.40.2: the Curve point that has the move manipulator
         self._project = None         # projection of the last mouse event (manipulator size)
         self._gizmo_hover = None
+        # v0.40.3 (Romain, 7 déc 9 h 43): with settings.edit_after_draw, False =
+        # edit mode (no Pen / Circle / Rectangle lit): a click edits, never draws
+        self.drawing = True
         self.unit = "cm"
         # Ligne guide : interne, elle oriente le remplissage sans en être un bord.
         self.guide = False
@@ -1243,6 +1254,7 @@ class Session:
                 pass
         if self.pending is None:
             self.point_sel = None   # v0.40.2: the manipulator goes with its drawing
+        self._sync_rise()
         if self.pending is None and self.pose_undo:
             self.pose_undo = []     # validated, cancelled or fully undone: a new drawing starts clean
         if self.on_change:
@@ -1251,6 +1263,57 @@ class Session:
     def _warn(self, text):
         self.message = text
         self._changed()
+
+    # ------------------------------------------------------------ v0.40.3: heights (Ground)
+    def _lifter(self):
+        return getattr(self.scene, "lifter", None)
+
+    def heights_on(self):
+        """v0.40.3 (Romain, 7 déc 9 h 43): points can leave the plane (a third
+        arrow) when there is no scan: on the ground or a plane in the air."""
+        lf = self._lifter()
+        return lf is not None and getattr(lf, "scan", 1) is None and hasattr(lf, "set_rise")
+
+    def _sync_rise(self):
+        """The Lifter raises the drawing in progress by its points' heights."""
+        lf = self._lifter()
+        if lf is None or not hasattr(lf, "set_rise"):
+            return
+        p = self.pending
+        rise, sig = None, None
+        if p is not None and p.heights and self.heights_on() and p.kind in self.DRAW_KINDS + (TRACE,):
+            try:
+                line, closed = p.polyline()
+                sig = (p.kind, tuple(map(tuple, line)), tuple(sorted(p.heights.items())), bool(closed))
+                if sig == getattr(self, "_rise_sig", None):
+                    return
+                rise = hauteurs.rise_for(p.kind, line, p.points, p.heights, closed)
+            except Exception:  # noqa: BLE001 - flat then
+                rise = None
+        if sig == getattr(self, "_rise_sig", None) and rise is None and lf.rise is None:
+            return
+        self._rise_sig = sig
+        lf.set_rise(rise)
+
+    def point_height(self, i):
+        p = self.pending
+        if p is None:
+            return 0.0
+        if p.kind in hauteurs.FLAT_KINDS:
+            hs = hauteurs.clean(p.heights)
+            return sum(hs.values()) / len(hs) if hs else 0.0
+        return float(p.heights.get(i, 0.0))
+
+    def set_point_height(self, i, h):
+        """Height of point i above the plane; a circle / rectangle rises whole."""
+        p = self.pending
+        h = 0.0 if abs(h) < 1e-12 else float(h)
+        if p.kind in hauteurs.FLAT_KINDS:
+            p.heights = {k: h for k in range(len(p.points))} if h else {}
+        elif h:
+            p.heights[i] = h
+        else:
+            p.heights.pop(i, None)
 
     def _set_point(self, index, target):
         p = self.pending
@@ -1628,6 +1691,72 @@ class Session:
                 if _screen_gap([f(q) for q in ln], ev.screen) <= reach:
                     return False
         return True
+
+    def _edit_after_draw(self, cid, p):
+        """v0.40.3 (Romain, 7 déc 9 h 43: « Quand un draw est fini on sort du mode
+        draw et passe en édition [...] Il faut recliquer sur un pour redraw »):
+        the drawing just made goes on in edit, no tool is lit any more."""
+        self.drawing = False
+        label = self.label(p.kind)
+        ok = False
+        if cid is not None and self.begin_edit is not None and getattr(self, "_edit_new", True):
+            try:
+                ok = bool(self.begin_edit(cid))
+            except Exception:  # noqa: BLE001 - the drawing is made, only its edit is lost
+                ok = False
+        if ok:
+            self.message = "%s done  ·  edit mode: drag its points, W applies  ·  Pen / Circle / Rectangle: a new one" % label
+        else:
+            self.message = "%s done  ·  edit mode: click a line to edit it  ·  Pen / Circle / Rectangle: a new one" % label
+        self._changed()
+        return True
+
+    def _finish_draw(self):
+        """v0.40.3: a shape that is complete (Pen closed, circle, rectangle) is
+        done at once in edit mode, as W."""
+        p = self.pending
+        if (not self.settings.edit_after_draw or not self.drawing or self.editing is not None or p is None
+                or p.kind not in self.DRAW_KINDS):
+            return False
+        ok, _ = p.check(self.settings.min_length)
+        return bool(ok) and self.on_key(VALIDATE)
+
+    def draw_with(self, kind):
+        """v0.40.3 WZX Retopo, Pen / Circle / Rectangle clicked: what is drawn or
+        edited is applied first, then a new drawing of that kind."""
+        self._close_current()
+        if self.tool != kind:
+            self.set_tool(kind)
+        self.drawing = True
+        self._changed()
+
+    def draw_off(self):
+        """v0.40.3: the lit tool clicked again: the drawing in progress is done
+        (in edit), and no tool is lit (edit mode)."""
+        p = self.pending
+        if p is not None and self.editing is None:
+            ok, _ = p.check(self.settings.min_length)
+            if ok:
+                self.on_key(VALIDATE)
+            else:
+                self.on_key(CANCEL)
+        self.drawing = False
+        self._changed()
+
+    def _close_current(self):
+        """Drawing in progress applied (or dropped when unfinished), edit saved."""
+        p = self.pending
+        if p is not None and self.editing is None:
+            ok, _ = p.check(self.settings.min_length)
+            self._edit_new = False
+            try:
+                if not (ok and self.on_key(VALIDATE)):
+                    self.on_key(CANCEL)
+            finally:
+                self._edit_new = True
+        if self.pending is not None and self.editing is not None:
+            if not self.on_key(VALIDATE):
+                self.on_key(CANCEL)
 
     def _press_after_save(self, ev):
         """v0.37.0: the click that saved the edited drawing is then a new click.
@@ -2121,13 +2250,14 @@ class Session:
         sélectionne un point de Curve pour pouvoir le déplacer »): the index of
         the selected point of the Curve in progress or in edit, or None."""
         p, i = self.pending, self.point_sel
-        if p is None or p.kind != CURVE or i is None or not 0 <= i < len(p.points):
+        if p is None or p.kind not in self.DRAW_KINDS or i is None or not 0 <= i < len(p.points):
             return None
         return i
 
-    def _gizmo_axes(self, project):
+    def _gizmo_axes(self, project, project3=None):
         """The manipulator on screen: (centre, [(axis, tip, pixels per unit)]),
-        its two arrows along the drawing plane's axes, GIZMO_PX long; None."""
+        its two arrows along the drawing plane's axes, GIZMO_PX long; None.
+        v0.40.3: a third one (axis 2) along the plane's normal without a scan."""
         i = self._gizmo_point()
         if i is None or project is None:
             return None
@@ -2140,8 +2270,22 @@ class Session:
                    max(q[1] for q in pts) - min(q[1] for q in pts), 1e-6)
         eps = 1e-3 * span
         out = []
-        for a, d in enumerate(((1.0, 0.0), (0.0, 1.0))):
-            q = project((c[0] + d[0] * eps, c[1] + d[1] * eps))
+        dirs = [(0, (1.0, 0.0)), (1, (0.0, 1.0))]
+        if project3 is None:
+            project3 = getattr(self, "_project3", None)
+        if project3 is not None and self.heights_on():
+            dirs.append((2, None))
+        for a, d in dirs:
+            if d is None:
+                lf = self._lifter()
+                try:
+                    c3 = lf.to3d(c)
+                    w = lf.frame.w()
+                    q = project3((c3[0] + w[0] * eps, c3[1] + w[1] * eps, c3[2] + w[2] * eps))
+                except Exception:  # noqa: BLE001
+                    q = None
+            else:
+                q = project((c[0] + d[0] * eps, c[1] + d[1] * eps))
             if q is None:
                 continue
             v = (q[0] - sc[0], q[1] - sc[1])
@@ -2154,9 +2298,9 @@ class Session:
         return (sc, out) if out else None
 
     def _gizmo_hit(self, ev):
-        """Axis of the manipulator under the cursor (0 or 1), or None. Its centre
+        """Axis of the manipulator under the cursor (0, 1, 2), or None. Its centre
         is the point itself (a plain grab)."""
-        gz = self._gizmo_axes(ev.project)
+        gz = self._gizmo_axes(ev.project, getattr(ev, "project3", None))
         if gz is None:
             return None
         sc, axes = gz
@@ -2172,15 +2316,15 @@ class Session:
         if a is None:
             return False
         i = self._gizmo_point()
-        gz = self._gizmo_axes(ev.project)
+        gz = self._gizmo_axes(ev.project, getattr(ev, "project3", None))
         sc, axes = gz
         tip, ppu = next((t, q) for k, t, q in axes if k == a)
         L = geo.dist(sc, tip) or 1.0
         self._press_before = (copy.deepcopy(self.pending), self.editing)
         self.gesture = {"mode": "axis", "axis": a, "index": i, "origin": self.pending.points[i],
                         "press": ev.screen, "dir": ((tip[0] - sc[0]) / L, (tip[1] - sc[1]) / L),
-                        "ppu": ppu, "dragging": False}
-        self.message = "Move along %s" % ("U" if a == 0 else "V")
+                        "ppu": ppu, "dragging": False, "h0": self.point_height(i)}
+        self.message = "Move along %s" % AXIS_NAMES[a]
         self._changed()
         return True
 
@@ -2188,6 +2332,7 @@ class Session:
         self.message = ""
         self.gesture = None
         self._project = ev.project
+        self._project3 = getattr(ev, "project3", None)
         if not ev.middle and not ev.ctrl and not ev.shift and self._gizmo_press(ev):
             return
         if not ev.middle and not ev.ctrl and not ev.shift:
@@ -2207,6 +2352,11 @@ class Session:
                 cid = self._pick_saved(ev)
                 if cid is not None and self.begin_edit(cid):
                     return
+        if (self.settings.edit_after_draw and not self.drawing and self.pending is None
+                and self.tool in self.DRAW_KINDS):
+            # v0.40.3: edit mode, nothing under the click: nothing is drawn
+            self._changed()
+            return
         if ev.middle and not ev.shift and self.pending is None and self.tool in (CLASSIC, BEVEL_PATH) \
                 and (self.tool != CLASSIC or self.classic.empty()):
             return self._middle_press(ev)
@@ -2565,6 +2715,7 @@ class Session:
         g = self.gesture
         p = self.pending
         self._project = ev.project
+        self._project3 = getattr(ev, "project3", None)
         self._gizmo_hover = self._gizmo_hit(ev) if g is None else None
         if g is not None and g["mode"] == "axis":
             if p is not None and g["index"] < len(p.points):
@@ -2573,10 +2724,20 @@ class Session:
                 if abs(dx) + abs(dy) >= s.drag_px:
                     g["dragging"] = True
                 o = g["origin"]
-                pos = (o[0] + t, o[1]) if g["axis"] == 0 else (o[0], o[1] + t)
-                self._set_point(g["index"], Target(pos, "free"))
-                p.sync()
-                self.message = "Moved %s along %s" % (self._fmt(abs(t)), "U" if g["axis"] == 0 else "V")
+                if g["axis"] == 2:
+                    # v0.40.3: up / down, off the ground
+                    self.set_point_height(g["index"], g.get("h0", 0.0) + t)
+                    self.message = "Height %s" % self._fmt(self.point_height(g["index"]))
+                else:
+                    pos = (o[0] + t, o[1]) if g["axis"] == 0 else (o[0], o[1] + t)
+                    if p.kind == CIRCLE and g["index"] == 0 and len(p.points) == 2:
+                        # the centre carries the circle (as its plain grab)
+                        r = p.points[1]
+                        p.points[1] = (r[0] + pos[0] - p.points[0][0], r[1] + pos[1] - p.points[0][1])
+                        p.refs.pop(1, None)
+                    self._set_point(g["index"], Target(pos, "free"))
+                    p.sync()
+                    self.message = "Moved %s along %s" % (self._fmt(abs(t)), AXIS_NAMES[g["axis"]])
             self._changed()
             return
         self.cursor_world = ev.world      # v0.30.4: None off the scan (no snaps shown then)
@@ -2776,6 +2937,7 @@ class Session:
                 elif isinstance(ref, tuple):
                     self._grab_curve(ref, t, ev, g)
                 else:
+                    t = self._raised_target(p, ref, ev, t)
                     if p.kind == CIRCLE and ref == 0:
                         # Saisir le centre déplace tout le cercle (rayon et phase gardés).
                         o = g["origin"]
@@ -3125,11 +3287,33 @@ class Session:
             if w is not None and lf.anchor(pos) is None:
                 lf.float_at(pos, w)
 
+    def _raised_target(self, p, ref, ev, t):
+        """v0.40.3: a point raised above the ground, dragged, stays at its height
+        under the mouse (the mouse on the plane at its height, not the ground)."""
+        lf = self._lifter()
+        if (not isinstance(ref, int) or not 0 <= ref < len(p.points) or not self.heights_on()
+                or getattr(lf, "rise", None) is None or getattr(ev, "ray", None) is None):
+            return t
+        if abs(self.point_height(ref)) < 1e-12:
+            return t
+        try:
+            uv = lf.plane_uv(ev.ray, lf.to3d(p.points[ref])[lf.frame.k])
+        except Exception:  # noqa: BLE001
+            uv = None
+        return t if uv is None else Target(uv, "free")
+
     def _handle_world(self, p, ref, ev):
         """The mouse on the plane of the handle's depth (it stays under the mouse),
         else ev.world."""
         w = self._handle_depth(p, ref)
         lf = getattr(self.scene, "lifter", None)
+        if (w is None and isinstance(ref, tuple) and len(ref) > 1 and isinstance(ref[1], int)
+                and 0 <= ref[1] < len(p.points) and self.heights_on() and getattr(lf, "rise", None) is not None
+                and abs(self.point_height(ref[1])) > 1e-12):
+            try:
+                w = lf.to3d(p.points[ref[1]])[lf.frame.k]     # v0.40.3: its raised point's height
+            except Exception:  # noqa: BLE001
+                w = None
         if w is not None and getattr(ev, "ray", None) is not None:
             uv = lf.plane_uv(ev.ray, w)
             if uv is not None:
@@ -3354,7 +3538,7 @@ class Session:
             self._finish_stroke(g, ev)
         elif g["mode"] == "grab":
             i = g["index"]
-            if p.kind == CURVE and isinstance(i, int):
+            if p.kind in self.DRAW_KINDS and isinstance(i, int):
                 self.point_sel = i                # v0.40.2: the manipulator goes on it
             if isinstance(i, tuple) and i[0] == "prad" and p.fillets.get(i[1], 0.0) <= 1e-5:
                 p.fillets.pop(i[1], None)         # v0.40.1: dragged onto the point, sharp again
@@ -3401,6 +3585,8 @@ class Session:
                 # v0.30.1 (PC test of 0.30.0): the second click of a circle said nothing
                 self.message = "%s ready: W to validate, Esc to cancel" % LABELS[p.kind]
         self._push_undo()
+        if self.pending is p and not p.needs_more() and self._finish_draw():     # v0.40.3: done -> edit
+            return
         self._changed()
 
     def _push_undo(self):
@@ -3509,6 +3695,8 @@ class Session:
                 return True
             cid = self.scene.create(data)
             self.pending = None
+            if self.settings.edit_after_draw:
+                return self._edit_after_draw(cid, p)
             # v0.39.2 (Romain, 7 déc 6 h 03: « Quand j'appuie sur W, Q, Enter pour
             # toutes les curves : les valide et en sort, prêt pour une nouvelle »):
             # no edit after W; a click on the line edits it again.
@@ -3630,6 +3818,10 @@ class Session:
                 "segments": p.segments,
                 "control_polygon": [list(q) for q in p.ctrl],
             })
+        hs = hauteurs.clean(p.heights, len(p.points))
+        if hs:
+            # v0.40.3: points raised above the ground (no scan)
+            data["heights"] = {str(k): v for k, v in sorted(hs.items())}
         return data
 
     # ------------------------------------------------------------ Bevel Path (v0.26.0)
@@ -5128,5 +5320,6 @@ class Session:
         if gi is not None:
             hot = g["axis"] if (g is not None and g["mode"] == "axis") else self._gizmo_hover
             ov.gizmo = {"at": p.points[gi], "axes": [(1.0, 0.0), (0.0, 1.0)], "hot": hot,
-                        "px": self.GIZMO_PX}
+                        "px": self.GIZMO_PX,
+                        "up": tuple(self._lifter().frame.w()) if self.heights_on() else None}
         return ov

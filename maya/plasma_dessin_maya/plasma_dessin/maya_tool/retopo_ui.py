@@ -118,7 +118,8 @@ SHORTCUTS = ("W / Enter: apply   Esc: cancel   Ctrl+Z: undo a point\n"
              "Pen: click = corner, click-drag = smooth point, click the first point = close\n"
              "Shift + drag a point: round it   Ctrl + drag: segments\n"
              "Orange handle of a rounded point: drag = radius, Ctrl + drag = its segments\n"
-             "Click a point: arrows, drag one = move along that axis\n"
+             "Click a point: arrows, drag one = move along that axis (Ground: up too)\n"
+             "Shape done, W, or its tool clicked again: edit mode (no tool lit)\n"
              "Middle drag: move a point   Click a line: edit it")
 
 
@@ -471,6 +472,9 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         s = self.session.settings
         s.grid_snap = False
         s.curve_auto = False
+        s.edit_after_draw = True     # v0.40.3: a drawing done -> edit mode, click a tool to draw again
+        if self.session.pending is None:
+            self.session.drawing = False
         try:
             self.ctrl.set_auto_side(True)
         except Exception:  # noqa: BLE001
@@ -515,11 +519,22 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.refresh()
 
     def _pick(self, kind):
+        """v0.40.3 (Romain, 7 déc 9 h 43): the lit tool clicked again = the
+        drawing is done, edit mode (no tool lit); another one = a new drawing."""
         s = self.session
         s.settings.grid_snap = False
+        s.settings.edit_after_draw = True
+        if self.ctrl.active and s.tool == kind and s.drawing:
+            s.draw_off()
+            self.refresh()
+            return
+        if self.ctrl.active:
+            s.draw_with(kind)
+        else:
+            self.ctrl.select_tool(kind)
+            s.drawing = True
         if s.pending is None:
             s.set_draw_segments(self._seg_default)
-        self.ctrl.select_tool(kind)
         if kind == CURVE and self.ctrl.active:
             s.settings.curve_auto = False
             s.set_curve_mode("pen")
@@ -657,7 +672,7 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # DRAW
         self.tool_group.setExclusive(False)
         for kind, b in self.tool_buttons.items():
-            b.setChecked(active and s.tool == kind)
+            b.setChecked(active and s.tool == kind and s.drawing)
         self.tool_group.setExclusive(True)
         n = s.draw_segments() if (p is not None and p.kind in s.DRAW_KINDS) else self._seg_default
         if self.segments.value() != n:
@@ -666,9 +681,15 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.segments.blockSignals(False)
             self.seg_row._from_spin(n)
         line = p is not None and p.kind in s.DRAW_KINDS
-        if line:
+        up = "  Ground: the up arrow raises it." if s.heights_on() else ""
+        if line and s.editing is not None:
+            hint = ("Edit mode: drag a point, or click it for its arrows.%s\n"
+                    "W applies. Pen, Circle or Rectangle: a new one." % up)
+        elif line:
             hint = ("Active line: Segments changes it. W applies, Esc cancels."
-                    if s.editing is not None or len(p.points) >= 2 else "Next point...  W applies, Esc cancels.")
+                    if len(p.points) >= 2 else "Next point...  W applies, Esc cancels.")
+        elif active and not s.drawing:
+            hint = "Edit mode: click a line to edit it. Pen, Circle or Rectangle: draw a new one."
         elif active and s.tool in self.tool_buttons:
             hint = {CURVE: "Pen: click = corner, click-drag = smooth point. Shift + drag a point: round it;\n"
                            "its orange handle: drag = radius, Ctrl + drag = segments.\n"
