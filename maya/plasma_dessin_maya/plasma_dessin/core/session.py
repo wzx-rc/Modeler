@@ -1610,6 +1610,8 @@ class Session:
         if p is not None and p.segmentable():
             lo, hi = self._seg_range(p.kind)
             p.segments = geo.clamp(int(n), lo, hi)
+            if p.kind == FREEHAND and getattr(p, "raw", None):
+                self._anchor_from_stroke(p.polyline()[0], p.raw)    # v0.38.7: new points, their place
             if p.kind == CIRCLE:
                 self.settings.circle_segments = p.segments
             elif p.kind == ARC:
@@ -2236,6 +2238,11 @@ class Session:
                             "Shift + drag from a point: continue the stroke"
                             % ("closed" if p.closed else "continued" if keep is not None else "kept as drawn",
                                len(ctrl)))
+        # v0.38.7 (PC test of 0.38.6: the saved Freehand line had 1 anchor, its
+        # two ends, and was laid again from it, 0.19 cm off the stroke, a 148°
+        # kink): each point of the saved line takes its place from the stroke.
+        p.raw = list(raw)
+        self._anchor_from_stroke(p.polyline()[0], raw)
 
     def _kept_segments(self, ctrl):
         """v0.38.6 (PC test of 0.38.4: the saved Freehand line, 64 segments,
@@ -4007,7 +4014,10 @@ class Session:
         elif p is not None and p.editable_curve():
             line, closed = p.polyline()
             ov.pending_line, ov.pending_closed = line, closed
-            ov.smooth_curve = sp.polyline(p.ctrl, 24)
+            if not (p.kind == FREEHAND and self._on_scan()):
+                # v0.38.7: on a scan the line drawn is the one saved, no second
+                # thin curve laid apart from it (the PC test measured one for the other)
+                ov.smooth_curve = sp.polyline(p.ctrl, 24)
             last = len(line) - 1 if not closed else 0
             ov.handles = [(pt, "fixed" if i in (0, last) else "mobile") for i, pt in enumerate(line)]
             if p.controls_visible():

@@ -132,3 +132,34 @@ def _seg_dist(p, a, b):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FreehandAnchors(unittest.TestCase):
+    def test_every_saved_point_has_its_place(self):
+        """v0.38.7 (PC test of 0.38.6: the saved Freehand line had one anchor,
+        and was laid again from it): each point of the line saved is anchored
+        from the stroke, also after a new Segments value."""
+        from plasma_dessin.core.surface import UV
+        from tests.test_core import Pointer, SCALE, project
+        s, scene = new_session(grid_snap=False)
+        lf = Lifter()
+        lf.set_surface(Field(lambda x, y: 0.0), "field")
+        lf.set_frame("+Z")
+        scene.lifter = lf
+        s.set_tool(FREEHAND)
+
+        def e(x, y):
+            w = (x / SCALE, y / SCALE)
+            return Pointer((x, y), UV(w, (w[0], w[1], 0.0), (0.0, 0.0, 1.0)), project)
+        pts = [(100 + 3 * k, 100 + 40 * math.sin(k / 8.0)) for k in range(60)]
+        s.on_move(e(*pts[0]))
+        s.on_press(e(*pts[0]))
+        for q in pts[1:]:
+            s.on_move(e(*q))
+        s.on_release(e(*pts[-1]))
+        p = s.pending
+        line, _ = p.polyline()
+        self.assertTrue(all(lf.anchor(q) is not None for q in line))
+        s.set_segments(p.segments - 3)
+        line, _ = s.pending.polyline()
+        self.assertTrue(all(lf.anchor(q) is not None for q in line))

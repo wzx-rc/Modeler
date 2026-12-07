@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.38.6)
+# PLASMA · Force Lines (v0.38.7)
+
+Fait en v0.38.7 (essai de la 0.38.6) : chaque point de la ligne Freehand enregistrée prend sa place sur le scan depuis le trait (elle n'avait qu'une ancre et se reposait de travers, 0,19 cm et un coude de 148°), aussi après un changement de Segments ; sur un scan, plus de deuxième courbe fine posée à part sous la ligne. 453 tests.
 
 Fait en v0.38.6 (essai de la 0.38.5) : les points d'une Draw Curve sont dessinés sur leur clic (décalés vers l'œil, plus le long de la normale : le 1er point était à 15 px du clic et le clic pour fermer la courbe le ratait) ; un trait Freehand ou Auto Path qui revient sur son départ se ferme ; la ligne Freehand enregistrée prend deux segments par portion du trait (elle s'écartait de 0,4 cm du trait vu). 452 tests.
 
