@@ -1,4 +1,9 @@
-# PLASMA · Force Lines (v0.38.4)
+# PLASMA · Force Lines (v0.38.5)
+
+Fait en v0.38.5 (essai de la 0.38.4) : les points d'Auto Path sont posés sur le scan là où ils sont (à la profondeur du passage du curseur à côté), plus à l'endroit exact du passage, à quelques pixels : le tour de la plaque du viseur faisait 28 angles de plus de 45°. 445 tests.
+
+
+# Avant : v0.38.4
 
 Fait en v0.38.4 (Romain, 7 déc 2026 5 h 01 : « Il faut bien garder le tracé qu'on voit en edit mode / Quand je sors de la curve elle change totalement ») :
 - La ligne enregistrée est celle affichée pendant le tracé / l'édition (même calcul gardé en mémoire), plus reposée autrement à la sortie.

@@ -2265,7 +2265,12 @@ class Session:
             except Exception:  # noqa: BLE001
                 return
             best = min(samples, key=lambda r: (r[0] - q[0]) ** 2 + (r[1] - q[1]) ** 2)
-            lf.remember(tuple(q), best.p3, best.n)
+            place = getattr(lf, "place_near", None)
+            p3 = place(q, best.p3) if place is not None else None
+            # v0.38.5 (PC test of 0.38.4: Auto Path around the visor plate, 28
+            # angles over 45 deg): the point is put on the scan where IT is, at
+            # the depth of the sample, not at the sample (a few px aside)
+            lf.remember(tuple(q), p3 or best.p3, best.n)
 
     def _stroke_ctrl(self, raw, world_per_px, auto=None):
         """Control polygon of a stroke: the vectorization (Auto Path) or the

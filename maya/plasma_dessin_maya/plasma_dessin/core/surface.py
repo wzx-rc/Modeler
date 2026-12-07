@@ -1100,6 +1100,24 @@ class Lifter:
         return pose3d.lay(self.scan, anchors, self.drape_step() * coarse, offset=self.lift_offset,
                           closed=closed, base=base, normals=nrm, view=self.view)
 
+    def place_near(self, p, near3):
+        """v0.38.5: the point of the scan at (u, v) = p, near the depth of near3
+        (a sample of the stroke beside it): pressed along the line of sight."""
+        if self.scan is None or self.plane is not None:
+            return None
+        from . import pose3d
+        fr = self.frame
+        est = fr.to3d(p[0], p[1], near3[fr.k])
+        if self.view is None:
+            return None
+        eye, look, ortho = self.view
+        sv = pose3d._unit(pose3d._mul(look, -1.0)) if ortho else pose3d._unit(pose3d._sub(eye, est))
+        reach = max(4.0 * self.drape_step(), 1.0)
+        h = pose3d.height(self.scan, est, sv, reach, front=True)
+        if h is None:
+            return None
+        return pose3d._add(est, pose3d._mul(sv, h))
+
     def press_line(self, pts3, closed=False):
         """v0.38.1: a flat 3D line (circle, rectangle on the scan) pressed onto
         the scan along the line of sight, smooth (PC test of 0.38.0: a circle

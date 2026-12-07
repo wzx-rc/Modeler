@@ -274,3 +274,17 @@ class StrokeAnchors(unittest.TestCase):
         self.assertIsNotNone(a)
         self.assertEqual(a[0], (0.5, 1.0, 3.0))
         self.assertEqual(lf.anchor((3.9, 0.9))[0], (4.0, 1.0, 3.0))
+
+
+class PlaceNear(unittest.TestCase):
+    def test_point_put_where_it_is(self):
+        """v0.38.5: an Auto Path point takes the scan under ITSELF, at the depth
+        of the stroke sample beside it."""
+        lf = Lifter()
+        lf.set_surface(Field(lambda x, y: 0.1 * x), "field")
+        lf.set_frame("+Z")
+        lf.view = (EYE, (0.0, 0.0, -1.0), False)
+        p3 = lf.place_near((2.0, 1.0), (1.8, 1.0, 0.18))
+        self.assertIsNotNone(p3)
+        self.assertAlmostEqual(p3[2], 0.1 * p3[0], places=4)
+        self.assertAlmostEqual(p3[0], 2.0, delta=0.01)
