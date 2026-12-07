@@ -965,6 +965,9 @@ class MayaScene:
                 # v0.38.1: pressed onto a curved scan along the line of sight (a
                 # circle on the skull floated 2-4 cm in front of it)
                 draw = self.lifter.press_line(pts3, closed=data["closed"])
+                at = getattr(draw, "at", None)
+                if at is not None and len(at) == len(pts3) and all(0 <= i < len(draw) for i in at):
+                    pts3 = [draw[i] for i in at]     # v0.39.5: its vertices on its line
                 surf = {"mesh": self.lifter.name, "offset": self.lifter.offset, "axis": self.lifter.frame.name,
                         "points3d": [list(q) for q in pts3], "primitive": prim.to_dict()}
             else:

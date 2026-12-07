@@ -293,6 +293,10 @@ def current_overlay():
         else:
             ov.mode = "FREE DRAW (follows the scan)"
             ov.prim_map = c._pending_primitive()
+            if ov.prim_map is not None:
+                # v0.39.5: the line drawn is the one saved (corners on the scan, a
+                # pure line between them), not the flat shape
+                ov.prim_line = lambda pts3, closed: lifter.press_line(pts3, closed=closed)
     if c.picking_plane:
         ov.mode = "FLAT PLANE: click a flat face"
         ov.hint = "Click a flat face of the scan: the drawing plane fits it (Esc: cancel)"

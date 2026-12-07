@@ -306,3 +306,132 @@ class Laid(list):
     def __init__(self, pts, at):
         super().__init__(pts)
         self.at = list(at)
+
+
+def _cross3(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _hermite_bend(A, nA, B, nB, t):
+    """Bend of the line between two points of the scan at t (0..1): the cubic
+    leaving A and reaching B in the scan's tangent planes there, minus the
+    straight chord. On a sphere: very close to the great circle."""
+    C = _sub(B, A)
+    L = _len(C)
+    if L < 1e-12:
+        return (0.0, 0.0, 0.0)
+    ta = _sub(C, _mul(nA, _dot(C, nA)))
+    tb = _sub(C, _mul(nB, _dot(C, nB)))
+    ta = _mul(_unit(ta, C), L) if _len(ta) > 1e-12 else C
+    tb = _mul(_unit(tb, C), L) if _len(tb) > 1e-12 else C
+    t2, t3 = t * t, t * t * t
+    h10 = t3 - 2 * t2 + t
+    h11 = t3 - t2
+    # H(t) - (A + t C) = h10 (ta - C) + h11 (tb - C)   (h00 + h01 = 1, h01 = 3t²-2t³)
+    # exact: H = h00 A + h10 ta + h01 B + h11 tb ; chord = A + t C
+    h01 = -2 * t3 + 3 * t2
+    h00 = 1 - h01
+    H = _add(_add(_mul(A, h00), _mul(ta, h10)), _add(_mul(B, h01), _mul(tb, h11)))
+    return _sub(H, _add(A, _mul(C, t)))
+
+
+def pure_line(surface, pts3, keys, step, offset=0.0, closed=False, view=None):
+    """v0.39.5 (Romain, 7 déc 8 h 08: « Ce doit être une ligne logique entre 2
+    points qui se sert du scan pour donner une curvature, sans vouloir
+    précisément snap le scan [...] faire un trait pur »).
+
+    pts3: the drawing's 3D line (flat); keys: {index: (point on the scan,
+    normal)} (its corners). Between two keys the line is the flat line moved
+    onto them, bent by the curvature of the scan at both ends (Hermite); no
+    sample in between is snapped. It is only lifted, smoothly (one sine bump
+    per span), where the scan would hide it. Returns Laid (.at = index of
+    each point of pts3 in the dense line)."""
+    n = len(pts3)
+    ks = sorted(keys)
+    if n < 2 or len(ks) < 2 or (not closed and (ks[0] != 0 or ks[-1] != n - 1)):
+        return None
+    pts = list(pts3) + ([pts3[0]] if closed else [])
+    m = len(pts)
+    key = dict(keys)
+    if closed:
+        key[m - 1] = key[0]
+    ks = sorted(key)
+    # dense samples, the points of the line kept
+    dense, at = [], []
+    for i in range(m - 1):
+        at.append(len(dense))
+        a, b = pts[i], pts[i + 1]
+        k = min(400, max(1, int(math.ceil(_len(_sub(b, a)) / max(step, 1e-9)))))
+        for j in range(k):
+            dense.append(_lerp(a, b, j / float(k)))
+    at.append(len(dense))
+    dense.append(pts[-1])
+    out = list(dense)
+    nrm = [None] * len(dense)
+    for ka, kb in zip(ks, ks[1:]):
+        ia, ib = at[ka], at[kb]
+        (A, nA), (B, nB) = key[ka], key[kb]
+        A0, B0 = dense[ia], dense[ib]
+        acc = [0.0]
+        for j in range(ia + 1, ib + 1):
+            acc.append(acc[-1] + _len(_sub(dense[j], dense[j - 1])))
+        total = max(acc[-1], 1e-12)
+        L = _len(_sub(B, A))
+        reach = max(2.0 * step, 0.25 * L)
+        bumps = []
+        for j in range(ia, ib + 1):
+            t = acc[j - ia] / total
+            q = _add(dense[j], _lerp(_sub(A, A0), _sub(B, B0), t))
+            q = _add(q, _hermite_bend(A, nA, B, nB, t))
+            nv = _unit(_lerp(nA, nB, t), nA)
+            out[j], nrm[j] = q, nv
+            if 0 < j - ia < ib - ia:
+                h = height(surface, q, nv, reach)
+                if h is not None and h > 0:
+                    bumps.append((t, h))
+        # the scan would hide the line: one smooth lift over the span
+        amp = 0.0
+        for t, h in bumps:
+            amp = max(amp, h / max(math.sin(math.pi * t), 0.15))
+        amp = min(amp, 0.3 * L)
+        if amp > 1e-9:
+            for j in range(ia + 1, ib):
+                t = acc[j - ia] / total
+                out[j] = _add(out[j], _mul(nrm[j], amp * math.sin(math.pi * t)))
+    if view is not None:
+        eye, look, ortho = view
+    res = []
+    for q, nv in zip(out, nrm):
+        nv = nv or (0.0, 1.0, 0.0)
+        if view is not None and offset:
+            sv = _unit(_mul(look, -1.0)) if ortho else _unit(_sub(eye, q))
+            res.append(_add(q, _mul(sv, offset / max(abs(_dot(sv, nv)), 0.35))))
+        else:
+            res.append(_add(q, _mul(nv, offset)))
+    if closed:
+        res.pop()
+        at = at[:-1]
+    return Laid(res, at)
+
+
+def corner_keys(pts3, closed, turn_deg=25.0, ring=8):
+    """Indices of the corners of a 3D line (and its ends when open); a round
+    shape (circle: no corner) gets `ring` evenly spaced points."""
+    n = len(pts3)
+    out = []
+    for i in range(n):
+        if not closed and i in (0, n - 1):
+            out.append(i)
+            continue
+        a, b, c = pts3[i - 1], pts3[i], pts3[(i + 1) % n]
+        u, v = _sub(b, a), _sub(c, b)
+        lu, lv = _len(u), _len(v)
+        if lu < 1e-12 or lv < 1e-12:
+            continue
+        cosang = max(-1.0, min(1.0, _dot(u, v) / (lu * lv)))
+        if math.degrees(math.acos(cosang)) > turn_deg:
+            out.append(i)
+    if closed and len(out) < 3:
+        k = max(4, ring)
+        out = sorted(set(int(round(j * n / float(k))) % n for j in range(k)))
+    return out

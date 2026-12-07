@@ -103,3 +103,42 @@ class ConcaveShapeFilled(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PureLineOnASphere(unittest.TestCase):
+    """v0.39.5 (Romain, 7 déc 8 h 08, rectangle on a sphere): a pure line between
+    the corners, bent by the scan, no break."""
+
+    def test_rectangle_follows_the_sphere_without_break(self):
+        R = 30.0
+        f = lambda x, y: math.sqrt(max(R * R - x * x - y * y, 0.0)) - 20.0  # noqa: E731
+        F = Field(f)
+        F.lo, F.hi = (-30, -30, -21), (30, 30, 11)
+        lf = Lifter(offset=0.1)
+        lf.set_surface(F, "sphere")
+        lf.set_frame("+Z")
+        eye = (40.0, 10.0, 40.0)
+        L = math.sqrt(sum(c * c for c in eye))
+        lf.view = (eye, tuple(-c / L for c in eye), False)
+        c = [(-5, -12), (15, -12), (15, 4), (-5, 4)]
+        pts = []
+        for i in range(4):
+            a, b = c[i], c[(i + 1) % 4]
+            pts += [(a[0] + (b[0] - a[0]) * k / 6.0, a[1] + (b[1] - a[1]) * k / 6.0, 5.0) for k in range(6)]
+        out = lf.press_line(pts, closed=True)
+        self.assertEqual(len(out.at), len(pts))
+        radial = [math.dist(q, (0, 0, -20)) - R for q in out]
+        self.assertGreater(min(radial), 0.09)
+        self.assertLess(max(radial), 0.15)
+        turns = []
+        n = len(out)
+        for i in range(n):
+            a, b, cc = out[i - 1], out[i], out[(i + 1) % n]
+            u = [b[k] - a[k] for k in range(3)]
+            v = [cc[k] - b[k] for k in range(3)]
+            lu, lv = math.sqrt(sum(x * x for x in u)), math.sqrt(sum(x * x for x in v))
+            if lu > 1e-9 and lv > 1e-9:
+                turns.append(math.degrees(math.acos(max(-1, min(1, sum(x * y for x, y in zip(u, v)) / (lu * lv))))))
+        turns.sort()
+        self.assertEqual(sum(1 for t in turns if t > 45), 4)   # its 4 corners
+        self.assertLess(turns[-5], 1.0)                       # nothing else breaks

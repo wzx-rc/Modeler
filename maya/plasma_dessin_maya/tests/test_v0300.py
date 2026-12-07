@@ -327,24 +327,14 @@ class FlyingPoints0302(unittest.TestCase):
         # same side: everything
         self.assertIsNone(seen(stub, {"type": "trace", "surface": {"axis": "+X", "points3d": []}}))
 
-    def test_only_snaps_near_the_cursor_are_drawn(self):
+    def test_snap_targets_are_not_drawn(self):
+        """v0.39.5 (Romain, 7 déc 8 h 09: « de petits points qui apparaissent
+        parfois »): the snap targets around the cursor are no longer drawn."""
         s, _ = new_session()
         s.set_tool(TRACE)
         click(s, 100, 100); click(s, 200, 100); click(s, 200, 300)
         s.on_key(VALIDATE)
         s.on_move(ev(105, 100))
-        pts = s.overlay().scene_points
-        self.assertIn((100 / SCALE, 100 / SCALE), [tuple(q) for q in pts])
-        self.assertNotIn((200 / SCALE, 300 / SCALE), [tuple(q) for q in pts])   # 10 cm away
-
-    def test_no_snaps_shown_when_the_cursor_leaves_the_scan(self):
-        s, _ = new_session()
-        s.set_tool(TRACE)
-        click(s, 100, 100); click(s, 200, 100)
-        s.on_key(VALIDATE)
-        s.on_move(ev(105, 100))
-        self.assertTrue(s.overlay().scene_points)
-        s.on_move(ev(105, 100, world=False))               # off the support
         self.assertEqual(s.overlay().scene_points, [])
 
 

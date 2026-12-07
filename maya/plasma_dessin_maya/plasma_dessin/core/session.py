@@ -4512,10 +4512,11 @@ class Session:
         # v0.30.2 (PC test, Romain 15 h 44 « points volants »): the snap points are
         # drawn through the scan (x-ray), those of the far side too; only the ones
         # around the cursor are shown, where a snap can happen.
-        near = self.cursor_world
-        reach = max(6.0 * self.settings.grid_step, 3.0)
-        ov.scene_points = [sp.pos for sp in self._snaps()
-                           if near is not None and geo.dist(sp.pos, near) <= reach]
+        # v0.39.5 (Romain, 7 déc 8 h 09: « il reste encore de petits points qui
+        # apparaissent parfois »): the snap targets around the cursor are no longer
+        # drawn (lifted along the axis, they fell beside the lines seen from 3/4);
+        # a snap still shows, on the point it takes
+        ov.scene_points = []
         p = self.pending
         g = self.gesture
         h = self.hover

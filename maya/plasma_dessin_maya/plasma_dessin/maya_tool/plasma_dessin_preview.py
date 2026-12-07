@@ -190,6 +190,12 @@ class PreviewOverride(omr.MPxDrawOverride):
         def strip(points, closed, flat=False):
             if flat and prim_map is not None and len(points) >= 2:
                 pts3 = prim_map(points)
+                prim_line = getattr(ov, "prim_line", None)
+                if prim_line is not None and len(pts3) >= 3:
+                    try:
+                        pts3 = prim_line(pts3, closed)
+                    except Exception:  # noqa: BLE001 - the flat shape
+                        pass
                 arr = om.MPointArray([om.MPoint(*q) for q in pts3])
                 if closed:
                     arr.append(om.MPoint(*pts3[0]))
@@ -724,7 +730,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.39.4", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.39.5", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

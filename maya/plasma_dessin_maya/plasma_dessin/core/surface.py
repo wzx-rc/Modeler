@@ -1201,8 +1201,53 @@ class Lifter:
             worst = max(worst, abs(h + off))
         if worst <= 0.5 * off + 1e-3 * (getattr(self.scan, "size", None) or 1.0):
             return pts3                     # on a flat face: the flat shape stays exact
+        key = ("press", bool(closed), tuple(tuple(round(c, 6) for c in q) for q in pts3), self.view)
+        hit = self._drapes.get(key)
+        if hit is not None:
+            return hit
+        # v0.39.5 (Romain, 7 déc 8 h 08, rectangle on a sphere: « pas fluide [...] on
+        # dirait des artefacts ») : its corners on the scan, a pure line between
+        # them bent by the scan's curvature (pose3d.pure_line), nothing snapped
+        keys = {}
+        for i in pose3d.corner_keys(pts3, closed):
+            got = self._scan_along_sight(pts3[i], reach)
+            if got is None:
+                keys = None
+                break
+            keys[i] = got
+        if keys:
+            res = pose3d.pure_line(self.scan, [tuple(q) for q in pts3], keys, self.drape_step(), offset=off,
+                                   closed=closed, view=self.view)
+            if res is not None:
+                if len(self._drapes) > 256:
+                    self._drapes.clear()
+                self._drapes[key] = res
+                return res
         return pose3d.lay(self.scan, [None] * len(pts3), self.drape_step(), offset=off,
                           closed=closed, base=[tuple(q) for q in pts3], view=self.view)
+
+    def _scan_along_sight(self, q, reach):
+        """(point, normal toward the eye) of the scan seen through q, the
+        nearest to the eye within reach on both sides of q, or None."""
+        from . import pose3d
+        eye, look, ortho = self.view
+        sv = pose3d._unit(pose3d._mul(look, -1.0)) if ortho else pose3d._unit(pose3d._sub(eye, q))
+        near = getattr(self.scan, "ray_hit_near", None)
+        start = pose3d._add(tuple(q), pose3d._mul(sv, reach))
+        back = pose3d._mul(sv, -1.0)
+        hit = near(start, back, 2.0 * reach) if near is not None else None
+        if hit is None:
+            # seen beside the scan: the scan under it along the axis
+            try:
+                hit = self.sample_near(self.to2d(q))
+            except Exception:  # noqa: BLE001 - a support that cannot be lifted along the axis
+                hit = None
+            if hit is None:
+                return None
+        p3, n = tuple(hit[0]), tuple(hit[1])
+        if pose3d._dot(n, sv) < 0:
+            n = pose3d._mul(n, -1.0)
+        return p3, pose3d._unit(n, sv)
 
     def drape_preview(self, points, closed=False, moving=False):
         """Ligne relevée pour l'aperçu de la vue, redemandée à chaque image.
