@@ -4,13 +4,20 @@ Utilisation dans Maya :
     import plasma_dessin
     plasma_dessin.show()
 """
-__version__ = "0.39.6"
+__version__ = "0.40.0"
+RETOPO_VERSION = "0.1.0"     # WZX Retopo, the simple palette (v0.40.0)
 
 
 def show():
     """Ouvre la palette ancrable."""
     from .maya_tool import palette
     return palette.show()
+
+
+def retopo():
+    """Ouvre WZX Retopo, la palette simple (Pen, Circle, Rectangle ; Fill, Update)."""
+    from .maya_tool import retopo_ui
+    return retopo_ui.show()
 
 
 def stop():

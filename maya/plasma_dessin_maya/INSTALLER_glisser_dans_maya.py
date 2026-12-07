@@ -29,6 +29,10 @@ PREVIEW_NODE = "plasmaDessinPreview"
 WORKSPACE = "plasmaDessinPaletteWorkspaceControl"
 DOC_TAG = "plasma_dessin"
 SHELF_COMMAND = "import plasma_dessin\nplasma_dessin.show()"
+# WZX Retopo (v0.40.0): the simple palette, a green button right of the PLASMA one.
+RETOPO_WORKSPACE = "wzxRetopoPaletteWorkspaceControl"
+RETOPO_TAG = "wzx_retopo"
+RETOPO_COMMAND = "import plasma_dessin\nplasma_dessin.retopo()"
 OWN_SHELF = "PLASMA"   # étagère de PLASMA (jamais un bouton ajouté à une étagère existante)
 
 
@@ -93,13 +97,14 @@ def _stop_running(cmds, lines):
             _log(lines, "tool stopped")
         except Exception as exc:  # noqa: BLE001 - on continue le nettoyage
             _log(lines, "stopping the tool: %s" % exc)
-    try:
-        if cmds.workspaceControl(WORKSPACE, exists=True):
-            cmds.workspaceControl(WORKSPACE, e=True, close=True)
-            cmds.deleteUI(WORKSPACE, control=True)
-            _log(lines, "palette closed")
-    except Exception as exc:  # noqa: BLE001
-        _log(lines, "closing the palette: %s" % exc)
+    for ws in (WORKSPACE, RETOPO_WORKSPACE):
+        try:
+            if cmds.workspaceControl(ws, exists=True):
+                cmds.workspaceControl(ws, e=True, close=True)
+                cmds.deleteUI(ws, control=True)
+                _log(lines, "palette closed (%s)" % ws)
+        except Exception as exc:  # noqa: BLE001
+            _log(lines, "closing the palette: %s" % exc)
     try:
         if cmds.currentCtx() == CTX:
             cmds.setToolTo("selectSuperContext")
@@ -229,7 +234,7 @@ def _shelf_button(cmds, mel, target, lines):
                 cmd = cmds.shelfButton(b, q=True, command=True) or ""
             except Exception:  # noqa: BLE001
                 continue
-            if tag == DOC_TAG or (PACKAGE in cmd and "show()" in cmd):
+            if tag in (DOC_TAG, RETOPO_TAG) or (PACKAGE in cmd and ("show()" in cmd or "retopo()" in cmd)):
                 home = home or shelf
                 cmds.deleteUI(b)
                 removed += 1
@@ -258,9 +263,18 @@ def _shelf_button(cmds, mel, target, lines):
                   ("Diagnostic", "import plasma_dessin\nplasma_dessin.diagnostic()"),
                   ("Stop the tool", "import plasma_dessin\nplasma_dessin.stop()")],
         menuItemPython=[0, 1, 2])
+    # WZX Retopo right after it: the same mark, apple green.
+    green = os.path.join(icons, "wzx_retopo.png").replace("\\", "/")
+    cmds.shelfButton(
+        parent=shelf, label="WZX Retopo", docTag=RETOPO_TAG, image=green, image1=green,
+        annotation="WZX Retopo: the simple palette (Pen, Circle, Rectangle; Fill, Update)",
+        command=RETOPO_COMMAND, sourceType="python",
+        menuItem=[("Open WZX Retopo", RETOPO_COMMAND),
+                  ("Stop the tool", "import plasma_dessin\nplasma_dessin.stop()")],
+        menuItemPython=[0, 1])
     # Les autres étagères ne sont ni touchées ni enregistrées ici (pas de
     # saveAllShelves) : Maya enregistre les étagères à sa fermeture.
-    _log(lines, "PLASMA button %s on the shelf \"%s\"" % ("replaced" if removed else "added",
+    _log(lines, "PLASMA + WZX Retopo buttons %s on the shelf \"%s\"" % ("replaced" if removed else "added",
                                                            shelf.split("|")[-1]))
     return shelf.split("|")[-1]
 

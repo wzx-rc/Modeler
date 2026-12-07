@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.39.6)
+# PLASMA · Force Lines (v0.40.0)
+
+Fait en v0.40.0 (Romain, 7 déc 8 h 48) : **WZX Retopo**, une palette simple sur le même moteur (`plasma_dessin.retopo()`, fenêtre `WZX_Retopo_0.1.0`, bouton vert pomme dans la shelf à droite du bouton PLASMA). En haut Ground / Scan / Flat plane, un liseré, puis deux modes : **DRAW** (vert pomme) = Pen, Circle, Rectangle + Segments (6 par défaut : réglé avant, la prochaine ligne part avec ; ligne active : la change ; Pen = par portion courbe, Circle = autour, Rectangle = chaque coin arrondi) ; **PATCH** (bleu) = Fill, Update, Rings, Support, Size, Keep curve segments, Auto update. Pas de grille (accroche aux points gardée), côté du scan automatique. Rendu hors Maya : `captures/wzx_retopo_v0400.png`. 491 tests.
 
 Fait en v0.39.6 (Romain, 8 h 42) : Draw Curve en **Pen** : Maj + glisser sur un point l'arrondit (arc tangent aux deux côtés, rayon borné à la moitié des côtés voisins, retour à 0 = coin vif, enregistré et relu) ; Ctrl + glisser règle les segments (un Ctrl + clic pose toujours un point sans accroche) ; Ctrl + glisser une poignée la casse toujours. 485 tests.
 

@@ -134,6 +134,7 @@ class Settings:
     pick_px: float = 8.0                   # v0.37.0: a click this near a saved drawing's line edits it
     freehand_step_px: float = 16.0         # Freehand without Auto Path: a point every ... pixels
     arc_segments: int = 8
+    rect_segments: int = 4                 # v0.40.0: rounded corners of a new Rectangle
     fillet_segments: int = 6               # outil Bevel point
     scan_fit: bool = True                  # Circle / Arc / Bevel: one click fits the scan
     fit_angle: float = 18.0                # plasma_retopo "region angle" (deg)
@@ -2000,6 +2001,35 @@ class Session:
     # Ancien nom, gardé pour compatibilité.
     set_circle_segments = set_segments
 
+    DRAW_KINDS = (CURVE, CIRCLE, RECT)
+
+    def draw_segments(self):
+        """WZX Retopo (v0.40.0): the Segments value shown, the active line's
+        (in progress or in edit) or the one the next Pen / Circle / Rectangle
+        takes."""
+        p = self.pending
+        if p is not None and p.kind in self.DRAW_KINDS:
+            return int(p.segments)
+        return int(self.settings.arc_segments)
+
+    def set_draw_segments(self, n):
+        """WZX Retopo (v0.40.0, Romain, 7 déc 8 h 48: « un slider de segmentation,
+        6 par défaut ; si je change avant de prendre le pen, il aura cette
+        segmentation ; si je prends une line active, ça change la line active »).
+        One value for the next Pen (segments of each curved span), Circle
+        (around) and Rectangle (each rounded corner); the active line takes it
+        too. The value stays for the next drawings."""
+        s = self.settings
+        n = max(1, int(n))
+        s.arc_segments = geo.clamp(n, s.curve_min, s.curve_max)
+        s.circle_segments = geo.clamp(n, s.circle_min, s.circle_max)
+        s.rect_segments = geo.clamp(n, 1, 24)
+        p = self.pending
+        if p is not None and p.kind in self.DRAW_KINDS:
+            lo, hi = self._seg_range(p.kind)
+            p.segments = geo.clamp(n, lo, hi)
+        self._changed()
+
     def set_shift(self, held):
         if held == self.shift_held:
             return
@@ -2136,7 +2166,8 @@ class Session:
                             "press": ev.screen}
         elif p is None:
             p = self.pending = Pending(self.tool, [t.pos], segments=(
-                s.circle_segments if self.tool == CIRCLE else 4 if self.tool in (RECT, BEVEL)
+                s.circle_segments if self.tool == CIRCLE else s.rect_segments if self.tool == RECT
+                else 4 if self.tool == BEVEL
                 else s.arc_segments if self.tool in (ARC, CURVE) else s.curve_min))
             if self.tool == CURVE:
                 p.mode = s.curve_mode

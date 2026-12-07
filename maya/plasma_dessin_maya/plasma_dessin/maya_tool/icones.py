@@ -7,6 +7,9 @@ GREEN = "#ff5560"
 VIOLET = "#ab8cff"
 SAND = "#f2bf73"
 BLUE = "#5c9dff"      # polygonal: the meshes PLASMA makes (Fill, Thickness), v0.20.4
+# WZX Retopo (Romain, 7 déc 2026 8 h 48: « un vert pomme pas trop clair »)
+APPLE = "#7fbf3f"
+APPLE_DARK = "#132009"
 KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "fillet", "classic",
          "bevel_path", "curve", "tube_path")
 
@@ -16,7 +19,7 @@ def paint(g, kind, w, h, color=GREEN, weight=1.0, minimal=False):
     Le tracé est fait sur une grille 30 x 22, mise à l'échelle.
     weight: stroke multiplier (small palette icons use a thicker stroke so it
     stays about 1.4 px once scaled down). minimal: no point dots (small icons)."""
-    if kind in ("logo", "group", "container"):
+    if kind in ("logo", "group", "container", "logo_retopo"):
         _paint_brand(g, kind, w, h)
         return
     g.save()
@@ -204,11 +207,13 @@ def _paint_brand(g, kind, w, h):
     size = float(min(w, h))
     g.translate((w - size) / 2.0, (h - size) / 2.0)
     k = size / 24.0
-    if kind == "logo":
+    if kind in ("logo", "logo_retopo"):
+        # The same mark for WZX Retopo, apple green (its shelf button sits right of the pink one).
+        retopo = kind == "logo_retopo"
         g.setPen(QtCore.Qt.NoPen)
-        g.setBrush(QtGui.QColor(GREEN))
+        g.setBrush(QtGui.QColor(APPLE if retopo else GREEN))
         g.drawRoundedRect(QtCore.QRectF(1.5 * k, 1.5 * k, 21 * k, 21 * k), 5 * k, 5 * k)
-        _force_lines(g, 0, 0, size, DARK, max(1.0, 2.2 * k))
+        _force_lines(g, 0, 0, size, APPLE_DARK if retopo else DARK, max(1.0, 2.2 * k))
     elif kind == "container":
         # Path Container (v0.20.2): a solid sand tile holding two drawings (a
         # rectangle and a circle), unlike the green folder of PLASMA_lines
@@ -285,9 +290,10 @@ def tool_icon(kind, w=20, h=15, idle="#d0d0d0", on=GREEN, hover="#ffffff", off="
     return ic
 
 
-def app_icon():
-    """Window icon (title bar, task bar): the PLASMA mark at several sizes."""
+def app_icon(kind="logo"):
+    """Window icon (title bar, task bar): the PLASMA mark at several sizes
+    (kind "logo_retopo": the apple green mark of WZX Retopo)."""
     ic = QtGui.QIcon()
     for px in (16, 20, 24, 32, 48, 64, 128):
-        ic.addPixmap(pixmap("logo", px, px))
+        ic.addPixmap(pixmap(kind, px, px))
     return ic

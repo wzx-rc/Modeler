@@ -109,6 +109,11 @@ def _on_maya_exit(*_):
         diag["palette_supprimee"] = palette.release_at_exit()
     except Exception:  # noqa: BLE001
         diag["palette_supprimee"] = traceback.format_exc()
+    try:
+        from . import retopo_ui
+        diag["retopo_supprimee"] = retopo_ui.release_at_exit()
+    except Exception:  # noqa: BLE001
+        diag["retopo_supprimee"] = traceback.format_exc()
     # Cycles that still hold Maya API objects (the scan's MFnMesh, paths...)
     # or Qt wrappers are freed now, while Maya is there.
     try:

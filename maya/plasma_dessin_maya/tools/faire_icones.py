@@ -50,6 +50,9 @@ for px in (64, 128):   # Attribute Editor header
 # Shelf button (the installed button points to plasma_dessin.png): the PLASMA mark.
 for px, suffix in ((32, ""), (48, "_150"), (64, "_200"), (256, "_256")):
     icones.pixmap("logo", px, px).save(os.path.join(OUT, "plasma_dessin%s.png" % suffix))
+# WZX Retopo shelf button (v0.40.0): the same mark, apple green.
+for px, suffix in ((32, ""), (48, "_150"), (64, "_200"), (256, "_256")):
+    icones.pixmap("logo_retopo", px, px).save(os.path.join(OUT, "wzx_retopo%s.png" % suffix))
 for kind in icones.KINDS:
     if kind == "fillet":
         continue
