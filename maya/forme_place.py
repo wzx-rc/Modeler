@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.10.3"
+VERSION = "0.11.0"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -1040,7 +1040,11 @@ class Placer(QtCore.QObject):
                 pass
 
     def _scan_meshes(self):
-        return [(p, f) for p, f, _ in self._meshes if p.startswith("|" + SCAN_GROUP + "|")]
+        """The scan the tools read: the mesh picked in the SCAN slot, else
+        the one IMPORT SCAN brought in."""
+        root = scan_slot()
+        prefix = (root if root else "|" + SCAN_GROUP) + "|"
+        return [(p, f) for p, f, _ in self._meshes if p.startswith(prefix)]
 
     # ---- detection
     def _raycast(self, ro, rd, only=None, skip=None):
@@ -1074,7 +1078,7 @@ class Placer(QtCore.QObject):
         scans = [p for p, _ in self._scan_meshes()]
         if not scans:
             return None
-        bb = cmds.exactWorldBoundingBox(SCAN_GROUP)
+        bb = cmds.exactWorldBoundingBox(scans)
         mid = om.MPoint((bb[0] + bb[3]) * 0.5, (bb[1] + bb[4]) * 0.5, (bb[2] + bb[5]) * 0.5)
         mid = om.MPoint(_internal(mid.x), _internal(mid.y), _internal(mid.z))
         w = view.widget
@@ -1095,7 +1099,7 @@ class Placer(QtCore.QObject):
         scans = [p for p, _ in self._scan_meshes()]
         if not scans:
             return None
-        bb = cmds.exactWorldBoundingBox(SCAN_GROUP)
+        bb = cmds.exactWorldBoundingBox(scans)
         far = _internal(math.sqrt(sum((bb[i + 3] - bb[i]) ** 2 for i in range(3)))) * 2.0 + p0.distanceTo(plane.o)
         n, v = plane.n, p1 - p0
         du, dv = plane.ax * (v * plane.ax), plane.az * (v * plane.az)
@@ -2115,6 +2119,46 @@ def import_scan(path=None):
     return SCAN_GROUP
 
 
+SCAN_SLOT_KEY = "formePlaceScan"   # fileInfo: the uuid of the mesh picked as the scan (kept with the scene)
+
+
+def scan_slot():
+    """The node picked as the scan (long name), or None (nothing picked, or
+    it is gone)."""
+    try:
+        got = cmds.fileInfo(SCAN_SLOT_KEY, query=True) or []
+    except Exception:
+        return None
+    if not got or not got[0]:
+        return None
+    nodes = cmds.ls(got[0], long=True) or []
+    return nodes[0] if nodes else None
+
+
+def pick_scan(nodes=None):
+    """The scan slot set to the first mesh of `nodes` (default: the
+    selection; a shape or faces count for their object). Its long name, or
+    None when there is no mesh in them."""
+    if nodes is None:
+        nodes = cmds.ls(selection=True, long=True, objectsOnly=True) or []
+    for n in cmds.ls(nodes, long=True, objectsOnly=True) or []:
+        if cmds.nodeType(n) == "mesh":
+            n = (cmds.listRelatives(n, parent=True, fullPath=True) or [n])[0]
+        if n.startswith("|" + RT_GROUP):
+            continue                              # (the retopo's own net is never the scan)
+        if cmds.listRelatives(n, allDescendents=True, type="mesh", fullPath=True):
+            cmds.fileInfo(SCAN_SLOT_KEY, cmds.ls(n, uuid=True)[0])
+            return n
+    return None
+
+
+def clear_scan_slot():
+    try:
+        cmds.fileInfo(remove=SCAN_SLOT_KEY)
+    except Exception:
+        pass
+
+
 def scan_state():
     """(shown, ghost, locked), or None without a scan."""
     if not scan_exists():
@@ -2439,4701 +2483,9 @@ def delete_sample(path):
 
 
 # --------------------------------------------------------------------------
-# Rebuild (a first try): a hard-surface scan read as a modeller would rebuild
-# it by hand, not a dense remesh. Three blocks, kept apart to be merged later:
-#   1. planes: flat regions facing a world axis (within a few degrees), laid
-#      on that axis, as n-gons (what the scan meant, not its wobble);
-#   2. holding bevels: small rounds between two planes, not rebuilt: the
-#      planes run to their meeting line, kept as a green edge for a bevel
-#      at the end, as in normal modelling;
-#   3. form bevels: larger rounds, rebuilt as strips of 8 rows (blue), the
-#      planes stopping at their tangent lines.
-# numpy only (Maya's Python has no scipy). Units: mm.
+# A test scan made here: a dense box, as a scanner would give it
 # --------------------------------------------------------------------------
-
-RB_PLANE_TOL = 7.0      # degrees from a world axis
-RB_MIN_PLANE = 20.0     # mm2
-RB_SMOOTH_MM = 1.3      # mm: how far the normals are averaged (the scan's speckle)
-RB_GROW = 8.0           # mm: how far the planes are grown into the rest
-RB_HOLD_R = 2.5         # mm: below, a holding bevel
-RB_FORM_R_MAX = 25.0    # mm: above, not believed
-RB_SEGMENTS = 8
-RB_CELL = 0.25          # mm: the raster an outline is read on
-RB_SIMPLIFY = 0.8       # mm: outline tolerance (a hand-made outline, not the scan's wobble)
-RB_ON_PLANE = 0.45      # mm: a face this near a plane is on it
-RB_SPLIT = 0.5          # mm: a region spread over more is split by depth
-RB_MERGE = 0.45         # mm: patches of one axis this near in depth are one plane
-RB_THIN = 1.5           # mm: a tail or a slit thinner than this is not drawn
-RB_DETAIL = 3.0         # mm: what stands lower on a plane is a detail: the plane runs under it
-RB_CYL_MAX = 40.0       # mm: the largest round wall looked for
-RB_FINE_R = 3.8         # mm: a round wall this large is cut in 4 x RB_SEGMENTS sides; half under, a quarter under half
-RB_BEND = 0.035         # 1 / mm: a region bending more than this is not a plane
-RB_SYM_MIN = 0.8        # the share of the scan that must fall on itself, mirrored, to call it symmetric
-
-RB_AX = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
-
-
-
-
-# --------------------------------------------------------------------- mesh
-class RbMesh(object):
-    def __init__(self, V, F):
-        self.V, self.F = np.asarray(V, float), np.asarray(F, np.int64)
-        a, b, c = (self.V[self.F[:, i]] for i in range(3))
-        n = np.cross(b - a, c - a)
-        self.A = np.linalg.norm(n, axis=1) * 0.5
-        self.N = n / (2 * self.A + 1e-15)[:, None]
-        self.C = (a + b + c) / 3.0
-        nv = len(self.V)
-        E = np.sort(np.stack([self.F[:, [0, 1]], self.F[:, [1, 2]], self.F[:, [2, 0]]], 1).reshape(-1, 2), 1)
-        key = E[:, 0] * nv + E[:, 1]
-        o = np.argsort(key, kind="stable")
-        ks = key[o]
-        same = np.nonzero(ks[1:] == ks[:-1])[0]
-        self.fa, self.fb = o[same] // 3, o[same + 1] // 3
-        self.el = np.linalg.norm(self.C[self.fa] - self.C[self.fb], axis=1)
-        self.nf = len(self.F)
-
-    def nb_sum(self, X):
-        out = X.copy()
-        for d in range(X.shape[1]):
-            out[:, d] += np.bincount(self.fa, X[self.fb, d], self.nf) + np.bincount(self.fb, X[self.fa, d], self.nf)
-        return out
-
-    def smooth_normals(self, reach=RB_SMOOTH_MM):
-        # one pass reaches one ring: about reach^2 / ring^2 passes (a walk)
-        passes = int(min(max((reach / max(float(np.mean(self.el)), 1e-6)) ** 2, 2), 80))
-        Ns = self.N * self.A[:, None]
-        for _ in range(passes):
-            Ns = self.nb_sum(Ns)
-            Ns /= np.linalg.norm(Ns, axis=1)[:, None] + 1e-15
-        self.Ns = Ns
-        return Ns
-
-    def components(self, edge_mask):
-        L = np.arange(self.nf)
-        a, b = self.fa[edge_mask], self.fb[edge_mask]
-        while True:
-            la, lb = L[a], L[b]
-            ch = la != lb
-            if not ch.any():
-                return L
-            m = np.minimum(la[ch], lb[ch])
-            np.minimum.at(L, la[ch], m)
-            np.minimum.at(L, lb[ch], m)
-            while True:
-                L2 = L[L]
-                if (L2 == L).all():
-                    break
-                L = L2
-
-
-# --------------------------------------------------------------- 1. planes
-def rb_planes(M, tol=RB_PLANE_TOL, min_area=RB_MIN_PLANE):
-    """Regions of faces facing a world axis: label per face (-1: none), and
-    per region its axis normal and offset (area-weighted median)."""
-    dots = M.Ns @ RB_AX.T
-    ax = np.argmax(dots, 1)
-    on = dots[np.arange(M.nf), ax] > np.cos(np.radians(tol))
-    lab_ax = np.where(on, ax, -1)
-    L = M.components((lab_ax[M.fa] == lab_ax[M.fb]) & (lab_ax[M.fa] >= 0))
-    L[~on] = -1
-    ids, inv = np.unique(L, return_inverse=True)
-    area = np.bincount(inv, M.A)
-    keep = (area >= min_area) & (ids >= 0)
-    newid = np.full(len(ids), -1)
-    newid[keep] = np.arange(keep.sum())
-    lab = newid[inv]
-    planes = []
-    out = np.full(M.nf, -1)
-    for r in range(keep.sum()):
-        idx = np.nonzero(lab == r)[0]
-        n = RB_AX[int(np.argmax((M.Ns[idx] * M.A[idx, None]).sum(0) @ RB_AX.T))]
-        d = M.C[idx] @ n
-        # one region may hold several depths (steps joined by gentle slopes)
-        for off in _rb_depths(d, M.A[idx]):
-            on = np.abs(d - off) < RB_ON_PLANE
-            if M.A[idx[on]].sum() < min_area:
-                continue
-            k = len(planes)
-            out[idx[on]] = k
-            planes.append(dict(n=n, o=float(off), area=float(M.A[idx[on]].sum()),
-                               spread=float(np.percentile(np.abs(d[on] - off), 90))))
-    return _rb_merge_coplanar(out, planes)
-
-
-def _rb_merge_coplanar(lab, planes, tol=RB_MERGE):
-    """Patches facing one way at (nearly) one depth are one plane, at their
-    mean depth: what the scan meant, not its wobble."""
-    key = lambda p: int(np.argmax(RB_AX @ p["n"]))
-    groups = []
-    for i in sorted(range(len(planes)), key=lambda i: (key(planes[i]), planes[i]["o"])):
-        p = planes[i]
-        g = groups[-1] if groups else None
-        if g is not None and g["ax"] == key(p) and abs(p["o"] - g["o"]) < tol:
-            w = g["area"] + p["area"]
-            g["o"] = (g["o"] * g["area"] + p["o"] * p["area"]) / w
-            g["area"], g["spread"] = w, max(g["spread"], p["spread"])
-            g["ids"].append(i)
-        else:
-            groups.append(dict(n=p["n"], o=p["o"], area=p["area"], spread=p["spread"], ax=key(p), ids=[i]))
-    remap = np.full(len(planes) + 1, -1)
-    for k, g in enumerate(groups):
-        remap[g["ids"]] = k
-    return remap[lab], [dict(n=g["n"], o=float(g["o"]), area=g["area"], spread=g["spread"], patches=len(g["ids"]))
-                        for g in groups]
-
-
-def _rb_depths(d, w, bin_=0.1):
-    """The depths a region sits at: peaks of its area along its normal."""
-    lo = d.min()
-    h = np.bincount(((d - lo) / bin_).astype(int), w)
-    hs = np.convolve(h, np.ones(5) / 5.0, "same")
-    peaks = [i for i in range(len(hs)) if hs[i] > 0 and hs[i] >= hs[max(i - 6, 0):i + 7].max()]
-    peaks = [p for p in peaks if hs[p] > 0.15 * hs.max()]
-    res = []
-    for p in sorted(peaks, key=lambda p: -hs[p]):
-        c = lo + (p + 0.5) * bin_
-        if all(abs(c - q) > RB_SPLIT for q in res):
-            # the weighted median of the faces round the peak
-            near = np.abs(d - c) < RB_ON_PLANE
-            o = np.argsort(d[near])
-            cw = np.cumsum(w[near][o])
-            res.append(float(d[near][o][np.searchsorted(cw, cw[-1] / 2)]))
-    return res
-
-
-# ------------------------------------------------ growth and plane pairs
-def rb_grow(M, lab, reach=RB_GROW, stop=None):
-    """Each face given to the nearest plane over the surface (within reach;
-    never the faces of `stop`: the round walls)."""
-    dist = np.where(lab >= 0, 0.0, np.inf)
-    owner = lab.copy()
-    free = (lab < 0) if stop is None else ((lab < 0) & ~stop)
-    for _ in range(400):
-        ch = False
-        for a, b in ((M.fa, M.fb), (M.fb, M.fa)):
-            cand = dist[a] + M.el
-            m = (owner[a] >= 0) & (cand < dist[b] - 1e-9) & free[b] & (cand < reach)
-            if not m.any():
-                continue
-            ch = True
-            o = np.lexsort((cand[m], b[m]))
-            bb, cc, oo = b[m][o], cand[m][o], owner[a][m][o]
-            first = np.r_[True, bb[1:] != bb[:-1]]
-            dist[bb[first]] = cc[first]
-            owner[bb[first]] = oo[first]
-        if not ch:
-            break
-    return owner, dist
-
-
-def rb_edges(M, lab, planes, owner, dist, hold_r=RB_HOLD_R):
-    """Where two grown planes meet at an angle: the edge line, its extent, and
-    the round's radius read on the scan (block 2 / block 3)."""
-    m = (owner[M.fa] >= 0) & (owner[M.fb] >= 0) & (owner[M.fa] != owner[M.fb])
-    ra = np.minimum(owner[M.fa][m], owner[M.fb][m])
-    rb = np.maximum(owner[M.fa][m], owner[M.fb][m])
-    P = (M.C[M.fa][m] + M.C[M.fb][m]) * 0.5
-    key = ra * 1000003 + rb
-    edges = []
-    for k in np.unique(key):
-        s = key == k
-        if s.sum() < 6:
-            continue
-        a, b = int(k // 1000003), int(k % 1000003)
-        na, nb = planes[a]["n"], planes[b]["n"]
-        th = np.arccos(np.clip(na @ nb, -1, 1))
-        if th < np.radians(30) or th > np.radians(150):
-            continue
-        d = np.cross(na, nb)
-        d /= np.linalg.norm(d)
-        cab = float(na @ nb)
-        lim = np.cos(min(np.radians(15.0), th / 4.0))
-        tt = P[s] @ d
-        pt = np.linalg.solve(np.array([na, nb, d]), [planes[a]["o"], planes[b]["o"], tt.mean()])
-        for lo, hi, part in _rb_stretches(tt):
-            Ps = P[s][part]
-            # the round: points of the strip, its normal between the two planes'
-            g = ((owner == a) | (owner == b)) & (lab < 0)
-            t = M.C[g] @ d
-            sel = (t > lo) & (t < hi)
-            Cg, Ng = M.C[g][sel], M.Ns[g][sel]
-            # (only what lies round the line: the two planes own faces far from it too)
-            away = np.linalg.norm(np.cross(Cg - pt, d), axis=1)
-            keep = away < 1.5 * RB_FORM_R_MAX
-            Cg, Ng, away = Cg[keep], Ng[keep], away[keep]
-            sa, sb = Cg @ na - planes[a]["o"], Cg @ nb - planes[b]["o"]
-            curve = ((Ng @ na < lim) & (Ng @ nb < lim) & (np.abs(Ng @ d) < 0.35) & (Ng @ na > cab - 0.2)
-                     & (Ng @ nb > cab - 0.2))
-            # a sharp edge (no round): the ridge sits on the line
-            ridge_off = float(np.median(np.linalg.norm(np.cross(Ps - pt, d), axis=1)))
-            if (away < 3.0).sum() >= 6:
-                # (where the two planes' growths met may be off the line: what
-                # lies between the planes, close round the line, says it as well)
-                ridge_off = min(ridge_off, float(np.median(away[away < 3.0])) / 1.5)
-            sharp = dict(a=a, b=b, d=d, p=pt, lo=float(lo), hi=float(hi), r=0.0, c=cab,
-                         convex=bool(np.median(Ps @ na - planes[a]["o"] + Ps @ nb - planes[b]["o"]) < 0),
-                         angle=float(np.degrees(th)), kind="hold", n=len(Ps), fit=ridge_off, cover=0.0)
-            sharp_tol = max(0.5, 1.5 * float(np.mean(M.el)))
-            if curve.sum() < 10:
-                if ridge_off < sharp_tol:
-                    edges.append(sharp)
-                continue
-            convex = bool(np.median(sa[curve] + sb[curve]) < 0)
-            sg = -1.0 if convex else 1.0
-            x, y = sg * sa[curve], sg * sb[curve]
-            ok = (x > 0.02) & (y > 0.02)
-            if ok.sum() < 10:
-                if ridge_off < sharp_tol:
-                    edges.append(sharp)
-                continue
-            # a round of radius r tangent to both planes, whatever their angle
-            # (x, y: depths under the two planes; at 90 degrees r = x + y + sqrt(2 x y))
-            xs, ys = x[ok], y[ok]
-            r = float(np.median((xs + ys + np.sqrt(2 * xs * ys * (1 + cab))) / (1 - cab)))
-            # once more with only what lies as near the line as such a round does
-            nearer = away[curve][ok] < 1.6 * r + 1.5
-            if 10 <= nearer.sum() < len(xs):
-                xs, ys = xs[nearer], ys[nearer]
-                r = float(np.median((xs + ys + np.sqrt(2 * xs * ys * (1 + cab))) / (1 - cab)))
-            # is it a round? the points on its circle, spread over its turn
-            off = np.sqrt(np.maximum((xs - r) ** 2 + (ys - r) ** 2 - 2 * cab * (xs - r) * (ys - r), 0.0) / (1 - cab ** 2))
-            res = float(np.median(np.abs(off - r)))
-            ph = np.degrees(np.arctan2((r - ys) - cab * (r - xs), (r - xs) * np.sqrt(1 - cab ** 2)))
-            cover = float(np.percentile(ph, 90) - np.percentile(ph, 10))
-            kind = "hold" if r < hold_r else ("form" if r <= RB_FORM_R_MAX else "unsure")
-            if kind == "form" and (res > max(0.08 * r, 0.4) or cover < 0.45 * np.degrees(th)):
-                kind = "unsure"
-            if kind == "form" and abs(cab) > 0.05 and (th < np.radians(40.0) or r > 12.0):
-                # two planes at a slant, a wide round between them: more likely one bent surface
-                kind = "unsure"
-            edges.append(dict(a=a, b=b, d=d, p=pt, lo=float(lo), hi=float(hi), r=r, convex=convex, c=cab,
-                              angle=float(np.degrees(th)), kind=kind, n=len(Ps), fit=res, cover=cover))
-    _rb_ends(M, lab, planes, edges)
-    # a form bevel is believed when the scan is there over most of it
-    for e in edges:
-        if e["kind"] != "form":
-            continue
-        na, nb = planes[e["a"]]["n"], planes[e["b"]]["n"]
-        sg = -1.0 if e["convex"] else 1.0
-        cc = e["p"] + sg * e["r"] / (1.0 + e["c"]) * (na + nb)
-        g = np.nonzero(((owner == e["a"]) | (owner == e["b"])) & (lab < 0))[0]
-        X = M.C[g] - cc
-        t = M.C[g] @ e["d"]
-        rad = np.linalg.norm(X - np.outer(X @ e["d"], e["d"]), axis=1)
-        on = (t > e["lo"]) & (t < e["hi"]) & (np.abs(rad - e["r"]) < max(0.4, 0.08 * e["r"]))
-        full = e["r"] * np.radians(e["angle"]) * (e["hi"] - e["lo"])
-        e["support"] = float(M.A[g[on]].sum() / max(full, 1e-9))
-        if e["support"] < 0.35:
-            e["kind"] = "unsure"
-    _rb_trim_holds(planes, edges)
-    return edges
-
-
-def _rb_stretches(tt, gap=2.0):
-    """Where along their line two planes really meet: (lo, hi, which points)
-    per stretch (a gap of `gap` parts two)."""
-    o = np.argsort(tt)
-    cuts = np.nonzero(np.diff(tt[o]) > gap)[0] + 1
-    out = []
-    for g in np.split(o, cuts):
-        if len(g) < 6:
-            continue
-        lo, hi = np.percentile(tt[g], 2), np.percentile(tt[g], 98)
-        if hi - lo >= 1.0:
-            out.append((float(lo), float(hi), g))
-    return out
-
-
-def _rb_trim_holds(planes, edges):
-    """A holding edge between a plane A and a cap q stops where A turns into a
-    form bevel (A, B) that ends on q: at that bevel's tangent line."""
-    for h in edges:
-        if h["kind"] != "hold":
-            continue
-        for f in edges:
-            if f["kind"] != "form" or not set(f.get("caps", {}).values()) & {h["a"], h["b"]}:
-                continue
-            A = ({h["a"], h["b"]} & {f["a"], f["b"]})
-            if len(A) != 1:
-                continue
-            A = A.pop()
-            B = f["b"] if f["a"] == A else f["a"]
-            nb, ob = planes[B]["n"], planes[B]["o"]
-            c = float(h["d"] @ nb)
-            if abs(c) < 0.5:
-                continue
-            lim = f["r"] * (1.0 - f.get("c", 0.0))
-            lim = -lim if f["convex"] else lim
-            # the line's point where it reaches the tangent line on A
-            t = h["p"] @ h["d"] + (lim + ob - h["p"] @ nb) / c
-            if (c > 0) == f["convex"]:
-                h["hi"] = min(h["hi"], t)
-            else:
-                h["lo"] = max(h["lo"], t)
-
-
-def rb_rims(edges, strips):
-    """Where a form bevel meets a cap plane: its end row, a holding edge too
-    (the rim round a rounded corner). Polylines."""
-    out = []
-    forms = [e for e in edges if e["kind"] == "form"]
-    for e, S in zip(forms, strips):
-        for side, j in (("lo", 0), ("hi", 1)):
-            if side in e.get("caps", {}):
-                out.append(np.array([row[j] for row in S]))
-    return out
-
-
-def _rb_ends(M, lab, planes, edges):
-    """An edge runs to the planes across its ends (a box's upright round runs
-    from its bottom to its top), when such a plane is there, near its end."""
-    for e in edges:
-        reach = min(e["r"], 6.0) + 3.0
-        e["caps"] = {}
-        for side in ("lo", "hi"):
-            best = None
-            for q, pl in enumerate(planes):
-                c = float(pl["n"] @ e["d"])
-                if abs(c) < 0.95 or q in (e["a"], e["b"]):
-                    continue
-                t = pl["o"] * c
-                gap = (t - e["hi"]) if side == "hi" else (e["lo"] - t)
-                if gap < -1.0 or gap > reach:
-                    continue
-                end = e["p"] + e["d"] * (t - e["p"] @ e["d"])
-                Cq = M.C[lab == q]
-                if len(Cq) == 0 or np.min(np.linalg.norm(Cq - end, axis=1)) > e["r"] + 4.0:
-                    continue
-                if best is None or abs(gap) < abs(best[0]):
-                    best = (gap, t, q)
-            if best is not None:
-                e[side] = float(best[1])
-                e["caps"][side] = best[2]
-
-
-def rb_strip(e, segments=RB_SEGMENTS, planes=None):
-    """A form bevel as by Maya's Bevel: `segments` rows of one width between
-    its tangent lines on the two planes (whatever their angle). Rows of 3D
-    points: (segments + 1) x 2 (its two ends)."""
-    na, nb = planes[e["a"]]["n"], planes[e["b"]]["n"]
-    r = e["r"]
-    sg = -1.0 if e["convex"] else 1.0
-    cab = float(na @ nb)
-    th = np.arccos(np.clip(cab, -1.0, 1.0))
-    c = e["p"] + sg * r / (1.0 + cab) * (na + nb)
-    ends = [e["p"] + e["d"] * (e["lo"] - e["p"] @ e["d"]), e["p"] + e["d"] * (e["hi"] - e["p"] @ e["d"])]
-    rows = []
-    for i in range(segments + 1):
-        ph = th * i / segments
-        u = -sg * r * (np.sin(th - ph) * na + np.sin(ph) * nb) / np.sin(th)
-        rows.append([c + u + (q - e["p"]) for q in ends])
-    return np.array(rows)
-
-
-
-# ------------------------------------------------- 4. round walls (cylinders)
-def _rb_wall_axis(c):
-    """A round wall's axis (unit): a world axis, or the direction it was read along."""
-    return np.asarray(c["dir"], float) if c.get("dir") is not None else np.eye(3)[c["axis"]]
-
-
-def rb_cyls(M, lab, planes, min_area=RB_MIN_PLANE, rmax=RB_CYL_MAX, sides=4 * RB_SEGMENTS, cell=0.5,
-            min_turn=150.0, dirs=None):
-    """Block 4. The round walls along a world axis (a barrel, a pin, a hole),
-    among the faces no plane has. As the Cylinder tool reads a round, with no
-    drag: each face says where its round's centre is (on its normal's line,
-    as far as its own bend tells); where the centres gather is an axis; round
-    it, the radii that gather are walls, cut where they stop along the axis.
-    With dirs, the walls along those directions instead (a grip's rounds).
-    Returns a label per face (-1: none) and the walls: axis (0..2; 3 with
-    its own dir), c (the centre in _rb_basis(axis)), r, lo, hi, boss (else a
-    hole), a0 and sides (its arc in steps of 360 / of degrees), full."""
-    cyl = np.full(M.nf, -1)
-    out = []
-    need = 0.75 * min_area
-    axes = [(k, np.eye(3)[k]) for k in range(3)] if dirs is None else [(3, np.asarray(d, float)) for d in dirs]
-    for ai, axd in axes:
-        u, v = _rb_basis(axd)
-        cm = (lab < 0) & (cyl < 0) & (np.abs(M.Ns @ axd) < 0.2)
-        if cm.sum() < 100:
-            continue
-        # each face's bend in the section: how its normal turns along the surface
-        # (all of it on the candidates alone, numbered among themselves)
-        cand = np.nonzero(cm)[0]
-        nc = len(cand)
-        loc = np.full(M.nf, -1, np.int64)
-        loc[cand] = np.arange(nc)
-        e = cm[M.fa] & cm[M.fb]
-        fa, fb = loc[M.fa[e]], loc[M.fb[e]]
-        Pu, Pv = M.C[cand] @ u, M.C[cand] @ v
-        th = np.arctan2(M.Ns[cand] @ v, M.Ns[cand] @ u)
-        dth = (th[fb] - th[fa] + np.pi) % (2 * np.pi) - np.pi
-        tm = th[fa] + 0.5 * dth
-        ds = (Pu[fb] - Pu[fa]) * -np.sin(tm) + (Pv[fb] - Pv[fa]) * np.cos(tm)
-        num = np.bincount(fa, dth * ds, nc) + np.bincount(fb, dth * ds, nc)
-        den = np.bincount(fa, ds * ds, nc) + np.bincount(fb, ds * ds, nc)
-        for _ in range(6):
-            num = num + np.bincount(fa, num[fb], nc) + np.bincount(fb, num[fa], nc)
-            den = den + np.bincount(fa, den[fb], nc) + np.bincount(fb, den[fa], nc)
-            top = max(float(den.max()), 1e-30)
-            num, den = num / top, den / top
-        k = num / np.maximum(den, 1e-30)
-        P = np.stack([Pu, Pv], 1)
-        N2 = np.stack([np.cos(th), np.sin(th)], 1)
-        T = M.C[cand] @ axd
-        W = M.A[cand].copy()
-        mn = P.min(0) - 1.0
-        gw, gh = (np.ceil((P.max(0) + 1.0 - mn) / cell).astype(int) + 1)
-        bent = (np.abs(k) > 1.0 / (1.5 * rmax)) & (np.abs(k) < 2.0)
-        Pb, Nb, Rb, Wb = P[bent], N2[bent], 1.0 / k[bent], W[bent]
-        acc = np.zeros(gw * gh)
-        for f in np.geomspace(0.55, 1.9, 20):
-            ij = ((Pb - Nb * (Rb * f)[:, None] - mn) / cell).astype(int)
-            ok = (ij[:, 0] >= 0) & (ij[:, 0] < gw) & (ij[:, 1] >= 0) & (ij[:, 1] < gh)
-            acc += np.bincount(ij[ok, 1] * gw + ij[ok, 0], Wb[ok], gw * gh)
-        acc = acc.reshape(gh, gw)
-        sm = acc.copy()
-        sm[1:] += acc[:-1]
-        sm[:-1] += acc[1:]
-        sm[:, 1:] += acc[:, :-1]
-        sm[:, :-1] += acc[:, 1:]
-        for _ in range(80):
-            kmax = int(np.argmax(sm))
-            if sm.flat[kmax] < need:
-                break
-            cy, cx = divmod(kmax, gw)
-            c0 = np.array([cx + 0.5, cy + 0.5]) * cell + mn
-            sm[max(cy - 3, 0):cy + 4, max(cx - 3, 0):cx + 4] = 0
-            # the faces whose normal's line passes by this centre
-            X = P - c0
-            l = X[:, 0] * N2[:, 0] + X[:, 1] * N2[:, 1]
-            off = np.abs(X[:, 0] * N2[:, 1] - X[:, 1] * N2[:, 0])
-            loc = np.nonzero((W > 0) & (off < 2.5) & (np.abs(l) < rmax + 1.0))[0]
-            near = (off[loc] < 0.8) & (np.abs(l[loc]) > 0.8) & (np.abs(l[loc]) < rmax)
-            if W[loc][near].sum() < need:
-                continue
-            Pl, Nl, ll = P[loc], N2[loc], l[loc]
-            h = np.bincount(((ll[near] + rmax) / 0.1).astype(int), W[loc][near], int(2 * rmax / 0.1) + 2)
-            hs = np.convolve(h, [1, 2, 1], "same")
-            got = []
-            for i in np.argsort(-hs):
-                if hs[i] < 3.0 or len(got) >= 8:
-                    break
-                if all(abs(i - j) >= 5 for j in got):
-                    got.append(int(i))
-            for i in got:
-                r0 = (i + 0.5) * 0.1 - rmax
-                sgn = 1.0 if r0 > 0 else -1.0
-                Wl = W[loc]
-                mem = near & (Wl > 0) & (np.abs(ll - r0) < max(0.3, 0.06 * abs(r0)))
-                c, rr = c0, abs(r0)
-                for _ in range(3):
-                    if mem.sum() < 30:
-                        break
-                    A_ = np.c_[2 * Pl[mem], np.ones(mem.sum())] * Wl[mem, None]
-                    sol = np.linalg.lstsq(A_, (Pl[mem] ** 2).sum(1) * Wl[mem], rcond=None)[0]
-                    c = sol[:2]
-                    rr = float(np.sqrt(max(sol[2] + c @ c, 1e-9)))
-                    X2 = Pl - c
-                    d2 = np.linalg.norm(X2, axis=1)
-                    rad = (X2[:, 0] * Nl[:, 0] + X2[:, 1] * Nl[:, 1]) / np.maximum(d2, 1e-9)
-                    mem = (Wl > 0) & (np.abs(d2 - rr) < max(0.25, 0.04 * rr)) & (rad * sgn > 0.9)
-                if mem.sum() < 30 or np.linalg.norm(c - c0) > 1.5 or rr > rmax or rr < 0.8:
-                    continue
-                X2 = Pl[mem] - c
-                ang = np.arctan2(X2[:, 1], X2[:, 0])
-                glob = loc[mem]
-                for lo, hi, part in _rb_stretches(T[glob], 1.0):
-                    idx = glob[part]
-                    ar = float(W[idx].sum())
-                    ab = np.bincount(((ang[part] + np.pi) / (2 * np.pi) * 72).astype(int) % 72, W[idx], 72)
-                    on = ab > 0.3 * (2 * np.pi * rr * (hi - lo) / 72.0)
-                    cover = float(on.sum() * 5.0)
-                    fit = float(np.median(np.abs(np.linalg.norm(P[idx] - c, axis=1) - rr)))
-                    if ar < need or fit > max(0.15, 0.03 * rr):
-                        continue
-                    # half a turn or more; less (a wide shell) only when large
-                    if not (cover >= min_turn or (cover >= 100.0 and rr >= 6.0 and ar >= 5.0 * min_area)):
-                        continue
-                    cyl[cand[idx]] = len(out)
-                    out.append(dict(axis=ai, c=c.copy(), r=rr, lo=float(lo), hi=float(hi), boss=bool(r0 > 0),
-                                    cover=cover, area=ar, fit=fit, on=on))
-                    if ai == 3:
-                        out[-1]["dir"] = axd.copy()
-                    W[idx] = 0
-    _rb_cyl_clean(out, planes, sides)
-    return cyl, out
-
-
-def _rb_shape(M, mask, rounds=5):
-    """How the faces of mask bend: the shape operator read from how the
-    smooth normals change towards the neighbours (gathered over `rounds`
-    rings). Returns the faces, their strongest bend k1 (1 / mm, over 0 on a
-    boss), the bend across it k2, and the direction of least bend (a
-    round's axis)."""
-    idx = np.nonzero(mask)[0]
-    nc = len(idx)
-    loc = np.full(M.nf, -1, np.int64)
-    loc[idx] = np.arange(nc)
-    e = mask[M.fa] & mask[M.fb]
-    fa, fb = loc[M.fa[e]], loc[M.fb[e]]
-    d = M.C[idx][fb] - M.C[idx][fa]
-    dn = M.Ns[idx][fb] - M.Ns[idx][fa]
-    z0 = np.zeros(len(d))
-    # rows for (W00, W01, W02, W11, W12, W22): W d = dn
-    R = [np.stack([d[:, 0], d[:, 1], d[:, 2], z0, z0, z0], 1), np.stack([z0, d[:, 0], z0, d[:, 1], d[:, 2], z0], 1),
-         np.stack([z0, z0, d[:, 0], z0, d[:, 1], d[:, 2]], 1)]
-    iu = np.triu_indices(6)
-    X = np.zeros((nc, 27))
-    for i in range(3):
-        for c in range(21):
-            w = R[i][:, iu[0][c]] * R[i][:, iu[1][c]]
-            X[:, c] += np.bincount(fa, w, nc) + np.bincount(fb, w, nc)
-        for c in range(6):
-            w = R[i][:, c] * dn[:, i]
-            X[:, 21 + c] += np.bincount(fa, w, nc) + np.bincount(fb, w, nc)
-    for _ in range(rounds):
-        Y = X.copy()
-        for c in range(27):
-            Y[:, c] += np.bincount(fa, X[fb, c], nc) + np.bincount(fb, X[fa, c], nc)
-        X = Y / (float(np.abs(Y[:, :1]).max()) + 1e-30)
-    A6 = np.zeros((nc, 6, 6))
-    A6[:, iu[0], iu[1]] = X[:, :21]
-    A6[:, iu[1], iu[0]] = X[:, :21]
-    tr = np.trace(A6, axis1=1, axis2=2)
-    A6 += (1e-3 * tr / 6 + 1e-30)[:, None, None] * np.eye(6)
-    p = np.linalg.solve(A6, X[:, 21:, None])[:, :, 0]
-    W = np.zeros((nc, 3, 3))
-    W[:, 0, 0], W[:, 0, 1], W[:, 0, 2], W[:, 1, 1], W[:, 1, 2], W[:, 2, 2] = p.T
-    W[:, 1, 0], W[:, 2, 0], W[:, 2, 1] = W[:, 0, 1], W[:, 0, 2], W[:, 1, 2]
-    n = M.Ns[idx]
-    Pm = np.eye(3)[None] - n[:, :, None] * n[:, None, :]
-    ev, evec = np.linalg.eigh(Pm @ W @ Pm)
-    # (the eigenvector along the normal is not a bend)
-    kn = np.argmax(np.abs(np.einsum('fik,fi->fk', evec, n)), axis=1)
-    keep = np.array([[1, 2], [0, 2], [0, 1]])[kn]
-    k = np.take_along_axis(ev, keep, 1)
-    big = np.argmax(np.abs(k), axis=1)
-    ar = np.arange(nc)
-    return idx, k[ar, big], k[ar, 1 - big], evec[ar, :, keep[ar, 1 - big]]
-
-
-def rb_axes(M, mask, planes, rmax=RB_CYL_MAX, min_area=40.0, most=4):
-    """The directions, away from the world axes, along which the faces of
-    mask are round: each face that bends one way only says its axis (its
-    direction of least bend), and where these gather is one. A direction is
-    put on a tilted plane's normal when near one (the round stands on that
-    plane), else made nice as a tilted plane's is. The strongest first."""
-    if int(mask.sum()) < 100:
-        return []
-    idx, k1, k2, d = _rb_shape(M, mask)
-    r = 1.0 / np.maximum(np.abs(k1), 1e-9)
-    m = (np.abs(k2) < 0.3 * np.abs(k1)) & (r > 1.5) & (r < 1.5 * rmax) & (np.abs(d).max(1) < np.cos(np.radians(8.0)))
-    d, w = d[m], M.A[idx][m]
-    if not len(d):
-        return []
-    d = d * np.where(d[:, 1] < 0, -1.0, 1.0)[:, None]
-    el = np.degrees(np.arcsin(np.clip(d[:, 2], -1, 1)))
-    az = np.degrees(np.arctan2(d[:, 1], d[:, 0])) % 360.0
-    H = np.bincount(np.clip(((el + 90) / 2).astype(int), 0, 89) * 180 + np.clip((az / 2).astype(int), 0, 179), w, 90 * 180)
-    out = []
-    left = np.ones(len(d), bool)
-    for _ in range(3 * most):
-        k = int(np.argmax(H))
-        if H[k] <= 0 or len(out) >= most:
-            break
-        i, j = divmod(k, 180)
-        H[k] = 0
-        e0, a0 = np.radians(i * 2 - 89), np.radians(j * 2 + 1)
-        v = np.array([np.cos(e0) * np.cos(a0), np.cos(e0) * np.sin(a0), np.sin(e0)])
-        for _ in range(2):
-            near = left & (np.abs(d @ v) > np.cos(np.radians(6.0)))
-            if not near.any():
-                break
-            dd = d[near] * np.sign(d[near] @ v)[:, None]
-            v = np.linalg.eigh((dd * w[near, None]).T @ dd)[1][:, 2]
-        if not near.any():
-            continue
-        area = float(w[near].sum())
-        left &= ~near
-        H = np.bincount(np.clip(((el[left] + 90) / 2).astype(int), 0, 89) * 180
-                        + np.clip((az[left] / 2).astype(int), 0, 179), w[left], 90 * 180)
-        if area < min_area:
-            continue
-        on = [p["n"] for p in planes if p.get("tilted") and abs(p["n"] @ v) > np.cos(np.radians(4.0))]
-        a = np.asarray(on[0], float) if on else _rb_nice(v)
-        a = a / np.linalg.norm(a)
-        if np.abs(a).max() > 0.9999 or any(abs(a @ q) > 0.9999 for q, _ in out):
-            continue
-        out.append((a * (1.0 if a[int(np.argmax(np.abs(a)))] > 0 else -1.0), area))
-    return [a for a, _ in sorted(out, key=lambda t: -t[1])]
-
-
-def _rb_cyl_clean(cyls, planes, sides):
-    """The walls as they were meant: those round (nearly) one axis share it,
-    an end near a plane square to the axis (or near another wall's end) is on
-    it, an arc starts and stops on the steps of the full circle (`sides` of
-    them for a large wall, fewer for a small one: see RB_FINE_R)."""
-    groups = {}
-    for c in cyls:
-        groups.setdefault(tuple(np.round(_rb_wall_axis(c), 6).tolist()), []).append(c)
-    for key, mine in groups.items():
-        axd = np.array(key)
-        done = set()
-        for c in sorted(mine, key=lambda c: -c["area"]):
-            if id(c) in done:
-                continue
-            grp = [q for q in mine if id(q) not in done and np.linalg.norm(q["c"] - c["c"]) < 0.6]
-            # (a full turn places its centre better than an arc)
-            w = np.array([q["area"] * (q["cover"] / 360.0) ** 2 for q in grp])
-            mean = (np.array([q["c"] for q in grp]) * w[:, None]).sum(0) / w.sum()
-            for q in grp:
-                q["c"] = mean.copy()
-                done.add(id(q))
-        marks = [p["o"] * float(p["n"] @ axd) for p in planes if abs(p["n"] @ axd) > 0.9999]
-        for c in mine:
-            for key in ("lo", "hi"):
-                near = [m for m in marks if abs(m - c[key]) < 1.0]
-                if near:
-                    c[key] = float(min(near, key=lambda m: abs(m - c[key])))
-    for c in cyls:
-        on = c.pop("on")
-        # (a small round is not cut as fine as a large one: sides about 0.8 mm long at least)
-        of = sides if c["r"] >= RB_FINE_R else max(sides // 2 if c["r"] >= 0.5 * RB_FINE_R else sides // 4, 4)
-        step = 2 * np.pi / of
-        c["of"] = of
-        c["full"] = bool(c["cover"] >= 300.0)
-        if c["full"]:
-            c["a0"], c["sides"] = 0.0, of
-            continue
-        # the arc: all but the widest empty run of the circle
-        n = len(on)
-        best, run, start = (0, 0), 0, 0
-        for i in range(2 * n):
-            if not on[i % n]:
-                if run == 0:
-                    start = i
-                run += 1
-                if run > best[0]:
-                    best = (min(run, n), start)
-            else:
-                run = 0
-        a0 = (best[1] + best[0]) % n * (2 * np.pi / n) - np.pi
-        span = (n - best[0]) * (2 * np.pi / n)
-        c["a0"] = float(np.round(a0 / step) * step)
-        c["sides"] = int(max(np.round((a0 + span - c["a0"]) / step), 2))
-
-
-def rb_cyl_mesh(c):
-    """A round wall as a tube of quads, one span long: its points (3D) and
-    its quads (looking out of a boss, into a hole)."""
-    a = _rb_wall_axis(c)
-    u, v = _rb_basis(a)
-    n = c["sides"]
-    k = n if c["full"] else n + 1
-    t = c["a0"] + (2 * np.pi / c["of"]) * np.arange(k)
-    ring = (c["c"][0] + c["r"] * np.cos(t))[:, None] * u + (c["c"][1] + c["r"] * np.sin(t))[:, None] * v
-    pts = np.vstack([ring + a * c["lo"], ring + a * c["hi"]])
-    quads = []
-    for i in range(n):
-        j = (i + 1) % k
-        q = [i, j, k + j, k + i]
-        quads.append(q if c["boss"] else q[::-1])
-    return pts, quads
-
-
-# ------------------------------------------- 1b. planes facing any way
-def _rb_nice(n, flat=4.0, snap=2.5):
-    """A plane's normal as it was meant: a world axis when nearly one; else
-    square to a world axis when nearly so, its angle on a multiple of 15
-    degrees when near one, else on a whole degree; else as read."""
-    n = np.asarray(n, float) / np.linalg.norm(n)
-    k = int(np.argmax(np.abs(n)))
-    if np.degrees(np.arccos(min(abs(n[k]), 1.0))) < flat:
-        out = np.zeros(3)
-        out[k] = np.sign(n[k])
-        return out
-    small = np.abs(n) < np.sin(np.radians(flat))
-    if small.sum() == 1:
-        z = int(np.argmax(small))
-        i, j = (z + 1) % 3, (z + 2) % 3
-        ang = np.degrees(np.arctan2(n[j], n[i]))
-        q = round(ang / 15.0) * 15.0
-        ang = q if abs(ang - q) < snap else round(ang)
-        out = np.zeros(3)
-        out[i], out[j] = np.cos(np.radians(ang)), np.sin(np.radians(ang))
-        return out
-    return n
-
-
-def rb_dirs(N, w, tol, min_area, most=48, B=24):
-    """The ways the faces look most: the peaks of their normals, by area."""
-    idx = np.arange(len(N))
-    ax = np.argmax(np.abs(N), 1)
-    den = np.abs(N[idx, ax]) + 1e-12
-    a, b = N[idx, (ax + 1) % 3] / den, N[idx, (ax + 2) % 3] / den
-    key = (((ax * 2 + (N[idx, ax] > 0)) * B + np.clip(((a + 1) * 0.5 * B).astype(int), 0, B - 1)) * B
-           + np.clip(((b + 1) * 0.5 * B).astype(int), 0, B - 1))
-    left = w.copy()
-    c4, ct = np.cos(np.radians(4.0)), np.cos(np.radians(tol))
-    dirs = []
-    for _ in range(most):
-        h = np.bincount(key, left, 6 * B * B)
-        k = int(np.argmax(h))
-        if h[k] < 0.3 * min_area:
-            break
-        m = (key == k) & (left > 0)
-        n = (N[m] * left[m, None]).sum(0)
-        n /= np.linalg.norm(n)
-        for _ in range(3):
-            mm = (N @ n > c4) & (left > 0)
-            if not mm.any():
-                break
-            n = (N[mm] * left[mm, None]).sum(0)
-            n /= np.linalg.norm(n)
-        mm = (N @ n > ct) & (left > 0)
-        if left[mm].sum() >= 2 * min_area:
-            dirs.append(n)
-        left[mm | m] = 0
-    return dirs
-
-
-def _rb_bend(P2, D2, w):
-    """How much a region bends (1 / mm): its normals' drift over its positions."""
-    X = np.c_[P2 - np.average(P2, axis=0, weights=w), np.ones(len(P2))] * w[:, None]
-    S = np.linalg.lstsq(X, D2 * w[:, None], rcond=None)[0][:2].T
-    return float(np.abs(np.linalg.eigvalsh(0.5 * (S + S.T))).max())
-
-
-def rb_tilted(M, lab, planes, taken=None, tol=RB_PLANE_TOL, min_area=RB_MIN_PLANE):
-    """Second pass, block 1: the planes facing any way, among the faces the
-    first pass (and the round walls: `taken`) left. The ways the faces look
-    most are made nice (_rb_nice), their regions cut by depth as the first
-    pass does; a region that bends is not a plane. Adds to `planes` (tilted:
-    True when not a world plane) and returns the labels."""
-    free = lab < 0
-    if taken is not None:
-        free = free & ~taken
-    fi = np.nonzero(free)[0]
-    lab = lab.copy()
-    if len(fi) < 10:
-        return lab
-    dirs = []
-    for n in rb_dirs(M.Ns[fi], M.A[fi], tol, min_area):
-        q = _rb_nice(n)
-        if not any(q @ d > 0.9999 for d in dirs):
-            dirs.append(q)
-    if not dirs:
-        return lab
-    D = np.array(dirs)
-    best = np.zeros(len(fi), int)
-    top = np.full(len(fi), -1.0)
-    for k, d in enumerate(D):
-        c = M.Ns[fi] @ d
-        m = c > top
-        best[m], top[m] = k, c[m]
-    on = top > np.cos(np.radians(tol))
-    lab_d = np.full(M.nf, -1)
-    lab_d[fi[on]] = best[on]
-    L = M.components((lab_d[M.fa] == lab_d[M.fb]) & (lab_d[M.fa] >= 0))
-    L[lab_d < 0] = -1
-    ids, inv = np.unique(L, return_inverse=True)
-    area = np.bincount(inv, M.A)
-    found = []
-    for g in np.nonzero((area >= min_area) & (ids >= 0))[0]:
-        idx = np.nonzero(inv == g)[0]
-        kd = int(lab_d[idx[0]])
-        n = D[kd]
-        u, v = _rb_basis(n)
-        d = M.C[idx] @ n
-        for off in _rb_depths(d, M.A[idx]):
-            onp = np.abs(d - off) < RB_ON_PLANE
-            ar = float(M.A[idx[onp]].sum())
-            if ar < min_area:
-                continue
-            j = idx[onp]
-            if len(j) > 4000:
-                j = j[::len(j) // 4000]
-            bend = _rb_bend(np.stack([M.C[j] @ u, M.C[j] @ v], 1), np.stack([M.Ns[j] @ u, M.Ns[j] @ v], 1),
-                            M.A[j] / M.A[j].mean())
-            if bend > RB_BEND:
-                continue
-            found.append(dict(k=kd, n=n, o=float(off), area=ar, idx=idx[onp],
-                              spread=float(np.percentile(np.abs(d[onp] - off), 90))))
-    # patches of one way at (nearly) one depth are one plane, a first pass plane when one is there
-    found.sort(key=lambda f: (f["k"], f["o"]))
-    last, had = None, len(planes)
-    for f in found:
-        world = float(np.abs(f["n"]).max()) > 0.9999
-        home = None
-        if world:
-            for q, p in enumerate(planes):
-                if p["n"] @ f["n"] > 0.9999 and abs(p["o"] - f["o"]) < RB_MERGE:
-                    home = q
-        if home is None and last is not None and last[0] == f["k"] and abs(planes[last[1]]["o"] - f["o"]) < RB_MERGE:
-            home = last[1]
-        if home is None:
-            home = len(planes)
-            planes.append(dict(n=f["n"], o=f["o"], area=0.0, spread=f["spread"], patches=0, tilted=not world))
-        p = planes[home]
-        if home >= had:
-            # one of this pass: at its patches' mean depth
-            p["o"] = float((p["o"] * p["area"] + f["o"] * f["area"]) / (p["area"] + f["area"]))
-        p["area"] += f["area"]
-        p["patches"] = p.get("patches", 1) + 1
-        lab[f["idx"]] = home
-        last = (f["k"], home)
-    return lab
-
-
-def rb_explained(M, lab, cyl, planes, owner, edges):
-    """Which faces of the scan the reconstruction accounts for: those on a
-    plane (or grown to it and lying on it), on a round wall, or in a form
-    bevel's round."""
-    ok = (lab >= 0) | (cyl >= 0)
-    o = np.array([p["o"] for p in planes] + [0.0])
-    n = np.array([p["n"] for p in planes] + [[0.0, 0.0, 0.0]])
-    own = np.where(owner >= 0, owner, len(planes))
-    ok |= (owner >= 0) & (np.abs(np.einsum("ij,ij->i", M.C, n[own]) - o[own]) < RB_ON_PLANE)
-    for e in edges:
-        if e["kind"] != "form":
-            continue
-        na, nb = planes[e["a"]]["n"], planes[e["b"]]["n"]
-        sg = -1.0 if e["convex"] else 1.0
-        c = e["p"] + sg * e["r"] / (1.0 + e.get("c", 0.0)) * (na + nb)
-        X = M.C - c
-        t = M.C @ e["d"]
-        rad = np.linalg.norm(X - np.outer(X @ e["d"], e["d"]), axis=1)
-        ok |= ((owner == e["a"]) | (owner == e["b"])) & (t > e["lo"]) & (t < e["hi"]) & \
-            (np.abs(rad - e["r"]) < max(0.4, 0.08 * e["r"]))
-    return ok
-
-
-def rb_read(V, F, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simplify=RB_SIMPLIFY,
-            min_area=RB_MIN_PLANE, detail=RB_DETAIL, tilted=True, round_walls=True, symmetry=True,
-            step_walls=True, close=True, ribs=True, say=None):
-    """The whole reading of a scan (points in mm, triangles), with no Maya:
-    1. the planes of the world; 2. the round walls along the world's axes and
-    the planes facing any way, in what the first pass left; then the edges
-    (holding, form), the outlines. A dict of all of it."""
-    say = say or (lambda *_: None)
-    M = RbMesh(V, F)
-    M.smooth_normals()
-    say("Planes...")
-    lab, planes = rb_planes(M, tol, min_area)
-    first = len(planes)
-    cyl, walls = np.full(M.nf, -1), []
-    if round_walls:
-        say("Round walls...")
-        cyl, walls = rb_cyls(M, lab, planes, min_area, sides=4 * segments)
-    if tilted:
-        say("Tilted planes...")
-        lab = rb_tilted(M, lab, planes, cyl >= 0, tol, min_area)
-    sym = None
-    if symmetry:
-        say("Symmetry...")
-        sym = rb_symmetry(M, planes, walls)
-    owner, dist = rb_grow(M, lab, stop=cyl >= 0)
-    say("Edges...")
-    edges = rb_edges(M, lab, planes, owner, dist, hold_r)
-    if sym is not None:
-        _rb_sym_edges(planes, edges, sym)
-    say("Outlines...")
-    outs = rb_outlines(M, planes, owner, edges, tol=simplify, lab=lab, detail=detail, segments=segments,
-                       hold_r=hold_r, min_area=min_area, cyls=walls, sym=sym)
-    forms = [e for e in edges if e["kind"] == "form"]
-    strips = [rb_strip(e, segments, planes) for e in forms]
-    rims = rb_rims(edges, strips)
-    # how even the rows of a bevel are: the widest minus the narrowest, over the mean (0 = all alike)
-    spread = 0.0
-    for S in strips:
-        w = np.linalg.norm(S[1:, 0] - S[:-1, 0], axis=1)
-        spread = max(spread, float((w.max() - w.min()) / max(w.mean(), 1e-9)))
-    holds = [e for e in edges if e["kind"] == "hold"]
-    for e in forms:
-        e["na"], e["nb"] = planes[e["a"]]["n"], planes[e["b"]]["n"]
-    say("Step walls...")
-    drawn = rb_cover(M, planes, outs, walls, forms)
-    steps = rb_steps(M, planes, outs, drawn, sym) if step_walls else []
-    # what the scan has that nothing drawn accounts for (the red)
-    # the top of a wall where the scan had a bevel: a holding edge too
-    rims = rims + [w["top"] for w in steps if w["bevel"] >= 0.25]
-    ok = rb_cover(M, planes, outs, walls, forms, steps) | rb_cover_holds(M, holds)
-    if round_walls and ribs:
-        # 3. the ribs: the rounds of less than half a turn, in what nothing accounts for yet (the
-        # round of an edge between two planes is its green edge or its blue bevel, never a wall)
-        say("Ribs...")
-        taken = ok | (cyl >= 0) | rb_cover_holds(M, [dict(e, r=min(e["r"], 3.0)) for e in edges
-                                                     if e["kind"] == "unsure" and e.get("r")])
-        cyl2, more = rb_cyls(M, np.where(taken, 0, lab), planes, min_area, sides=4 * segments, min_turn=110.0)
-        cyl[cyl2 >= 0] = cyl2[cyl2 >= 0] + len(walls)
-        walls = walls + more
-        if more:
-            ok = rb_cover(M, planes, outs, walls, forms, steps) | rb_cover_holds(M, holds)
-        if tilted:
-            # 4. the rounds along no world axis (a grip's back): where the left faces' axes gather
-            say("Tilted rounds...")
-            taken = taken | ok | (cyl >= 0)
-            dirs = rb_axes(M, ~taken & (lab < 0), planes)
-            cyl3, more = rb_cyls(M, np.where(taken, 0, lab), planes, min_area, sides=4 * segments, min_turn=110.0,
-                                 dirs=dirs) if dirs else (None, [])
-            for c in more:
-                # (a round whose axis lies in the mirror, near it: on it)
-                if sym is not None and abs(c["dir"][sym["axis"]]) < 1e-6:
-                    ua, va = _rb_basis(c["dir"])
-                    j = 0 if abs(ua[sym["axis"]]) > 0.5 else 1
-                    w = float((ua if j == 0 else va)[sym["axis"]])
-                    if abs(c["c"][j] * w - sym["s"]) < 1.2:
-                        c["c"][j] = sym["s"] * w
-            if more:
-                cyl[cyl3 >= 0] = cyl3[cyl3 >= 0] + len(walls)
-                walls = walls + more
-                ok = rb_cover(M, planes, outs, walls, forms, steps) | rb_cover_holds(M, holds)
-    closed = None
-    if close:
-        say("Closing...")
-        closed = rb_closed(M, planes, outs, walls, edges, lab, cyl, segments)
-    return dict(M=M, lab=lab, planes=planes, first=first, cyl=cyl, walls=walls, owner=owner, edges=edges, sym=sym,
-                outs=outs, forms=forms, holds=holds, strips=strips, steps=steps, closed=closed,
-                rims=rims, spread=spread, ok=ok, explained=float(M.A[ok].sum() / M.A.sum()))
-
-
-
-# ------------------------------------------------------------- symmetry
-def _rb_mirror(P, k, s):
-    """Points mirrored across the plane (axis k) = s."""
-    Q = np.array(P, float)
-    Q[..., k] = 2.0 * s - Q[..., k]
-    return Q
-
-
-def rb_symmetry(M, planes, walls):
-    """The mirror plane of the object, when it has one square to a world
-    axis: where the scan, mirrored, falls on itself best (by cells of 2.5 mm,
-    then finer), then set by what was read (the middles of planes facing each
-    other, the round walls' centres). Both sides are then read together: the
-    planes that are each other's mirror are set truly so (p["mirror"]: the
-    other plane, itself when it crosses the mirror, -1), the round walls
-    too. Returns dict(axis, s, score) or None."""
-    def cells(P, size):
-        q = np.floor(P / size).astype(np.int64) + 100000
-        return (q[:, 0] * 400000 + q[:, 1]) * 400000 + q[:, 2]
-    S = M.V[::max(len(M.V) // 120000, 1)]
-    occ = np.unique(cells(M.V, 2.5))
-    best = (0.0, 0, 0.0)
-    for k in range(3):
-        lo, hi = float(M.V[:, k].min()), float(M.V[:, k].max())
-        for s in np.arange(0.5 * (lo + hi) - 0.15 * (hi - lo), 0.5 * (lo + hi) + 0.15 * (hi - lo) + 0.25, 0.5):
-            key = cells(_rb_mirror(S, k, s), 2.5)
-            i = np.clip(np.searchsorted(occ, key), 0, len(occ) - 1)
-            score = float((occ[i] == key).mean())
-            if score > best[0]:
-                best = (score, k, float(s))
-    score, k, s = best
-    if score < RB_SYM_MIN:
-        return None
-    occ = np.unique(cells(M.V, 0.6))
-    fine = []
-    for t in np.arange(s - 0.7, s + 0.75, 0.1):
-        key = cells(_rb_mirror(S, k, t), 0.6)
-        i = np.clip(np.searchsorted(occ, key), 0, len(occ) - 1)
-        fine.append((float((occ[i] == key).mean()), float(t)))
-    s = max(fine)[1]
-    # what was read says it finer: planes facing each other, the round walls' centres
-    vals, wts = [], []
-    for p in planes:
-        for q in planes:
-            if p["n"][k] > 0.9999 and q["n"][k] < -0.9999 and abs(0.5 * (p["o"] - q["o"]) - s) < 0.6:
-                vals.append(0.5 * (p["o"] - q["o"]))
-                wts.append(min(p["area"], q["area"]))
-    for c in walls:
-        if c["axis"] != k:
-            ua, va = _rb_basis(np.eye(3)[c["axis"]])
-            x = float((c["c"][0] * ua + c["c"][1] * va)[k])
-            if abs(x - s) < 1.2 and c["cover"] >= 300.0:
-                vals.append(x)
-                wts.append(4.0 * c["area"] * (c["cover"] / 360.0) ** 2)
-    if vals:
-        s = float(np.average(vals, weights=wts))
-    e = np.eye(3)[k]
-    for p in planes:
-        p["mirror"] = -1
-    for i, p in enumerate(planes):
-        if abs(p["n"][k]) < 1e-6:
-            p["mirror"] = i
-            continue
-        n2, o2 = p["n"] - 2 * p["n"][k] * e, p["o"] - 2 * s * p["n"][k]
-        near = [(abs(q["o"] - o2), j) for j, q in enumerate(planes) if j != i and q["n"] @ n2 > 0.9995
-                and abs(q["o"] - o2) < 0.8]
-        if near:
-            p["mirror"] = min(near)[1]
-    for i, p in enumerate(planes):
-        j = p["mirror"]
-        if j >= 0 and j != i and planes[j]["mirror"] != i:
-            p["mirror"] = -1
-    for i, p in enumerate(planes):
-        j = p["mirror"]
-        if j > i:
-            q = planes[j]
-            err = q["o"] - (p["o"] - 2 * s * p["n"][k])
-            p["o"], q["o"] = float(p["o"] + 0.5 * err), float(q["o"] - 0.5 * err)
-            q["n"] = p["n"] - 2 * p["n"][k] * e
-    # the round walls
-    for c in walls:
-        c["mirror"] = False
-    for i, c in enumerate(walls):
-        if c["axis"] == k:
-            twin = [q for q in walls[i:] if q["axis"] == k and np.linalg.norm(q["c"] - c["c"]) < 0.8
-                    and abs(q["r"] - c["r"]) < 0.4 and abs(q["lo"] + c["hi"] - 2 * s) < 1.5
-                    and abs(q["hi"] + c["lo"] - 2 * s) < 1.5]
-            if twin and not c["mirror"]:
-                q = twin[0]
-                r, cc = 0.5 * (c["r"] + q["r"]), 0.5 * (c["c"] + q["c"])
-                h0, h1 = 0.5 * (c["hi"] - q["lo"]), 0.5 * (q["hi"] - c["lo"])     # their ends' distances to the mirror
-                c["r"] = q["r"] = float(r)
-                c["c"], q["c"] = cc.copy(), cc.copy()
-                c["hi"], q["lo"] = float(s + 0.5 * h0 + 0.5 * (c["hi"] - s)) if q is c else float(s + h0), float(s - h0)
-                c["lo"], q["hi"] = float(s - h1), float(s + h1)
-                c["mirror"] = q["mirror"] = True
-            continue
-        ua, va = _rb_basis(np.eye(3)[c["axis"]])
-        j = 0 if abs(ua[k]) > 0.5 else 1
-        w = float((ua if j == 0 else va)[k])
-        if abs(c["c"][j] * w - s) < 1.2:
-            c["c"][j] = s * w
-            c["mirror"] = True
-            continue
-        for q in walls[i + 1:]:
-            if (q["axis"] == c["axis"] and not q["mirror"] and abs(q["r"] - c["r"]) < 0.4
-                    and abs(q["c"][j] * w + c["c"][j] * w - 2 * s) < 0.8 and abs(q["c"][1 - j] - c["c"][1 - j]) < 0.8
-                    and abs(q["lo"] - c["lo"]) < 1.5 and abs(q["hi"] - c["hi"]) < 1.5):
-                half = 0.5 * (c["c"][j] * w - q["c"][j] * w)
-                c["c"][j], q["c"][j] = (s + half) * w, (s - half) * w
-                c["c"][1 - j] = q["c"][1 - j] = 0.5 * (c["c"][1 - j] + q["c"][1 - j])
-                for key in ("r", "lo", "hi"):
-                    c[key] = q[key] = float(0.5 * (c[key] + q[key]))
-                c["mirror"] = q["mirror"] = True
-                break
-    return dict(axis=k, s=s, score=score)
-
-
-def _rb_sym_edges(planes, edges, sym):
-    """Both sides read together: an edge and its mirror take one kind and one
-    radius (the better read of the two); an edge read on one side only is
-    given to the other."""
-    k, s = sym["axis"], sym["s"]
-    mir = [p.get("mirror", -1) for p in planes]
-    by = {}
-    for e in edges:
-        by.setdefault((e["a"], e["b"]), []).append(e)
-    rank = {"form": 2, "hold": 1, "unsure": 0}
-
-    def ends(e):
-        return [e["p"] + e["d"] * (t - e["p"] @ e["d"]) for t in (e["lo"], e["hi"])]
-
-    new = []
-    for e in list(edges):
-        a2, b2 = mir[e["a"]], mir[e["b"]]
-        if a2 < 0 or b2 < 0 or e.get("twin"):
-            continue
-        A, B = min(a2, b2), max(a2, b2)
-        E0, E1 = [_rb_mirror(q, k, s) for q in ends(e)]
-        d2 = np.cross(planes[A]["n"], planes[B]["n"])
-        d2 /= np.linalg.norm(d2)
-        t0, t1 = sorted((float(E0 @ d2), float(E1 @ d2)))
-        twins = [f for f in by.get((A, B), []) if f is not e and not f.get("twin")
-                 and min(f["hi"], t1) - max(f["lo"], t0) > 0.3 * min(f["hi"] - f["lo"], t1 - t0)]
-        if (A, B) == (e["a"], e["b"]):
-            # it crosses the mirror (or lies in it): its two ends at one distance
-            if abs(e["d"][k]) > 0.9:
-                half = 0.5 * (e["hi"] - e["lo"])
-                mid = s * np.sign(e["d"][k])
-                if abs(0.5 * (e["hi"] + e["lo"]) - mid) < 1.5:
-                    e["lo"], e["hi"] = float(mid - half), float(mid + half)
-            if not twins:
-                continue
-        if twins:
-            f = max(twins, key=lambda f: min(f["hi"], t1) - max(f["lo"], t0))
-            lead = e if (rank[e["kind"]], e.get("n", 0)) >= (rank[f["kind"]], f.get("n", 0)) else f
-            if e["kind"] == f["kind"] == "form":
-                e["r"] = f["r"] = 0.5 * (e["r"] + f["r"])
-            else:
-                for key in ("kind", "r", "convex"):
-                    e[key] = f[key] = lead[key]
-            # one extent, mirrored
-            F0, F1 = [_rb_mirror(q, k, s) for q in ends(f)]
-            u0, u1 = sorted((float(F0 @ e["d"]), float(F1 @ e["d"])))
-            if "lo" not in e.get("caps", {}):
-                e["lo"] = 0.5 * (e["lo"] + u0)
-            if "hi" not in e.get("caps", {}):
-                e["hi"] = 0.5 * (e["hi"] + u1)
-            E0, E1 = [_rb_mirror(q, k, s) for q in ends(e)]
-            f["lo"], f["hi"] = sorted((float(E0 @ f["d"]), float(E1 @ f["d"])))
-            e["twin"] = f["twin"] = True
-        elif e["kind"] in ("form", "hold"):
-            m = dict(e, a=A, b=B, d=d2, p=_rb_mirror(e["p"], k, s), lo=t0, hi=t1, twin=True, caps={})
-            for side, q in e.get("caps", {}).items():
-                if mir[q] >= 0:
-                    t = float(_rb_mirror(ends(e)[0 if side == "lo" else 1], k, s) @ d2)
-                    m["caps"]["lo" if abs(t - t0) < abs(t - t1) else "hi"] = mir[q]
-            e["twin"] = True
-            new.append(m)
-    edges += new
-    return edges
-
-
-def _rb_sym_poly(Q, w, s, tol=1.0):
-    """A loop that crosses the mirror (in its plane: the line q . w = s) made
-    truly its own mirror: each point and its twin set so, when every point
-    has one (else left as read)."""
-    R = Q - 2.0 * np.outer(Q @ w - s, w)
-    twin = np.zeros(len(Q), int)
-    for i in range(len(Q)):
-        d = np.linalg.norm(Q - R[i], axis=1)
-        twin[i] = int(np.argmin(d))
-        if d[twin[i]] > tol:
-            return Q
-    if not (twin[twin] == np.arange(len(Q))).all():
-        return Q
-    out = Q.copy()
-    for i, j in enumerate(twin):
-        if j == i:
-            out[i] = Q[i] - (Q[i] @ w - s) * w
-        elif i < j:
-            m = 0.5 * (Q[i] + R[j])
-            out[i], out[j] = m, m - 2.0 * (m @ w - s) * w
-    return out
-
-
-def _rb_sym_rasters(M, planes, rasters, sym, cell):
-    """Both sides read together: a plane and its mirror take one region, read
-    in the first's frame (the second is its mirror, point for point); a plane
-    that crosses the mirror takes its region and its mirror's. A cell one
-    side has and the other has not is kept when the scan is there (near the
-    plane) on the other side too: there the other side was only read less
-    well; a hole on one side stays a hole on both."""
-    k, s = sym["axis"], sym["s"]
-
-    def near(i):
-        p = planes[i]
-        m = (np.abs(M.C @ p["n"] - p["o"]) < 1.2) & (M.Ns @ p["n"] > 0.7)
-        return M.C[m]
-
-    def cells(got):
-        grid, mn, u, v = got
-        ys, xs = np.nonzero(grid)
-        return (xs[:, None] * cell + mn[0] + cell / 2) * u + (ys[:, None] * cell + mn[1] + cell / 2) * v
-
-    for i, p in enumerate(planes):
-        j = p.get("mirror", -1)
-        if j < i or (rasters[i] is None and rasters[j] is None):
-            continue
-        u, v = _rb_basis(p["n"])
-        base = p["o"] * p["n"]
-        mine = cells(rasters[i]) + base if rasters[i] is not None else np.zeros((0, 3))
-        if j == i:
-            other = _rb_mirror(mine, k, s)
-            n_mine = near(i)
-            n_other = _rb_mirror(n_mine, k, s)
-        else:
-            q = planes[j]
-            other = (_rb_mirror(cells(rasters[j]) + q["o"] * q["n"], k, s) if rasters[j] is not None
-                     else np.zeros((0, 3)))
-            n_mine, n_other = near(i), _rb_mirror(near(j), k, s)
-        every = np.vstack([mine, other])
-        P2 = np.stack([every @ u, every @ v], 1)
-        mn0 = rasters[i][1] if rasters[i] is not None else P2.min(0)
-        lo = mn0 + np.floor((P2.min(0) - 2.0 - mn0) / cell) * cell           # on the first's own lattice
-        W, H = (np.ceil((P2.max(0) + 2.0 - lo) / cell).astype(int) + 1)
-
-        def paint(P3, grow):
-            g = np.zeros((H, W), bool)
-            if len(P3):
-                ij = ((np.stack([P3 @ u, P3 @ v], 1) - lo) / cell).astype(int)
-                ok = (ij[:, 0] >= 0) & (ij[:, 0] < W) & (ij[:, 1] >= 0) & (ij[:, 1] < H)
-                g[ij[ok, 1], ij[ok, 0]] = True
-            return _rb_close(g, grow) if grow else g
-        A, B = paint(mine, 0), paint(other, 1)
-        NA, NB = _rb_dilate(paint(n_mine, 2), 2), _rb_dilate(paint(n_other, 2), 2)
-        rasters[i] = ((A & B) | (A & NB) | (B & NA), lo, u, v)
-        if j != i:
-            rasters[j] = None
-
-
-# ------------------------------------------------------------- outlines
-def _rb_loops(mask):
-    """The boundary loops of a raster mask (cell corners, counter-clockwise
-    round filled cells)."""
-    H, W = mask.shape
-    m = np.zeros((H + 2, W + 2), bool)
-    m[1:-1, 1:-1] = mask
-    nxt = {}
-    ys, xs = np.nonzero(m[1:-1, 1:-1] & ~m[:-2, 1:-1])          # filled, empty below (y-1)
-    for y, x in zip(ys, xs):
-        nxt.setdefault((x, y), []).append((x + 1, y))
-    ys, xs = np.nonzero(m[1:-1, 1:-1] & ~m[2:, 1:-1])           # empty above
-    for y, x in zip(ys, xs):
-        nxt.setdefault((x + 1, y + 1), []).append((x, y + 1))
-    ys, xs = np.nonzero(m[1:-1, 1:-1] & ~m[1:-1, :-2])          # empty left
-    for y, x in zip(ys, xs):
-        nxt.setdefault((x, y + 1), []).append((x, y))
-    ys, xs = np.nonzero(m[1:-1, 1:-1] & ~m[1:-1, 2:])           # empty right
-    for y, x in zip(ys, xs):
-        nxt.setdefault((x + 1, y), []).append((x + 1, y + 1))
-    loops = []
-    while nxt:
-        start = next(iter(nxt))
-        loop, cur, prev = [start], start, None
-        while True:
-            outs = nxt.get(cur)
-            if not outs:
-                break
-            if len(outs) > 1 and prev is not None:
-                # a pinch: turn the same way every time (keeps the loops simple)
-                dx, dy = cur[0] - prev[0], cur[1] - prev[1]
-                outs.sort(key=lambda q: (dx * (q[1] - cur[1]) - dy * (q[0] - cur[0])))
-            n = outs.pop(0)
-            if not outs:
-                del nxt[cur]
-            prev, cur = cur, n
-            if cur == start:
-                break
-            loop.append(cur)
-        if len(loop) >= 4:
-            loops.append(np.array(loop, float))
-    return loops
-
-
-def _rb_dp(P, tol):
-    """Douglas-Peucker on a closed loop."""
-    if len(P) < 4:
-        return P
-    # split at the two farthest points
-    i0 = 0
-    i1 = int(np.argmax(np.linalg.norm(P - P[0], axis=1)))
-
-    def rec(Q):
-        if len(Q) < 3:
-            return [Q[0]]
-        a, b = Q[0], Q[-1]
-        ab = b - a
-        L = np.linalg.norm(ab)
-        if L < 1e-12:
-            dd = np.linalg.norm(Q - a, axis=1)
-        else:
-            dd = np.abs(ab[0] * (Q[:, 1] - a[1]) - ab[1] * (Q[:, 0] - a[0])) / L
-        k = int(np.argmax(dd))
-        if dd[k] <= tol:
-            return [a]
-        return rec(Q[:k + 1]) + rec(Q[k:])
-    A = rec(np.vstack([P[i0:i1 + 1]]))
-    B = rec(np.vstack([P[i1:], P[:1]]))
-    return np.array(A + B)
-
-
-def _rb_straighten(P, tol_deg=6.0):
-    """Sides near the plane's axes laid on them (a scan's 'almost straight'
-    made straight): each side's direction snapped, then corners re-met."""
-    n = len(P)
-    if n < 3:
-        return P
-    lines = []
-    for i in range(n):
-        a, b = P[i], P[(i + 1) % n]
-        v = b - a
-        L = np.linalg.norm(v)
-        if L < 1e-9:
-            lines.append((a, np.array([1.0, 0.0])))
-            continue
-        v /= L
-        ang = np.degrees(np.arctan2(v[1], v[0]))
-        q = round(ang / 90.0) * 90.0
-        if abs(ang - q) < tol_deg:
-            v = np.array([np.cos(np.radians(q)), np.sin(np.radians(q))])
-            v[np.abs(v) < 1e-12] = 0
-        mid = (a + b) * 0.5
-        lines.append((mid, v))
-    out = []
-    for i in range(n):
-        (p0, v0), (p1, v1) = lines[i - 1], lines[i]
-        den = v0[0] * v1[1] - v0[1] * v1[0]
-        if abs(den) < 1e-6:
-            out.append(P[i])
-            continue
-        t = ((p1[0] - p0[0]) * v1[1] - (p1[1] - p0[1]) * v1[0]) / den
-        q = p0 + v0 * t
-        out.append(q if np.linalg.norm(q - P[i]) < 3.0 else P[i])
-    return np.array(out)
-
-
-def _rb_basis(n):
-    """Two axes in the plane square to n: u along the world axis the plane
-    holds when it holds one (the first of them), v = n ^ u."""
-    a = np.eye(3)[int(np.argmin(np.round(np.abs(n), 6)))]
-    u = a - n * (a @ n)
-    u /= np.linalg.norm(u)
-    return u, np.cross(n, u)
-
-
-def _rb_dp_idx(P, tol):
-    """Douglas-Peucker on a closed loop: the indices kept."""
-    n = len(P)
-    i1 = int(np.argmax(np.linalg.norm(P - P[0], axis=1)))
-    keep = {0, i1}
-    stack = [(0, i1), (i1, n)]
-    while stack:
-        a, b = stack.pop()
-        if b - a < 2:
-            continue
-        A, B = P[a], P[b % n]
-        Q = P[a + 1:b]
-        ab = B - A
-        L = np.linalg.norm(ab)
-        if L < 1e-12:
-            dd = np.linalg.norm(Q - A, axis=1)
-        else:
-            dd = np.abs(ab[0] * (Q[:, 1] - A[1]) - ab[1] * (Q[:, 0] - A[0])) / L
-        k = int(np.argmax(dd))
-        if dd[k] > tol:
-            m = a + 1 + k
-            keep.add(m)
-            stack += [(a, m), (m, b)]
-    return sorted(keep)
-
-
-_RB_S = 0.7071067811865476
-# a side's class: along u, the diagonal, along v, the other diagonal
-_RB_DIR = [(1.0, 0.0), (_RB_S, _RB_S), (0.0, 1.0), (-_RB_S, _RB_S)]
-_RB_NRM = [(0.0, 1.0), (-_RB_S, _RB_S), (1.0, 0.0), (_RB_S, _RB_S)]
-
-
-def _rb_area(Q):
-    return 0.5 * float(np.sum(Q[:, 0] * np.roll(Q[:, 1], -1) - np.roll(Q[:, 0], -1) * Q[:, 1]))
-
-
-def _rb_simple(Q):
-    """No two sides of the polygon cross."""
-    n = len(Q)
-    A, B = Q, np.roll(Q, -1, axis=0)
-    for i in range(n):
-        j = np.arange(i + 2, n if i > 0 else n - 1)
-        if not len(j):
-            continue
-        ab = B[i] - A[i]
-        s1 = np.sign(ab[0] * (A[j, 1] - A[i, 1]) - ab[1] * (A[j, 0] - A[i, 0]))
-        s2 = np.sign(ab[0] * (B[j, 1] - A[i, 1]) - ab[1] * (B[j, 0] - A[i, 0]))
-        d = B[j] - A[j]
-        s3 = np.sign(d[:, 0] * (A[i, 1] - A[j, 1]) - d[:, 1] * (A[i, 0] - A[j, 0]))
-        s4 = np.sign(d[:, 0] * (B[i, 1] - A[j, 1]) - d[:, 1] * (B[i, 0] - A[j, 0]))
-        if np.any((s1 * s2 < 0) & (s3 * s4 < 0)):
-            return False
-    return True
-
-
-def _rb_sides(D, tol):
-    """The loop cut in sides (Douglas-Peucker), each with its class (0, 45,
-    90, 135 degrees, or free), its line and the loop's points it covers."""
-    idx = _rb_dp_idx(D, tol)
-    m = len(idx)
-    sides = []
-    for k in range(m):
-        a, b = idx[k], idx[(k + 1) % m]
-        pts = D[a:b + 1] if b > a else np.vstack([D[a:], D[:b + 1]])
-        v = pts[-1] - pts[0]
-        L = float(np.linalg.norm(v))
-        if L < 1e-9:
-            continue
-        v = v / L
-        ang = np.degrees(np.arctan2(v[1], v[0])) % 180.0
-        c = int(round(ang / 45.0)) % 4
-        dev = abs(((ang - c * 45.0 + 90.0) % 180.0) - 90.0)
-        if dev < 15.0:
-            nrm = np.array(_RB_NRM[c])
-            dv = np.array(_RB_DIR[c])
-            if dv @ v < 0:
-                dv = -dv
-        else:
-            c, dv = None, v
-            nrm = np.array([-v[1], v[0]])
-        off = float(np.median(pts @ nrm))
-        sides.append(dict(c=c, n=nrm, d=dv, off=off, raw=off, L=L, pts=pts))
-    return sides
-
-
-def _rb_merge_sides(sides, gap=0.8):
-    """Consecutive sides of one class on (nearly) one line become one."""
-    ch = True
-    while ch and len(sides) > 3:
-        ch = False
-        for i in range(len(sides)):
-            a, b = sides[i - 1], sides[i]
-            if a is b or a["c"] is None or a["c"] != b["c"] or a["d"] @ b["d"] < 0 or abs(a["off"] - b["off"]) > gap:
-                continue
-            w = a["L"] + b["L"]
-            a["off"] = (a["off"] * a["L"] + b["off"] * b["L"]) / w
-            a["raw"] = (a["raw"] * a["L"] + b["raw"] * b["L"]) / w
-            a["L"] = w
-            a["pts"] = np.vstack([a["pts"], b["pts"]])
-            sides.pop(i)
-            ch = True
-            break
-    return sides
-
-
-def _rb_meet(a, b):
-    """Where two sides' lines meet (None when they run alike)."""
-    Mx = np.array([a["n"], b["n"]])
-    if abs(np.linalg.det(Mx)) < 0.05:
-        return None
-    return np.linalg.solve(Mx, [a["off"], b["off"]])
-
-
-def _rb_regular(D, tol, snap=None, arcs=(), segments=RB_SEGMENTS, hold_r=RB_HOLD_R):
-    """A loop as it would be drawn by hand: its sides laid at 0 / 45 / 90
-    degrees on the construction lines (`snap`: class -> offsets), its tiny
-    sides gone, its round corners as arcs of even segments (sharp under
-    hold_r: a bevel later). Returns the polygon and its sides, or None."""
-    area0 = _rb_area(D)
-    sides = _rb_merge_sides(_rb_sides(D, tol))
-    if len(sides) < 3:
-        return None, []
-    # tiny sides: a jog between two alike stays (square to them), others go
-    i = 0
-    while i < len(sides) and len(sides) > 3:
-        s = sides[i]
-        if s["L"] < 1.2:
-            a, b = sides[i - 1], sides[(i + 1) % len(sides)]
-            alike = a["c"] is not None and a["c"] == b["c"]
-            if alike and abs(a["off"] - b["off"]) > 0.8:
-                c = (a["c"] + 2) % 4
-                s["c"], s["n"] = c, np.array(_RB_NRM[c])
-                dv = np.array(_RB_DIR[c])
-                s["d"] = dv if dv @ (s["pts"][-1] - s["pts"][0]) >= 0 else -dv
-                s["off"] = s["raw"] = float(np.median(s["pts"] @ s["n"]))
-                s["L"] = 1.2            # kept
-            else:
-                sides.pop(i)
-                continue
-        i += 1
-    sides = _rb_merge_sides(sides)
-    if len(sides) < 3:
-        return None, []
-    # the end of a slot or of a tongue, between two sides that run alike and face each other: square to them
-    # when it is no longer than the way across (the scan's arch or slant; a real slanted end is longer)
-    seen = 0
-    while seen < len(sides) and len(sides) > 4:
-        a = sides[0]
-        for ln in ((1, 2) if a["c"] in (0, 2) else ()):
-            run, b = sides[1:1 + ln], sides[1 + ln]
-            across = abs(a["off"] - b["off"])
-            if (b["c"] != a["c"] or a["d"] @ b["d"] > 0 or not 0.8 < across < 4.0 or any(q["c"] in (0, 2) for q in run)
-                    or sum(q["L"] for q in run) > 1.3 * across):
-                continue
-            c = (a["c"] + 2) % 4
-            nrm, dv = np.array(_RB_NRM[c]), np.array(_RB_DIR[c])
-            pts = np.vstack([q["pts"] for q in run])
-            if dv @ (pts[-1] - pts[0]) < 0:
-                dv = -dv
-            v = pts @ nrm
-            off = float(np.percentile(v, 85.0 if np.median(v) > 0.5 * (v[0] + v[-1]) else 15.0))
-            sides[1:1 + ln] = [dict(c=c, n=nrm, d=dv, off=off, raw=off, L=across, pts=pts)]
-            seen = -1
-            break
-        seen += 1
-        sides = sides[1:] + sides[:1]
-    if snap:
-        for s in sides:
-            cand = snap.get(s["c"]) if s["c"] in (0, 2) else None
-            if cand is not None and len(cand):
-                k = int(np.argmin(np.abs(cand - s["off"])))
-                if abs(cand[k] - s["off"]) < 0.6:
-                    s["off"] = float(cand[k])
-        sides = _rb_merge_sides(sides, 0.05)
-        if len(sides) < 3:
-            return None, []
-    # round corners: between two square sides, a run that turns from one to the other
-    n = len(sides)
-    items = []           # ("line", side) or ("pts", points)
-    used = [False] * n
-    arcs_at = {}
-    for i in range(n):
-        a = sides[i]
-        if a["c"] not in (0, 2):
-            continue
-        for ln in (0, 1, 2, 3):
-            k = (i + ln + 1) % n
-            run = [(i + 1 + q) % n for q in range(ln)]
-            if k == i or i in run or any(sides[q]["c"] in (0, 2) for q in run) or any(used[q] for q in run):
-                break
-            b = sides[k]
-            if b["c"] not in (0, 2):
-                continue
-            if b["c"] == a["c"]:
-                break
-            X = _rb_meet(a, b)
-            Xr = _rb_meet(dict(n=a["n"], off=a["raw"]), dict(n=b["n"], off=b["raw"]))
-            if X is None or Xr is None:
-                break
-            # the corner's points: off both lines (a side may hold the start of
-            # the round); a round tangent to both has r = x + y + sqrt(2 x y)
-            R = np.vstack([a["pts"][len(a["pts"]) // 2:]] + [sides[q]["pts"] for q in run]
-                          + [b["pts"][:max(len(b["pts"]) // 2, 1)]])
-            x, y = (Xr - R) @ a["d"], (R - Xr) @ b["d"]
-            mid = (x > 0.3) & (y > 0.3)
-            if mid.sum() < 6:
-                break
-            x, y = x[mid], y[mid]
-            r = float(np.median(x + y + np.sqrt(2 * x * y)))
-            res = float(np.median(np.abs(np.hypot(x - r, y - r) - r)))
-            Pm = R[mid] - R[mid].mean(0)
-            flat = float(np.median(np.abs(Pm @ np.linalg.eigh(Pm.T @ Pm)[1][:, 0])))
-            if r > 30.0 or res > max(0.2, 0.05 * r) or flat <= res:
-                break
-            for q in run:
-                used[q] = True
-            if r >= hold_r:
-                C = X - a["d"] * r + b["d"] * r
-                for kc, kr in arcs:
-                    if np.linalg.norm(kc - C) < 1.5 and abs(kr - r) < 1.0:
-                        C, r = np.asarray(kc, float), float(kr)
-                t = 0.5 * np.pi * np.arange(segments + 1) / float(segments)
-                arcs_at[i] = C + r * (-b["d"][None, :] * np.cos(t)[:, None] + a["d"][None, :] * np.sin(t)[:, None])
-            break
-    for i in range(n):
-        if used[i]:
-            continue
-        items.append(("line", sides[i]))
-        if i in arcs_at:
-            items.append(("pts", arcs_at[i]))
-    if sum(1 for it in items if it[0] == "line") < 2:
-        return None, []
-    out = []
-    m = len(items)
-    for i in range(m):
-        cur, nxt = items[i], items[(i + 1) % m]
-        if cur[0] == "pts":
-            out += list(cur[1])
-            continue
-        if nxt[0] == "pts":
-            continue
-        X = _rb_meet(cur[1], nxt[1])
-        seam = 0.5 * (cur[1]["pts"][-1] + nxt[1]["pts"][0])
-        if X is None or np.linalg.norm(X - seam) > 2.5:
-            # they meet far away (or never): each stops at the seam, a short link between
-            for sd in (cur[1], nxt[1]):
-                out.append(seam + sd["n"] * (sd["off"] - seam @ sd["n"]))
-        else:
-            out.append(X)
-    Q = np.array(out)
-    # no point twice
-    keep = [0]
-    for i in range(1, len(Q)):
-        if np.linalg.norm(Q[i] - Q[keep[-1]]) > 1e-6:
-            keep.append(i)
-    if len(keep) > 1 and np.linalg.norm(Q[keep[-1]] - Q[keep[0]]) < 1e-6:
-        keep.pop()
-    Q = _rb_no_spikes(Q[keep])
-    if len(Q) < 3:
-        return None, []
-    ar = _rb_area(Q)
-    if ar * area0 <= 0 or not (0.75 < ar / area0 < 1.3) or not _rb_simple(Q):
-        return None, []
-    return Q, [s for i, s in enumerate(sides) if not used[i]]
-
-
-def _rb_no_spikes(Q, sharp=22.0, flat=2.0):
-    """The polygon without its needle points (a corner sharper than `sharp`
-    degrees) and without the points that lie on a straight side."""
-    Q = list(Q)
-    ch = True
-    while ch and len(Q) > 3:
-        ch = False
-        for i in range(len(Q)):
-            a, b = Q[i - 1] - Q[i], Q[(i + 1) % len(Q)] - Q[i]
-            la, lb = np.linalg.norm(a), np.linalg.norm(b)
-            if la < 1e-6 or lb < 1e-6:
-                Q.pop(i)
-                ch = True
-                break
-            ang = np.degrees(np.arccos(np.clip(a @ b / (la * lb), -1.0, 1.0)))
-            if ang < sharp or ang > 180.0 - flat:
-                Q.pop(i)
-                ch = True
-                break
-    return np.array(Q)
-
-
-def _rb_round_loop(D, segments=RB_SEGMENTS, rounds=()):
-    """A loop that is a circle or a slot: its clean polygon (as it winds),
-    else None. `rounds`: the circles known here (centre, radius: the round
-    walls that cross the plane); a loop near one takes it, point for point."""
-    area = _rb_area(D)
-    n = 4 * segments
-    t = 2 * np.pi * np.arange(n) / n
-    for kc, kr in rounds:
-        rad = np.linalg.norm(D - kc, axis=1)
-        if abs(float(np.median(rad)) - kr) < 1.0 and np.percentile(np.abs(rad - kr), 90) < max(0.8, 0.15 * kr):
-            Q = kc + kr * np.stack([np.cos(t), np.sin(t)], 1)
-            return Q if area > 0 else Q[::-1]
-    c = D.mean(0)
-    X = D - c
-    rad = np.linalg.norm(X, axis=1)
-    r0 = float(np.median(rad))
-    dev = np.abs(rad - r0)
-    if r0 > 0.8 and np.median(dev) < max(0.15, 0.03 * r0) and np.percentile(dev, 95) < max(0.45, 0.1 * r0):
-        Q = c + r0 * np.stack([np.cos(t), np.sin(t)], 1)
-        return Q if area > 0 else Q[::-1]
-    w, vec = np.linalg.eigh(X.T @ X)
-    e = vec[:, 1]
-    ang = np.degrees(np.arctan2(e[1], e[0]))
-    q = round(ang / 45.0) * 45.0
-    if abs(ang - q) < 10.0:
-        e = np.array([np.cos(np.radians(q)), np.sin(np.radians(q))])
-    f = np.array([-e[1], e[0]])
-    a, b = X @ e, X @ f
-    ca, cb = 0.5 * (a.max() + a.min()), 0.5 * (b.max() + b.min())
-    a, b = a - ca, b - cb
-    hl, hw = float(np.percentile(np.abs(a), 98)), float(np.percentile(np.abs(b), 98))
-    if hw < 0.6 or hl < 1.15 * hw or hl > 12 * hw:
-        return None
-    s = hl - hw
-    dev = np.abs(np.hypot(np.maximum(np.abs(a) - s, 0.0), b) - hw)
-    if np.median(dev) > max(0.15, 0.05 * hw) or np.percentile(dev, 95) > max(0.45, 0.2 * hw):
-        return None
-    c2 = c + e * ca + f * cb
-    t = np.pi * np.arange(2 * segments + 1) / (2.0 * segments) - 0.5 * np.pi
-    right = c2 + e * s + hw * (np.cos(t)[:, None] * e + np.sin(t)[:, None] * f)
-    left = c2 - e * s - hw * (np.cos(t)[:, None] * e + np.sin(t)[:, None] * f)
-    Q = np.vstack([right, left])
-    return Q if area > 0 else Q[::-1]
-
-
-def _rb_flood(seed, allowed):
-    """The allowed cells reached from the seed."""
-    cur = seed.copy()
-    while True:
-        nxt = (_rb_dilate(cur, 2) & allowed) | cur
-        if (nxt == cur).all():
-            return cur
-        cur = nxt
-
-
-def _rb_raster(M, planes, owner, lab, edges, r, cell, detail):
-    """A plane's region on a raster in its own plane: its faces, the low
-    details standing on it filled (the plate runs under them, as it would be
-    modelled), grown to and cut at its edges. (grid, origin, u, v) or None."""
-    pl = planes[r]
-    n, o = pl["n"], pl["o"]
-    u, v = _rb_basis(n)
-    m = (owner == r) & (np.abs(M.C @ n - o) < RB_ON_PLANE)
-    if lab is not None:
-        m |= lab == r
-    if not m.any():
-        return None
-    # the faces drawn on the raster (sampled finer than a cell)
-    fi = np.nonzero(m)[0]
-    T = M.V[M.F[fi]]
-    T2 = np.stack([T @ u, T @ v], -1)
-    mn = T2.reshape(-1, 2).min(0) - 3.0
-    mx = T2.reshape(-1, 2).max(0) + 3.0
-    W, H = (np.ceil((mx - mn) / cell).astype(int) + 1)
-    grid = np.zeros((H, W), bool)
-    side = np.max(np.linalg.norm(T2 - np.roll(T2, 1, axis=1), axis=2), axis=1)
-    ks = np.clip(np.ceil(side / (cell * 0.7)).astype(int), 1, 400)
-    for k in np.unique(ks):
-        sel = ks == k
-        ii, jj = np.meshgrid(np.arange(k + 1), np.arange(k + 1))
-        keep = ii + jj <= k
-        w1, w2 = ii[keep] / float(k), jj[keep] / float(k)
-        w0 = 1.0 - w1 - w2
-        Q = (T2[sel, 0, None, :] * w0[None, :, None] + T2[sel, 1, None, :] * w1[None, :, None]
-             + T2[sel, 2, None, :] * w2[None, :, None]).reshape(-1, 2)
-        ij = ((Q - mn) / cell).astype(int)
-        grid[ij[:, 1], ij[:, 0]] = True
-    # close the scan's speckle
-    grid = _rb_close(grid, 3)
-    if detail > 0:
-        # what stands on the plane: all of a low detail (a rib, a bolt, a
-        # raised panel under `detail` high) is filled; what joins a taller
-        # part is left out
-        h = M.C @ n - o
-        cu, cv = M.C @ u, M.C @ v
-        box = (h > RB_ON_PLANE) & (h < 60.0) & (cu > mn[0]) & (cu < mx[0]) & (cv > mn[1]) & (cv < mx[1])
-        if box.any():
-            ij = ((np.stack([cu[box], cv[box]], 1) - mn) / cell).astype(int)
-            top = np.zeros((H, W))
-            np.maximum.at(top, (ij[:, 1], ij[:, 0]), h[box])
-            above = _rb_close(top > 0, 2) & ~grid
-            tall = _rb_flood(top > detail, above | (top > detail))
-            grid |= _rb_flood(grid, above & ~tall)
-            grid = _rb_close(grid, 3)
-    # each cell's 3D point on the plane
-    gx, gy = np.meshgrid(np.arange(W) * cell + mn[0] + cell / 2, np.arange(H) * cell + mn[1] + cell / 2)
-    P3 = (gx[..., None] * u + gy[..., None] * v + o * n)
-    mine = [e for e in edges if r in (e["a"], e["b"]) and e["kind"] in ("hold", "form")]
-    grown = _rb_dilate(grid, int(3.0 / cell))
-    adds, cuts = [], []
-    for e in mine:
-        other = e["b"] if e["a"] == r else e["a"]
-        nb, ob = planes[other]["n"], planes[other]["o"]
-        t = P3 @ e["d"]
-        band = (t > e["lo"] - 0.5) & (t < e["hi"] + 0.5)
-        sb = P3 @ nb - ob
-        cut = 0.0 if e["kind"] == "hold" else e["r"] * (1.0 - e.get("c", 0.0))
-        if e["convex"]:
-            ok = sb <= -cut
-            reach = (sb > -cut - 3.0)
-        else:
-            ok = sb >= cut
-            reach = (sb < cut + 3.0)
-        # grow up to the line within the band; cut there once all have grown
-        adds.append(band & reach & ok & grown)
-        cuts.append(band & ~ok)
-    for e in edges:
-        if e["kind"] != "form" or r not in e.get("caps", {}).values() or abs(e.get("c", 0.0)) > 0.05:
-            continue
-        na, nb = planes[e["a"]]["n"], planes[e["b"]]["n"]
-        sg = -1.0 if e["convex"] else 1.0
-        x = sg * (P3 @ na - planes[e["a"]]["o"])
-        y = sg * (P3 @ nb - planes[e["b"]]["o"])
-        rr = e["r"]
-        # beyond the round's arc, in the corner square: not this plane's
-        cuts.append((x < rr) & (y < rr) & (np.hypot(x - rr, y - rr) > rr) & (x > -1.0) & (y > -1.0))
-    for m_ in adds:
-        grid |= m_
-    for m_ in cuts:
-        grid &= ~m_
-    return grid, mn, u, v
-
-
-def _rb_cluster(vals, wts, tol=0.5):
-    """Values gathered where they crowd (weighted): the crowds' means."""
-    if not len(vals):
-        return np.zeros(0)
-    o = np.argsort(vals)
-    vals, wts = np.asarray(vals, float)[o], np.asarray(wts, float)[o]
-    out, s, w, last = [], 0.0, 0.0, None
-    for x, k in zip(vals, wts):
-        if last is not None and x - last > tol:
-            out.append(s / w)
-            s = w = 0.0
-        s += x * k
-        w += k
-        last = x
-    out.append(s / w)
-    return np.array(out)
-
-
-def rb_dense(M, planes, owner, edges, cell=RB_CELL, lab=None, detail=RB_DETAIL, sym=None):
-    """Each plane's loops as its raster gives them: (loops, u, v) per plane
-    (none for a plane that is drawn as its mirror's mirror)."""
-    rasters = [_rb_raster(M, planes, owner, lab, edges, r, cell, detail) for r in range(len(planes))]
-    if sym is not None:
-        _rb_sym_rasters(M, planes, rasters, sym, cell)
-    dense = []
-    for r in range(len(planes)):
-        got = rasters[r]
-        loops = []
-        if got is not None:
-            grid, mn, u, v = got
-            # no tail, no slit thinner than RB_THIN: nobody would model them
-            k = max(int(round(0.5 * RB_THIN / cell)), 1)
-            grid = _rb_square(_rb_square(grid, k, False), k, True)       # opened
-            grid = _rb_square(_rb_square(grid, k, True), k, False)       # closed
-            for L in _rb_loops(grid):
-                Q = L * cell + mn
-                if abs(_rb_area(Q)) >= 3.0:
-                    loops.append(Q)
-            dense.append((loops, u, v))
-        else:
-            dense.append(([], None, None))
-    return dense
-
-
-def rb_outlines(M, planes, owner, edges, cell=RB_CELL, tol=RB_SIMPLIFY, lab=None, detail=RB_DETAIL,
-                segments=RB_SEGMENTS, hold_r=RB_HOLD_R, dense=None, min_area=RB_MIN_PLANE, cyls=(), sym=None):
-    """Each plane's n-gons, as drawn by hand: its region read on a raster in
-    its own plane (see _rb_raster), then each loop a circle, a slot, or sides
-    at 0 / 45 / 90 degrees laid on construction lines shared by the whole
-    object (the planes' own positions, the bevels' tangent lines, and where
-    sides crowd), round corners as arcs of even segments. Per plane, loops
-    (pts in 3D, uv in the plane, hole or not)."""
-    # 1. the loops as the raster gives them
-    if dense is None:
-        dense = rb_dense(M, planes, owner, edges, cell, lab, detail, sym)
-    # 2. the construction lines, per world axis: the planes, the tangent
-    # lines of the form bevels, then where the sides themselves crowd
-    fixed = {0: [], 1: [], 2: []}
-    world = lambda w: float(np.abs(w).max()) > 0.9999
-    for p in planes:
-        if world(p["n"]):
-            k = int(np.argmax(np.abs(p["n"])))
-            fixed[k].append(p["o"] * p["n"][k])
-    for e in edges:
-        if e["kind"] != "form":
-            continue
-        for q in (e["a"], e["b"]):
-            p = planes[q]
-            if not world(p["n"]):
-                continue
-            k = int(np.argmax(np.abs(p["n"])))
-            t = e["r"] * (1.0 - e.get("c", 0.0))
-            fixed[k].append((p["o"] - t if e["convex"] else p["o"] + t) * p["n"][k])
-    for c in cyls:
-        # a round wall's ends, and its centre
-        ua, va = _rb_basis(np.eye(3)[c["axis"]])
-        fixed[c["axis"]] += [c["lo"], c["hi"]]
-        ku, kv = int(np.argmax(np.abs(ua))), int(np.argmax(np.abs(va)))
-        fixed[ku].append(c["c"][0] * ua[ku])
-        fixed[kv].append(c["c"][1] * va[kv])
-    loose = {0: ([], []), 1: ([], []), 2: ([], [])}
-    for loops, u, v in dense:
-        for D in loops:
-            if _rb_round_loop(D, segments) is not None:
-                continue
-            _, sides = _rb_regular(D, tol, None, (), segments, hold_r)
-            for s in sides:
-                if s["c"] not in (0, 2) or s["L"] < 2.0:
-                    continue
-                w = v if s["c"] == 0 else u          # the axis its offset is along
-                if not world(w):
-                    continue
-                k = int(np.argmax(np.abs(w)))
-                loose[k][0].append(s["off"] * w[k])
-                loose[k][1].append(s["L"])
-    lines = {}
-    for k in range(3):
-        fx = np.array(sorted(fixed[k]))
-        vals, wts = np.array(loose[k][0]), np.array(loose[k][1])
-        if len(fx) and len(vals):
-            far = np.min(np.abs(vals[:, None] - fx[None, :]), axis=1) > 0.6
-            vals, wts = vals[far], wts[far]
-        lines[k] = np.concatenate([fx, _rb_cluster(vals, wts)])
-        if sym is not None and sym["axis"] == k and len(lines[k]):
-            # the same lines on both sides of the mirror
-            half = _rb_cluster(np.abs(lines[k] - sym["s"]), np.ones(len(lines[k])), 0.3)
-            lines[k] = np.unique(np.concatenate([sym["s"] + half, sym["s"] - half]))
-    # 3. each loop drawn clean
-    out = []
-    for r, (loops, u, v) in enumerate(dense):
-        res = []
-        if loops:
-            pl = planes[r]
-            ku, kv = int(np.argmax(np.abs(u))), int(np.argmax(np.abs(v)))
-            snap = {}
-            if world(v):
-                snap[0] = lines[kv] * v[kv]
-            if world(u):
-                snap[2] = lines[ku] * u[ku]
-            arcs = []
-            for e in edges:
-                if e["kind"] == "form" and r in e.get("caps", {}).values() and abs(e.get("c", 0.0)) < 0.05:
-                    sg = -1.0 if e["convex"] else 1.0
-                    c3 = e["p"] + sg * e["r"] * (planes[e["a"]]["n"] + planes[e["b"]]["n"])
-                    arcs.append((np.array([c3 @ u, c3 @ v]), e["r"]))
-            # the round walls that cross this plane: their circles are known
-            rounds = []
-            if world(pl["n"]):
-                kn = int(np.argmax(np.abs(pl["n"])))
-                for c in cyls:
-                    if c["axis"] == kn and c["lo"] - 1.0 <= pl["o"] * pl["n"][kn] <= c["hi"] + 1.0:
-                        ua, va = _rb_basis(np.eye(3)[kn])
-                        c3 = c["c"][0] * ua + c["c"][1] * va
-                        rounds.append((np.array([c3 @ u, c3 @ v]), c["r"]))
-            # a plane that crosses the mirror: the mirror's line in it
-            w2 = None
-            if sym is not None and pl.get("mirror", -1) == r:
-                ek = np.eye(3)[sym["axis"]]
-                w2 = np.array([ek @ u, ek @ v])
-            for D in loops:
-                Q = _rb_round_loop(D, segments, rounds)
-                if Q is None:
-                    Q, _ = _rb_regular(D, tol, snap, arcs, segments, hold_r)
-                if Q is None:
-                    Q, _ = _rb_regular(D, tol, None, arcs, segments, hold_r)
-                if Q is None:
-                    Q = _rb_straighten(_rb_dp(D, tol))
-                    if len(Q) < 3:
-                        continue
-                if w2 is not None:
-                    Q = _rb_sym_poly(Q, w2, sym["s"])
-                ar = _rb_area(Q)
-                per = float(np.sum(np.linalg.norm(Q - np.roll(Q, -1, axis=0), axis=1)))
-                if abs(ar) < (6.0 if ar < 0 else min_area) or 2.0 * abs(ar) / max(per, 1e-9) < 0.75:
-                    continue
-                res.append(dict(pts=Q[:, :1] * u + Q[:, 1:] * v + pl["o"] * pl["n"], hole=ar < 0,
-                                area=abs(ar), uv=Q))
-            res.sort(key=lambda t: -t["area"])
-        out.append(res)
-    if sym is not None:
-        # a plane drawn as its mirror's mirror, point for point
-        for r, pl in enumerate(planes):
-            j = pl.get("mirror", -1)
-            if j < 0 or j >= r:
-                continue
-            out[r].extend(_rb_twin_loops(out[j], pl, sym))
-    return out
-
-
-def _rb_dilate(g, k):
-    out = g.copy()
-    for _ in range(k):
-        o = out.copy()
-        o[1:] |= out[:-1]
-        o[:-1] |= out[1:]
-        o[:, 1:] |= out[:, :-1]
-        o[:, :-1] |= out[:, 1:]
-        out = o
-    return out
-
-
-def _rb_square(g, k, grow):
-    """Dilated (grow) or eroded by a square of k cells each way: unlike
-    _rb_dilate's diamond, it leaves the square corners as they are."""
-    out = g if grow else ~g
-    for ax in (0, 1):
-        o = out.copy()
-        for q in range(1, k + 1):
-            if ax == 0:
-                o[q:] |= out[:-q]
-                o[:-q] |= out[q:]
-            else:
-                o[:, q:] |= out[:, :-q]
-                o[:, :-q] |= out[:, q:]
-        out = o
-    return out if grow else ~out
-
-
-def _rb_erode(g, k):
-    return ~_rb_dilate(~g, k)
-
-
-def _rb_close(g, k):
-    return _rb_erode(_rb_dilate(g, k), k)
-
-
-# ------------------------------- 5. what is drawn of the scan, the step walls
-def _rb_in_loops(P, loops):
-    """Which 2D points lie in a plane's drawn faces (even-odd over its loops)."""
-    x, y = P[:, 0], P[:, 1]
-    inside = np.zeros(len(P), bool)
-    for lp in loops:
-        Q = lp["uv"]
-        for i in range(len(Q)):
-            (x0, y0), (x1, y1) = Q[i], Q[(i + 1) % len(Q)]
-            if y0 == y1:
-                continue
-            c = (y0 > y) != (y1 > y)
-            c[c] = x[c] < x0 + (y[c] - y0) * (x1 - x0) / (y1 - y0)
-            inside ^= c
-    return inside
-
-
-def rb_cover(M, planes, outs, walls=(), forms=(), steps=(), tol=0.6):
-    """Which faces of the scan lie on what was drawn, within tol and facing
-    the same way: a plane's n-gons, a round wall's tube, a form bevel's
-    strip, a step's wall. The rest is what the reconstruction leaves out."""
-    ok = np.zeros(M.nf, bool)
-    C, N = M.C, M.Ns
-    for pl, loops in zip(planes, outs):
-        if not loops:
-            continue
-        near = np.nonzero((np.abs(C @ pl["n"] - pl["o"]) < tol) & (N @ pl["n"] > 0.7))[0]
-        if len(near):
-            u, v = _rb_basis(pl["n"])
-            ok[near[_rb_in_loops(np.stack([C[near] @ u, C[near] @ v], 1), loops)]] = True
-    for c in walls:
-        a = _rb_wall_axis(c)
-        u, v = _rb_basis(a)
-        x, y, t = C @ u - c["c"][0], C @ v - c["c"][1], C @ a
-        m = (np.abs(np.hypot(x, y) - c["r"]) < max(tol, 0.05 * c["r"])) & (t > c["lo"] - tol) & (t < c["hi"] + tol)
-        if not c["full"]:
-            m &= np.mod(np.arctan2(y, x) - c["a0"], 2 * np.pi) <= c["sides"] * 2 * np.pi / c["of"] + 0.05
-        ok |= m
-    for e in forms:
-        na, nb = e["na"], e["nb"]
-        cab = float(na @ nb)
-        sg = -1.0 if e["convex"] else 1.0
-        X = C - (e["p"] + sg * e["r"] / (1.0 + cab) * (na + nb))
-        t = C @ e["d"]
-        X = X - np.outer(X @ e["d"], e["d"])
-        rad = np.linalg.norm(X, axis=1)
-        mid = (na + nb) / np.linalg.norm(na + nb)
-        ok |= (np.abs(rad - e["r"]) < max(tol, 0.08 * e["r"])) & (t > e["lo"] - tol) & (t < e["hi"] + tol) & \
-            (-sg * (X @ mid) >= rad * (np.cos(0.5 * np.arccos(np.clip(cab, -1, 1))) - 0.05))
-    for w in steps:
-        n = planes[w["plane"]]["n"]
-        z = planes[w["plane"]]["o"] - C @ n
-        P = w["top"]
-        near = np.nonzero((z > -tol) & (z < w["depth"] + tol) & (np.abs(N @ n) < 0.7))[0]
-        for i in range(len(P) - 1):
-            d = P[i + 1] - P[i]
-            L = np.linalg.norm(d)
-            d = d / max(L, 1e-9)
-            X = C[near] - P[i]
-            t = X @ d
-            ok[near[(t > -tol) & (t < L + tol) & (np.abs(X @ np.cross(d, n)) < tol)]] = True
-    return ok
-
-
-def rb_cover_holds(M, holds, tol=0.6):
-    """The faces in a holding bevel's round: accounted for by its green edge."""
-    ok = np.zeros(M.nf, bool)
-    for e in holds:
-        X = M.C - e["p"]
-        t = M.C @ e["d"]
-        X = X - np.outer(X @ e["d"], e["d"])
-        ok |= (np.einsum("ij,ij->i", X, X) < max(1.0, 1.5 * e["r"] + tol) ** 2) & (t > e["lo"]) & (t < e["hi"])
-    return ok
-
-
-def _rb_twin_loops(loops, pl, sym):
-    """A plane's loops as its mirror's, mirrored point for point."""
-    u, v = _rb_basis(pl["n"])
-    res = []
-    for lp in loops:
-        P3 = _rb_mirror(lp["pts"], sym["axis"], sym["s"])
-        Q = np.stack([P3 @ u, P3 @ v], 1)
-        if (_rb_area(Q) < 0) != lp["hole"]:
-            P3, Q = P3[::-1], Q[::-1]
-        res.append(dict(pts=P3, hole=lp["hole"], area=lp["area"], uv=Q))
-    return res
-
-
-def _rb_push_sides(Q, off):
-    """The polygon with each side pushed out by its own amount (a loop runs
-    with its face on the left, so out is on the right). Two sides in line
-    pushed differently get a jog between them. Returns the new points and,
-    per side, the indices of its two ends in them."""
-    m = len(Q)
-    D = np.roll(Q, -1, axis=0) - Q
-    D = D / np.maximum(np.linalg.norm(D, axis=1), 1e-9)[:, None]
-    O = np.stack([D[:, 1], -D[:, 0]], 1)
-    pts, first, last = [], [0] * m, [0] * m
-    for i in range(m):
-        h = i - 1
-        a, b = Q[i] + O[h] * off[h], Q[i] + O[i] * off[i]
-        cr = D[h, 0] * D[i, 1] - D[h, 1] * D[i, 0]
-        if abs(cr) > 0.15:
-            # where the two pushed lines meet
-            t = ((b[0] - a[0]) * D[i, 1] - (b[1] - a[1]) * D[i, 0]) / cr
-            pts.append(a + D[h] * t)
-            last[h] = first[i] = len(pts) - 1
-        elif np.linalg.norm(a - b) < 0.05:
-            pts.append(0.5 * (a + b))
-            last[h] = first[i] = len(pts) - 1
-        else:
-            pts += [a, b]
-            last[h], first[i] = len(pts) - 2, len(pts) - 1
-    return np.array(pts), first, last
-
-
-def rb_steps(M, planes, outs, drawn, sym=None, reach=8.0, cell=0.5, tol=0.6, out_max=3.0, min_len=3.0):
-    """The walls of the steps. Out of a side of a plane's outline, where the
-    scan goes straight down to a plane facing the same way (and that plane
-    is there at its foot), a wall between the two: what joins a raised plate
-    to the face it stands on, a pocket's floor to its rim. Read on the scan,
-    not guessed from the outlines; a side that a drawn plane already closes
-    is left alone. The scan's wall stands a bevel's width out of the flat
-    face: the side is pushed out to it (the loops in `outs` are changed), so
-    the face and its wall share a sharp edge, kept green when the scan had a
-    bevel there. Per wall: its plane, the plane it lands on, the depth, the
-    bevel's width and its top points (a run of sides, each a quad down)."""
-    res = []
-    mir = [p.get("mirror", -1) for p in planes] if sym is not None else [-1] * len(planes)
-    for k, (pl, loops) in enumerate(zip(planes, outs)):
-        if not loops or (0 <= mir[k] < k):
-            continue
-        n = pl["n"]
-        u, v = _rb_basis(n)
-        below = sorted((pl["o"] - q["o"], j) for j, q in enumerate(planes)
-                       if j != k and outs[j] and float(q["n"] @ n) > 0.9995 and 0.3 < pl["o"] - q["o"] < reach)
-        if not below:
-            continue
-        z = pl["o"] - M.C @ n
-        zone = (z > -tol) & (z < reach + tol)
-        dot = M.Ns @ n
-        side = np.nonzero(zone & (np.abs(dot) < 0.45) & ~drawn)[0]
-        floor = np.nonzero(zone & (dot > 0.8))[0]
-        if len(side) < 8:
-            continue
-        Su, Sv, Sz = M.C[side] @ u, M.C[side] @ v, z[side]
-        Nu, Nv = M.Ns[side] @ u, M.Ns[side] @ v
-        Fu, Fv, Fz = M.C[floor] @ u, M.C[floor] @ v, z[floor]
-        nz = int(np.ceil(reach / cell))
-        changed = False
-        for lp in loops:
-            Q = lp["uv"]
-            m = len(Q)
-            if m < 3:
-                continue
-            D = np.roll(Q, -1, axis=0) - Q
-            Ls = np.linalg.norm(D, axis=1)
-            D = D / np.maximum(Ls, 1e-9)[:, None]
-            O = np.stack([D[:, 1], -D[:, 0]], 1)
-            land, off = [-1] * m, np.zeros(m)
-            for i in range(m):
-                L = float(Ls[i])
-                if L < 0.2:
-                    continue
-                a, d, o = Q[i], D[i], O[i]
-                s = (Su - a[0]) * o[0] + (Sv - a[1]) * o[1]
-                t = (Su - a[0]) * d[0] + (Sv - a[1]) * d[1]
-                face = (t > 0) & (t < L) & (s > -tol) & (s < out_max) & (Nu * o[0] + Nv * o[1] > 0.7)
-                deep = face & (Sz > 0.3)
-                if deep.sum() < 3:
-                    continue
-                # where the wall stands: the nearest crowd of faces out of the side
-                h, be = np.histogram(s[deep], bins=np.arange(-tol, out_max + 0.2, 0.2))
-                b = int(np.argmax(h >= 0.5 * h.max()))
-                s0 = float(np.median(s[deep & (np.abs(s - (be[b] + 0.1)) < 0.3)]))
-                s0 = 0.0 if abs(s0) < 0.25 else round(s0 / 0.05) * 0.05
-                sel = face & (np.abs(s - s0) < tol)
-                nt = max(int(round(L / cell)), 1)
-                H = np.zeros((nz, nt), bool)
-                H[np.clip((Sz[sel] / cell).astype(int), 0, nz - 1), np.minimum((t[sel] / L * nt).astype(int), nt - 1)] = True
-                row = H.mean(1)
-                fs = (Fu - a[0]) * o[0] + (Fv - a[1]) * o[1] - s0
-                ft = (Fu - a[0]) * d[0] + (Fv - a[1]) * d[1]
-                fsel = (fs > 0.2) & (fs < 3.0) & (ft > 0) & (ft < L)
-                for dz, j in reversed(below):
-                    # between the bevel at the top and the one at the foot, the wall is there
-                    skip = min(1.2, 0.3 * dz)
-                    r0, r1 = int(skip / cell), max(int(np.ceil((dz - skip) / cell)), int(skip / cell) + 1)
-                    if row[r0:r1].mean() < 0.6 or row[r0:r1].min() < 0.3:
-                        continue
-                    g = fsel & (np.abs(Fz - dz) < tol)
-                    if len(np.unique(np.minimum((ft[g] / L * nt).astype(int), nt - 1))) < 0.4 * nt:
-                        continue
-                    land[i], off[i] = j, s0
-                    break
-            # short sides (an arc's) follow their neighbours; a lone short wall is none
-            for i in range(m):
-                a, b = land[i - 1], land[(i + 1) % m]
-                if Ls[i] < 2.0 and a == b and land[i] != a and (a >= 0 or Ls[i - 1] > 2.0 or Ls[(i + 1) % m] > 2.0):
-                    land[i], off[i] = a, (off[i - 1] if a >= 0 else 0.0)
-            if sym is not None and mir[k] == k:
-                # a face across the mirror: its two halves alike
-                mid = Q + 0.5 * D * Ls[:, None]
-                P3 = _rb_mirror(mid[:, :1] * u + mid[:, 1:] * v + pl["o"] * n, sym["axis"], sym["s"])
-                tw = np.stack([P3 @ u, P3 @ v], 1)
-                for i in range(m):
-                    dd = np.linalg.norm(mid - tw[i], axis=1)
-                    i2 = int(np.argmin(dd))
-                    if i2 <= i or dd[i2] > 0.05:
-                        continue
-                    if land[i] < 0 or land[i2] < 0:
-                        q = i if land[i] >= 0 else i2
-                        land[i], land[i2], off[i], off[i2] = land[q], land[q], off[q], off[q]
-                    elif land[i] == land[i2]:
-                        off[i] = off[i2] = 0.5 * (off[i] + off[i2])
-            if all(j < 0 for j in land):
-                continue
-            # runs of sides landing on one plane
-            start = next((i for i in range(m) if land[i] != land[i - 1]), 0)
-            runs, i = [], 0
-            while i < m:
-                j = land[(start + i) % m]
-                e = i
-                while e < m and land[(start + e) % m] == j:
-                    e += 1
-                idx = [(start + q) % m for q in range(i, e)]
-                if j >= 0 and len(idx) < m and (Ls[idx].sum() < min_len or Ls[idx].max() < 2.0):
-                    # too short, or a piece of a round alone: none
-                    for q in idx:
-                        land[q], off[q] = -1, 0.0
-                elif j >= 0:
-                    short = [q for q in idx if Ls[q] < 2.0]
-                    if len(short) >= 3:
-                        off[short] = float(np.median(off[short]))
-                    runs.append((j, idx))
-                i = e
-            if not runs:
-                continue
-            Q2, first, last = _rb_push_sides(Q, off)
-            if np.any(off != 0.0):
-                a0, a1 = _rb_area(Q), _rb_area(Q2)
-                if (a0 < 0) != (a1 < 0) or abs(a1) > 1.5 * abs(a0) + 20.0 or abs(a1) < 0.5 * abs(a0) or not _rb_simple(Q2):
-                    # pushing would spoil the outline: the walls where it stays as drawn only
-                    for q in range(m):
-                        if off[q] != 0.0:
-                            land[q], off[q] = -1, 0.0
-                    runs = [(j, [q for q in idx if land[q] >= 0]) for j, idx in runs]
-                    runs = [(j, idx) for j, idx in runs if idx and all(b - a in (1, 1 - m) for a, b in zip(idx, idx[1:]))]
-                    Q2, first, last = _rb_push_sides(Q, off)
-                else:
-                    lp["uv"], lp["area"] = Q2, abs(a1)
-                    lp["pts"] = Q2[:, :1] * u + Q2[:, 1:] * v + pl["o"] * n
-                    changed = True
-            P3 = Q2[:, :1] * u + Q2[:, 1:] * v + pl["o"] * n
-            for j, idx in runs:
-                top = []
-                for q in idx:
-                    for w in (first[q], last[q]):
-                        if not top or w != top[-1]:
-                            top.append(w)
-                res.append(dict(plane=k, to=j, depth=float(pl["o"] - planes[j]["o"]), top=P3[top],
-                                bevel=float(np.max(off[idx])), closed=(len(idx) == m)))
-        if changed and sym is not None and mir[k] > k:
-            outs[mir[k]] = _rb_twin_loops(loops, planes[mir[k]], sym)
-    if sym is not None:
-        # a twin plane's walls: its mirror's, mirrored
-        for w in list(res):
-            j = mir[w["plane"]]
-            if j > w["plane"]:
-                # it lands on the twin of the plane the first lands on, else on the plane found at that depth
-                to = mir[w["to"]]
-                if to < 0:
-                    near = [(abs(planes[j]["o"] - q["o"] - w["depth"]), i) for i, q in enumerate(planes)
-                            if i != j and outs[i] and float(q["n"] @ planes[j]["n"]) > 0.9995]
-                    to = min(near)[1] if near and min(near)[0] < 0.6 else -1
-                depth = w["depth"] if to < 0 else float(planes[j]["o"] - planes[to]["o"])
-                res.append(dict(plane=j, to=to, depth=depth, closed=w["closed"], bevel=w["bevel"],
-                                top=_rb_mirror(w["top"], sym["axis"], sym["s"])[::-1]))
-    return res
-
-
-def rb_step_mesh(w, planes):
-    """A step's wall as quads: its points, its quads (facing out of the face above)."""
-    n = planes[w["plane"]]["n"]
-    P = np.asarray(w["top"])
-    k = len(P)
-    pts = np.vstack([P, P - n * w["depth"]])
-    quads = [[i, k + i, k + i + 1, i + 1] for i in range(k - 1)]
-    return pts, quads
-
-
-# ------------------------------------------------- 6. the closed object
-def _rb_half_edges(F, nv):
-    """twin[h] for half-edge h = 3 f + i (F[f, i] -> F[f, i + 1]); -1 on a border or a non-manifold edge."""
-    nf = len(F)
-    a = F.reshape(-1); b = np.roll(F, -1, axis=1).reshape(-1)
-    key = np.minimum(a, b) * nv + np.maximum(a, b)
-    o = np.argsort(key, kind='stable'); ks = key[o]
-    st = np.nonzero(np.r_[True, ks[1:] != ks[:-1]])[0]; cnt = np.diff(np.r_[st, len(ks)])
-    twin = np.full(3 * nf, -1, np.int64)
-    two = st[cnt == 2]
-    twin[o[two]] = o[two + 1]; twin[o[two + 1]] = o[two]
-    return twin, a, b, key
-
-class RbSurf(object):
-    """A surface a region lies on: kind 'plane' (n, o), 'cyl' (point c, unit axis a, r), or 'free'."""
-    def __init__(self, kind, **kw):
-        self.kind = kind; self.__dict__.update(kw)
-    def proj(self, X):
-        if self.kind == 'plane':
-            return X - np.outer(X @ self.n - self.o, self.n)
-        if self.kind == 'cyl':
-            D = X - self.c; D = D - np.outer(D @ self.a, self.a)
-            L = np.linalg.norm(D, axis=1)[:, None]
-            return X + D * (self.r / np.maximum(L, 1e-9) - 1.0)
-        return X
-    def dist(self, X):
-        if self.kind == 'plane':
-            return X @ self.n - self.o
-        if self.kind == 'cyl':
-            D = X - self.c; D = D - np.outer(D @ self.a, self.a)
-            return np.linalg.norm(D, axis=1) - self.r
-        return np.zeros(len(X))
-    def param(self, X):
-        D = X - self.c
-        return np.arctan2(D @ self.e2, D @ self.e1), X @ self.a
-    def point(self, th, t):
-        th = np.asarray(th, float)
-        c0 = self.c - self.a * (self.c @ self.a)
-        return c0 + self.r * (np.cos(th)[..., None] * self.e1 + np.sin(th)[..., None] * self.e2) + np.asarray(t, float)[..., None] * self.a
-    def snap_angle(self, th):
-        k = np.round((th - self.phase) / self.step)
-        if self.arc is not None: k = np.clip(k, 0, self.arc)
-        return self.phase + k * self.step, k
-    def normal(self, X):
-        if self.kind == 'plane':
-            return np.tile(self.n, (len(X), 1))
-        D = X - self.c; D = D - np.outer(D @ self.a, self.a)
-        D = D / np.maximum(np.linalg.norm(D, axis=1), 1e-9)[:, None]
-        return D * self.sign
-
-def rb_surfaces(planes, walls, edges, segments=RB_SEGMENTS):
-    """The surfaces read so far: the planes, the round walls, the form bevels' rounds."""
-    S = []
-    for p in planes:
-        S.append(RbSurf('plane', n=np.asarray(p['n'], float), o=float(p['o']), tilted=bool(p.get('tilted')), src='plane'))
-    for c in walls:
-        a = _rb_wall_axis(c); u, v = _rb_basis(a)
-        S.append(RbSurf('cyl', c=c['c'][0] * u + c['c'][1] * v, a=a, r=float(c['r']), sign=1.0 if c['boss'] else -1.0, lo=c['lo'], hi=c['hi'], src='wall',
-                      e1=u, e2=v, step=2 * np.pi / c['of'], phase=float(c['a0']), arc=None, of=int(c['of'])))
-    for e in edges:
-        if e['kind'] != 'form': continue
-        na, nb = planes[e['a']]['n'], planes[e['b']]['n']
-        cab = float(na @ nb); sg = -1.0 if e['convex'] else 1.0
-        th = float(np.arccos(np.clip(cab, -1, 1)))
-        e2 = nb - cab * na; e2 = e2 / np.linalg.norm(e2)
-        seg = int(segments)
-        S.append(RbSurf('cyl', c=e['p'] + sg * e['r'] / (1.0 + cab) * (na + nb), a=np.asarray(e['d'], float), r=float(e['r']), sign=-sg, lo=e['lo'], hi=e['hi'], src='bevel', mid=(na + nb) / np.linalg.norm(na + nb), half=0.5 * th,
-                      e1=-sg * np.asarray(na, float), e2=-sg * e2, step=th / seg, phase=0.0, arc=seg, of=0))
-    return S
-
-def rb_label(M, planes, outs, S, lab, cyl, grow_d=1.0, grow_cos=0.64, say=None):
-    """Each face its surface (index in S) or -1: what the reading found, the bevels' rounds, then grown into the
-    faces next to them that lie near the surface and face its way (a holding bevel's half)."""
-    say = say or (lambda *_: None)
-    P = len(planes)
-    L = np.where(lab >= 0, lab, -1).astype(np.int64)
-    L[(L < 0) & (cyl >= 0)] = P + cyl[(L < 0) & (cyl >= 0)]
-    C, N = M.C, M.Ns
-    for i, s in enumerate(S):
-        if s.src != 'bevel': continue
-        X = C - s.c; t = C @ s.a
-        X = X - np.outer(X @ s.a, s.a); rad = np.linalg.norm(X, axis=1)
-        m = (L < 0) & (np.abs(rad - s.r) < max(0.6, 0.08 * s.r)) & (t > s.lo) & (t < s.hi) & (s.sign * (X @ s.mid) >= rad * (np.cos(s.half) - 0.05))
-        L[m] = i
-    for k, (pl, loops) in enumerate(zip(planes, outs)):
-        if not loops: continue
-        near = np.nonzero((L < 0) & (np.abs(C @ pl['n'] - pl['o']) < 0.6) & (N @ pl['n'] > 0.7))[0]
-        if len(near):
-            u, v = _rb_basis(pl['n'])
-            L[near[_rb_in_loops(np.stack([C[near] @ u, C[near] @ v], 1), loops)]] = k
-    fa, fb = M.fa, M.fb
-    kind = np.array([0 if s.kind == 'plane' else 1 for s in S])
-    Pn = np.array([s.n if s.kind == 'plane' else [0, 0, 0] for s in S]); Po = np.array([s.o if s.kind == 'plane' else 0 for s in S])
-    for it in range(60):
-        got = 0
-        for a, b in ((fa, fb), (fb, fa)):
-            m = (L[a] >= 0) & (L[b] < 0)
-            src, dst = L[a[m]], b[m]
-            # planes: all at once
-            pm = kind[src] == 0
-            d = np.einsum('ij,ij->i', C[dst[pm]], Pn[src[pm]]) - Po[src[pm]]
-            c = np.einsum('ij,ij->i', N[dst[pm]], Pn[src[pm]])
-            okp = (np.abs(d) < grow_d) & (c > grow_cos)
-            L[dst[pm][okp]] = src[pm][okp]; got += int(okp.sum())
-            # the round ones: one by one (few faces each)
-            for i in np.unique(src[~pm]):
-                s = S[i]; q = dst[~pm][src[~pm] == i]
-                q = q[L[q] < 0]
-                if not len(q): continue
-                ok = (np.abs(s.dist(C[q])) < max(0.6, 0.08 * s.r)) & (np.einsum('ij,ij->i', s.normal(C[q]), N[q]) > grow_cos)
-                t = C[q] @ s.a
-                ok &= (t > s.lo - 2.5) & (t < s.hi + 2.5)
-                L[q[ok]] = i; got += int(ok.sum())
-        if not got: break
-    say('  grown in %d rounds; on a surface %.1f%% of the area' % (it + 1, 100 * M.A[L >= 0].sum() / M.A.sum()))
-    return L
-
-def rb_facets(M, L, S, min_area=4.0, tol=9.0, reach=0.5, on=0.3, rounds=6, say=None):
-    """The small flat faces among what is on no surface: a chamfer, a facet,
-    the end of a boss, too small or too tilted for the reading, each a plane
-    of the closed object (the reading's own planes stay as they are: drawn,
-    shown, mirrored). Read on normals smoothed over `reach` only, so that a
-    facet a few mm wide keeps its own; the ways those faces look most are
-    made nice (_rb_nice, or an existing plane's way when nearly it), their
-    regions cut by depth, a region that bends left out. A patch at the depth
-    of a plane there already joins it. Then each new plane is grown into
-    the faces next to it that lie on it (a holding bevel's half). Returns
-    the labels and the surfaces with the new planes at the end."""
-    say = say or (lambda *_: None)
-    L, S = L.copy(), list(S)
-    base = len(S)
-    passes = int(min(max((reach / max(float(np.mean(M.el)), 1e-6)) ** 2, 2), 80))
-    Nl = M.N * M.A[:, None]
-    for _ in range(passes):
-        Nl = M.nb_sum(Nl)
-        Nl /= np.linalg.norm(Nl, axis=1)[:, None] + 1e-15
-    c3, ct = np.cos(np.radians(3.0)), np.cos(np.radians(tol))
-    area = 0.0
-    for rnd in range(rounds):
-        fi = np.nonzero(L < 0)[0]
-        if len(fi) < 10:
-            break
-        dirs = []
-        for n in rb_dirs(Nl[fi], M.A[fi], tol, min_area, most=64):
-            q = _rb_nice(n)
-            near = [t.n for t in S if t.kind == 'plane' and float(t.n @ q) > c3]
-            if near:
-                q = max(near, key=lambda d: float(d @ q))
-            if not any(float(q @ d) > 0.9999 for d in dirs):
-                dirs.append(np.asarray(q, float))
-        if not dirs:
-            break
-        D = np.array(dirs)
-        best = np.zeros(len(fi), int)
-        top = np.full(len(fi), -1.0)
-        for k, d in enumerate(D):
-            c = Nl[fi] @ d
-            m = c > top
-            best[m], top[m] = k, c[m]
-        lab_d = np.full(M.nf, -1)
-        lab_d[fi[top > ct]] = best[top > ct]
-        comp = M.components((lab_d[M.fa] == lab_d[M.fb]) & (lab_d[M.fa] >= 0))
-        comp[lab_d < 0] = -1
-        ids, inv = np.unique(comp, return_inverse=True)
-        ar = np.bincount(inv, M.A)
-        got = 0
-        for g in np.nonzero((ar >= min_area) & (ids >= 0))[0]:
-            idx = np.nonzero(inv == g)[0]
-            n = D[int(lab_d[idx[0]])]
-            u, v = _rb_basis(n)
-            d = M.C[idx] @ n
-            for off in _rb_depths(d, M.A[idx]):
-                j = idx[np.abs(d - off) < on]
-                a = float(M.A[j].sum())
-                if a < min_area:
-                    continue
-                q = j if len(j) <= 4000 else j[::len(j) // 4000]
-                if _rb_bend(np.stack([M.C[q] @ u, M.C[q] @ v], 1), np.stack([Nl[q] @ u, Nl[q] @ v], 1),
-                            M.A[q] / M.A[q].mean()) > RB_BEND:
-                    continue
-                off = float(np.average(M.C[j] @ n, weights=M.A[j]))
-                home = None
-                for i, t in enumerate(S):
-                    if t.kind == 'plane' and float(t.n @ n) > 0.9999 and abs(t.o - off) < (RB_MERGE if i < base else on):
-                        home = i
-                if home is None:
-                    home = len(S)
-                    S.append(RbSurf('plane', n=n, o=off, tilted=float(np.abs(n).max()) < 0.9999, src='plane', facet=True))
-                L[j] = home
-                got += 1
-                area += a
-        if not got:
-            break
-    # grown into the faces that lie on them
-    if len(S) > base:
-        Pn = np.array([t.n if t.kind == 'plane' else [0.0, 0.0, 0.0] for t in S])
-        Po = np.array([t.o if t.kind == 'plane' else 0.0 for t in S])
-        for it in range(40):
-            got = 0
-            for a, b in ((M.fa, M.fb), (M.fb, M.fa)):
-                m = (L[a] >= base) & (L[b] < 0)
-                src, dst = L[a[m]], b[m]
-                ok = ((np.abs(np.einsum('ij,ij->i', M.C[dst], Pn[src]) - Po[src]) < on)
-                      & (np.einsum('ij,ij->i', M.Ns[dst], Pn[src]) > 0.64))
-                L[dst[ok]] = src[ok]
-                got += int(ok.sum())
-            if not got:
-                break
-    say('  %d small planes more (%.0f mm2 of flat faces that were on no surface)' % (len(S) - base, area))
-    return L, S
-
-def _rb_comp(n, a, b):
-    """The connected parts of a small graph: a label per node (its part's lowest node)."""
-    L = np.arange(n)
-    while True:
-        la, lb = L[a], L[b]
-        ch = la != lb
-        if not ch.any():
-            return L
-        m = np.minimum(la[ch], lb[ch])
-        np.minimum.at(L, la[ch], m)
-        np.minimum.at(L, lb[ch], m)
-        while True:
-            L2 = L[L]
-            if (L2 == L).all():
-                break
-            L = L2
-
-
-def _rb_round_fit(C, N, w, ax=None):
-    """The round some faces lie on: its axis the way their normals look
-    least (they turn about it), its circle the one through them across the
-    axis. Returns the axis, a point of it, the radius and how the normals
-    spread (least first: 0 when they all lie across the axis)."""
-    ev = np.zeros(3)
-    if ax is None:
-        ev, evec = np.linalg.eigh((N * w[:, None]).T @ N / w.sum())
-        ax = evec[:, 0]
-    u, v = _rb_basis(ax)
-    P2 = np.stack([C @ u, C @ v], 1)
-    sol = np.linalg.lstsq(np.c_[2 * P2, np.ones(len(P2))] * w[:, None], (P2 ** 2).sum(1) * w, rcond=None)[0]
-    return ax, sol[0] * u + sol[1] * v, float(np.sqrt(max(sol[2] + sol[:2] @ sol[:2], 0.0))), ev
-
-
-def rb_rounds(M, L, S, min_area=8.0, tol=0.25, reach=0.5, cell=2.5, hold_r=RB_HOLD_R, rmax=RB_CYL_MAX,
-              sides=4 * RB_SEGMENTS, fit=0.15, say=None):
-    """The round faces among what is on no surface, whatever their axis: a
-    fillet that runs across, a boss or a hole that leans, a tube. The
-    reading looks for rounds along the world axes and the grip's ways only;
-    here each place of the free faces is asked in turn (the fullest cells of
-    a grid first, so the same scan gives the same rounds): the faces round
-    it tell an axis (the way their normals look least) and a circle, the
-    free faces connected to it that lie on that round join, and the round
-    is read again from them until it holds. Kept when it fits (`fit` mm),
-    turns enough to be a round and is no holding bevel (a small radius that
-    turns less than half a turn: those stay edges). An axis nearly a world
-    axis, a plane's normal or another round's axis is that one. A round
-    there already (same axis, centre and radius) takes the faces. Returns
-    the labels and the surfaces with the new rounds at the end."""
-    say = say or (lambda *_: None)
-    L, S = L.copy(), list(S)
-    base = len(S)
-    fi = np.nonzero(L < 0)[0]
-    if len(fi) < 50:
-        return L, S
-    passes = int(min(max((reach / max(float(np.mean(M.el)), 1e-6)) ** 2, 2), 80))
-    Nl = M.N * M.A[:, None]
-    for _ in range(passes):
-        Nl = M.nb_sum(Nl)
-        Nl /= np.linalg.norm(Nl, axis=1)[:, None] + 1e-15
-    C, N, A = M.C[fi], Nl[fi], M.A[fi]
-    nfree = len(fi)
-    idx = np.full(M.nf, -1)
-    idx[fi] = np.arange(nfree)
-    # each free face's free neighbours (nfree: none)
-    em = (idx[M.fa] >= 0) & (idx[M.fb] >= 0)
-    src, dst = np.r_[idx[M.fa[em]], idx[M.fb[em]]], np.r_[idx[M.fb[em]], idx[M.fa[em]]]
-    o = np.argsort(src, kind='stable')
-    src, dst = src[o], dst[o]
-    slot = np.arange(len(src)) - np.searchsorted(src, src)
-    nb = np.full((nfree, 3), nfree)
-    nb[src[slot < 3], slot[slot < 3]] = dst[slot < 3]
-    left = np.ones(nfree, bool)
-    loc = np.full(nfree + 1, -1)
-    # a grid over the free faces: who is near, fast; and the seeds, in each cell the face nearest the middle of its faces
-    g0 = np.floor(C.min(0) / cell).astype(np.int64)
-    g = np.floor(C / cell).astype(np.int64) - g0
-    dims = g.max(0) + 1
-    ids, inv = np.unique((g[:, 0] * dims[1] + g[:, 1]) * dims[2] + g[:, 2], return_inverse=True)
-    grid = np.full(int(dims.prod()), -1)
-    grid[ids] = np.arange(len(ids))
-    by_cell = np.argsort(inv, kind='stable')
-    start = np.searchsorted(inv[by_cell], np.arange(len(ids) + 1))
-    ar = np.bincount(inv, A)
-    mid = np.stack([np.bincount(inv, A * C[:, d]) for d in range(3)], 1) / ar[:, None]
-    o = np.lexsort((((C - mid[inv]) ** 2).sum(1), inv))
-    seed = o[np.r_[True, inv[o][1:] != inv[o][:-1]]]
-    seed = seed[np.argsort(-ar, kind='stable')]
-    seed = seed[np.sort(ar)[::-1] >= 0.25 * min_area]
-    ways = [np.eye(3)[k] for k in range(3)] + [t.n if t.kind == 'plane' else t.a for t in S if t.kind in ('plane', 'cyl')]
-    c4 = np.cos(np.radians(4.0))
-
-    def box(lo, hi):
-        """The free faces not taken yet in the cells a box touches."""
-        a = np.maximum(np.floor(lo / cell).astype(np.int64) - g0, 0)
-        b = np.minimum(np.floor(hi / cell).astype(np.int64) - g0, dims - 1)
-        if (b < a).any():
-            return np.zeros(0, np.int64)
-        ii = np.mgrid[a[0]:b[0] + 1, a[1]:b[1] + 1, a[2]:b[2] + 1].reshape(3, -1)
-        k = grid[(ii[0] * dims[1] + ii[1]) * dims[2] + ii[2]]
-        k = k[k >= 0]
-        if not len(k):
-            return np.zeros(0, np.int64)
-        f = np.concatenate([by_cell[start[c]:start[c + 1]] for c in k])
-        return f[left[f]]
-
-    def on(f, ax, c, r, sg=0.0):
-        D = C[f] - c
-        D = D - np.outer(D @ ax, ax)
-        rad = np.linalg.norm(D, axis=1)
-        cs = np.einsum('ij,ij->i', D / np.maximum(rad, 1e-9)[:, None], N[f])
-        if not sg:
-            sg = 1.0 if float(np.average(cs, weights=A[f])) > 0 else -1.0
-        return (np.abs(rad - r) < tol) & (cs * sg > 0.9), sg, rad
-
-    def part(f, s):
-        """Of the faces f, those connected to s (None when s is not one of them)."""
-        loc[f] = np.arange(len(f))
-        out = None
-        if loc[s] >= 0:
-            nl = loc[nb[f]]
-            i, j = np.nonzero(nl >= 0)
-            lab = _rb_comp(len(f), i, nl[i, j])
-            out = f[lab == lab[loc[s]]]
-        loc[f] = -1
-        return out
-
-    got, area, joined = 0, 0.0, 0
-    for s in seed:
-        if not left[s]:
-            continue
-        near = box(C[s] - cell, C[s] + cell)
-        near = near[np.linalg.norm(C[near] - C[s], axis=1) < cell]
-        if A[near].sum() < 0.5 * min_area:
-            continue
-        ax, c, r, ev = _rb_round_fit(C[near], N[near], A[near])
-        if ev[0] > 0.02 or ev[1] < 0.01 or not 0.6 <= r <= rmax:
-            continue
-        f, n_was, sg = near, -1, 0.0
-        for it in range(16):
-            ext = max(3.0, 0.5 * float(np.ptp(C[f], axis=0).max()))
-            cand = box(C[f].min(0) - ext, C[f].max(0) + ext)
-            m, sg, _ = on(cand, ax, c, r)
-            f = part(cand[m], s)
-            if f is None or A[f].sum() < 0.75 * min_area:
-                f = None
-                break
-            ax, c, r, ev = _rb_round_fit(C[f], N[f], A[f])
-            if ev[0] > 0.02 or not 0.6 <= r <= rmax:
-                f = None
-                break
-            if len(f) == n_was:
-                break
-            n_was = len(f)
-        if f is None:
-            continue
-        # an axis nearly one known is that one, when the faces still fit it
-        for q in ways:
-            if c4 < abs(float(q @ ax)) < 1.0 - 1e-9:
-                q = q * np.sign(float(q @ ax))
-                _, c2, r2, _ = _rb_round_fit(C[f], N[f], A[f], ax=q)
-                m2, _, rad2 = on(f, q, c2, r2, sg)
-                f2 = part(f[m2], s)
-                if (f2 is not None and A[f2].sum() > 0.9 * A[f].sum()
-                        and float(np.sqrt(np.average((rad2 - r2) ** 2, weights=A[f]))) < fit):
-                    ax, c, r, f = q, c2, r2, f2
-                break
-        m, sg, rad = on(f, ax, c, r, sg)
-        rms = float(np.sqrt(np.average((rad - r) ** 2, weights=A[f])))
-        a = float(A[f].sum())
-        u, v = _rb_basis(ax)
-        D = C[f] - c
-        th = np.sort(np.arctan2(D @ v, D @ u))
-        gaps = np.diff(np.r_[th, th[0] + 2 * np.pi])
-        k = int(np.argmax(gaps))
-        turn = 2 * np.pi - float(gaps[k])
-        if rms > fit or a < min_area or turn < np.radians(12.0):
-            continue
-        if r < hold_r and turn < np.radians(150.0):
-            left[f] = False                              # a holding bevel: an edge, not a surface
-            continue
-        t = C[f] @ ax
-        lo, hi = float(t.min()), float(t.max())
-        c = c - ax * float(c @ ax)
-        home = None
-        for i, q in enumerate(S):
-            if (q.kind == 'cyl' and q.src == 'wall' and abs(float(q.a @ ax)) > 0.9995 and abs(q.r - r) < 0.3
-                    and np.linalg.norm((q.c - c) - ax * float((q.c - c) @ ax)) < 0.3 and q.sign == sg):
-                home = i
-        if home is not None:
-            q = S[home]
-            lo, hi = (lo, hi) if float(q.a @ ax) > 0 else (-hi, -lo)
-            q.lo, q.hi = min(q.lo, lo), max(q.hi, hi)
-            joined += 1
-        else:
-            of = sides if r >= RB_FINE_R else max(sides // 2 if r >= 0.5 * RB_FINE_R else sides // 4, 4)
-            if turn >= np.radians(300.0):
-                e1, e2, step, phase, arc = u, v, 2 * np.pi / of, 0.0, None
-            else:
-                # an arc: its steps from its one end to the other, its middle at angle 0
-                n = int(max(np.round(turn / (2 * np.pi / of)), 2))
-                am = float(th[(k + 1) % len(th)]) + 0.5 * turn
-                e1, e2 = np.cos(am) * u + np.sin(am) * v, -np.sin(am) * u + np.cos(am) * v
-                step, phase, arc = turn / n, -0.5 * turn, n
-            home = len(S)
-            S.append(RbSurf('cyl', c=c, a=ax, r=r, sign=sg, lo=lo, hi=hi, src='wall', e1=e1, e2=e2, step=step, phase=phase, arc=arc,
-                          of=of if arc is None else 0, found=True))
-            ways.append(ax)
-            got += 1
-        L[fi[f]] = home
-        left[f] = False
-        area += a
-    say('  %d rounds more of any axis, %d joined to a wall (%.0f mm2 of round faces that were on no surface)' % (got, joined, area))
-    return L, S
-
-def rb_settle(M, L, S, grow_d=1.0, rounds=40, margin=1.2, steps=False, say=None):
-    """The border between two surfaces put where the faces turn from the one
-    to the other: a face on that border goes to the neighbour's surface when
-    it lies on it and fits it clearly better (how far it stands off, which
-    way it faces). The growing takes the faces first come, first served:
-    a low rib's back went to the plane it stands on. Planes and round
-    walls only (a bevel's round keeps what its two planes give it)."""
-    say = say or (lambda *_: None)
-    L = L.copy()
-    C, N = M.C, M.Ns
-    fa, fb = M.fa, M.fb
-    free = np.array([s.src == 'bevel' for s in S] + [True])
-    # (two planes that face the same way, a step apart: the outlines read for them said which is where)
-    Pn = np.array([s.n if s.kind == 'plane' else [0.0, 0.0, 0.0] for s in S] + [[0.0, 0.0, 0.0]])
-    alike = (Pn @ Pn.T > 0.95) & (not steps)
-
-    def score(q, si):
-        # how badly each face q fits its surface si (0: on it and facing its way), inf where it is not on it
-        out = np.full(len(q), np.inf)
-        for i in np.unique(si).tolist():
-            m = si == i
-            s = S[i]; f = q[m]
-            d = np.abs(s.dist(C[f])); c = np.einsum('ij,ij->i', s.normal(C[f]), N[f])
-            ok = d < (grow_d if s.kind == 'plane' else max(0.6, 0.08 * s.r))
-            if s.kind == 'cyl':
-                t = C[f] @ s.a
-                ok &= (t > s.lo - 0.5) & (t < s.hi + 0.5)
-            out[m] = np.where(ok, d / 0.5 + (1.0 - c) / 0.15, np.inf)
-        return out
-    total = 0
-    for it in range(rounds):
-        got = 0
-        for a, b in ((fa, fb), (fb, fa)):
-            m = (L[a] != L[b]) & ~free[L[a]] & ~free[L[b]] & ~alike[L[a], L[b]]
-            src, dst = L[a[m]], b[m]
-            # (a face with several neighbours across the border: the first one's surface)
-            dst, k = np.unique(dst, return_index=True); src = src[k]
-            new, old = score(dst, src), score(dst, L[dst])
-            go = new < old - margin
-            L[dst[go]] = src[go]; got += int(go.sum())
-        total += got
-        if not got: break
-    say('  borders settled in %d rounds: %d faces to the surface they fit better' % (it + 1, total))
-    return L
-
-def rb_thin(M, L, S, width=RB_THIN, least=1.0, say=None):
-    """The regions without their thin tongues: what of a plane's faces (or
-    of a round part that is wider elsewhere) is narrower than `width` (mm,
-    measured over the mesh) and more than a corner's tip (`least`, mm2)
-    goes back to no surface. A strip of a plane grown along another's edge
-    is no part of a hand-made plane; its border would be two lines side by
-    side. Returns the labels."""
-    say = say or (lambda *_: None)
-    nf = len(M.F)
-    twin = _rb_half_edges(M.F, len(M.V))[0]
-    nb = np.where(twin >= 0, twin // 3, np.repeat(np.arange(nf), 3)).reshape(nf, 3)
-    w = np.linalg.norm(M.C[nb] - M.C[:, None, :], axis=2)
-    isp = np.zeros(nf, bool)
-    kp = np.array([s.kind == 'plane' for s in S])
-    isp[L >= 0] = kp[L[L >= 0]]
-    same = L[nb] == L[:, None]
-    w = np.where(same, w, np.inf)
-    r = 0.5 * width
-
-    def spread(d, reach):
-        # (how far over the mesh, through faces of one label, from where d is 0)
-        for _ in range(400):
-            new = np.minimum(d, (d[nb] + w).min(1))
-            new[new > reach] = np.inf
-            if not (new < d).any():
-                break
-            d = new
-        return d
-    # how deep each face lies in its region: from the faces at the region's border
-    edge = ~same.all(1)
-    on = L >= 0
-    depth = spread(np.where(on & edge, 0.0, np.inf), 2.0 * r)
-    core = on & ~np.isfinite(depth) & ~edge | (on & (depth >= r))
-    back = spread(np.where(core, 0.0, np.inf), r + 0.25)
-    thin = on & ~np.isfinite(back)
-    # (a round part that is thin all over, a ring, a small boss, is what it is: only the tongues of a wider one go)
-    whole = M.components(L[M.fa] == L[M.fb])
-    wide = np.zeros(int(whole.max()) + 1, bool)
-    wide[whole[core]] = True
-    thin &= isp | wide[whole]
-    if not thin.any():
-        return L
-    # by pieces: a corner's tip is left
-    comp = M.components(thin[M.fa] & thin[M.fb] & (L[M.fa] == L[M.fb]))
-    ids, inv = np.unique(comp[thin], return_inverse=True)
-    area = np.bincount(inv, M.A[thin])
-    go = np.zeros(nf, bool)
-    go[np.nonzero(thin)[0]] = area[inv] >= least
-    say('  %d thin tongues of surfaces (%.0f mm2) back to no surface' % (int((area >= least).sum()), float(M.A[go].sum())))
-    L = L.copy()
-    L[go] = -1
-    return L
-
-def rb_regions(M, L, min_area=3.0, say=None):
-    """Connected regions of one surface (or of none). The small ones go to the neighbour they touch the most."""
-    say = say or (lambda *_: None)
-    fa, fb = M.fa, M.fb
-    for it in range(6):
-        comp = M.components(L[fa] == L[fb])
-        ids, inv = np.unique(comp, return_inverse=True)
-        area = np.bincount(inv, M.A)
-        small = area < min_area
-        if not small.any(): break
-        ca, cb = inv[fa], inv[fb]
-        m = ca != cb
-        if not m.any(): break
-        # per small region, the neighbour with the longest shared border
-        ea = np.r_[ca[m], cb[m]]; eb = np.r_[cb[m], ca[m]]
-        w = np.r_[M.el[m], M.el[m]]
-        sel = small[ea]
-        key = ea[sel] * len(ids) + eb[sel]
-        uk, ui = np.unique(key, return_inverse=True)
-        tot = np.bincount(ui, w[sel])
-        ka, kb = uk // len(ids), uk % len(ids)
-        o = np.lexsort((tot, ka))
-        last = np.r_[ka[o][1:] != ka[o][:-1], True]
-        tgt = np.full(len(ids), -1); tgt[ka[o][last]] = kb[o][last]
-        # a small one goes to a bigger one (or to a small one with a lower index, to end somewhere)
-        go = small & (tgt >= 0) & (~small[np.maximum(tgt, 0)] | (tgt < np.arange(len(ids))))
-        if not go.any(): break
-        first = np.zeros(len(ids), np.int64); first[inv] = np.arange(len(inv))   # one face of each region
-        newL = L.copy()
-        f = np.nonzero(go[inv])[0]
-        newL[f] = L[first[tgt[inv[f]]]]
-        L = newL
-    comp = M.components(L[fa] == L[fb])
-    ids, reg = np.unique(comp, return_inverse=True)
-    say('  %d regions (%d on a surface, %d free)' % (len(ids), len(np.unique(reg[L >= 0])), len(np.unique(reg[L < 0]))))
-    return L, reg
-
-def _rb_dp3(P, tol, closed=False):
-    """Douglas-Peucker on a 3D polyline: the indices kept."""
-    n = len(P)
-    if n <= 2: return list(range(n))
-    keep = np.zeros(n, bool); keep[0] = keep[-1] = True
-    stack = [(0, n - 1)]
-    if closed:
-        j = int(np.argmax(np.linalg.norm(P - P[0], axis=1))); keep[j] = True
-        stack = [(0, j), (j, n - 1)]
-    while stack:
-        a, b = stack.pop()
-        if b - a < 2: continue
-        d = P[b] - P[a]; L = np.linalg.norm(d)
-        X = P[a + 1:b] - P[a]
-        if L < 1e-9: dist = np.linalg.norm(X, axis=1)
-        else:
-            d = d / L; dist = np.linalg.norm(X - np.outer(X @ d, d), axis=1)
-        i = int(np.argmax(dist))
-        if dist[i] > tol:
-            keep[a + 1 + i] = True; stack += [(a, a + 1 + i), (a + 1 + i, b)]
-    return list(np.nonzero(keep)[0])
-
-def _rb_cross_pairs(Q):
-    """The pairs of sides of a 2D polygon that cross."""
-    n = len(Q); out = []
-    A, B = Q, np.roll(Q, -1, axis=0)
-    for i in range(n):
-        j = np.arange(i + 2, n if i > 0 else n - 1)
-        if not len(j): continue
-        ab = B[i] - A[i]
-        s1 = np.sign(ab[0] * (A[j, 1] - A[i, 1]) - ab[1] * (A[j, 0] - A[i, 0]))
-        s2 = np.sign(ab[0] * (B[j, 1] - A[i, 1]) - ab[1] * (B[j, 0] - A[i, 0]))
-        d = B[j] - A[j]
-        s3 = np.sign(d[:, 0] * (A[i, 1] - A[j, 1]) - d[:, 1] * (A[i, 0] - A[j, 0]))
-        s4 = np.sign(d[:, 0] * (B[i, 1] - A[j, 1]) - d[:, 1] * (B[i, 0] - A[j, 0]))
-        out += [(i, int(x)) for x in j[(s1 * s2 < 0) & (s3 * s4 < 0)]]
-    return out
-
-def _rb_tidy(P, T, ref=None, rounds=8, gap=0.1):
-    """A light mesh's triangles put right by turning edges. An inner edge
-    between two triangles is turned to the other diagonal of their quad
-    when that undoes a fold (a triangle that looks away from ref, or the
-    two folded back on each other) without making one; or, where the four
-    points are nearly in one plane (within gap, mm), when that undoes a
-    sliver. The border's edges stay. Returns the triangles."""
-    T = np.array(T, np.int64).reshape(-1, 3)
-    if len(T) < 2:
-        return T
-
-    def look(q):
-        n = np.cross(P[q[1]] - P[q[0]], P[q[2]] - P[q[0]])
-        l = float(np.linalg.norm(n))
-        e = [float(np.linalg.norm(P[q[(k + 1) % 3]] - P[q[k]])) for k in range(3)]
-        e.sort()
-        # (the smallest angle faces the shortest side)
-        return n / max(l, 1e-15), np.degrees(np.arcsin(min(l / max(e[1] * e[2], 1e-15), 1.0)))
-
-    for _ in range(rounds):
-        at = {}
-        for n, (a, b, c) in enumerate(T.tolist()):
-            at[(a, b)] = (n, c)
-            at[(b, c)] = (n, a)
-            at[(c, a)] = (n, b)
-        done = set()
-        turned = 0
-        for (a, b), (n, c) in list(at.items()):
-            if a > b or n in done or (b, a) not in at:
-                continue
-            m, d = at[(b, a)]
-            if m in done or m == n or c == d or (c, d) in at or (d, c) in at:
-                continue
-            n1, s1 = look((a, b, c))
-            n2, s2 = look((b, a, d))
-            m1, t1 = look((a, d, c))
-            m2, t2 = look((d, b, c))
-            r = None
-            if ref is not None:
-                r = ref[[a, b, c, d]].sum(0)
-                r = r / np.linalg.norm(r) if np.linalg.norm(r) > 1e-9 else None
-            if r is None:
-                r = n1 + n2
-                if np.linalg.norm(r) < 0.5:
-                    continue                # (folded flat with nothing to say which way is out)
-                r = r / np.linalg.norm(r)
-            was = min(float(n1 @ r), float(n2 @ r))
-            now = min(float(m1 @ r), float(m2 @ r))
-            go = False
-            if (was < 0.2 or float(n1 @ n2) < -0.5) and now > 0.3 and float(m1 @ m2) > 0.0 and min(t1, t2) > 2.0:
-                go = True
-            elif was > 0.5 and now > 0.5 and float(m1 @ m2) > 0.9 and min(s1, s2) < 20.0 and min(t1, t2) > min(s1, s2) + 5.0:
-                # the gap between the two diagonals: how far the four points are from one plane
-                x = np.cross(P[b] - P[a], P[d] - P[c])
-                lx = float(np.linalg.norm(x))
-                go = lx > 1e-12 and abs(float((P[c] - P[a]) @ x)) / lx < gap
-            if go:
-                T[n] = (a, d, c)
-                T[m] = (d, b, c)
-                done.update((n, m))
-                turned += 1
-        if not turned:
-            break
-    return T
-
-
-def _rb_decimate(P, T, pinned, err=0.12, rounds=80, ref=None):
-    """A triangle mesh made light: edges collapsed, one end onto the other,
-    while the surface stays within err (mm, on average) of the planes of the
-    triangles it stands for (quadrics). Many edges a round, none touching
-    another; a collapse that would turn a triangle over is left. With `ref`
-    (per point, where the surface should look), a triangle that looks the
-    other way is a fold: no collapse may make one, nor leave as many as it
-    found. The pinned points (the borders) never move nor go. Returns the
-    triangles left (indices in P)."""
-    n = len(P)
-    a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
-    nn = np.cross(b - a, c - a)
-    ar = np.linalg.norm(nn, axis=1) * 0.5
-    nn = nn / (2.0 * ar + 1e-15)[:, None]
-    pl = np.concatenate([nn, -np.einsum("ij,ij->i", nn, a)[:, None]], 1)
-    K = (pl[:, :, None] * pl[:, None, :] * ar[:, None, None]).reshape(-1, 16)
-    Q = np.zeros((n, 16))
-    W = np.zeros(n)
-    for k in range(3):
-        for d in range(16):
-            Q[:, d] += np.bincount(T[:, k], K[:, d], n)
-        W += np.bincount(T[:, k], ar, n)
-    Q = Q.reshape(n, 4, 4)
-    H = np.concatenate([P, np.ones((n, 1))], 1)
-    lim = err * err
-    rnd = np.random.RandomState(7)
-    blocked = np.zeros(0, np.int64)       # the collapses (gone * n + stay) that would turn a triangle over
-    for _ in range(rounds):
-        E = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), 1)
-        E = np.unique(E[:, 0] * n + E[:, 1])
-        i, j = E // n, E % n
-        Qs = Q[i] + Q[j]
-        Ws = W[i] + W[j] + 1e-15
-        ci = np.einsum("ek,ekl,el->e", H[i], Qs, H[i]) / Ws        # j onto i
-        cj = np.einsum("ek,ekl,el->e", H[j], Qs, H[j]) / Ws        # i onto j
-        ci[pinned[j]] = np.inf
-        cj[pinned[i]] = np.inf
-        if len(blocked):
-            ci[np.isin(j * n + i, blocked)] = np.inf
-            cj[np.isin(i * n + j, blocked)] = np.inf
-        # where all is flat the costs are all nothing: the short edges first, then by lot
-        cost = np.minimum(ci, cj) + 1e-9 * np.einsum("ij,ij->i", P[i] - P[j], P[i] - P[j]) + 1e-12 * rnd.rand(len(E))
-        n0 = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
-        bad0 = np.zeros(len(T), bool)
-        if ref is not None:
-            bad0 = np.einsum("ij,ij->i", n0, ref[T[:, 0]] + ref[T[:, 1]] + ref[T[:, 2]]) < 0
-        ok = cost < lim
-        if not ok.any():
-            break
-        vmin = np.full(n, np.inf)
-        np.minimum.at(vmin, i[ok], cost[ok])
-        np.minimum.at(vmin, j[ok], cost[ok])
-        sel = ok & (cost <= vmin[i]) & (cost <= vmin[j])
-        stay = np.where(ci <= cj, i, j)[sel]
-        gone = np.where(ci <= cj, j, i)[sel]
-        if len(gone):
-            # the sheet stays a sheet: the two ends must share two neighbours, no more
-            AK = np.sort(np.concatenate([i * n + j, j * n + i]))
-            a0, a1 = np.searchsorted(AK, gone * n), np.searchsorted(AK, (gone + 1) * n)
-            ln = a1 - a0
-            own = np.repeat(np.arange(len(gone)), ln)
-            nb = AK[np.repeat(a0, ln) + np.arange(int(ln.sum())) - np.repeat(np.cumsum(ln) - ln, ln)] % n
-            both = np.isin(stay[own] * n + nb, AK)
-            fine = np.bincount(own[both], minlength=len(gone)) == 2
-            blocked = np.concatenate([blocked, gone[~fine] * n + stay[~fine]])
-            stay, gone = stay[fine], gone[fine]
-        m = np.arange(n)
-        m[gone] = stay
-        T2 = m[T]
-        live = (T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0])
-        n1 = np.cross(P[T2[:, 1]] - P[T2[:, 0]], P[T2[:, 2]] - P[T2[:, 0]])
-        flip = live & ~bad0 & (np.einsum("ij,ij->i", n0, n1) < 0.2 * np.linalg.norm(n0, axis=1) * np.linalg.norm(n1, axis=1))
-        badv = np.zeros(n, bool)
-        badv[T[flip].ravel()] = True
-        if ref is not None:
-            # around a point that goes: no fold made, and where there were some, fewer
-            bad1 = live & (np.einsum("ij,ij->i", n1, ref[T2[:, 0]] + ref[T2[:, 1]] + ref[T2[:, 2]]) < 0)
-            was = np.bincount(T[bad0].ravel(), minlength=n)
-            now = np.bincount(T[bad1].ravel(), minlength=n)
-            badv |= (now > 0) & (now >= was)
-        if badv[gone].any():
-            keep = ~badv[gone]
-            blocked = np.concatenate([blocked, gone[~keep] * n + stay[~keep]])
-            stay, gone = stay[keep], gone[keep]
-            m = np.arange(n)
-            m[gone] = stay
-            T2 = m[T]
-            live = (T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0])
-        if not len(gone):
-            continue
-        Q[stay] += Q[gone]
-        W[stay] += W[gone]
-        T = T2[live]
-        srt = np.sort(T, 1)
-        _, first, cnt = np.unique(srt, axis=0, return_index=True, return_counts=True)
-        T = T[first[cnt % 2 == 1]]
-        if not len(T):
-            break
-    return T
-
-
-def _rb_sheet_bad(quads, T, loops):
-    """The vertices at the edges that keep these faces from being one clean
-    sheet hung on the loops: an edge must be between two faces that run
-    opposite ways along it, or on a loop (once, the loop's way). None: the
-    sheet is clean."""
-    A = [np.asarray(T[:, k], np.int64) for k in range(3)] if len(T) else []
-    B = [np.asarray(T[:, (k + 1) % 3], np.int64) for k in range(3)] if len(T) else []
-    for q in quads:
-        q = np.asarray(q, np.int64)
-        A.append(q)
-        B.append(np.roll(q, -1))
-    la = [np.asarray(q, np.int64) for q in loops]
-    sh = np.int64(31)
-    if la:
-        LA = np.concatenate(la)
-        LB = np.concatenate([np.roll(q, -1) for q in la])
-        lk = (LA << sh) + LB
-        # a loop's side used twice by the loop itself (out and back) is no border
-        lk = np.unique(lk[~np.isin(lk, (LB << sh) + LA)])
-    else:
-        lk = np.zeros(0, np.int64)
-    if A:
-        A, B = np.concatenate(A), np.concatenate(B)
-        key = (A << sh) + B
-        uk, cnt = np.unique(key, return_counts=True)
-        lone = uk[~np.isin(uk, (B << sh) + A)]             # the edges with no face across
-        bad = np.concatenate([uk[cnt > 1], lone[~np.isin(lone, lk)], lk[~np.isin(lk, lone)]])
-    else:
-        bad = lk
-    if not len(bad):
-        return bad
-    return np.unique(np.concatenate([bad >> sh, bad & ((np.int64(1) << sh) - 1)]))
-
-
-def _rb_sheet(quads, T, loops):
-    """Whether these faces are one clean sheet hung on the loops."""
-    return not len(_rb_sheet_bad(quads, T, loops))
-
-
-def _rb_split_chords(V, T, deg, base):
-    """The inner edges of a region that join two of its border vertices
-    (chords), each cut in two by a new point at its middle (numbered from
-    `base`). Bringing the border's vertices together along the border then
-    cannot fold a pocket of the region onto one edge. Returns the triangles
-    and the new points."""
-    nv = len(V)
-    T = np.asarray(T, np.int64).copy()
-    P = []
-    npts = 0
-    N = np.int64(nv + base + 4 * len(T) + 8)
-    for _ in range(60):
-        A = T.reshape(-1)
-        Bv = T[:, [1, 2, 0]].reshape(-1)
-        on = (A < nv) & (Bv < nv)
-        on[on] = (deg[A[on]] > 0) & (deg[Bv[on]] > 0)
-        if not on.any():
-            break
-        key = np.minimum(A, Bv) * N + np.maximum(A, Bv)
-        uk, inv, cnt = np.unique(key, return_inverse=True, return_counts=True)
-        ch = on & (cnt[inv] == 2)
-        if not ch.any():
-            break
-        # one chord per triangle at most: a chord goes when both its triangles have none lower
-        big = np.iinfo(np.int64).max
-        low = np.where(ch, key, big).reshape(-1, 3).min(1)
-        pick = ch & (key == np.repeat(low, 3))
-        h = np.nonzero(pick)[0]
-        o = np.argsort(key[h], kind="stable")
-        h = h[o]
-        kk = key[h]
-        pair = np.nonzero(kk[1:] == kk[:-1])[0]
-        if not len(pair):
-            break
-        h1, h2 = h[pair], h[pair + 1]
-        a, b = A[h1], Bv[h1]
-        x, y = T[h1 // 3, (h1 % 3 + 2) % 3], T[h2 // 3, (h2 % 3 + 2) % 3]
-        m = base + npts + np.arange(len(pair), dtype=np.int64)
-        P.append(0.5 * (V[a] + V[b]))
-        npts += len(pair)
-        T[h1 // 3] = np.stack([a, m, x], 1)
-        T[h2 // 3] = np.stack([b, m, y], 1)
-        T = np.vstack([T, np.stack([m, b, x], 1), np.stack([m, a, y], 1)])
-    return T, (np.vstack(P) if P else np.zeros((0, 3)))
-
-
-def _rb_light(V, T, pos, rep, deg, surf, way, size, err, base, levels, loops):
-    """A region's light mesh from its own triangles T (see rb_close). The
-    border vertices go to the kept ones (rep). The inner ones are gathered,
-    by `way`: "grid": on a round surface, at the nodes of its grid (its
-    steps around, the levels of its rings along), and two triangles that
-    fill a cell make a quad; "cells": by cells of `size`. Where gathering
-    breaks the sheet (two sides of a thin part brought together, an edge
-    with three faces), the vertices there are left as the scan has them and
-    it is done again. What is left of triangles is then made light. Returns
-    the quads, the triangles, the points made (numbered from `base`) and the
-    share of the region left folded (triangles that look away from the
-    surface)."""
-    nv = len(V)
-    T, mids = _rb_split_chords(V, T, deg, base)
-    nmid = len(mids)
-    vid = np.unique(T)
-    li = np.searchsorted(vid, T)
-    old = vid < nv
-    vo = np.minimum(vid, nv - 1)
-    inn = ~old | (deg[vo] == 0)
-    Pin = np.where(old[inn][:, None], V[vo[inn]], mids[np.clip(vid[inn] - base, 0, max(nmid - 1, 0))]
-                   if nmid else V[vo[inn]])
-    mloc = np.where(old, rep[vo], vid)
-    loose = np.zeros(int(inn.sum()), bool)
-    # where each of the scan's triangles looks
-    Pv = np.where(old[:, None], V[vo], mids[np.clip(vid - base, 0, max(nmid - 1, 0))] if nmid else V[vo])
-    N0 = np.cross(Pv[li[:, 1]] - Pv[li[:, 0]], Pv[li[:, 2]] - Pv[li[:, 0]])
-    bv = np.unique(rep[vo[old & ~inn]])
-    lv = None
-    if way == "grid" and len(Pin):
-        th, t = surf.param(Pin)
-        tk, kk = surf.snap_angle(th)
-        if surf.arc is None:
-            kk = np.mod(kk, surf.of)
-        lv = np.array(sorted(levels))
-        if len(lv):
-            lv = lv[np.r_[True, np.diff(lv) > 0.5]]
-        if len(lv) < 2:
-            lv = np.array([t.min(), t.max()]) if not len(lv) else \
-                np.unique(np.r_[lv, [t.min(), t.max()][int(abs(t.min() - lv[0]) < abs(t.max() - lv[0]))]])
-        code = kk.astype(np.int64) * len(lv) + np.argmin(np.abs(t[:, None] - lv[None]), axis=1)
-    elif len(Pin):
-        # (by cell and by the way the scan looks there: the two sides of a thin part are never gathered together)
-        Nw = np.stack([np.bincount(li.ravel(), np.repeat(N0[:, d], 3), len(vid)) for d in range(3)], 1)[inn]
-        code = np.concatenate([np.floor(Pin / size).astype(np.int64),
-                               (2 * np.argmax(np.abs(Nw), axis=1) + (Nw[np.arange(len(Nw)), np.argmax(np.abs(Nw), axis=1)] > 0))[:, None]], 1)
-    grid = None
-    cpts = np.zeros((0, 3))
-    T2 = np.zeros((0, 3), np.int64)
-    for turn in range(7):
-        tight = ~loose
-        target = vid[inn].copy()
-        cpts = np.zeros((0, 3))
-        grid = None
-        if tight.any() and way == "grid":
-            uq, inv = np.unique(code[tight], return_inverse=True)
-            cen = surf.point(surf.phase + (uq // len(lv)) * surf.step, lv[uq % len(lv)])
-            # a node where a kept border vertex already stands is that vertex
-            node = np.full(len(uq), -1, np.int64)
-            if len(bv):
-                dd = np.linalg.norm(cen[:, None, :] - pos[bv][None], axis=2)
-                jn = np.argmin(dd, axis=1)
-                hit = dd[np.arange(len(uq)), jn] < 0.08
-                node[hit] = bv[jn[hit]]
-            made = node < 0
-            node[made] = base + nmid + np.arange(int(made.sum()))
-            cpts = cen[made]
-            target[tight] = node[inv]
-            grid = (uq, node, len(lv))
-        elif tight.any():
-            uq, inv = np.unique(code[tight], axis=0, return_inverse=True)
-            inv = inv.reshape(-1)
-            cnt = np.bincount(inv).astype(float)
-            cpts = np.stack([np.bincount(inv, Pin[tight, d]) / cnt for d in range(3)], 1)
-            if surf is not None:
-                cpts = surf.proj(cpts)
-            target[tight] = base + nmid + inv
-        mloc[inn] = target
-        T2 = mloc[li]
-        rows = np.nonzero((T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0]))[0]
-        T2 = T2[rows]
-        if len(T2):
-            srt = np.sort(T2, 1)
-            _, first, cnt = np.unique(srt, axis=0, return_index=True, return_counts=True)
-            first = first[cnt % 2 == 1]
-            T2, rows = T2[first], rows[first]
-        bad = _rb_sheet_bad((), T2, loops)
-        if not len(bad) or not tight.any():
-            break
-        # the gathered vertices at the bad places and next to them: left as they are
-        if len(T2):
-            E = np.concatenate([T2[:, [0, 1]], T2[:, [1, 2]], T2[:, [2, 0]]])
-            hot = np.unique(np.concatenate([bad, E[np.isin(E[:, 0], bad), 1], E[np.isin(E[:, 1], bad), 0]]))
-        else:
-            hot = bad
-        more = tight & np.isin(target, hot)
-        if turn >= 5 or not more.any():
-            more = tight
-        loose |= more
-    # the border's vertices were moved (onto their surfaces, the outlines, the steps of the rounds): an inner
-    # vertex that the border went past makes a triangle that looks the other way than the scan's. Tucked in:
-    # the inner corners of such a triangle go to its nearest border corner
-    ptl = np.vstack([mids, cpts])
-    l0 = np.linalg.norm(N0, axis=1)
-    before = (T2, rows, len(_rb_sheet_bad((), T2, loops)))
-    for _ in range(30):
-        if not len(T2):
-            break
-        isb = (T2 < nv) & (deg[np.minimum(T2, nv - 1)] > 0)
-        Pc = np.where(isb[..., None], pos[np.minimum(T2, nv - 1)], V[np.minimum(T2, nv - 1)])
-        if len(ptl):
-            Pc = np.where((T2 >= nv)[..., None], ptl[np.clip(T2 - base, 0, len(ptl) - 1)], Pc)
-        nn = np.cross(Pc[:, 1] - Pc[:, 0], Pc[:, 2] - Pc[:, 0])
-        away = np.einsum("ij,ij->i", nn, N0[rows]) < 0.2 * np.linalg.norm(nn, axis=1) * l0[rows]
-        go = {}
-        for t_ in np.nonzero(away & isb.any(1) & ~isb.all(1))[0].tolist():
-            bs = [k_ for k_ in range(3) if isb[t_, k_]]
-            for k_ in range(3):
-                if not isb[t_, k_] and int(T2[t_, k_]) not in go:
-                    go[int(T2[t_, k_])] = int(T2[t_, min(bs, key=lambda b_: float(np.linalg.norm(Pc[t_, b_] - Pc[t_, k_])))])
-        if not go:
-            break
-        ks = np.array(sorted(go))
-        vs = np.array([go[k_] for k_ in ks.tolist()])
-        at_ = np.minimum(np.searchsorted(ks, T2), len(ks) - 1)
-        T2 = np.where(ks[at_] == T2, vs[at_], T2)
-        keep = np.nonzero((T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0]))[0]
-        T2, rows = T2[keep], rows[keep]
-        if len(T2):
-            _, first, cnt = np.unique(np.sort(T2, 1), axis=0, return_index=True, return_counts=True)
-            first = first[cnt % 2 == 1]
-            T2, rows = T2[first], rows[first]
-    if T2 is not before[0] and len(_rb_sheet_bad((), T2, loops)) > before[2]:
-        T2, rows = before[0], before[1]         # (the sheet did not stand it: as it was)
-    # what even the scan's own triangles leave folded: a thin part whose two borders went to the same
-    # kept vertices. Closed like a zip: of each edge with more than two faces, the inner end goes to the other
-    big = np.int64(base + nmid + len(cpts) + 1)
-    for _ in range(200):
-        if not len(T2):
-            break
-        E = np.concatenate([T2[:, [0, 1]], T2[:, [1, 2]], T2[:, [2, 0]]])
-        uk, cnt = np.unique(E.min(1) * big + E.max(1), return_counts=True)
-        over = uk[cnt > 2]
-        if not len(over):
-            break
-        a, b = over // big, over % big
-        ia = (a >= nv) | (deg[np.minimum(a, nv - 1)] == 0)
-        ib = (b >= nv) | (deg[np.minimum(b, nv - 1)] == 0)
-        src, dst = np.where(ib, b, a), np.where(ib, a, b)
-        go = {}
-        held = set()
-        for s_, d_, ok_ in zip(src.tolist(), dst.tolist(), (ia | ib).tolist()):
-            # (one move per vertex and per turn, and never onto a vertex that moves)
-            if ok_ and s_ not in go and s_ not in held and d_ not in go:
-                go[s_] = d_
-                held.add(d_)
-        if not go:
-            break
-        ks = np.array(sorted(go))
-        vs = np.array([go[k_] for k_ in ks.tolist()])
-        at_ = np.minimum(np.searchsorted(ks, T2), len(ks) - 1)
-        T2 = np.where(ks[at_] == T2, vs[at_], T2)
-        keep = np.nonzero((T2[:, 0] != T2[:, 1]) & (T2[:, 1] != T2[:, 2]) & (T2[:, 2] != T2[:, 0]))[0]
-        T2, rows = T2[keep], rows[keep]
-        if len(T2):
-            _, first, cnt = np.unique(np.sort(T2, 1), axis=0, return_index=True, return_counts=True)
-            first = first[cnt % 2 == 1]
-            T2, rows = T2[first], rows[first]
-    if surf is not None and loose.any():
-        lo = vid[inn][loose]
-        lo = lo[lo < nv]
-        pos[lo] = surf.proj(V[lo])
-    pts = np.vstack([mids, cpts])
-    quads = []
-    if grid is not None and len(T2):
-        # two triangles that fill a cell of the grid: one quad
-        uq, node, nl = grid
-        at = dict(zip(uq.tolist(), node.tolist()))
-        tset = {}
-        for i, tr in enumerate(T2.tolist()):
-            tset[frozenset(tr)] = i
-        gone = set()
-        for code_, n00 in at.items():
-            kq, jq = divmod(code_, nl)
-            k2 = (kq + 1) % surf.of if surf.arc is None else kq + 1
-            n10, n01, n11 = at.get(k2 * nl + jq), at.get(kq * nl + jq + 1), at.get(k2 * nl + jq + 1)
-            if jq + 1 >= nl or None in (n10, n01, n11) or len({n00, n10, n01, n11}) < 4:
-                continue
-            for d1, d2 in (((n00, n10, n11), (n00, n11, n01)), ((n00, n10, n01), (n10, n11, n01))):
-                i1, i2 = tset.get(frozenset(d1)), tset.get(frozenset(d2))
-                if i1 is None or i2 is None or i1 in gone or i2 in gone:
-                    continue
-                tr = T2[i1].tolist()
-                q = [n00, n10, n11, n01]
-                a = q.index(tr[0])
-                fwd = (q.index(tr[1]) - a) % 4 < (q.index(tr[2]) - a) % 4
-                quads.append(q if fwd else q[::-1])
-                gone.update((i1, i2))
-                break
-        T2 = T2[[i for i in range(len(T2)) if i not in gone]]
-    if len(T2) > 8 and (grid is None or loose.any()):
-        # made light: as few triangles as the shape allows, the border (and the grid) left alone
-        ids = np.unique(T2)
-        loc = np.searchsorted(ids, T2)
-        oldi = ids < nv
-        io = np.minimum(ids, nv - 1)
-        Pl = np.where(oldi[:, None], pos[io], pts[np.clip(ids - base, 0, max(len(pts) - 1, 0))]
-                      if len(pts) else pos[io])
-        pinned = oldi & (deg[io] > 0)
-        if grid is not None:
-            pinned |= np.isin(ids, grid[1])
-        # where the sheet should look, per point: its surface's way, or the scan's own triangles'
-        if surf is not None:
-            ref = surf.normal(Pl)
-        else:
-            Nv = np.zeros((len(vid), 3))
-            for d in range(3):
-                Nv[:, d] = np.bincount(li.ravel(), np.repeat(N0[:, d], 3), len(vid))
-            tg, tinv = np.unique(mloc, return_inverse=True)
-            Nt = np.stack([np.bincount(tinv, Nv[:, d], len(tg)) for d in range(3)], 1)
-            at = np.minimum(np.searchsorted(tg, ids), len(tg) - 1)
-            ref = np.where((tg[at] == ids)[:, None], Nt[at], 0.0)
-        T2 = ids[_rb_tidy(Pl, _rb_decimate(Pl, loc, pinned, err, ref=ref), ref)]
-    # the share of the region whose triangles look away from its surface (folds)
-    share = 0.0
-    if surf is not None and len(T2):
-        Pn = pos[np.minimum(T2, nv - 1)]
-        if len(pts):
-            Pn = np.where((T2 < nv)[..., None], Pn, pts[np.clip(T2 - base, 0, len(pts) - 1)])
-        nn = np.cross(Pn[:, 1] - Pn[:, 0], Pn[:, 2] - Pn[:, 0])
-        ln = np.linalg.norm(nn, axis=1)
-        away = np.einsum("ij,ij->i", nn, surf.normal(Pn.mean(1))) < 0.3 * ln
-        share = float(ln[away].sum() / max(float(np.linalg.norm(N0, axis=1).sum()), 1e-12))
-    return quads, T2, pts, share
-
-
-def _rb_ears(P, eps=0.05):
-    """A simple polygon (its corners in 2D, counter-clockwise) cut into
-    triangles, ear by ear; the ear whose new side is the shortest goes
-    first, a length along the second axis counting for little (eps): on a
-    round surface unrolled, the sides made run along it, from one ring to
-    the other. Returns the triangles (corner indices), or None when no ear
-    is found (the polygon crosses itself)."""
-    idx = list(range(len(P)))
-    out = []
-    while len(idx) > 3:
-        m = len(idx)
-        I = np.array(idx)
-        A, B, C = P[np.roll(I, 1)], P[I], P[np.roll(I, -1)]
-        cr = (B[:, 0] - A[:, 0]) * (C[:, 1] - B[:, 1]) - (B[:, 1] - A[:, 1]) * (C[:, 0] - B[:, 0])
-        d = (C[:, 0] - A[:, 0]) ** 2 + (eps * (C[:, 1] - A[:, 1])) ** 2
-        best = None
-        for k in np.argsort(d).tolist():
-            if cr[k] <= 1e-10:
-                continue
-            a, b, c = A[k], B[k], C[k]
-            Q = P[I]
-            d1 = (b[0] - a[0]) * (Q[:, 1] - a[1]) - (b[1] - a[1]) * (Q[:, 0] - a[0])
-            d2 = (c[0] - b[0]) * (Q[:, 1] - b[1]) - (c[1] - b[1]) * (Q[:, 0] - b[0])
-            d3 = (a[0] - c[0]) * (Q[:, 1] - c[1]) - (a[1] - c[1]) * (Q[:, 0] - c[0])
-            ins = (d1 > -1e-9) & (d2 > -1e-9) & (d3 > -1e-9)
-            # (a corner standing exactly at one of the ear's three is no obstacle)
-            for e in (a, b, c):
-                ins &= (np.abs(Q[:, 0] - e[0]) > 1e-9) | (np.abs(Q[:, 1] - e[1]) > 1e-9)
-            if not ins.any():
-                best = k
-                break
-        if best is None:
-            return None
-        out.append((idx[best - 1], idx[best], idx[(best + 1) % m]))
-        del idx[best]
-    out.append(tuple(idx))
-    return out
-
-
-def _rb_cuts(a, b, P, Q):
-    """Whether the segment a-b properly crosses one of the segments P[i]-Q[i]."""
-    d = b - a
-    s1 = d[0] * (P[:, 1] - a[1]) - d[1] * (P[:, 0] - a[0])
-    s2 = d[0] * (Q[:, 1] - a[1]) - d[1] * (Q[:, 0] - a[0])
-    e = Q - P
-    s3 = e[:, 0] * (a[1] - P[:, 1]) - e[:, 1] * (a[0] - P[:, 0])
-    s4 = e[:, 0] * (b[1] - P[:, 1]) - e[:, 1] * (b[0] - P[:, 0])
-    return bool(np.any((s1 * s2 < -1e-12) & (s3 * s4 < -1e-12)))
-
-
-def _rb_sees(a, b, A, B):
-    """Whether the segment a-b crosses none of the sides A[i]-B[i] and passes by none of their ends."""
-    if _rb_cuts(a, b, A, B):
-        return False
-    d = b - a
-    L2 = float(d @ d)
-    if L2 < 1e-18:
-        return False
-    w = ((A - a) @ d) / L2
-    off = np.abs((A[:, 0] - a[0]) * d[1] - (A[:, 1] - a[1]) * d[0]) / np.sqrt(L2)
-    return not bool(((w > 1e-6) & (w < 1 - 1e-6) & (off < 1e-6)).any())
-
-
-def _rb_strips(C, kx, free, reach=0.45):
-    """An unrolled round region (its corners C, counter-clockwise; kx: how
-    far round each stands, in the surface's steps) cut along the surface's
-    lines: at each step, between two corners that stand near that line
-    (within reach) and see each other across the region. Only the corners
-    of `free` may be joined (not those the polygon passes twice). Returns
-    the cells (lists of corner indices), one when nothing was cut."""
-    n = len(C)
-    A, B = C, np.roll(C, -1, axis=0)
-
-    def inside(p):
-        c = (A[:, 1] > p[1]) != (B[:, 1] > p[1])
-        x = A[c, 0] + (p[1] - A[c, 1]) / (B[c, 1] - A[c, 1]) * (B[c, 0] - A[c, 0])
-        return bool(np.sum(x > p[0]) % 2)
-
-    cuts = []
-    for q in range(int(np.ceil(kx.min() + 0.3)), int(np.floor(kx.max() - 0.3)) + 1):
-        cand = np.nonzero(free & (np.abs(kx - q) < reach))[0].tolist()
-        if len(cand) < 2:
-            continue
-        took = []
-        for _, i, j in sorted((abs(kx[i] - q) + abs(kx[j] - q), i, j) for a_, i in enumerate(cand) for j in cand[a_ + 1:]):
-            if (j - i) % n in (1, n - 1):
-                continue
-            d = C[j] - C[i]
-            lo, hi = sorted((C[i, 1], C[j, 1]))
-            # (a line along the surface, not a side of the border nor a second line over one taken)
-            if abs(d[1]) < 2.0 * abs(d[0]) + 1e-6 or any(lo < h2 - 1e-9 and l2 < hi - 1e-9 for l2, h2 in took):
-                continue
-            if not _rb_sees(C[i], C[j], A, B) or not inside(0.5 * (C[i] + C[j])):
-                continue
-            took.append((lo, hi))
-            cuts.append((i, j))
-    cells = [list(range(n))]
-    for i, j in cuts:
-        for ci, cell in enumerate(cells):
-            if i in cell and j in cell:
-                a, b = sorted((cell.index(i), cell.index(j)))
-                if b - a >= 2 and len(cell) - (b - a) >= 2:
-                    cells[ci] = cell[a:b + 1]
-                    cells.append(cell[b:] + cell[:a + 1])
-                break
-    return cells
-
-
-def _rb_round_mesh(surf, loops, pos, sag=0.8, base=None):
-    """A round region's faces from its border alone. The surface is unrolled
-    (the way round, the way along); the region there is a polygon (with
-    holes; a band that goes all the way round is opened along one line from
-    ring to ring), cut into triangles whose sides run along the surface;
-    two triangles between the same two lines along it make a quad. Nothing
-    is gathered, so nothing folds. Returns the quads and the triangles
-    (vertex ids) and the points added inside (numbered from `base`; none
-    without it), or None when the border does not make a clean polygon
-    there, or a side would pass too far (sag, mm) from the surface."""
-    per = 2.0 * np.pi * surf.r
-    L = []
-    for q in loops:
-        q = np.asarray(q, np.int64)
-        if len(q) < 3:
-            return None
-        th, t = surf.param(pos[q])
-        dth = (np.diff(np.r_[th, th[:1]]) + np.pi) % (2 * np.pi) - np.pi
-        un = th[0] + np.r_[0.0, np.cumsum(dth[:-1])]
-        sx = surf.sign * surf.r * un
-        turn = int(np.round(surf.sign * dth.sum() / (2 * np.pi)))
-        L.append((q, np.stack([sx, t], 1), turn))
-    flat = [l for l in L if l[2] == 0]
-    up = [l for l in L if l[2] == 1]
-    down = [l for l in L if l[2] == -1]
-    if len(flat) + len(up) + len(down) != len(L):
-        return None
-
-    def area(C):
-        return 0.5 * float(np.sum(C[:, 0] * np.roll(C[:, 1], -1) - np.roll(C[:, 0], -1) * C[:, 1]))
-
-    if not up and not down:
-        ar = [area(c) for _, c, _ in flat]
-        o = int(np.argmax(ar))
-        if ar[o] <= 1e-6:
-            return None
-        ids, C = flat[o][0], flat[o][1]
-        holes = [flat[k] for k in range(len(flat)) if k != o]
-        if any(area(c) > 0 for _, c, _ in holes):
-            return None
-    elif len(up) == 1 and len(down) == 1:
-        (qa, ca, _), (qb, cb, _) = up[0], down[0]
-        # opened along the shortest line from the one ring to the other
-        best = None
-        for i in range(len(qa)):
-            ds = (cb[:, 0] - ca[i, 0] + 0.5 * per) % per - 0.5 * per
-            j = int(np.argmin(np.abs(ds) + 0.05 * np.abs(cb[:, 1] - ca[i, 1])))
-            cost = abs(ds[j]) + 0.05 * abs(cb[j, 1] - ca[i, 1])
-            if best is None or cost < best[0]:
-                best = (cost, i, j, ds[j])
-        _, i, j, ds = best
-        # (each ring from its new start on, still unrolled in one run)
-        qa, ca = np.roll(qa, -i), np.roll(ca, -i, axis=0)
-        if i:
-            ca[len(qa) - i:, 0] += per
-        qb, cb = np.roll(qb, -j), np.roll(cb, -j, axis=0)
-        if j:
-            cb[len(qb) - j:, 0] -= per
-        cb = cb + [ca[0, 0] + ds - cb[0, 0], 0.0]
-        ids = np.concatenate([qa, qa[:1], qb[:1], qb[1:], qb[:1]])
-        C = np.vstack([ca, ca[:1] + [per, 0.0], cb[:1] + [per, 0.0], cb[1:] + [per, 0.0], cb[:1]])
-        if area(C) <= 1e-6:
-            return None
-        holes = flat
-    else:
-        return None
-    # each hole joined to the polygon by a line that crosses nothing
-    lo, hi = C[:, 0].min(), C[:, 0].max()
-    todo = []
-    for qh, ch, _ in holes:
-        k = np.round((0.5 * (lo + hi) - ch[:, 0].mean()) / per)
-        todo.append((qh, ch + [k * per, 0.0]))
-    todo.sort(key=lambda h: -h[1][:, 0].max())
-    for n_, (qh, ch) in enumerate(todo):
-        P1 = [C] + [h[1] for h in todo[n_:]]
-        A = np.vstack(P1)
-        B = np.vstack([np.roll(c, -1, axis=0) for c in P1])
-        ih = int(np.argmax(ch[:, 0]))
-        done = False
-        for io in np.argsort(np.linalg.norm(C - ch[ih], axis=1)).tolist()[:24]:
-            if _rb_sees(ch[ih], C[io], A, B):
-                ids = np.concatenate([ids[:io + 1], np.roll(qh, -ih), qh[ih:ih + 1], ids[io:]])
-                C = np.vstack([C[:io + 1], np.roll(ch, -ih, axis=0), ch[ih:ih + 1], C[io:]])
-                done = True
-                break
-        if not done:
-            return None
-    # cut along the surface's lines first: a cell between two lines next to each other is one face (a quad;
-    # more corners when the border has some between the two lines)
-    stepr = max(abs(surf.step) * surf.r, 1e-6)
-    kx = (C[:, 0] / (surf.sign * surf.r) - surf.phase) / surf.step
-    _, first, cnt = np.unique(ids, return_index=True, return_counts=True)
-    once = np.zeros(len(ids), bool)
-    once[first[cnt == 1]] = True
-    faces, tri = [], []
-    for cell in _rb_strips(C, kx, once):
-        if 4 <= len(cell) <= 12 and float(np.ptp(kx[cell])) <= 1.95 and len(set(ids[cell].tolist())) == len(cell):
-            faces.append(cell)
-            continue
-        # (one step round counts as the whole way along: the new sides go from ring to ring first)
-        t3 = _rb_ears(C[cell] / [stepr, max(float(np.ptp(C[:, 1])), 1e-6)]) if len(cell) > 3 else [(0, 1, 2)]
-        if t3 is None:
-            return None
-        tri += [[cell[a], cell[b], cell[c]] for a, b, c in t3]
-    tri = np.array(tri, np.int64).reshape(-1, 3)
-    T = ids[tri]
-    ok = (T[:, 0] != T[:, 1]) & (T[:, 1] != T[:, 2]) & (T[:, 2] != T[:, 0])
-    # (a triangle with no area between three corners in a row is nothing; with a vertex twice, the border is wrong)
-    flat3 = np.abs((C[tri[:, 1], 0] - C[tri[:, 0], 0]) * (C[tri[:, 2], 1] - C[tri[:, 0], 1])
-                   - (C[tri[:, 1], 1] - C[tri[:, 0], 1]) * (C[tri[:, 2], 0] - C[tri[:, 0], 0])) < 1e-9
-    if (~ok & ~flat3).any():
-        return None
-    tri, T = tri[ok], T[ok]
-    if not len(T) and not faces:
-        return None
-    # no side cutting far through the surface (measured from where its two ends stand; the border's own
-    # sides are as they are, whoever draws the part). An inner side between two triangles that does is cut in
-    # two by a point put on the surface, and again as long as needed.
-    N_ = np.int64(1) << 31
-    lk = np.concatenate([np.asarray(q, np.int64) * N_ + np.roll(np.asarray(q, np.int64), -1) for q in loops])
-    lim = min(sag, max(0.15, 0.03 * surf.r))
-    P3 = pos[ids]
-    npts = 0
-    for turn in range(8):
-        if not len(tri):
-            break
-        nt = len(tri)
-        ei = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
-        offc = surf.dist(P3)
-        sg = np.abs(surf.dist(0.5 * (P3[ei[:, 0]] + P3[ei[:, 1]])) - 0.5 * (offc[ei[:, 0]] + offc[ei[:, 1]]))
-        sg[np.isin(ids[ei[:, 0]] * N_ + ids[ei[:, 1]], lk)] = 0.0
-        far = np.nonzero(sg > lim)[0]
-        if not len(far):
-            break
-        made = 0
-        if base is not None and turn < 7 and npts < 4 * len(loops[0]):
-            big = np.int64(len(C) + 1)
-            key = ei[:, 0] * big + ei[:, 1]
-            order = np.argsort(key)
-            ks = key[order]
-            busy = set()
-            addC, addP, addT = [], [], []
-            tri = tri.copy()
-            for f in far[np.argsort(-sg[far])].tolist():
-                i, j = int(ei[f, 0]), int(ei[f, 1])
-                w = int(np.searchsorted(ks, j * big + i))
-                if w >= len(ks) or ks[w] != j * big + i:
-                    continue                # (across: a face of a strip, or the seam: left as it is)
-                tw = int(order[w])
-                n_, m_ = f % nt, tw % nt
-                if n_ in busy or m_ in busy:
-                    continue
-                busy.update((n_, m_))
-                c, d = int(tri[n_, (f // nt + 2) % 3]), int(tri[m_, (tw // nt + 2) % 3])
-                x = len(C) + len(addC)
-                cm = 0.5 * (C[i] + C[j])
-                addC.append(cm)
-                addP.append(surf.point(np.array([cm[0] / (surf.sign * surf.r)]), np.array([cm[1]]))[0])
-                tri[n_] = (i, x, c)
-                tri[m_] = (j, x, d)
-                addT += [(x, j, c), (x, i, d)]
-                made += 1
-            if made:
-                C = np.vstack([C, np.array(addC)])
-                P3 = np.vstack([P3, np.array(addP)])
-                ids = np.concatenate([ids, base + npts + np.arange(made, dtype=np.int64)])
-                npts += made
-                tri = np.vstack([tri, np.array(addT, np.int64)])
-        if not made:
-            if float(sg[far].max()) > sag:
-                return None
-            break
-    T = ids[tri]
-    for c in faces:
-        c = np.asarray(c)
-        a, b = c, np.roll(c, -1)
-        offc = surf.dist(P3[c])
-        sg = np.abs(surf.dist(0.5 * (P3[a] + P3[b])) - 0.5 * (offc + np.roll(offc, -1)))
-        if float(sg[~np.isin(ids[a] * N_ + ids[b], lk)].max(initial=0.0)) > sag:
-            return None
-    # two triangles between the same two lines along the surface: a quad
-    tol = max(0.05, 0.25 * abs(surf.step) * surf.r)
-    at = {}
-    for n_, (a, b, c) in enumerate(T.tolist()):
-        at[(a, b)] = (n_, 0)
-        at[(b, c)] = (n_, 1)
-        at[(c, a)] = (n_, 2)
-    used = np.zeros(len(T), bool)
-    quads = [ids[c].tolist() for c in faces]
-    for n_ in range(len(T)):
-        if used[n_]:
-            continue
-        for k in range(3):
-            a, b, c = (int(T[n_, (k + d) % 3]) for d in range(3))
-            other = at.get((b, a))
-            if other is None or used[other[0]] or other[0] == n_:
-                continue
-            m_, k2 = other
-            d_ = int(T[m_, (k2 + 2) % 3])
-            if len({a, b, c, d_}) < 4:
-                continue
-            Ca, Cb, Cc = (C[tri[n_, (k + d) % 3]] for d in range(3))
-            Cd = C[tri[m_, (k2 + 2) % 3]] + (Ca - C[tri[m_, (k2 + 1) % 3]])
-            Q = np.array([Ca, Cd, Cb, Cc])
-            side = np.abs(np.roll(Q[:, 0], -1) - Q[:, 0])
-            along = (side[0] < tol and side[2] < tol) or (side[1] < tol and side[3] < tol)
-            e = np.roll(Q, -1, axis=0) - Q
-            turn = e[:, 0] * np.roll(e[:, 1], -1) - e[:, 1] * np.roll(e[:, 0], -1)
-            if along and (turn > 1e-9).all():
-                quads.append([a, d_, b, c])
-                used[n_] = used[m_] = True
-                break
-    return quads, T[~used], P3[len(P3) - npts:]
-
-
-def _rb_on_line(a, b, X):
-    """The points X put on the line where the planes a and b meet; None when the two run alike."""
-    c = float(a.n @ b.n)
-    if abs(c) > 0.9999:
-        return None
-    da, db = a.dist(X), b.dist(X)
-    k = 1.0 / (1.0 - c * c)
-    return X - np.outer(k * (da - c * db), a.n) - np.outer(k * (db - c * da), b.n)
-
-
-def _rb_step(a, b, X, near=1.2):
-    """Whether the planes a and b, where their regions touch along the points
-    X, make a step and not a crease: they face nearly the same way and the
-    line where they meet (if any) is not there."""
-    if float(a.n @ b.n) <= 0.95:
-        return False
-    Y = _rb_on_line(a, b, X)
-    return Y is None or float(np.median(np.linalg.norm(Y - X, axis=1))) > near
-
-
-def _rb_drawn(D, snap=None, tol=RB_SIMPLIFY, segments=RB_SEGMENTS):
-    """The border loop of a plane's region (its points in the plane, 2D) as
-    it would be drawn by hand: a circle, a slot, else straight sides at 0 /
-    45 / 90 degrees on the construction lines, with round corners (see
-    _rb_regular). Returns the polygon and, for each of its corners, the
-    loop's point nearest to it, in the loop's order; None when no such
-    drawing follows the loop."""
-    if len(D) < 12 or abs(_rb_area(D)) < 2.0:
-        return None
-    Q = _rb_round_loop(D, segments)
-    if Q is None and snap:
-        Q, _ = _rb_regular(D, tol, snap, (), segments)
-    if Q is None:
-        Q, _ = _rb_regular(D, tol, None, (), segments)
-    if Q is None:
-        Q, _ = _rb_regular(D, 0.6 * tol, None, (), segments)
-    if Q is None:
-        Q = _rb_no_spikes(_rb_straighten(_rb_dp(D, tol)))
-        if len(Q) < 3 or _rb_area(Q) * _rb_area(D) <= 0 or not _rb_simple(Q):
-            return None
-    # each corner its point of the loop, the corners in the loop's order: the nearest ones that keep that order
-    m, n = len(Q), len(D)
-    k = int(np.argmin(((D - Q[0]) ** 2).sum(1)))
-    Dr = np.roll(D, -k, axis=0)
-    cost = np.full(n, np.inf)
-    cost[0] = 0.0
-    back = np.zeros((m, n), np.int32)
-    for j in range(1, m):
-        # (the best so far strictly before each point)
-        run = np.minimum.accumulate(cost)
-        arg = np.maximum.accumulate(np.where(cost <= run, np.arange(n), 0))
-        d = np.sqrt(((Dr - Q[j]) ** 2).sum(1))
-        cost = np.r_[np.inf, run[:-1] + d[1:]]
-        back[j, 1:] = arg[:-1]
-    a = np.zeros(m, np.int64)
-    i = int(np.argmin(cost))
-    if not np.isfinite(cost[i]):
-        return None
-    for j in range(m - 1, 0, -1):
-        a[j] = i
-        i = int(back[j, i])
-    far = np.sqrt(((Dr[a] - Q) ** 2).sum(1))
-    if far.max() > 4.0:
-        return None                         # (a corner with nothing of the loop near it)
-    a = (a + k) % n
-    k = int(np.argmin(a))
-    Q, a = np.roll(Q, -k, axis=0), np.roll(a, -k)
-    return Q, a
-
-
-def rb_close(M, S, L, reg, tol=0.5, cell=0.6, err=0.12, guides=None, snap=1.2, far=2.0, draw=True, eat=1.0, jfar=1.5, undrawn=(), blamed=None, say=None):
-    """The closed mesh: per region a polygon (planes) or a light mesh (the rest), all on shared, cleaned borders.
-    With `draw`, a plane's border is not left where the scan's faces happen to leave the plane: each loop of the
-    plane's region is drawn as by hand (_rb_drawn: straight sides at 0 / 45 / 90 degrees, slots, circles) and
-    its corners are the border's vertices, along what is on no surface, along a parallel plane a step below,
-    along a round wall it neither goes round nor follows. A stretch whose drawing makes a plane cross itself
-    is done again as the scan has it (`undrawn`: its half-edges)."""
-    say = say or (lambda *_: None)
-    V, F = M.V, M.F
-    nv, nf = len(V), len(F)
-    twin, ta, tb, key = _rb_half_edges(F, nv)
-    hf = np.arange(3 * nf) // 3
-    rg = reg[hf]
-    other = np.where(twin >= 0, reg[np.maximum(twin, 0) // 3], -1)
-    isb = other != rg
-    B = np.nonzero(isb)[0]
-    say('  %d border half-edges, %d on the scan\'s own border' % (len(B), int((twin[B] < 0).sum())))
-    # next border half-edge of the same region, turning about the head vertex
-    cur = B.copy(); nxt = np.full(3 * nf, -1, np.int64); todo = np.arange(len(B))
-    for _ in range(200):
-        g = (cur[todo] // 3) * 3 + (cur[todo] % 3 + 1) % 3
-        done = isb[g]
-        nxt[B[todo[done]]] = g[done]
-        cur[todo[~done]] = twin[g[~done]]
-        todo = todo[~done]
-        if not len(todo): break
-    # junctions: border vertices where the border does not simply pass
-    ek = key[B]
-    uk = np.unique(ek)
-    deg = np.bincount(np.r_[uk // nv, uk % nv], minlength=nv)
-    junction = (deg > 0) & (deg != 2)
-    # the loops of each region (cycles of nxt)
-    seen = np.zeros(3 * nf, bool)
-    nxt_l, ta_l = nxt.tolist(), ta.tolist()
-    loops = []                      # (region, [half-edges])
-    for h in B.tolist():
-        if seen[h]: continue
-        c = []; g = h
-        while not seen[g]:
-            seen[g] = True; c.append(g); g = nxt_l[g]
-        loops.append((int(rg[h]), c))
-    say('  %d loops, %d junctions' % (len(loops), int(junction.sum())))
-    # the surfaces met at each border vertex
-    rsurf = np.full(reg.max() + 1, -1); rsurf[reg] = L
-    pos = V.copy(); keep = np.zeros(nv, bool); rep = np.arange(nv)
-    jv = np.nonzero(junction)[0]
-    keep[jv] = True
-    # a plane's border with what is on no surface: drawn as by hand, per loop of the plane's region (straight
-    # sides, slots, circles), not left where the scan's faces happen to leave the plane
-    vdrawn, hdrawn, redo = {}, {}, {}       # per vertex the drawn chains that placed it; per such chain its half-edges; per plane gone wrong, the chains to undo
-    undrawn = np.unique(np.asarray(undrawn, np.int64))
-    recs = []                       # per drawn loop: its corners (3D), the loop's vertex at each, the corners a junction took
-    hrec = np.full(3 * nf, -1, np.int64); hidx = np.zeros(3 * nf, np.int64); hsoft = np.zeros(3 * nf, bool)
-    jside = {}                      # per junction, the drawn sides that end there (as planes: normal, offset)
-    ndrawn = [0, 0]
-    for r, c in (loops if draw else ()):
-        si = rsurf[r]
-        if si < 0 or S[si].kind != 'plane': continue
-        s = S[si]; u, w = _rb_basis(s.n)
-        ca = np.array(c); N = len(c); vi = ta[ca]
-        oreg = other[ca]
-        osf = np.where(oreg >= 0, rsurf[np.maximum(oreg, 0)], -1)
-        # the stretches to draw (soft): along what is on no surface; along a plane that faces the same way, a
-        # step below (the upper one's border is the one drawn); along a round wall that the border neither goes
-        # round nor follows straight
-        soft = osf < 0
-        cut = np.nonzero(oreg != np.roll(oreg, 1))[0]
-        for q in range(len(cut)):
-            a0, a1 = int(cut[q]), int(cut[q + 1] if q + 1 < len(cut) else cut[0] + N)
-            so = int(osf[a0])
-            if so < 0: continue
-            idx = np.arange(a0, a1 + 1) % N
-            Xr = V[vi[idx]]
-            if S[so].kind == 'plane':
-                if _rb_step(s, S[so], Xr):
-                    # (seen from the other plane's loop the same stretch gives the opposite: one of the two draws it)
-                    up = float(np.mean(S[so].dist(Xr) - s.dist(Xr)))
-                    if up > 1e-9 or (abs(up) <= 1e-9 and si < so): soft[idx[:-1]] = True
-            elif S[so].src == 'wall':
-                th, t = S[so].param(Xr)
-                arc = float(np.ptp(np.unwrap(th))) * S[so].r
-                if arc <= 1.2 * S[so].step * S[so].r or arc < 0.5 * float(np.ptp(t)):
-                    # (a wall met at a shallow angle: where the two surfaces meet is not where the scan has the border)
-                    Y = Xr
-                    for _ in range(8):
-                        Y = S[so].proj(s.proj(Y))
-                    if not (arc < 0.8 and float(np.ptp(t)) > 1.0) or float(np.median(np.linalg.norm(Y - Xr, axis=1))) > 1.0:
-                        soft[idx[:-1]] = True
-                elif abs(float(S[so].a @ s.n)) < 0.2:
-                    # (a plane that runs along the wall's axis meets it on straight lines along that axis only: a
-                    # border that goes round the wall away from them, a rib standing out of the plane, is the plane's to draw)
-                    Y = Xr
-                    for _ in range(8):
-                        Y = S[so].proj(s.proj(Y))
-                    if float(np.median(np.linalg.norm(Y - Xr, axis=1))) > 0.6:
-                        soft[idx[:-1]] = True
-        if len(undrawn): soft &= ~np.isin(ca, undrawn)
-        if not soft.any(): continue
-        g = guides.get(int(si)) if guides else None
-        lines = None
-        if g is not None:
-            lines = {0: np.unique(np.round(g['A'][np.abs(g['D'][:, 1]) < 1e-6, 1], 4)), 2: np.unique(np.round(g['A'][np.abs(g['D'][:, 0]) < 1e-6, 0], 4))}
-        # (where the plane meets another surface the border is their meeting line, not the scan's: the loop is
-        # drawn from there)
-        P3 = V[vi].copy()
-        for so in np.unique(osf[(osf >= 0) & ~soft]).tolist():
-            e = np.nonzero((osf == so) & ~soft)[0]
-            e = np.unique(np.r_[e, (e + 1) % N])
-            Y = _rb_on_line(s, S[so], P3[e]) if S[so].kind == 'plane' else None
-            if Y is None:
-                Y = P3[e]
-                for _ in range(8):
-                    Y = S[so].proj(s.proj(Y))
-            ok = np.linalg.norm(Y - V[vi[e]], axis=1) < far
-            P3[e[ok]] = Y[ok]
-        D2 = np.stack([P3 @ u, P3 @ w], 1)
-        got = _rb_drawn(D2, lines)
-        ndrawn[got is None] += 1
-        if got is None: continue
-        Q, at = got
-        m = len(Q)
-        dv = np.roll(Q, -1, axis=0) - Q; ln = np.linalg.norm(dv, axis=1)
-        n2 = np.stack([-dv[:, 1], dv[:, 0]], 1) / np.maximum(ln, 1e-12)[:, None]
-        N3 = n2[:, :1] * u + n2[:, 1:] * w; off = (Q * n2).sum(1)
-        Q3 = Q[:, :1] * u + Q[:, 1:] * w + s.o * s.n
-        eaten = set()
-        for i in np.nonzero(junction[vi])[0].tolist():
-            for fwd in (True, False):
-                e = i if fwd else (i - 1) % N
-                if not soft[e]: continue
-                j = (int(np.searchsorted(at, e, side='right')) - 1) % m
-                # (a corner right next to the junction is the junction itself: the side beyond it is the one that ends here)
-                if fwd and np.linalg.norm(Q[(j + 1) % m] - D2[i]) < eat:
-                    j = (j + 1) % m; eaten.add(j)
-                elif not fwd and np.linalg.norm(Q[j] - D2[i]) < eat:
-                    eaten.add(j); j = (j - 1) % m
-                if ln[j] > 1e-6: jside.setdefault(int(vi[i]), []).append((N3[j], float(off[j]), Q3[j], Q3[(j + 1) % m]))
-        hrec[ca] = len(recs); hidx[ca] = np.arange(N); hsoft[ca] = soft
-        recs.append(dict(Q3=Q3, at=dict(zip(at.tolist(), range(m))), eaten=eaten, n=N))
-    if draw: say('  %d loops of planes drawn by hand, %d left as the scan has them' % tuple(ndrawn))
-    # junction positions: on every surface that meets there
-    order = np.argsort(ta[B], kind='stable'); tv = ta[B][order]; tr = rsurf[rg[B][order]]
-    st = np.searchsorted(tv, jv); en = np.searchsorted(tv, jv, side='right')
-    for v, a, b in zip(jv.tolist(), st.tolist(), en.tolist()):
-        ss = [S[i] for i in set(tr[a:b].tolist()) if i >= 0]
-        if not ss: continue
-        # (of planes that face the same way, one a step above another, the upper one only: they do not meet here)
-        pl = [s for s in ss if s.kind == 'plane']
-        if len(pl) > 1:
-            d = [float(s.dist(V[v:v + 1])[0]) for s in pl]
-            under = [any(j != i and _rb_step(q, s, V[v:v + 1]) and (dq, j) < (ds, i) for j, (q, dq) in enumerate(zip(pl, d)))
-                     for i, (s, ds) in enumerate(zip(pl, d))]
-            gone = [s for s, low in zip(pl, under) if low]
-            ss = [s for s in ss if not any(s is g for g in gone)]
-        x = V[v:v + 1].copy()
-        for _ in range(25):
-            for s in ss: x = s.proj(x)
-        if np.linalg.norm(x[0] - V[v]) < far: pos[v] = x[0]
-        if v in jside:
-            # on the drawn sides that end here too, when they pass near (two sides that run nearly alike meet far
-            # away), or further when that is on a drawn side itself: the drawing cut off a point of the region
-            y = pos[v:v + 1].copy()
-            for _ in range(25):
-                for N3, off, _, _ in jside[v]: y = y - np.outer(y @ N3 - off, N3)
-                for s in ss: y = s.proj(y)
-            on = min(float(np.linalg.norm(y[0] - (A + (B - A) * np.clip((y[0] - A) @ (B - A) / max(float((B - A) @ (B - A)), 1e-12), 0.0, 1.0))))
-                     for _, _, A, B in jside[v])
-            if np.linalg.norm(y[0] - pos[v]) < jfar or (on < 0.2 and np.linalg.norm(y[0] - V[v]) < 2.0 * far): pos[v] = y[0]
-        for s in ss:
-            if s.kind != 'cyl': continue
-            y = pos[v:v + 1].copy()
-            th, t = s.param(y)
-            tk, _ = s.snap_angle(th)
-            if abs(float(np.angle(np.exp(1j * (th[0] - tk[0]))))) * s.r > 0.6: continue
-            for _ in range(6):
-                for q in ss:
-                    if q is not s: y = q.proj(y)
-                th, t = s.param(y)
-                y = s.point(tk, t)
-            if max(abs(float(q.dist(y)[0])) for q in ss) < 0.15 and np.linalg.norm(y[0] - V[v]) < far:
-                pos[v] = y[0]
-            break
-    # chains: each loop cut at its junctions; cleaned once (the lower half-edge key decides who does it)
-    done = set()
-    nfar = [0]
-    rings = {}                      # per round surface, the levels (along its axis) of the rings found on it
-    stood = {}                      # where a border's vertex was put on a step of a round surface: which vertex
-    jl = junction.tolist()
-    nchain = 0
-    for r, c in loops:
-        vs = [ta_l[h] for h in c]
-        cuts = [i for i, v in enumerate(vs) if jl[v]]
-        if not cuts:
-            segs = [(c, True)]
-        else:
-            c2 = c[cuts[0]:] + c[:cuts[0]]; vs2 = vs[cuts[0]:] + vs[:cuts[0]]
-            idx = [i for i, v in enumerate(vs2) if jl[v]] + [len(c2)]
-            segs = [(c2[idx[i]:idx[i + 1]], False) for i in range(len(idx) - 1)]
-        for hs, closed in segs:
-            kmin = min(int(key[h]) for h in hs) if len(hs) < 50 else int(key[hs].min())
-            if kmin in done: continue
-            done.add(kmin); nchain += 1
-            ids = [ta_l[h] for h in hs] + [int(tb[hs[-1]])]
-            sa, sb = rsurf[r], (rsurf[other[hs[0]]] if other[hs[0]] >= 0 else -1)
-            X = V[ids].copy()
-            ss = [S[i] for i in (sa, sb) if i >= 0]
-            if len(ss) == 2 and ss[0].kind == 'plane' and ss[1].kind == 'plane':
-                if _rb_step(ss[0], ss[1], X):
-                    # (two planes that face the same way, one a step above the other: the border is the upper one's)
-                    ss = [ss[0] if float(np.mean(ss[1].dist(X) - ss[0].dist(X))) >= 0 else ss[1]]
-                else:
-                    Y = _rb_on_line(ss[0], ss[1], X)
-                    if Y is not None: X = Y
-            for _ in range(8 if len(ss) > 1 else 1):
-                for s in ss: X = s.proj(X)
-            if not closed:
-                X[0], X[-1] = pos[ids[0]], pos[ids[-1]]
-            forced = []
-            g = None
-            rec = None
-            if hrec[hs[0]] >= 0 and hsoft[hs[0]]:
-                rec = recs[hrec[hs[0]]]; hh = np.asarray(hs)
-                li = np.r_[hidx[hh], (hidx[hh[-1]] + 1) % rec['n']]
-            elif twin[hs[0]] >= 0 and hrec[twin[hs[0]]] >= 0 and hsoft[twin[hs[0]]]:
-                tw = twin[np.asarray(hs)]
-                if (tw >= 0).all() and (hrec[tw] == hrec[tw[0]]).all():
-                    rec = recs[hrec[tw[0]]]
-                    li = np.r_[(hidx[tw] + 1) % rec['n'], hidx[tw[-1]]]
-            kd = None
-            if rec is not None:
-                # the drawn loop's corners that fall in this chain: its vertices, there; straight between
-                kd = []
-                for i in (range(len(ids) - 1) if closed else range(1, len(ids) - 1)):
-                    j = rec['at'].get(int(li[i]))
-                    if j is None or j in rec['eaten']: continue
-                    y = rec['Q3'][j]
-                    if not closed and min(np.linalg.norm(y - X[0]), np.linalg.norm(y - X[-1])) < 0.2: continue
-                    X[i] = y; kd.append(i)
-                if closed and len(kd) < 3: kd = None
-                elif not closed: kd = [0] + kd + [len(ids) - 1]
-                rd = next((S[i] for i in (sa, sb) if i >= 0 and S[i].kind == 'cyl'), None)
-                if kd is not None and rd is not None:
-                    # along a round surface: a vertex on each drawn side where it crosses one of the surface's
-                    # steps, so that the round part still gets its bands (in a row on the plane's side: nothing to it)
-                    more = []
-                    for i0, i1 in zip(kd[:-1], kd[1:]):
-                        if i1 - i0 < 2: continue
-                        A, B = X[i0], X[i1]
-                        lam = np.linspace(0.0, 1.0, 65)
-                        stp = (np.unwrap(rd.param(A + np.outer(lam, B - A))[0]) - rd.phase) / rd.step
-                        d = np.diff(stp)
-                        if not ((d > 1e-9).all() or (d < -1e-9).all()): continue
-                        up = stp[-1] > stp[0]
-                        qs = np.arange(np.ceil(min(stp[0], stp[-1]) + 0.25), np.floor(max(stp[0], stp[-1]) - 0.25) + 1.0)
-                        ls = np.interp(qs, stp if up else stp[::-1], lam if up else lam[::-1])
-                        last = i0
-                        for l in (ls if up else ls[::-1]).tolist():
-                            i = max(int(round(i0 + l * (i1 - i0))), last + 1)
-                            if i >= i1: break
-                            X[i] = A + (B - A) * l; more.append(i); last = i
-                    kd = sorted(set(kd) | set(more))
-                if kd is not None:
-                    hdrawn[kmin] = np.asarray(hs) if hrec[hs[0]] >= 0 and hsoft[hs[0]] else twin[np.asarray(hs)]
-                    for i in kd: vdrawn.setdefault(ids[i], set()).add(kmin)
-            if guides is not None and kd is None:
-                # a plane's border with what is not a surface: laid on the outline drawn for that plane
-                if sa >= 0 and sb < 0: g = guides.get(int(sa))
-                elif sb >= 0 and sa < 0: g = guides.get(int(sb))
-                elif sa >= 0 and sb >= 0 and S[sa].kind == 'plane' and S[sb].kind != 'plane': g = guides.get(int(sa)); g = g and dict(g, corners_only=True)
-                elif sa >= 0 and sb >= 0 and S[sb].kind == 'plane' and S[sa].kind != 'plane': g = guides.get(int(sb)); g = g and dict(g, corners_only=True)
-            if g:
-                u, w, o, n = g['u'], g['v'], g['o'], g['n']
-                P2 = np.stack([X @ u, X @ w], 1)
-                ok = None
-                if not g.get('corners_only'):
-                    A, D, LL = g['A'], g['D'], g['L']
-                    t = np.clip(((P2[:, None, :] - A[None]) * D[None]).sum(2) / LL[None], 0.0, 1.0)
-                    Q = A[None] + D[None] * t[:, :, None]
-                    dd = np.linalg.norm(Q - P2[:, None, :], axis=2)
-                    j = np.argmin(dd, axis=1); ok = dd[np.arange(len(P2)), j] < snap
-                    # by stretches, not point by point (no teeth where the border hovers at the limit)
-                    if len(ok) >= 9:
-                        w = min(21, (len(ok) // 2) * 2 - 1)
-                        pad = np.r_[ok[-(w // 2):], ok, ok[:w // 2]] if closed else np.r_[np.repeat(ok[:1], w // 2), ok, np.repeat(ok[-1:], w // 2)]
-                        frac = np.convolve(pad.astype(float), np.ones(w) / w, mode='valid')
-                        ok = (frac > 0.5) & (dd[np.arange(len(P2)), j] < 2.5 * snap)
-                    P2[ok] = Q[np.arange(len(P2)), j][ok]
-                dc = np.linalg.norm(P2[:, None, :] - g['A'][None], axis=2)
-                i = np.argmin(dc, axis=0)
-                for c in np.nonzero(dc[i, np.arange(dc.shape[1])] < (0.4 if ok is None else 0.8))[0]:
-                    if (0 < i[c] < len(ids) - 1 or closed) and (ok is None or ok[i[c]]):
-                        P2[i[c]] = g['A'][c]; forced.append(int(i[c]))
-                X2 = P2[:, :1] * u + P2[:, 1:] * w + o * n
-                if not closed:
-                    X2[0], X2[-1] = X[0], X[-1]
-                X = X2
-            k = None
-            cy = [(i, o) for i, o in ((sa, sb), (sb, sa)) if i >= 0 and S[i].kind == 'cyl' and kd is None]
-            if cy:
-                # (between two round surfaces: the one the border goes further round, in its steps)
-                if len(cy) > 1:
-                    cy.sort(key=lambda c: -float(np.ptp(np.unwrap(S[c[0]].param(X)[0]))) / abs(S[c[0]].step))
-                s, so = S[cy[0][0]], cy[0][1]
-                th, t = s.param(X)
-                th = np.unwrap(th)
-                arc, run = float(np.ptp(th)) * s.r, float(np.ptp(t))
-                ring = run < 0.8
-                if arc > 1.2 * s.step * s.r:
-                    # a border that goes round (a ring when it keeps its level): its vertices at the surface's steps
-                    lev = float(np.median(t))
-                    n = len(ids)
-                    k = {0, n - 1}
-                    stp = (th - s.phase) / s.step                # the way round, in steps
-
-                    def at(q, i, lv):
-                        a = s.phase + q * s.step
-                        y = s.point(np.array([a]), np.array([t[i] if (so >= 0 or not ring) else lv]))
-                        if so >= 0:
-                            for _ in range(4):
-                                y = S[so].proj(y); y = s.point(np.array([a]), s.param(y)[1])
-                        return y[0]
-                    if closed:
-                        # (a closed border starts anywhere: its first vertex on a step too)
-                        q = float(np.round(stp[0]))
-                        X[0] = X[n - 1] = at(q, 0, lev)
-                        stp[n - 1] += q - stp[0]; stp[0] = q
-                    # the stretches where the border goes one way round (a border may go round, along, and back)
-                    cuts, way, ext = [0], 0, 0
-                    for i in range(1, n):
-                        if way == 0:
-                            if abs(stp[i] - stp[cuts[-1]]) > 1.0:
-                                way, ext = (1 if stp[i] > stp[cuts[-1]] else -1), i
-                        elif (stp[i] - stp[ext]) * way > 0:
-                            ext = i
-                        elif (stp[ext] - stp[i]) * way > 1.0:
-                            cuts.append(ext); way, ext = -way, i
-                    cuts.append(n - 1)
-                    for c0, c1 in zip(cuts[:-1], cuts[1:]):
-                        if c1 - c0 < 2: continue
-                        sgn = 1.0 if stp[c1] >= stp[c0] else -1.0
-                        # (a ring that goes and comes back, round a thin tongue: each way at its own level)
-                        lv = lev if len(cuts) == 2 else float(np.median(t[c0:c1 + 1]))
-                        thm = np.maximum.accumulate(sgn * stp[c0:c1 + 1])       # never turning back along the stretch
-                        q0 = int(np.ceil(min(stp[c0], stp[c1]) - 1e-6)); q1 = int(np.floor(max(stp[c0], stp[c1]) + 1e-6))
-                        for q in (range(q0, q1 + 1) if sgn > 0 else range(q1, q0 - 1, -1)):
-                            i = int(min(np.searchsorted(thm, sgn * q), c1 - c0))
-                            if i > 0 and abs(thm[i - 1] - sgn * q) < abs(thm[i] - sgn * q): i -= 1
-                            i += c0
-                            if i in k or abs(stp[i] - q) > 0.75: continue      # (no vertex of the scan near this step, here)
-                            y = at(q, i, lv)
-                            if not closed and min(np.linalg.norm(y - X[0]), np.linalg.norm(y - X[-1])) < 0.3: continue      # the ends stand there already
-                            # (never where another border's vertex was put: two borders one upon the other leave no room between)
-                            spot = tuple(np.round(y / 0.02).astype(np.int64).tolist())
-                            if stood.setdefault(spot, ids[i]) != ids[i]: continue
-                            X[i] = y; k.add(i)
-                    k = sorted(k)
-                    if ring:
-                        rings.setdefault(int(cy[0][0]), []).append(lev)
-                    else:
-                        # between two steps, the vertices that the border's shape still needs
-                        more = []
-                        for i0, i1 in zip(k[:-1], k[1:]):
-                            if i1 - i0 > 2:
-                                more += [i0 + j for j in _rb_dp3(X[i0:i1 + 1], 2.0 * tol)[1:-1]]
-                        k = sorted(set(k) | set(more))
-                elif arc < 0.8 and run > 1.0 and not closed:
-                    k = [0, len(ids) - 1]
-            if kd is not None:
-                k = kd
-            elif k is None:
-                k = _rb_dp3(X, tol if (sa >= 0 and sb >= 0) else 2.0 * tol, closed)
-                if forced: k = sorted(set(k) | set(forced))
-            if closed and len(k) < 4 and kd is None:
-                k = sorted(set(k) | {len(ids) // 3, 2 * len(ids) // 3})
-            # no whisker: where the border goes out and comes back along itself (its wobble, flattened onto the line
-            # two surfaces meet on), the vertex at the tip is not kept
-            k = list(k)
-            while len(k) > (4 if closed else 2):
-                P = X[k]
-                a, b = P[:-2] - P[1:-1], P[2:] - P[1:-1]
-                la, lb = np.linalg.norm(a, axis=1), np.linalg.norm(b, axis=1)
-                c = np.where(np.minimum(la, lb) > 1e-6, (a * b).sum(1) / np.maximum(la * lb, 1e-12), -1.0)
-                i = int(np.argmax(c))
-                if c[i] < 0.94: break
-                del k[i + 1]
-            kk = np.array(k)
-            mv = np.linalg.norm(X[kk] - V[np.array(ids)[kk]], axis=1) < far
-            nfar[0] += int((~mv).sum())
-            for i, good in zip(k, mv):
-                v = ids[i]
-                keep[v] = True
-                if not jl[v] and good: pos[v] = X[i]
-            # the others follow the kept vertex nearest along the chain
-            arc = np.r_[0, np.cumsum(np.linalg.norm(np.diff(V[ids], axis=0), axis=1))]
-            j = np.searchsorted(kk, np.arange(len(ids)))
-            j = np.clip(j, 1, len(kk) - 1)
-            lo, hi = kk[j - 1], kk[j]
-            near = np.where(arc - arc[lo] <= arc[hi] - arc, lo, hi)
-            idv = np.array(ids)
-            rep[idv] = idv[near]
-    say('  %d chains, %d border vertices kept of %d (%d left where the scan has them: too far)' % (nchain, int(keep.sum()), int((deg > 0).sum()), nfar[0]))
-    # faces
-    polys, tris = [], []           # polys: (surface index, [loops of vertex ids]) ; tris: (surface index, (m, 3) ids)
-    nextra = 0
-    nquads = 0
-    why = [0, 0, 0]
-    retried = [0, 0]
-    extra = []                                # the positions of the vertices made inside the light meshes
-    by_reg = {}
-    for r, c in loops:
-        by_reg.setdefault(r, []).append([v for v in (rep[ta_l[h]] for h in c)])
-    nreg = reg.max() + 1
-    # the loops of each region, as kept vertices (a spur, out and back along one edge, is nothing)
-    rloops = {}
-    for r, cs in by_reg.items():
-        lp = []
-        for c in cs:
-            q = [c[i] for i in range(len(c)) if c[i] != c[i - 1]]
-            i = 0
-            while len(q) >= 3 and i < len(q):
-                if q[i - 1] == q[(i + 1) % len(q)]:
-                    j = (i + 1) % len(q)
-                    for d in sorted((i, j), reverse=True): del q[d]
-                    i = max(i - 2, 0)
-                else:
-                    i += 1
-            if len(q) >= 3: lp.append(q)
-        rloops[r] = lp
-    # a knot made by moving the vertices onto their surfaces: those vertices back where the scan has them
-    lined = set()                   # the vertices set in a row: not to be put back
-    for sweep in range(8):
-        undone = 0
-        for r, lp in rloops.items():
-            si = rsurf[r]
-            if si < 0 or S[si].kind != 'plane': continue
-            s = S[si]
-            u = np.eye(3)[int(np.argmin(np.abs(s.n)))]; u = u - s.n * (u @ s.n); u /= np.linalg.norm(u); w = np.cross(s.n, u)
-            for q in lp:
-                if len(q) < 4: continue
-                qa = np.array(q)
-                for i, j in _rb_cross_pairs(np.stack([pos[qa] @ u, pos[qa] @ w], 1)):
-                    inner = list(range(i + 1, j + 1)) if j - i <= len(q) - (j - i) else list(range(j + 1, len(q))) + list(range(0, i + 1))
-                    if len(inner) > 8: continue
-                    back = 0
-                    for x in inner:
-                        v = q[x]; y = s.proj(V[v:v + 1])[0]
-                        if v not in lined and np.linalg.norm(pos[v] - y) > 1e-6: pos[v] = y; back += 1
-                    if not back:
-                        # still a knot where the scan has them: in a row between the knot's two ends
-                        e0, e1 = pos[q[inner[0] - 1]], pos[q[(inner[-1] + 1) % len(q)]]
-                        for k, x in enumerate(inner):
-                            y = e0 + (e1 - e0) * ((k + 1.0) / (len(inner) + 1.0))
-                            lined.add(q[x])
-                            if np.linalg.norm(pos[q[x]] - y) > 1e-6: pos[q[x]] = y; back += 1
-                    undone += back
-        if undone: say('  sweep %d: %d vertices put back' % (sweep, undone))
-        if not undone: break
-    order_f = np.argsort(reg, kind='stable'); rs = np.searchsorted(reg[order_f], np.arange(nreg + 1))
-    fails = 0
-    drawn = 0
-    rquad, rtris = {}, {}            # the quads of the round parts drawn from their border, and those parts' light meshes
-    fell = []                                 # the planes that could not be one polygon, with their loops
-    flat = set()                              # the planes' regions made one polygon
-    for r in range(nreg):
-        si = rsurf[r]
-        lp = rloops.get(r, [])
-        if si >= 0 and S[si].kind == 'plane' and lp:
-            s = S[si]
-            u = np.eye(3)[int(np.argmin(np.abs(s.n)))]; u = u - s.n * (u @ s.n); u /= np.linalg.norm(u); w = np.cross(s.n, u)
-            # a loop that passes twice by a vertex is two loops that touch there
-            cut = []
-            stack = [list(q) for q in lp]
-            while stack:
-                c = stack.pop()
-                seen = {}
-                for i2, v in enumerate(c):
-                    if v in seen:
-                        stack.append(c[seen[v]:i2])
-                        stack.append(c[i2:] + c[:seen[v]])
-                        break
-                    seen[v] = i2
-                else:
-                    if len(c) >= 3: cut.append(c)
-            P2s = [np.stack([pos[q] @ u, pos[q] @ w], 1) for q in cut]
-            ar = [0.5 * float(np.sum(P2[:, 0] * np.roll(P2[:, 1], -1) - np.roll(P2[:, 0], -1) * P2[:, 1])) for P2 in P2s]
-            outers = [k for k, a in enumerate(ar) if a > 0.02]
-            holes = {k: [] for k in outers}
-            good = bool(outers)
-            if not good: why[2] += 1
-            for k, a in enumerate(ar):
-                if not good or k in holes: continue
-                # a hole goes to the smallest outer loop around it
-                mid = 0.5 * (P2s[k][0] + P2s[k][1])
-                inside = [o for o in outers if _rb_in_loops(mid[None], [dict(uv=P2s[o])])[0]]
-                if a > -1e-9 or not inside: good = False; why[2] += 1; break
-                holes[min(inside, key=lambda o: ar[o])].append(k)
-            blame = None
-            if good:
-                for k, q in enumerate(cut):
-                    if len(q) > 3 and not _rb_simple(P2s[k]):
-                        good = False; why[1] += 1
-                        blame = [q[x % len(q)] for i, j in _rb_cross_pairs(P2s[k]) for x in (i, i + 1, j, j + 1)]
-                        break
-            if good:
-                why[0] += len(cut) - len(lp)
-                for o in outers:
-                    polys.append((si, [cut[o]] + [cut[k] for k in holes[o]]))
-                flat.add(r)
-                continue
-            fails += 1
-            fell.append((int(si), lp))
-            # (the drawn chains at the sides that cross, or all of the region's when it is wrong otherwise: to undo)
-            redo[r] = set()
-            for v in (blame if blame is not None else [v for q in lp for v in q]):
-                redo[r].update(vdrawn.get(int(v), ()))
-    # a plane whose drawn border gave no clean polygon: again, the stretches at fault left as the scan has them;
-    # and once more if some of the planes are wrong all the same, with what was undone for those drawn after all
-    if blamed is None and any(redo.values()):
-        say('  %d planes wrong with their drawn borders: again, %d stretches left as the scan has them'
-            % (fails, len(set().union(*redo.values()))))
-        blamed = {r: np.concatenate([hdrawn[k] for k in ks]) for r, ks in redo.items() if ks}
-        return rb_close(M, S, L, reg, tol, cell, err, guides, snap, far, draw, eat, jfar,
-                        np.concatenate(list(blamed.values())), blamed, say)
-    if isinstance(blamed, dict) and any(r in redo for r in blamed):
-        say('  %d of them wrong all the same: once more, their stretches drawn' % sum(r in redo for r in blamed))
-        return rb_close(M, S, L, reg, tol, cell, err, guides, snap, far, draw, eat, jfar,
-                        np.concatenate([np.zeros(0, np.int64)] + [h for r, h in blamed.items() if r not in redo]), 'last', say)
-    for r in range(nreg):
-        if r in flat: continue
-        si = rsurf[r]
-        lp = rloops.get(r, [])
-        # a light mesh. First the way that gives the best faces; if what comes out is not a clean
-        # sheet hung on the region's border (an edge with three faces, a fold), a safer way
-        fr = order_f[rs[r]:rs[r + 1]]
-        T = F[fr]
-        if si >= 0 and S[si].kind == "cyl":
-            # a round part: its faces from its border alone, when the border makes a clean polygon round it
-            made = _rb_round_mesh(S[si], lp, pos, base=nv + nextra)
-            if made is not None and _rb_sheet(made[0], made[1], lp):
-                if len(made[2]):
-                    extra.append(made[2])
-                    nextra += len(made[2])
-                for q in made[0]:
-                    rquad[len(polys)] = drawn
-                    polys.append((si, [q]))
-                nquads += len(made[0])
-                if len(made[1]):
-                    rtris[drawn] = len(tris)
-                    tris.append((si, made[1]))
-                drawn += 1
-                continue
-            retried[0] += 1
-        ways = [("cells", cell)]
-        for wi, (way, size) in enumerate(ways):
-            quads, T2, pts, folded = _rb_light(V, T, pos, rep, deg, S[si] if si >= 0 else None, way, size, err,
-                                               nv + nextra, rings.get(int(si), ()), lp)
-            clean = _rb_sheet(quads, T2, lp)
-            if clean:
-                break
-        retried[1] += int(not clean)
-        if len(pts):
-            extra.append(pts)
-            nextra += len(pts)
-        for q in quads:
-            polys.append((si, [q]))
-        nquads += len(quads)
-        if len(T2):
-            tris.append((si, T2))
-    X = np.vstack([pos] + extra) if extra else pos
-    polys, tris, back = _rb_demote(polys, tris, rquad, rtris)
-    if back:
-        say('  %d quads of round parts on an edge that another part has too, back to triangles' % back)
-    X, tris, cut = _rb_mend(X, polys, tris)
-    if cut:
-        say('  %d edges that two parts had in common, cut in two' % cut)
-    polys = [(si, [list(q) for q in lp]) for si, lp in polys]
-    X, parted = _rb_unpinch(X, polys, tris)
-    if parted:
-        say('  %d vertices where two fans touched by a point, parted' % parted)
-    polys, tris, crumbs = _rb_crumbs(X, polys, tris)
-    if crumbs:
-        say('  %d flat pieces left alone by that, taken away' % crumbs)
-    say('  planes: %d loops cut where they touched themselves; fell back: %d sides crossing, %d loops wrong way' % tuple(why))
-    say('  %d round parts drawn from their border, %d not; %d light meshes still not clean' % (drawn, retried[0], retried[1]))
-    say('  %d polygons (%d quads on rounds), %d light meshes with %d triangles; %d planes fell back' % (len(polys), nquads, len(tris), sum(len(t) for _, t in tris), fails))
-    # only the points that a face uses
-    used = np.zeros(len(X), bool)
-    for _, lp in polys:
-        for q in lp:
-            used[q] = True
-    for _, T in tris:
-        used[T.reshape(-1)] = True
-    num = np.cumsum(used) - 1
-    polys = [(si, [num[q].tolist() for q in lp]) for si, lp in polys]
-    tris = [(si, num[T]) for si, T in tris]
-    fell = [(si, [num[np.asarray(q)].tolist() for q in lp]) for si, lp in fell]
-    ids = np.nonzero(used)[0]
-    X = X[used]
-    apart = _rb_apart(X, np.where((ids < nv)[:, None], V[np.minimum(ids, nv - 1)], np.nan))
-    if apart:
-        say('  %d vertices that stood at the place of another, moved apart' % apart)
-    return dict(X=X, polys=polys, tris=tris, unclean=retried[1], fell=fell)
-
-def _rb_face_edges(polys, tris):
-    """Every side of every face: its two ends (in the face's way), and the
-    light mesh it belongs to (-1 for a polygon) with its place there."""
-    A, B, G, H = [], [], [], []
-    for _, lp in polys:
-        for q in lp:
-            q = np.asarray(q, np.int64)
-            A.append(q)
-            B.append(np.roll(q, -1))
-            G.append(np.full(len(q), -1, np.int64))
-            H.append(np.zeros(len(q), np.int64))
-    for g, (_, T) in enumerate(tris):
-        T = np.asarray(T, np.int64)
-        A.append(T.reshape(-1))
-        B.append(T[:, [1, 2, 0]].reshape(-1))
-        G.append(np.full(3 * len(T), g, np.int64))
-        H.append(np.arange(3 * len(T), dtype=np.int64))
-    if not A:
-        z = np.zeros(0, np.int64)
-        return z, z, z, z
-    return np.concatenate(A), np.concatenate(B), np.concatenate(G), np.concatenate(H)
-
-
-def _rb_demote(polys, tris, rquad, rtris):
-    """A round part drawn from its border may cross, between two vertices of
-    that border, along an edge that another part has too. Its quads on such
-    an edge go back to two triangles in the part's own light mesh, where
-    _rb_mend can cut the edge. rquad: polygon index -> its part; rtris: part
-    -> its light mesh (index in tris). Returns the polygons, the light
-    meshes and how many quads went back."""
-    if not rquad:
-        return polys, tris, 0
-    A, B, _, _ = _rb_face_edges(polys, tris)
-    N = np.int64(max(int(A.max()), int(B.max())) + 1)
-    uk, cnt = np.unique(np.minimum(A, B) * N + np.maximum(A, B), return_counts=True)
-    over = set(uk[cnt > 2].tolist())
-    if not over:
-        return polys, tris, 0
-    tris = list(tris)
-    gone = set()
-    for pi, part in rquad.items():
-        q = [int(v) for v in polys[pi][1][0]]
-        if not any(int(min(a, b) * N + max(a, b)) in over for a, b in zip(q, q[1:] + q[:1])):
-            continue
-        two = np.array([[q[0], q[k_], q[k_ + 1]] for k_ in range(1, len(q) - 1)], np.int64)
-        g = rtris.get(part)
-        if g is None:
-            rtris[part] = len(tris)
-            tris.append((polys[pi][0], two))
-        else:
-            tris[g] = (tris[g][0], np.vstack([np.asarray(tris[g][1], np.int64), two]))
-        gone.add(pi)
-    return [p for i, p in enumerate(polys) if i not in gone], tris, len(gone)
-
-
-def _rb_mend(X, polys, tris):
-    """An edge that more than two faces use, once every part is a clean
-    sheet: a light mesh crosses, between two vertices of its border, along an
-    edge that another part has too. That inner edge of the light mesh is cut
-    in two by a new point. Returns the points, the light meshes and how many
-    edges were cut."""
-    tris = [(si, np.asarray(T, np.int64).copy()) for si, T in tris]
-    cut = 0
-    for _ in range(12):
-        A, B, G, H = _rb_face_edges(polys, tris)
-        N = np.int64(len(X) + 1)
-        key = np.minimum(A, B) * N + np.maximum(A, B)
-        uk, inv, cnt = np.unique(key, return_inverse=True, return_counts=True)
-        many = np.nonzero(cnt[inv] > 2)[0]
-        if not len(many):
-            break
-        # per edge and light mesh: an inner edge there when that mesh has it twice
-        o = many[np.lexsort((G[many], inv[many]))]
-        e, g = inv[o], G[o]
-        st = np.r_[0, np.nonzero((np.diff(e) != 0) | (np.diff(g) != 0))[0] + 1, len(o)]
-        todo = {}
-        left = {}
-        for a, b in zip(st[:-1].tolist(), st[1:].tolist()):
-            ee = int(e[a])
-            if g[a] >= 0 and b - a == 2:
-                todo.setdefault(ee, []).append((int(g[a]), int(H[o[a]]), int(H[o[a + 1]])))
-            else:
-                left[ee] = left.get(ee, 0) + b - a
-        new = []
-        used = set()
-        for ee, lst in todo.items():
-            if not left.get(ee, 0):
-                lst = lst[1:]               # nobody else has it: one of the meshes keeps it
-            for nth, (gi, h1, h2) in enumerate(lst):
-                if (gi, h1 // 3) in used or (gi, h2 // 3) in used:
-                    continue                # one cut per triangle and per turn
-                used.update(((gi, h1 // 3), (gi, h2 // 3)))
-                T = tris[gi][1]
-                m = len(X) + len(new)
-                a, b = int(T[h1 // 3, h1 % 3]), int(T[h1 // 3, (h1 % 3 + 1) % 3])
-                x, y = int(T[h1 // 3, (h1 % 3 + 2) % 3]), int(T[h2 // 3, (h2 % 3 + 2) % 3])
-                if int(T[h2 // 3, h2 % 3]) != b:
-                    continue                # the two triangles run the same way: not a sheet's inner edge
-                w = 0.5 + 0.1 * ((nth + 1) // 2) * (1 - 2 * (nth % 2))      # never two new points at one place
-                lo_, hi_ = (a, b) if a < b else (b, a)
-                new.append(X[lo_] * (1.0 - w) + X[hi_] * w)
-                T[h1 // 3] = (a, m, x)
-                T[h2 // 3] = (b, m, y)
-                tris[gi] = (tris[gi][0], np.vstack([T, [[m, b, x], [m, a, y]]]))
-                cut += 1
-        if not new:
-            break
-        X = np.vstack([X, np.array(new)])
-    return X, tris, cut
-
-
-def rb_open_edges(res):
-    """The edges that are not between exactly two faces running opposite
-    ways along them: the holes left, and the places where more than two
-    faces meet. Returns those edges and the number of edges."""
-    A, B, _, _ = _rb_face_edges(res["polys"], res["tris"])
-    if not len(A):
-        return np.zeros((0, 2), np.int64), 0
-    N = np.int64(max(int(A.max()), int(B.max())) + 1)
-    key = np.minimum(A, B) * N + np.maximum(A, B)
-    uk, inv, cnt = np.unique(key, return_inverse=True, return_counts=True)
-    fwd = np.bincount(inv, (A < B).astype(float), minlength=len(uk))
-    bad = (cnt != 2) | (fwd != 1)
-    return np.stack([uk[bad] // N, uk[bad] % N], 1), len(uk)
-
-
-def rb_pinched(res):
-    """The vertices where the faces around do not make one turn (two fans
-    that touch by a point only)."""
-    link = {}
-    for _, lp in res["polys"]:
-        for q in lp:
-            q = [int(v) for v in q]
-            for i in range(len(q)):
-                link.setdefault(q[i], []).append((q[i - 1], q[(i + 1) % len(q)]))
-    for _, T in res["tris"]:
-        for a, b, c in np.asarray(T).tolist():
-            link.setdefault(a, []).append((c, b))
-            link.setdefault(b, []).append((a, c))
-            link.setdefault(c, []).append((b, a))
-    bad = []
-    for v, cs in link.items():
-        nb = {}
-        for p, q in cs:
-            nb.setdefault(p, []).append(q)
-            nb.setdefault(q, []).append(p)
-        seen = {cs[0][0]}
-        stack = [cs[0][0]]
-        while stack:
-            for w in nb[stack.pop()]:
-                if w not in seen:
-                    seen.add(w)
-                    stack.append(w)
-        if len(seen) < len(nb):
-            bad.append(v)
-    return np.array(sorted(bad), np.int64)
-
-
-def _rb_unpinch(X, polys, tris):
-    """A vertex where two fans of faces touch by a point only: every fan but
-    the main one (the one where the most parts meet) gets a vertex of its
-    own, set halfway to the middle of its neighbours. Returns the points and
-    how many vertices were parted."""
-    bad = set(rb_pinched(dict(polys=polys, tris=tris)).tolist())
-    if not bad:
-        return X, 0
-    at = {}
-    for n, (_, lp) in enumerate(polys):
-        for li, q in enumerate(lp):
-            for i in range(len(q)):
-                if int(q[i]) in bad:
-                    at.setdefault(int(q[i]), []).append((0, n, li, i, int(q[i - 1]), int(q[(i + 1) % len(q)])))
-    for n, (_, T) in enumerate(tris):
-        rows, cols = np.nonzero(np.isin(T, list(bad)))
-        for r, c in zip(rows.tolist(), cols.tolist()):
-            at.setdefault(int(T[r, c]), []).append((1, n, r, c, int(T[r, (c + 2) % 3]), int(T[r, (c + 1) % 3])))
-    new = []
-    for v, cs in at.items():
-        nb = {}
-        for k, c in enumerate(cs):
-            nb.setdefault(c[4], []).append(k)
-            nb.setdefault(c[5], []).append(k)
-        fan = [-1] * len(cs)
-        fans = []
-        for k in range(len(cs)):
-            if fan[k] >= 0:
-                continue
-            fan[k] = len(fans)
-            stack, mine = [k], []
-            while stack:
-                j = stack.pop()
-                mine.append(j)
-                for w in cs[j][4:6]:
-                    for i in nb[w]:
-                        if fan[i] < 0:
-                            fan[i] = len(fans)
-                            stack.append(i)
-            fans.append(mine)
-        main = max(range(len(fans)), key=lambda f: (len({cs[j][:2] for j in fans[f]}), len(fans[f])))
-        for f, mine in enumerate(fans):
-            if f == main:
-                continue
-            m = len(X) + len(new)
-            around = sorted({w for j in mine for w in cs[j][4:6]})
-            new.append(0.5 * (X[v] + X[around].mean(0)))
-            for j in mine:
-                kind, n, i1, i2 = cs[j][:4]
-                if kind:
-                    tris[n][1][i1, i2] = m
-                else:
-                    polys[n][1][i1][i2] = m
-    if not new:
-        return X, 0
-    return np.vstack([X, np.array(new)]), len(new)
-
-
-def _rb_crumbs(X, polys, tris, small=0.5):
-    """The pieces that hold together by their vertices: all but the largest
-    go when they enclose next to nothing (a flat pillow left where a small
-    part was swallowed by what is around it). Returns the polygons, the
-    light meshes and how many pieces went."""
-    par = list(range(len(X)))
-
-    def find(a):
-        while par[a] != a:
-            par[a] = par[par[a]]
-            a = par[a]
-        return a
-
-    for _, lp in polys:
-        r = find(int(lp[0][0]))
-        for q in lp:
-            for v in q:
-                par[find(int(v))] = r
-    for _, T in tris:
-        for a, b, c in np.asarray(T).tolist():
-            r = find(a)
-            par[find(b)] = r
-            par[find(c)] = r
-    root = np.array([find(v) for v in range(len(X))])
-    vol = {}
-    cnt = {}
-    for _, lp in polys:
-        r = int(root[int(lp[0][0])])
-        cnt[r] = cnt.get(r, 0) + 1
-        for q in lp:                              # a hole runs the other way: its fan takes away
-            P = X[np.asarray(q)]
-            vol[r] = vol.get(r, 0.0) + float((np.cross(P[1:-1], P[2:]) @ P[0]).sum()) / 6.0
-    for _, T in tris:
-        T = np.asarray(T)
-        r = root[T[:, 0]]
-        v6 = np.einsum("ij,ij->i", X[T[:, 0]], np.cross(X[T[:, 1]], X[T[:, 2]])) / 6.0
-        for k in np.unique(r).tolist():
-            vol[k] = vol.get(k, 0.0) + float(v6[r == k].sum())
-            cnt[k] = cnt.get(k, 0) + int((r == k).sum())
-    if len(cnt) < 2:
-        return polys, tris, 0
-    main = max(cnt, key=lambda k: cnt[k])
-    gone = {k for k in cnt if k != main and abs(vol.get(k, 0.0)) < small}
-    if not gone:
-        return polys, tris, 0
-    polys = [(si, lp) for si, lp in polys if int(root[int(lp[0][0])]) not in gone]
-    out = []
-    for si, T in tris:
-        T = np.asarray(T)
-        T = T[~np.isin(root[T[:, 0]], list(gone))]
-        if len(T):
-            out.append((si, T))
-    return polys, out, len(gone)
-
-
-def _rb_apart(X, back, eps=0.01):
-    """Two vertices at one place (two corners brought onto the same meeting
-    point of their surfaces) would be welded in the scene, and the faces
-    around them tied in a knot: the second goes back where the scan has it
-    (`back`; or a hair aside, for a point that is not the scan's: nan
-    there). X is changed in place. Returns how many were moved."""
-    moved = 0
-    rnd = np.random.RandomState(3)
-    for _ in range(4):
-        d = rnd.randn(3)
-        d /= np.linalg.norm(d)
-        t = X @ d
-        o = np.argsort(t)
-        ts = t[o]
-        hit = []
-        for k in range(1, 64):
-            if k >= len(o):
-                break
-            near = np.nonzero(ts[k:] - ts[:-k] < eps)[0]
-            if not len(near):
-                break
-            a, b = o[near], o[near + k]
-            close = np.linalg.norm(X[a] - X[b], axis=1) < eps
-            hit += list(zip(a[close].tolist(), b[close].tolist()))
-        if not hit:
-            break
-        for a, b in hit:
-            b = max(a, b)
-            if np.isfinite(back[b, 0]) and np.linalg.norm(back[b] - X[b]) > eps:
-                X[b] = back[b]
-            else:
-                X[b] = X[b] + rnd.randn(3) * 2.0 * eps
-            moved += 1
-    return moved
-
-
-def rb_guides(planes, outs):
-    """Per plane with a drawn outline, that outline as segments in the plane (see rb_close)."""
-    guides = {}
-    for k, (pl, loops) in enumerate(zip(planes, outs)):
-        if not loops:
-            continue
-        u, v = _rb_basis(pl["n"])
-        A = np.vstack([lp["uv"] for lp in loops])
-        D = np.vstack([np.roll(lp["uv"], -1, axis=0) for lp in loops]) - A
-        guides[k] = dict(u=u, v=v, o=pl["o"], n=pl["n"], A=A, D=D, L=np.maximum((D * D).sum(1), 1e-12))
-    return guides
-
-
-def rb_closed(M, planes, outs, walls, edges, lab, cyl, segments=RB_SEGMENTS, say=None):
-    """The reconstruction as one closed object. Every face of the scan goes
-    to a surface (a plane, a round wall, a form bevel's round) or to none;
-    the connected regions of that partition share their borders, cleaned
-    once for both sides: a straight line where two planes meet, the drawn
-    outline where a plane ends on nothing, the steps of a round surface
-    along its rings. A plane's region is one n-gon (with its holes), a round
-    one quads on its grid, what is on no surface a light mesh hung on the
-    same borders. Returns the points, the polygons and triangles (each with
-    its surface's index, -1 for none), the surfaces' kinds and the edges
-    left open (none when the scan itself is closed)."""
-    S = rb_surfaces(planes, walls, edges, segments)
-    L = rb_label(M, planes, outs, S, lab, cyl, say=say)
-    L, S = rb_facets(M, L, S, say=say)
-    L, S = rb_rounds(M, L, S, say=say)
-    L = rb_settle(M, L, S, say=say)
-    L = rb_thin(M, L, S, say=say)
-    L, reg = rb_regions(M, L, say=say)
-    res = rb_close(M, S, L, reg, guides=rb_guides(planes, outs), say=say)
-    res["kinds"] = [(s.kind, s.src, bool(getattr(s, "tilted", False))) for s in S]
-    res["open"], res["edges"] = rb_open_edges(res)
-    res["pinched"] = rb_pinched(res)
-    res["on_surface"] = float(M.A[L >= 0].sum() / M.A.sum())
-    return res
-
-
-def rb_test_box(size=(40.0, 20.0, 24.0), r_side=6.0, r_cap=1.0, step=0.5):
+def test_box(size=(40.0, 20.0, 24.0), r_side=6.0, r_cap=1.0, step=0.5):
     """A box (mm, base on the ground) as a scan would give it: its 4 upright
     edges rounded r_side, its top and bottom edges r_cap; a closed mesh of
     triangles about `step` apart. Vertices, triangles."""
@@ -7182,442 +2534,6 @@ def rb_test_box(size=(40.0, 20.0, 24.0), r_side=6.0, r_cap=1.0, step=0.5):
         P = P - g * d[:, None]
     P[:, 1] += hy
     return P, T
-
-
-def rb_test_part(step=0.5):
-    """A part (mm) for the second pass, as a scan would give it: a block
-    40 x 20 x 24 with one upright edge cut at 45 degrees (a tilted plane, 8 mm
-    each way), sharp edges, and a round boss (radius 5, 8 high) standing on
-    its top. Two shells, each a mesh of triangles about `step` apart.
-    Vertices, triangles."""
-    pts, tris = [], []
-
-    def shell(loop, a, lo, hi, bottom=True):
-        # the loop (in the plane square to the axis a, counter-clockwise round it) from lo to hi
-        k = len(loop)
-        nz = max(int(round((hi - lo) / step)), 2)
-        base = len(pts)
-        for j in range(nz + 1):
-            for q in loop:
-                pts.append(q + a * (lo + (hi - lo) * j / float(nz)))
-        for j in range(nz):
-            for i in range(k):
-                p0, p1 = base + j * k + i, base + j * k + (i + 1) % k
-                tris.extend([(p0, p1, p1 + k), (p0, p1 + k, p0 + k)])
-        c = loop.mean(0)
-        rings = max(int(round(np.linalg.norm(loop - c, axis=1).min() / step)), 2)
-        for end, h, flip in ((0, lo, True), (nz, hi, False)):
-            if end == 0 and not bottom:
-                continue
-            prev = [base + end * k + i for i in range(k)]
-            for r_ in range(1, rings):
-                cur = list(range(len(pts), len(pts) + k))
-                for q in loop:
-                    pts.append(c + (q - c) * (1.0 - r_ / float(rings)) + a * h)
-                for i in range(k):
-                    i1 = (i + 1) % k
-                    for t in ((prev[i], prev[i1], cur[i1]), (prev[i], cur[i1], cur[i])):
-                        tris.append(t[::-1] if flip else t)
-                prev = cur
-            top = len(pts)
-            pts.append(c + a * h)
-            for i in range(k):
-                t = (prev[i], prev[(i + 1) % k], top)
-                tris.append(t[::-1] if flip else t)
-
-    def dense(corners):
-        out = []
-        for i in range(len(corners)):
-            p0, p1 = corners[i], corners[(i + 1) % len(corners)]
-            n = max(int(round(np.linalg.norm(p1 - p0) / step)), 1)
-            out += [p0 + (p1 - p0) * (j / float(n)) for j in range(n)]
-        return np.array(out)
-    X, Y, Z = np.eye(3)
-    block = dense([np.array(q, float) for q in ((-20, 0, 0), (20, 0, 0), (20, 20, 0), (-12, 20, 0), (-20, 12, 0))])
-    shell(block, Z, -12.0, 12.0)
-    n = int(round(2 * np.pi * 5.0 / step))
-    t = 2 * np.pi * np.arange(n) / n
-    boss = np.array([6.0, 0, 0]) + 5.0 * (np.cos(t)[:, None] * Z + np.sin(t)[:, None] * X)
-    shell(boss, Y, 20.0, 28.0, bottom=False)
-    return np.array(pts), np.array(tris)
-
-
-# ------------------------------------------------------------- in Maya
-REBUILD_GROUP = "Forme_Rebuild"
-REBUILD_PLANE_MAT = "Forme_RebuildPlane_MAT"
-REBUILD_BEVEL_MAT = "Forme_RebuildBevel_MAT"
-REBUILD_ROUND_MAT = "Forme_RebuildRound_MAT"
-REBUILD_FREE_MAT = "Forme_RebuildFree_MAT"
-REBUILD_DATA = "formeHoldEdges"
-REBUILD_SOURCE = "formeRebuildSource"
-REBUILD_RED_SET = "formeRebuildMissing"
-
-
-def rebuild_source():
-    """The mesh read: the selected one, else the scan (Import Scan's)."""
-    sel = cmds.ls(selection=True, long=True, dag=True, type="mesh", noIntermediate=True) or []
-    if not sel and cmds.objExists(SCAN_GROUP):
-        sel = [m for m in cmds.listRelatives(SCAN_GROUP, allDescendents=True, type="mesh", fullPath=True) or []
-               if not cmds.getAttr(m + ".intermediateObject")]
-    sel = [m for m in sel if not m.startswith("|" + REBUILD_GROUP)]
-    if not sel:
-        return None
-    return max(sel, key=lambda m: cmds.polyEvaluate(m, face=True))
-
-
-def _rb_arrays(shape):
-    """The mesh's points (world, mm) and triangles."""
-    sel = om.MSelectionList()
-    sel.add(shape)
-    fn = om.MFnMesh(sel.getDagPath(0))
-    V = _np3(fn.getPoints(om.MSpace.kWorld)) * MM
-    _, ids = fn.getTriangles()
-    F = np.fromiter(ids, dtype=np.int64, count=len(ids)).reshape(-1, 3)
-    return V, F
-
-
-def _rb_scene(p):
-    return (_ui(float(p[0]) / MM), _ui(float(p[1]) / MM), _ui(float(p[2]) / MM))
-
-
-def _rb_inside(pt, poly):
-    x, y = pt
-    inside = False
-    n = len(poly)
-    for i in range(n):
-        (x0, y0), (x1, y1) = poly[i], poly[(i + 1) % n]
-        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
-            inside = not inside
-    return inside
-
-
-def rb_faces(loops):
-    """A plane's loops as faces: each outside loop with the holes inside it."""
-    outs = [lp for lp in loops if not lp["hole"]]
-    holes = [lp for lp in loops if lp["hole"]]
-    faces = [[o] for o in outs]
-    for h in holes:
-        for f in faces:
-            if _rb_inside(h["uv"][0], f[0]["uv"]):
-                f.append(h)
-                break
-    return faces
-
-
-def _rb_facet(face, name, normal=None):
-    """One n-gon (with its holes) as a mesh, facing `normal`."""
-    pts = [_rb_scene(p) for p in face[0]["pts"]]
-    for h in face[1:]:
-        pts += [()] + [_rb_scene(p) for p in h["pts"]]
-    node = cmds.polyCreateFacet(point=pts, name=name, ch=False)[0]
-    if normal is not None:
-        got = [float(v) for v in cmds.polyInfo(node + ".f[0]", faceNormals=True)[0].split(":")[1].split()]
-        if np.dot(got, normal) < 0:
-            cmds.polyNormal(node, normalMode=0, userNormalMode=0, ch=False)
-    return node
-
-
-def _rb_build_closed(top, closed, planes, say):
-    """The closed object in the scene, from rb_closed: the planes' n-gons
-    (those with holes through polyCreateFacet), the quads and triangles of
-    the rest, united then welded where they share a point. Returns the node,
-    its faces, the border edges left (0 = closed), the n-gons that failed and
-    the edges and vertices where more than one sheet meets (non-manifold)."""
-    X, kinds = closed["X"], closed["kinds"]
-    mats = {"plane": (REBUILD_PLANE_MAT, (0.86, 0.86, 0.84)), "wall": (REBUILD_ROUND_MAT, (0.62, 0.45, 1.0)),
-            "bevel": (REBUILD_BEVEL_MAT, (0.22, 0.52, 1.0)), "free": (REBUILD_FREE_MAT, (0.93, 0.6, 0.32))}
-    nodes, failed = [], 0
-    rest = {}
-    for si, loops in closed["polys"]:
-        src = kinds[si][1] if si >= 0 else "free"
-        if len(loops) > 1:
-            try:
-                node = _rb_facet([dict(pts=X[np.asarray(q)]) for q in loops], "RebuildClosedFace#", planes[si]["n"])
-                cmds.sets(node, edit=True, forceElement=_standard_material(mats[src][0], mats[src][1], 0.0))
-                nodes.append(node)
-            except Exception as e:
-                failed += 1
-                say("closed: an n-gon of plane %d: %s" % (si, e))
-        else:
-            rest.setdefault(src, []).append(list(loops[0]))
-    for si, T in closed["tris"]:
-        rest.setdefault(kinds[si][1] if si >= 0 else "free", []).extend(T.tolist())
-    for src, faces in rest.items():
-        ids = np.unique(np.concatenate([np.asarray(f) for f in faces]))
-        at = {int(v): i for i, v in enumerate(ids)}
-        pts = om.MPointArray([om.MPoint(*[_internal(c) for c in _rb_scene(X[v])]) for v in ids])
-        counts = [len(f) for f in faces]
-        conn = [at[int(v)] for f in faces for v in f]
-        tr = om.MFnMesh().create(pts, counts, conn)
-        node = cmds.rename(om.MFnDagNode(tr).fullPathName(), "RebuildClosed_%s" % src)
-        cmds.sets(node, edit=True, forceElement=_standard_material(mats[src][0], mats[src][1], 0.0))
-        nodes.append(node)
-    if not nodes:
-        return None, 0, 0, failed, 0
-    if len(nodes) > 1:
-        node = cmds.polyUnite(nodes, name="Rebuild_Closed", ch=False, mergeUVSets=True)[0]
-    else:
-        node = cmds.rename(nodes[0], "Rebuild_Closed")
-    cmds.polyMergeVertex(node, distance=_ui(0.002 / MM), ch=False)
-    try:
-        cmds.polySoftEdge(node, angle=30, ch=False)
-    except Exception:
-        pass
-    node = cmds.parent(node, top)[0]
-    node = top + "|" + node.split("|")[-1]
-    sel = om.MSelectionList()
-    sel.add(node)
-    it = om.MItMeshEdge(sel.getDagPath(0))
-    border = 0
-    while not it.isDone():
-        if it.onBoundary():
-            border += 1
-        it.next()
-    odd = 0
-    try:
-        for flag in ("nonManifoldEdges", "nonManifoldVertices"):
-            got = cmds.polyInfo(node, **{flag: True}) or []
-            odd += len(cmds.ls(got, flatten=True) or [])
-    except Exception:
-        odd = -1
-    return node, int(cmds.polyEvaluate(node, face=True)), border, failed, odd
-
-
-def rebuild_scan(shape=None, tol=RB_PLANE_TOL, hold_r=RB_HOLD_R, segments=RB_SEGMENTS, simplify=RB_SIMPLIFY,
-                 min_area=RB_MIN_PLANE, detail=RB_DETAIL, log=None):
-    """Reads the mesh (the scan by default) and builds its reconstruction
-    (see rb_read): the planes as n-gons (white), the holding bevels as green
-    edges kept for a bevel later (their lines are stored on the group), the
-    form bevels as strips of `segments` rows (blue), the round walls as tubes
-    (violet). Returns counts and the time it took."""
-    import json
-    import time
-    say = log or (lambda *_: None)
-    shape = shape or rebuild_source()
-    if shape is None:
-        raise RuntimeError("Import the scan or select a mesh first")
-    if np is None:
-        raise RuntimeError("Needs numpy")
-    t0 = time.time()
-    say("Reading %s" % shape.split("|")[-1])
-    V, F = _rb_arrays(shape)
-    got = rb_read(V, F, tol, hold_r, segments, simplify, min_area, detail, say=say)
-    planes, edges, outs, walls = got["planes"], got["edges"], got["outs"], got["walls"]
-    forms, holds, strips, rims, spread = got["forms"], got["holds"], got["strips"], got["rims"], got["spread"]
-    steps = got["steps"]
-    read = time.time() - t0
-    say("Building...")
-    cmds.undoInfo(openChunk=True, chunkName="Forme Rebuild")
-    try:
-        rebuild_clear()
-        top = cmds.group(empty=True, name=REBUILD_GROUP, world=True)
-        # 1. the planes: one n-gon each (its holes in it)
-        facets = []
-        for k, loops in enumerate(outs):
-            for face in rb_faces(loops):
-                try:
-                    facets.append(_rb_facet(face, "RebuildPlane%d_" % k, planes[k]["n"]))
-                except Exception as e:
-                    say("plane %d: %s" % (k, e))
-        n_faces = len(facets)
-        if len(facets) > 1:
-            planes_node = cmds.polyUnite(facets, name="Rebuild_Planes", ch=False, mergeUVSets=True)[0]
-        elif facets:
-            planes_node = cmds.rename(facets[0], "Rebuild_Planes")
-        else:
-            planes_node = None
-        if planes_node:
-            cmds.parent(planes_node, top)
-            cmds.sets(planes_node, edit=True,
-                      forceElement=_standard_material(REBUILD_PLANE_MAT, (0.86, 0.86, 0.84), 0.0))
-        # 2. the holding bevels: green edges, kept (lines in the group's data)
-        hold_grp = cmds.group(empty=True, name="Rebuild_HoldEdges", parent=top)
-        data = []
-        for e in holds:
-            p0 = e["p"] + e["d"] * (e["lo"] - e["p"] @ e["d"])
-            p1 = e["p"] + e["d"] * (e["hi"] - e["p"] @ e["d"])
-            a, b = _rb_scene(p0), _rb_scene(p1)
-            c = cmds.curve(degree=1, point=[a, b], name="HoldEdge#")
-            sh = cmds.listRelatives(c, shapes=True, fullPath=True)[0]
-            cmds.setAttr(sh + ".overrideEnabled", 1)
-            cmds.setAttr(sh + ".overrideRGBColors", 1)
-            cmds.setAttr(sh + ".overrideColorRGB", 0.25, 0.92, 0.35)
-            if cmds.attributeQuery("lineWidth", node=sh, exists=True):
-                cmds.setAttr(sh + ".lineWidth", 3.0)
-            cmds.parent(c, hold_grp)
-            data.append(dict(a=a, b=b, radius_mm=round(e["r"], 2), convex=e["convex"]))
-        for R in rims:
-            # a form bevel's rim on its cap: a holding edge too, round the corner
-            c = cmds.curve(degree=1, point=[_rb_scene(p) for p in R], name="HoldRim#")
-            sh = cmds.listRelatives(c, shapes=True, fullPath=True)[0]
-            cmds.setAttr(sh + ".overrideEnabled", 1)
-            cmds.setAttr(sh + ".overrideRGBColors", 1)
-            cmds.setAttr(sh + ".overrideColorRGB", 0.25, 0.92, 0.35)
-            if cmds.attributeQuery("lineWidth", node=sh, exists=True):
-                cmds.setAttr(sh + ".lineWidth", 3.0)
-            cmds.parent(c, hold_grp)
-            data.append(dict(points=[_rb_scene(p) for p in R], radius_mm=None, rim=True))
-        cmds.addAttr(top, longName=REBUILD_DATA, dataType="string")
-        cmds.setAttr(top + "." + REBUILD_DATA, json.dumps(data), type="string")
-        # 3. the form bevels: strips of `segments` rows, as Maya's Bevel
-        if strips:
-            pts, counts, conn = om.MPointArray(), [], []
-            for e, S in zip(forms, strips):
-                out = planes[e["a"]]["n"] + planes[e["b"]]["n"]
-                q = np.cross(S[1][0] - S[0][0], S[0][1] - S[0][0])
-                flip = q @ out < 0
-                base = len(pts)
-                for row in S:
-                    for p in row:
-                        pts.append(om.MPoint(*[_internal(c) for c in _rb_scene(p)]))
-                for i in range(len(S) - 1):
-                    a, b, c, d = base + 2 * i, base + 2 * i + 2, base + 2 * i + 3, base + 2 * i + 1
-                    counts.append(4)
-                    conn += [a, d, c, b] if flip else [a, b, c, d]
-            tr = om.MFnMesh().create(pts, counts, conn)
-            node = cmds.rename(om.MFnDagNode(tr).fullPathName(), "Rebuild_FormBevels")
-            cmds.parent(node, top)
-            node = top + "|" + node.split("|")[-1]
-            cmds.sets(node, edit=True,
-                      forceElement=_standard_material(REBUILD_BEVEL_MAT, (0.22, 0.52, 1.0), 0.0))
-        # 4. the round walls: tubes, one span long, on the steps of the planes' circles
-        if walls:
-            pts, counts, conn = om.MPointArray(), [], []
-            for c in walls:
-                P, quads = rb_cyl_mesh(c)
-                base = len(pts)
-                for q in P:
-                    pts.append(om.MPoint(*[_internal(x) for x in _rb_scene(q)]))
-                for q in quads:
-                    counts.append(4)
-                    conn += [base + i for i in q]
-            tr = om.MFnMesh().create(pts, counts, conn)
-            node = cmds.rename(om.MFnDagNode(tr).fullPathName(), "Rebuild_Cylinders")
-            cmds.parent(node, top)
-            node = top + "|" + node.split("|")[-1]
-            cmds.sets(node, edit=True,
-                      forceElement=_standard_material(REBUILD_ROUND_MAT, (0.62, 0.45, 1.0), 0.0))
-        # 5. the walls of the steps: quads from a face's side down to the face below
-        if steps:
-            pts, counts, conn = om.MPointArray(), [], []
-            for w in steps:
-                P, quads = rb_step_mesh(w, planes)
-                base = len(pts)
-                for q in P:
-                    pts.append(om.MPoint(*[_internal(x) for x in _rb_scene(q)]))
-                for q in quads:
-                    counts.append(4)
-                    conn += [base + i for i in q]
-            tr = om.MFnMesh().create(pts, counts, conn)
-            node = cmds.rename(om.MFnDagNode(tr).fullPathName(), "Rebuild_Walls")
-            cmds.parent(node, top)
-            node = top + "|" + node.split("|")[-1]
-            cmds.sets(node, edit=True,
-                      forceElement=_standard_material(REBUILD_PLANE_MAT, (0.86, 0.86, 0.84), 0.0))
-        # 6. the closed object: all of it in one, shown first (the blocks above stay, hidden)
-        closed_node, closed_faces, border, closed_failed, odd = None, 0, -1, 0, 0
-        if got.get("closed"):
-            say("Closing...")
-            closed_node, closed_faces, border, closed_failed, odd = _rb_build_closed(top, got["closed"], planes, say)
-            if closed_node:
-                for name in ("Rebuild_Planes", "Rebuild_Walls", "Rebuild_FormBevels", "Rebuild_Cylinders"):
-                    if cmds.objExists(top + "|" + name):
-                        cmds.setAttr(top + "|" + name + ".visibility", 0)
-        # 7. what is left out of the scan, kept on it as a colour set (shown on demand)
-        cmds.addAttr(top, longName=REBUILD_SOURCE, dataType="string")
-        cmds.setAttr(top + "." + REBUILD_SOURCE, shape, type="string")
-        red = False
-        try:
-            red = _rb_paint_missing(shape, F, got["ok"])
-        except Exception as e:
-            say("missing parts not painted: %s" % e)
-        cmds.select(clear=True)
-    finally:
-        cmds.undoInfo(closeChunk=True)
-    took = time.time() - t0
-    res = dict(planes=len(planes), faces=n_faces, hold=len(holds), form=len(forms), rims=len(rims),
-               unsure=sum(e["kind"] == "unsure" for e in edges), read_seconds=round(read, 1),
-               tilted=sum(bool(p_.get("tilted")) for p_ in planes), cylinders=len(walls),
-               walls=len(steps), red=bool(red), closed=bool(closed_node), closed_faces=closed_faces,
-               closed_triangles=(sum(len(t) for _, t in got["closed"]["tris"]) if got.get("closed") else 0),
-               open_edges=border, open_read=(len(got["closed"]["open"]) if got.get("closed") else -1),
-               closed_failed=closed_failed, nonmanifold=odd,
-               pinched_read=(len(got["closed"]["pinched"]) if got.get("closed") else -1),
-               on_surface=(round(100.0 * got["closed"]["on_surface"], 1) if got.get("closed") else 0.0),
-               explained=round(100.0 * got["explained"], 1),
-               mirror=("XYZ"[got["sym"]["axis"]] if got["sym"] else ""),
-               verts=sum(len(lp["uv"]) for loops in outs for lp in loops), spread=round(spread, 6),
-               seconds=round(took, 1), triangles=int(len(F)))
-    say("%s%d planes (%d tilted), %d walls, %d green edges, %d blue bevels, %d cylinders%s: %.0f%% of the scan, in %.0f s"
-        % (("Closed, no open edge. " if border == 0 else "%d open edges. " % border) if closed_node else "",
-           res["planes"], res["tilted"], res["walls"], res["hold"], res["form"], res["cylinders"],
-           (", mirror across " + res["mirror"]) if res["mirror"] else "",
-           res["on_surface"] if closed_node else res["explained"], took))
-    return res
-
-
-def _rb_paint_missing(shape, F, ok):
-    """Keeps on the read mesh, as a colour set, what the reconstruction leaves
-    out of it: red where most of what meets at a vertex is not drawn, white
-    elsewhere. Not shown until asked (rebuild_show("red", True))."""
-    sel = om.MSelectionList()
-    sel.add(shape)
-    fn = om.MFnMesh(sel.getDagPath(0))
-    nv = fn.numVertices
-    bad = np.bincount(F.ravel(), np.repeat(~ok, 3).astype(float), nv) > 0.5 * np.bincount(F.ravel(), minlength=nv)
-    if REBUILD_RED_SET not in (fn.getColorSetNames() or []):
-        fn.createColorSet(REBUILD_RED_SET, False)
-    fn.setCurrentColorSetName(REBUILD_RED_SET)
-    white, red = om.MColor((1.0, 1.0, 1.0, 1.0)), om.MColor((1.0, 0.16, 0.12, 1.0))
-    fn.setVertexColors(om.MColorArray([red if b else white for b in bad]), om.MIntArray(list(range(nv))))
-    return True
-
-
-def _rb_source():
-    """The mesh the reconstruction in the scene was read from (if still there)."""
-    a = REBUILD_GROUP + "." + REBUILD_SOURCE
-    if cmds.objExists(a):
-        shape = cmds.getAttr(a)
-        if shape and cmds.objExists(shape):
-            return shape
-    return None
-
-
-def _rb_show_missing(shape, on):
-    if on and REBUILD_RED_SET in (cmds.polyColorSet(shape, query=True, allColorSets=True) or []):
-        cmds.polyColorSet(shape, currentColorSet=True, colorSet=REBUILD_RED_SET)
-        if cmds.attributeQuery("materialBlend", node=shape, exists=True):
-            cmds.setAttr(shape + ".materialBlend", 3)      # multiply: the scan keeps its own look where white
-        cmds.setAttr(shape + ".displayColors", 1)
-    elif not on:
-        cmds.setAttr(shape + ".displayColors", 0)
-
-
-def rebuild_clear():
-    shape = _rb_source()
-    if shape:
-        try:
-            _no_undo(_rb_show_missing, shape, False)
-            if REBUILD_RED_SET in (cmds.polyColorSet(shape, query=True, allColorSets=True) or []):
-                _no_undo(cmds.polyColorSet, shape, delete=True, colorSet=REBUILD_RED_SET)
-        except Exception:
-            traceback.print_exc()
-    if cmds.objExists(REBUILD_GROUP):
-        cmds.delete(REBUILD_GROUP)
-
-
-def rebuild_show(part, on):
-    if part == "red":
-        shape = _rb_source()
-        if shape:
-            _no_undo(_rb_show_missing, shape, bool(on))
-        return
-    nodes = {"closed": ("Rebuild_Closed",), "planes": ("Rebuild_Planes", "Rebuild_Walls"), "hold": ("Rebuild_HoldEdges",),
-             "form": ("Rebuild_FormBevels",), "round": ("Rebuild_Cylinders",)}[part]
-    for node in nodes:
-        path = REBUILD_GROUP + "|" + node
-        if cmds.objExists(path):
-            _no_undo(cmds.setAttr, path + ".visibility", bool(on))
 
 
 # --------------------------------------------------------------------------
@@ -7955,17 +2871,27 @@ class RtNet(object):
         E = self.edges[e]
         line = self.curves[e]["line"] if e in self.curves else np.array([self.where(E["a"]), self.where(E["b"])])
         s = _rt_along(line)
-        k = int(np.argmin(np.linalg.norm(line - np.asarray(p, float), axis=1)))
-        k = min(max(k, 1), len(line) - 2) if len(line) > 2 else k
-        t = s[k] / max(s[-1], 1e-12)
+        p = np.asarray(p, float)
+        # the curve's point nearest p, between its dense points (not snapped to one of them)
+        A, D = line[:-1], np.diff(line, axis=0)
+        tt = np.clip(((p - A) * D).sum(axis=1) / np.maximum((D * D).sum(axis=1), 1e-12), 0.0, 1.0)
+        j = int(np.argmin(np.linalg.norm(A + tt[:, None] * D - p, axis=1)))
+        at = s[j] + tt[j] * (s[j + 1] - s[j])
+        if len(line) > 2:
+            at = min(max(at, s[1]), s[-2])
+        j = min(int(np.searchsorted(s, at, side="right")) - 1, len(line) - 2)
+        q = line[j] + (line[j + 1] - line[j]) * ((at - s[j]) / max(s[j + 1] - s[j], 1e-12))
+        k = j if at - s[j] <= s[j + 1] - at else j + 1
+        t = at / max(s[-1], 1e-12)
+        step = s[-1] / max(len(line) - 1, 1)
         first, second = [], []
         for m in E["mid"]:
-            km = int(np.argmin(np.linalg.norm(line - m, axis=1)))
-            if abs(km - k) <= 1:
+            sm = s[int(np.argmin(np.linalg.norm(line - m, axis=1)))]
+            if abs(sm - at) <= step:
                 continue                          # (the middle point the new one takes the place of)
-            (first if km < k else second).append(m)
+            (first if sm < at else second).append(m)
         nrm = n if n is not None else (self.curves[e]["dn"][k] if e in self.curves else self.nodes[E["a"]]["n"])
-        i = self.add_node(line[k], nrm)
+        i = self.add_node(q, nrm)
         n1 = max(1, int(round(E["n"] * t)))
         n1 = min(n1, max(1, E["n"] - 1))
         n2 = max(1, E["n"] - n1)
@@ -7975,6 +2901,34 @@ class RtNet(object):
             self.edges[f] = {"a": a, "b": b, "mid": mid, "n": sp, "planes": list(E["planes"])}
         self.holes = set(h for h in self.holes if e not in h)
         return i
+
+    def merge_node(self, i, j):
+        """Point i put onto point j (a point snapped and connected): its
+        curves end on j now; a curve between the two goes, and a second
+        straight curve between the same two points. j."""
+        if i == j or i not in self.nodes or j not in self.nodes:
+            return j
+        gone = set()
+        for e in self.edges_at(i):
+            E = self.edges[e]
+            E["a"] = j if E["a"] == i else E["a"]
+            E["b"] = j if E["b"] == i else E["b"]
+            if E["a"] == E["b"]:
+                gone.add(e)
+        for e in self.edges_at(j):
+            E = self.edges[e]
+            if e in gone or E["mid"]:
+                continue
+            for f in self.edges_at(j):
+                F = self.edges[f]
+                if f != e and f not in gone and not F["mid"] and {F["a"], F["b"]} == {E["a"], E["b"]} and f > e:
+                    gone.add(f)
+        for e in gone:
+            del self.edges[e]
+        del self.nodes[i]
+        self.holes = set(h for h in self.holes if not (h & gone))
+        self.purge()
+        return j
 
     def remove_node(self, i, keep=(), planes=()):
         """A point taken away. Between two curves only: they become one
@@ -8312,6 +3266,8 @@ RT_VIOLET = (0.50, 0.38, 0.85)
 RT_DRAG_PX = 6.0             # a press that moves less than this is a click
 RT_LIFT = 0.1                # mm: the net's mesh is shown this far off the scan (no flicker)
 RT_SEE = 1.5                 # mm: a point this far under the scan still shows
+RT_SNAP_PX = 16.0            # a point or a curve this near the pointer (pixels) catches it
+RT_STILL = 0.15              # s: the camera still this long, the net is drawn whole again
 
 
 class RtSurface(object):
@@ -8462,11 +3418,14 @@ def rt_screen(view, P):
     else:
         eye = np.tile(inv[2, :3], (len(P), 1))
     eye /= np.maximum(np.linalg.norm(eye, axis=1), 1e-12)[:, None]
-    if not getattr(view, "_rt_checked", False):
-        # once per view: the same as Maya's own projection, else Maya's is used, point by point
+    ok = np.nonzero(np.isfinite(S).all(axis=1))[0]
+    if not getattr(view, "_rt_checked", False) and len(ok):
+        # once per view, on a point in front of the eye: the same as Maya's own projection, else Maya's
+        # is used, point by point
         view._rt_checked = True
-        a = view.logical(om.MPoint(P[0, 0], P[0, 1], P[0, 2]))
-        view._rt_slow = not (np.isfinite(S[0]).all() and math.hypot(S[0, 0] - a[0], S[0, 1] - a[1]) < 3.0)
+        k = int(ok[0])
+        a = view.logical(om.MPoint(P[k, 0], P[k, 1], P[k, 2]))
+        view._rt_slow = not math.hypot(S[k, 0] - a[0], S[k, 1] - a[1]) < 3.0
     if getattr(view, "_rt_slow", False):
         S = np.array([view.logical(om.MPoint(p[0], p[1], p[2])) for p in P], dtype=float)
     return S, eye
@@ -8543,6 +3502,10 @@ class NetOverlay(Overlay):
                 r = 6.0 if kind != "node" else 5.0
                 p.drawEllipse(QtCore.QPointF(x, y), r, r)
         p.setBrush(QtCore.Qt.NoBrush)
+        # a point or a curve caught by the pointer: it connects there
+        p.setPen(QtGui.QPen(QtGui.QColor(0xFF, 0xF1, 0xB8), 2.0))
+        for x, y, r in self.rings:
+            p.drawEllipse(QtCore.QPointF(x, y), r, r)
         f = QtGui.QFont(self.font())
         f.setPixelSize(11)
         f.setBold(True)
@@ -8594,6 +3557,10 @@ class Retopo(QtCore.QObject):
         self._nav = False
         self._swallow = False
         self._cam = None
+        self._moving = 0.0        # when the camera last moved (0: still)
+        self._vis = None          # which points were seen, for which camera and net
+        self._snap = None         # the point or curve the pointer is caught by: (kind, id, point mm)
+        self._render_cbs = []
         self._callbacks = []
         self._follow = QtCore.QTimer(self)
         self._follow.setInterval(30)
@@ -8617,6 +3584,7 @@ class Retopo(QtCore.QObject):
             self._filtering = True
         if self.overlay is None:
             self.overlay = NetOverlay(_maya_window())
+        self._watch_views()
         self._follow.start()
         self._say()
         self.changed.emit()
@@ -8666,6 +3634,12 @@ class Retopo(QtCore.QObject):
             QtWidgets.QApplication.instance().removeEventFilter(self)
             self._filtering = False
         self._follow.stop()
+        for cb in self._render_cbs:
+            try:
+                om.MMessage.removeCallback(cb)
+            except Exception:
+                pass
+        self._render_cbs = []
         if self.overlay is not None:
             self.overlay.hide()
             self.overlay.deleteLater()
@@ -8676,7 +3650,7 @@ class Retopo(QtCore.QObject):
             except Exception:
                 pass
         self._callbacks = []
-        self._press = self._scr = self.surf = None
+        self._press = self._scr = self.surf = self._vis = self._snap = None
         self.stopped.emit()
 
     def _say(self, text=None):
@@ -8800,9 +3774,47 @@ class Retopo(QtCore.QObject):
                 return ("patch", key)
         return None
 
+    def _catch(self, view, x, y, skip=None):
+        """The point or the curve of the net the pointer snaps to: ("node",
+        id, point) or ("edge", id, the curve's point nearest the pointer), in
+        mm; None. `skip`: a point being dragged (it and its curves are left
+        out)."""
+        scr = self._scr
+        if scr is None:
+            return None
+        lx, ly = x / view.scale, (view.ph - 1 - y) / view.scale
+        own = set(self.net.edges_at(skip)) if skip is not None else set()
+        best = None
+        for i, (sx, sy, see) in scr["nodes"].items():
+            d = math.hypot(sx - lx, sy - ly)
+            if see and i != skip and i in self.net.nodes and d < RT_SNAP_PX and (best is None or d < best[0]):
+                best = (d, i)
+        if best is not None:
+            i = best[1]
+            return ("node", i, np.array(self.net.pos.get(i, self.net.where(i)), float))
+        q = np.array([lx, ly])
+        for e, S in scr["edges"].items():
+            if e in own or e not in self.net.curves or len(S) < 2:
+                continue
+            line = self.net.curves[e]["line"]
+            L, _ = rt_screen(view, line)
+            ok = np.isfinite(L[:-1]).all(axis=1) & np.isfinite(L[1:]).all(axis=1)
+            if not ok.any():
+                continue
+            A, D = np.nan_to_num(L[:-1]), np.nan_to_num(np.diff(L, axis=0))
+            t = np.clip(((q - A) * D).sum(axis=1) / np.maximum((D * D).sum(axis=1), 1e-12), 0.0, 1.0)
+            d = np.where(ok, np.linalg.norm(A + t[:, None] * D - q, axis=1), np.inf)
+            k = int(np.argmin(d))
+            if d[k] < RT_SNAP_PX * 0.8 and (best is None or d[k] < best[0]):
+                best = (float(d[k]), e, line[k] + (line[k + 1] - line[k]) * t[k])
+        if best is not None:
+            return ("edge", best[1], np.array(best[2], float))
+        return None
+
     # ---- the gesture
     def hover(self, view, x, y):
         self.hot = self._pick(view, x, y)
+        self._snap = self._catch(view, x, y) if self.chain is not None else None
         hit = self._hit(view, x, y)
         self._pointer = None
         pl = self.net.planes.get(self.chain_plane) if self.chain is not None else None
@@ -8860,6 +3872,10 @@ class Retopo(QtCore.QObject):
             p = self._on_plane(view, x, y, ids[0]) if ids else None
             if p is None and hit is not None:
                 p = hit[0]
+            # near another point or a curve: caught there, connected when let go
+            self._snap = pr["snap"] = self._catch(view, x, y, skip=pr["node"])
+            if pr["snap"] is not None:
+                p = pr["snap"][2]
             if p is not None:
                 self.net.nodes[pr["node"]]["p"] = np.array(p, float)
                 if hit is not None:
@@ -8890,6 +3906,15 @@ class Retopo(QtCore.QObject):
         if pr["mode"] is None:
             self.click(view, pr["x"], pr["y"], pr["hot"], pr["hit"])
         elif pr["mode"] in ("node", "mid"):
+            snap = pr.get("snap") if pr["mode"] == "node" else None
+            if snap is not None and pr["node"] in self.net.nodes:
+                to = snap[1] if snap[0] == "node" else None
+                if snap[0] == "edge" and snap[1] in self.net.edges:
+                    self.net.solve(self.surf)
+                    to = self.net.split_edge(snap[1], snap[2]) if snap[1] in self.net.edges else None
+                if to is not None and to in self.net.nodes:
+                    self.net.merge_node(pr["node"], to)
+            self._snap = None
             self.net.settle(self.surf)
             self._commit(view)
         elif pr["mode"] == "stroke":
@@ -8925,7 +3950,13 @@ class Retopo(QtCore.QObject):
         if hot is None and hit is None:
             hot, hit = self._pick(view, x, y), self._hit(view, x, y)
         self._pointer_on = hit[0] if hit is not None else None
-        if hit is None and (hot is None or hot[0] != "node"):
+        snap = self._catch(view, x, y)
+        if snap is not None and (hot is None or hot[0] == "patch"):
+            hot = (snap[0], snap[1])               # (caught a little farther than the pick reaches)
+        if snap is not None and snap[0] == "edge" and hot is not None and hot[1] == snap[1]:
+            self._pointer_on = snap[2]             # on the curve itself, where the ring showed
+        if hit is None and not (hot is not None and (hot[0] == "node" or (hot[0] in ("edge", "mid")
+                                                                        and self._pointer_on is not None))):
             self.end_chain()                      # (a click off the scan)
             self._commit(view)
             return None
@@ -8959,6 +3990,7 @@ class Retopo(QtCore.QObject):
             self.chain, self.chain_plane = tid, (plane if self.plane_on else None)
             self.net.purge([tid], [plane] if plane is not None else [])
         self.net.settle(self.surf, [made] if made is not None else ())
+        self._snap = None
         self._commit(view)
         return tid
 
@@ -9012,7 +4044,7 @@ class Retopo(QtCore.QObject):
         self._commit(view)
 
     def end_chain(self):
-        self.chain = self.chain_plane = None
+        self.chain = self.chain_plane = self._snap = None
         self.net.purge()
 
     def wheel(self, view, x, y, steps):
@@ -9132,31 +4164,77 @@ class Retopo(QtCore.QObject):
         if draw:
             self._draw(view if view is not None else self._view)
 
+    def _watch_views(self):
+        """A call after each frame Maya draws in a model panel: the net
+        follows the camera in step with the scan, not a frame behind."""
+        for cb in self._render_cbs:
+            try:
+                om.MMessage.removeCallback(cb)
+            except Exception:
+                pass
+        self._render_cbs = []
+        for panel in cmds.getPanel(type="modelPanel") or []:
+            try:
+                self._render_cbs.append(omui.MUiMessage.add3dViewPostRenderMsgCallback(
+                    panel, lambda *_: self._follow_camera()))
+            except Exception:
+                pass
+
+    @staticmethod
+    def _cam_key(view):
+        v = view.view
+        mv, pr = v.modelViewMatrix(), v.projectionMatrix()
+        try:
+            mv, pr = tuple(float(c) for c in mv), tuple(float(c) for c in pr)
+        except Exception:
+            mv, pr = str(mv), str(pr)
+        return (mv, pr, v.portWidth(), v.portHeight())
+
     def _follow_camera(self):
+        """While the camera moves (Alt + drag, the wheel, a view change),
+        the net is drawn light (no test of what the scan hides, no fill: the
+        mesh shows the grids) at each frame; still again, it is drawn whole."""
         view = self._view
         if view is None or self.overlay is None or not self.overlay.isVisible() or self._press is not None:
             return
         try:
-            v = view.view
-            key = (str(v.modelViewMatrix()), str(v.projectionMatrix()), v.portWidth(), v.portHeight())
+            key = self._cam_key(view)
         except Exception:
-            return
-        if self._cam == key:
-            return
-        first = self._cam is None
-        self._cam = key
-        if first:
             return
         try:
-            view.scale = float(v.portWidth()) / max(view.widget.width(), 1)
-            view.ph = v.portHeight()
-            self._draw(view)
+            if self._cam != key:
+                first = self._cam is None
+                self._cam = key
+                if first:
+                    return
+                v = view.view
+                view.scale = float(v.portWidth()) / max(view.widget.width(), 1)
+                view.ph = v.portHeight()
+                self._moving = time.time()
+                self._draw(view, light=True)
+            elif self._moving and time.time() - self._moving > RT_STILL:
+                self._moving = 0.0
+                self._draw(view)
         except Exception:
+            self._moving = 0.0
             traceback.print_exc()
 
     def _seen(self, view, P, S, deep=()):
         """Which points are not behind the scan, from this view (`deep`:
-        those held on a plane, which can lie well under the scan's skin)."""
+        those held on a plane, which can lie well under the scan's skin).
+        Kept while neither the camera nor the points move (a ray per point
+        on a dense scan is the slow part of drawing)."""
+        try:
+            key = (self._cam_key(view), np.asarray(P, float).tobytes(), tuple(sorted(deep)), tuple(self.targets))
+        except Exception:
+            key = None
+        if key is not None and self._vis is not None and self._vis[0] == key:
+            return self._vis[1].copy()
+        out = self._seen_now(view, P, S, deep)
+        self._vis = (key, out.copy(), {})
+        return out
+
+    def _seen_now(self, view, P, S, deep=()):
         out = np.zeros(len(P), bool)
         for k in range(len(P)):
             if not np.isfinite(S[k]).all():
@@ -9171,12 +4249,14 @@ class Retopo(QtCore.QObject):
             out[k] = (h - o) @ d >= (P[k] - o) @ d - (4.0 * RT_SEE if k in deep else RT_SEE)
         return out
 
-    def _draw(self, view=None):
+    def _draw(self, view=None, light=False):
         ov = self.overlay
         if view is None or ov is None:
             return
         if view is not self._view:
             self._view, self._cam = view, None
+        if not light and self._moving:
+            light = time.time() - self._moving <= RT_STILL
         net = self.net
         ov.cover(view.widget)
         ov.net_clear()
@@ -9186,7 +4266,13 @@ class Retopo(QtCore.QObject):
         if ids:
             P = np.array([net.pos.get(i, net.nodes[i]["p"]) for i in ids])
             S, _ = rt_screen(view, P)
-            see = self._seen(view, P, S, set(k for k, i in enumerate(ids) if net.node_planes(i)))
+            if light:
+                # (moving: each point as it was last seen; the scan is not asked again)
+                last = self._vis[2] if self._vis is not None else {}
+                see = [last.get(i, True) and bool(np.isfinite(s).all()) for i, s in zip(ids, S)]
+            else:
+                see = self._seen(view, P, S, set(k for k, i in enumerate(ids) if net.node_planes(i)))
+                self._vis[2].update({i: bool(ok) for i, ok in zip(ids, see)})
             for i, s, ok in zip(ids, S, see):
                 scr["nodes"][i] = (float(s[0]), float(s[1]), bool(ok))
         hot = self.hot
@@ -9238,6 +4324,8 @@ class Retopo(QtCore.QObject):
                 bad = "%d ≠ %d" % ((sp[0], sp[2]) if sp[0] != sp[2] else (sp[1], sp[3]))
                 ov.tags.append((float(c[0]), float(c[1]), bad, "bad"))
                 continue
+            if light and not is_hot:
+                continue                           # (moving: Maya's own mesh shows the grid)
             ov.fills.append((S, "hot" if is_hot else "grid"))
             X = p["grid"]
             rows = [X[j] for j in range(1, X.shape[0] - 1)] + [X[:, i] for i in range(1, X.shape[1] - 1)]
@@ -9255,13 +4343,19 @@ class Retopo(QtCore.QObject):
         if pr is not None and pr.get("mode") == "stroke" and len(pr["pts"]) > 1:
             S, _ = rt_screen(view, pr["line"] if pr.get("shift") and pr.get("line") is not None else np.array(pr["pts"]))
             ov.lines.append((S[np.isfinite(S).all(axis=1)], "band"))
-        elif self.chain is not None and self.chain in scr["nodes"] and self._pointer is not None:
-            S, _ = rt_screen(view, np.array([net.pos.get(self.chain, net.nodes[self.chain]["p"]), self._pointer]))
+        elif self.chain is not None and self.chain in scr["nodes"] and (self._pointer is not None or self._snap):
+            end = self._snap[2] if self._snap and self._snap[1] != self.chain else self._pointer
+            if end is not None:
+                S, _ = rt_screen(view, np.array([net.pos.get(self.chain, net.nodes[self.chain]["p"]), end]))
+                if np.isfinite(S).all():
+                    ov.lines.append((S, "band"))
+                    n = max(1, int(round(np.linalg.norm(end - net.pos.get(self.chain, end)) / max(net.size, 1e-6))))
+                    ov.tags.append((float(S[1, 0]), float(S[1, 1]), str(n), "spans"))
+        snap = self._snap if pr is None or pr.get("mode") == "node" else None
+        if snap and not (snap[0] == "node" and snap[1] == self.chain):
+            S, _ = rt_screen(view, np.array([snap[2]]))
             if np.isfinite(S).all():
-                ov.lines.append((S, "band"))
-                n = max(1, int(round(np.linalg.norm(self._pointer - net.pos.get(self.chain, self._pointer))
-                                     / max(net.size, 1e-6))))
-                ov.tags.append((float(S[1, 0]), float(S[1, 1]), str(n), "spans"))
+                ov.rings.append((float(S[0, 0]), float(S[0, 1]), 10.0))
         if self._disc is not None and self._press is None:
             o, n = self._disc
             t1 = _rt_unit(np.cross(n, [0.0, 0.0, 1.0] if abs(n[2]) < 0.9 else [1.0, 0.0, 0.0]))
@@ -9399,6 +4493,8 @@ QWidget#formePlace QPushButton#orange { background: #FF6B0D; color: #0F1114; bor
 QWidget#formePlace QPushButton#orange:hover { background: #FF8A3D; }
 QWidget#formePlace QDoubleSpinBox, QWidget#formePlace QSpinBox { background: #0F1114; color: #F2F3F5;
     border: 1px solid #2A2E35; border-radius: 6px; padding: 3px 6px; min-width: 64px; }
+QWidget#formePlace QLineEdit#slot { background: #0F1114; color: #F2F3F5; border: 1px solid #2A2E35;
+    border-radius: 6px; padding: 4px 7px; font-size: 11px; }
 QWidget#formePlace QCheckBox { color: #E4E7EB; font-size: 11px; spacing: 7px; }
 QWidget#formePlace QListWidget#library { background: #0F1114; color: #9AA1AB; border: 1px solid #2A2E35;
     border-radius: 8px; font-size: 10px; }
@@ -9446,6 +4542,36 @@ class Window(QtWidgets.QWidget):
         head.addWidget(title)
         head.addStretch(1)
         outer.addLayout(head)
+        # the scan the tools work on: a mesh of the scene, picked (kept with the scene)
+        slot = QtWidgets.QHBoxLayout()
+        slot.setSpacing(6)
+        lab = QtWidgets.QLabel("SCAN")
+        lab.setObjectName("section")
+        slot.addWidget(lab)
+        self.slot = QtWidgets.QLineEdit()
+        self.slot.setObjectName("slot")
+        self.slot.setReadOnly(True)
+        self.slot.setPlaceholderText("Select the scan mesh, then PICK")
+        self.slot.setToolTip("The mesh the tools work on (Cube, Cylinder, Retopo...). Kept with the scene")
+        slot.addWidget(self.slot, 1)
+        pick = QtWidgets.QPushButton("PICK")
+        pick.setObjectName("chip")
+        pick.setToolTip("Load the selected mesh as the scan")
+        pick.clicked.connect(self._pick_scan)
+        slot.addWidget(pick)
+        unpick = QtWidgets.QPushButton("\u2715")
+        unpick.setObjectName("chip")
+        unpick.setToolTip("Empty the slot (the tools then read Forme's imported scan, or every mesh shown)")
+        unpick.clicked.connect(self._clear_scan_slot)
+        slot.addWidget(unpick)
+        outer.addLayout(slot)
+        self._slot_cbs = []
+        for ev in ("SceneOpened", "NewSceneOpened", "PostSceneRead"):
+            try:
+                self._slot_cbs.append(om.MEventMessage.addEventCallback(
+                    ev, lambda *_: QtCore.QTimer.singleShot(0, self._slot_ui)))
+            except Exception:
+                pass
         outer.addWidget(self.tabs)
         self.tabs.addTab(place, "PLACE")
 
@@ -9531,6 +4657,7 @@ class Window(QtWidgets.QWidget):
         orange.clicked.connect(self._orange)
         lay.addWidget(orange)
         self._scan_ui()
+        self._slot_ui()
 
         # the Library (Forme's): tiles, a click arms placing, a drag drops it
         lay.addWidget(self._line())
@@ -9599,7 +4726,6 @@ class Window(QtWidgets.QWidget):
         tips.setObjectName("help")
         lay.addWidget(tips)
         lay.addStretch(1)
-        self.tabs.addTab(self._rebuild_page(), "REBUILD")
         self.tabs.addTab(self._retopo_page(), "RETOPO")
 
     # ---- the Retopo tab
@@ -9656,6 +4782,7 @@ class Window(QtWidgets.QWidget):
                                 "Drag: a curve drawn freehand; Shift held: a straight one.\n"
                                 "From a point or a curve: Shift+drag (straight), Ctrl+drag (freehand).\n"
                                 "Click a point or a curve of the net: join it, end the line.\n"
+                                "Drag a point onto a point or a curve: it snaps (ring), connects.\n"
                                 "Enter, right click or a double click: end the line.\n"
                                 "A loop with four corners fills with quads.\n"
                                 "Wheel over a curve: its spans (the whole ring follows).\n"
@@ -9715,95 +4842,6 @@ class Window(QtWidgets.QWidget):
         if bad:
             text += " \u00b7 %d loop%s in red: facing sides differ" % (bad, "" if bad == 1 else "s")
         self.rt_count.setText(text)
-
-    # ---- the Rebuild tab
-    def _rebuild_page(self):
-        page = QtWidgets.QWidget()
-        lay = QtWidgets.QVBoxLayout(page)
-        lay.setContentsMargins(0, 8, 0, 0)
-        lay.setSpacing(8)
-        info = QtWidgets.QLabel("Reads the scan (or the selected mesh) as it would be\n"
-                                "rebuilt by hand. First the planes of the world (white\n"
-                                "n-gons); then, in what is left, the round walls\n"
-                                "(violet) and the tilted planes. Small holding bevels\n"
-                                "are kept as green edges for a bevel at the end, form\n"
-                                "bevels are rebuilt in blue as a bevel of 8 segments.")
-        info.setObjectName("help")
-        lay.addWidget(info)
-        form = QtWidgets.QGridLayout()
-        form.setVerticalSpacing(6)
-        self.rb_tol = self._spin(RB_PLANE_TOL, 1.0, 20.0, 0.5)
-        self.rb_hold = self._spin(RB_HOLD_R, 0.1, 20.0, 0.5)
-        self.rb_seg = QtWidgets.QSpinBox()
-        self.rb_seg.setRange(1, 32)
-        self.rb_seg.setValue(RB_SEGMENTS)
-        self.rb_simp = self._spin(RB_SIMPLIFY, 0.1, 5.0, 0.1)
-        self.rb_area = self._spin(RB_MIN_PLANE, 1.0, 10000.0, 5.0)
-        self.rb_detail = self._spin(RB_DETAIL, 0.0, 50.0, 0.5)
-        for r, (text, wd) in enumerate((("Plane: degrees from the world", self.rb_tol),
-                                        ("Holding bevel under (mm)", self.rb_hold),
-                                        ("Form bevel segments", self.rb_seg),
-                                        ("Outline tolerance (mm)", self.rb_simp),
-                                        ("Smallest plane (mm\u00b2)", self.rb_area),
-                                        ("Plane runs under details lower than (mm)", self.rb_detail))):
-            form.addWidget(QtWidgets.QLabel(text), r, 0)
-            form.addWidget(wd, r, 1)
-        lay.addLayout(form)
-        go = QtWidgets.QPushButton("REBUILD")
-        go.setObjectName("tool")
-        go.setToolTip("Read the scan (or the selected mesh) and build its planes, edges and bevels "
-                      "under Forme_Rebuild (one undo)")
-        go.clicked.connect(self._rebuild)
-        lay.addWidget(go)
-        row = QtWidgets.QHBoxLayout()
-        row.setSpacing(6)
-        self.rb_show = {}
-        for part, label in (("closed", "Closed"), ("hold", "Green edges"), ("red", "Missing"),
-                            ("planes", "Planes"), ("form", "Blue bevels"), ("round", "Cylinders")):
-            if part == "planes":
-                lay.addLayout(row)
-                row = QtWidgets.QHBoxLayout()
-                row.setSpacing(6)
-            c = QtWidgets.QPushButton(label)
-            c.setObjectName("chip")
-            c.setCheckable(True)
-            c.setChecked(part in ("closed", "hold"))
-            if part == "red":
-                c.setToolTip("Show in red, on the scan, what the separate blocks do not draw")
-            elif part == "closed":
-                c.setToolTip("The whole reconstruction as one closed object (the blocks below are its separate parts)")
-            c.toggled.connect(lambda on, p=part: rebuild_show(p, on))
-            self.rb_show[part] = c
-            row.addWidget(c)
-        clear = QtWidgets.QPushButton("Clear")
-        clear.setObjectName("chip")
-        clear.clicked.connect(lambda *_: rebuild_clear())
-        row.addWidget(clear)
-        lay.addLayout(row)
-        self.rb_status = QtWidgets.QLabel("")
-        self.rb_status.setObjectName("status")
-        self.rb_status.setWordWrap(True)
-        lay.addWidget(self.rb_status)
-        lay.addStretch(1)
-        return page
-
-    def _rebuild(self):
-        def say(text):
-            self.rb_status.setText(text)
-            QtWidgets.QApplication.processEvents()
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
-        try:
-            res = rebuild_scan(tol=self.rb_tol.value(), hold_r=self.rb_hold.value(), segments=self.rb_seg.value(),
-                               simplify=self.rb_simp.value(), min_area=self.rb_area.value(),
-                               detail=self.rb_detail.value(), log=say)
-            on = ("closed", "hold") if res.get("closed") else ("planes", "hold", "form", "round")
-            for part, c in self.rb_show.items():
-                c.setChecked(part in on)
-        except Exception as e:
-            traceback.print_exc()
-            say("Rebuild failed: %s" % e)
-        finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
 
     def _line(self):
         f = QtWidgets.QFrame()
@@ -9904,6 +4942,37 @@ class Window(QtWidgets.QWidget):
             self._status(str(e))
         self._library_fill()
 
+    def _slot_ui(self):
+        try:
+            root = scan_slot()
+        except Exception:
+            root = None
+        self.slot.setText(root.split("|")[-1] if root else "")
+        self.slot.setToolTip(root or "The mesh the tools work on (Cube, Cylinder, Retopo...). Kept with the scene")
+
+    def _scan_changed(self):
+        """The tools read the scan again (the Retopo's net stays)."""
+        self.tool.refresh_meshes()
+        self._slot_ui()
+        if self.retopo.on:
+            self.retopo._read_scene(net=False)
+            self.retopo._commit(save=False)
+
+    def _pick_scan(self, *_):
+        got = pick_scan()
+        if got is None:
+            self._status("Select the scan mesh first")
+            self.rt_status.setText("Select the scan mesh first")
+            return
+        self._scan_changed()
+        text = "Scan: %s" % got.split("|")[-1]
+        self._status(text)
+        self.rt_status.setText(text)
+
+    def _clear_scan_slot(self, *_):
+        clear_scan_slot()
+        self._scan_changed()
+
     def _scan_ui(self):
         st = scan_state()
         for k, b in self.scan_chips.items():
@@ -9930,11 +4999,12 @@ class Window(QtWidgets.QWidget):
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
         if got:
+            pick_scan([got])
             n = cmds.polyEvaluate(got, face=True)
             src = cmds.getAttr(got + ".formeScan") if cmds.attributeQuery("formeScan", node=got, exists=True) else ""
             self._status("%s \u00b7 %s faces (\u2715 removes it)" % (os.path.basename(src) or "Scan",
                                                                  n if isinstance(n, int) else "?"))
-        self.tool.refresh_meshes()
+        self._scan_changed()
         self._scan_ui()
 
     def _scan_chip(self, key, on):
@@ -9946,6 +5016,7 @@ class Window(QtWidgets.QWidget):
         remove_scan()
         self.tool.refresh_meshes()
         self._scan_ui()
+        self._slot_ui()
         self._status("Scan removed")
 
     def _orange(self):
@@ -9958,6 +5029,12 @@ class Window(QtWidgets.QWidget):
         self.status.setText("Pick a tool")
 
     def closeEvent(self, ev):
+        for cb in self._slot_cbs:
+            try:
+                om.MMessage.removeCallback(cb)
+            except Exception:
+                pass
+        self._slot_cbs = []
         self.retopo.stop()
         self.tool.stop()
         super(Window, self).closeEvent(ev)
@@ -9982,7 +5059,7 @@ def show(tool=None):
     elif tool == "library":
         _window.lib_btn.setChecked(True)
     elif tool == "retopo":
-        _window.tabs.setCurrentIndex(2)
+        _window.tabs.setCurrentIndex(1)
         _window.rt_btn.setChecked(True)
     return _window
 
@@ -10535,123 +5612,6 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
                     cmds.refresh(force=True)
                     QtWidgets.QApplication.processEvents()
                 shot("9-gun")
-            # the gun rebuilt (planes, green edges, blue bevels), alone in a new scene
-            # (the scan kept: a second OBJ import of it may crash Maya's importer)
-            keep = set(cmds.ls(["persp", "top", "front", "side", SCAN_GROUP], long=True))
-            rest = [n for n in cmds.ls(assemblies=True, long=True) if n not in keep]
-            if rest:
-                cmds.delete(rest)
-            cmds.select(clear=True)
-            try:
-                got = rebuild_scan()
-                step("rebuild: the gun", got["planes"] > 20 and got["form"] > 3 and got["hold"] > 3
-                     and got["spread"] < 1e-4 and got["faces"] < 110 and got["cylinders"] >= 4
-                     and got["tilted"] >= 5 and got["mirror"] != "", **got)
-                # the whole gun as one closed object
-                step("rebuild: the gun closed (one object, no open edge)", got["closed"] and got["open_edges"] == 0
-                     and got["closed_failed"] == 0, faces=got["closed_faces"], triangles=got["closed_triangles"],
-                     open_edges=got["open_edges"], open_read=got["open_read"], failed=got["closed_failed"],
-                     nonmanifold=got["nonmanifold"], on_surface=got["on_surface"])
-                bb = cmds.exactWorldBoundingBox(SCAN_GROUP)
-                c3 = [(bb[i] + bb[i + 3]) * 0.5 for i in range(3)]
-                size = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
-                for yaw, pitch, name in ((35, 0.3, "10-rebuild-gun"), (0, 0.1, "10-rebuild-gun-side"),
-                                         (215, 0.3, "10-rebuild-gun-back")):
-                    a_ = math.radians(yaw)
-                    cmds.xform("persp", worldSpace=True, translation=(c3[0] + size * 1.5 * math.sin(a_),
-                                                                     c3[1] + size * pitch,
-                                                                     c3[2] + size * 1.5 * math.cos(a_)))
-                    cmds.viewLookAt("persp", pos=c3)
-                    for ghost, tail in ((True, ""), (None, "-alone")):
-                        if ghost:
-                            scan_set(shown=True, ghost=True)
-                        else:
-                            scan_set(shown=False)
-                        for _ in range(3):
-                            cmds.refresh(force=True)
-                            QtWidgets.QApplication.processEvents()
-                        shot(name + tail)
-                scan_set(shown=True)
-            except Exception:
-                step("rebuild: the gun", False, error=traceback.format_exc())
-        cmds.select(clear=True)
-
-        # 9. Rebuild on a box made here (mm): 40 x 20 x 24, its 4 upright
-        # edges rounded 6 (form bevels), its top edges 1 (holding), its bottom
-        # sharp, cut dense as a scan
-        cmds.file(new=True, force=True)
-        bV, bF = rb_test_box()
-        pts = om.MPointArray([om.MPoint(*[float(c) / MM for c in p]) for p in bV])
-        tr = om.MFnMesh().create(pts, [3] * len(bF), [int(i) for i in bF.reshape(-1)])
-        box = cmds.rename(om.MFnDagNode(tr).fullPathName(), "RbBox")
-        cmds.sets(box, edit=True, forceElement="initialShadingGroup")
-        cmds.select(box)
-        got = rebuild_scan()
-        data = json.loads(cmds.getAttr(REBUILD_GROUP + "." + REBUILD_DATA))
-        radii = sorted(round(d_["radius_mm"], 1) for d_ in data if not d_.get("rim"))
-        bev = REBUILD_GROUP + "|Rebuild_FormBevels"
-        step("rebuild: box (6 planes, 4 form bevels, 8 green edges)", got["planes"] == 6 and got["faces"] == 6
-             and got["form"] == 4 and got["hold"] == 8 and got["rims"] == 8 and cmds.objExists(bev)
-             and got["verts"] == 4 * 4 + 2 * 4 * (RB_SEGMENTS + 1) and got["spread"] < 1e-4
-             and cmds.polyEvaluate(bev, face=True) == 4 * RB_SEGMENTS
-             and len(radii) == 8 and all(0.5 < r_ < 2.0 for r_ in radii), radii=radii, **got)
-        # the same box as one closed object: 6 n-gons and 4 bevels of 8 quads, welded
-        shut = REBUILD_GROUP + "|Rebuild_Closed"
-        step("rebuild: box closed (6 n-gons, 4 bevels of 8 quads, no open edge)", got["closed"]
-             and cmds.objExists(shut) and got["open_edges"] == 0 and got["closed_triangles"] == 0
-             and got["closed_faces"] == 6 + 4 * RB_SEGMENTS and not cmds.getAttr(bev + ".visibility"),
-             faces=got["closed_faces"], open_edges=got["open_edges"], triangles=got["closed_triangles"],
-             failed=got["closed_failed"])
-        _no_undo(cmds.setAttr, box + ".visibility", 0)
-        cmds.viewFit("persp", REBUILD_GROUP, fitFactor=0.8)
-        cmds.refresh(force=True)
-        shot("11-rebuild-box")
-        _no_undo(cmds.setAttr, box + ".visibility", 1)
-        cmds.undo()
-        gone = not cmds.objExists(REBUILD_GROUP)
-        cmds.redo()
-        step("rebuild: one undo", gone and cmds.objExists(REBUILD_GROUP))
-        # an n-gon with a hole
-        sq = lambda c, h: [dict(pts=np.array([[c[0] - h, 0, c[1] - h], [c[0] + h, 0, c[1] - h], [c[0] + h, 0, c[1] + h],
-                                              [c[0] - h, 0, c[1] + h]]) * MM, hole=False, uv=None)]
-        face = sq((0, 0), 3.0) + [dict(sq((0, 0), 1.0)[0], hole=True)]
-        f = _rb_facet(face, "RbHoleTest")
-        step("rebuild: an n-gon with its hole", cmds.polyEvaluate(f, face=True) == 1
-             and cmds.polyEvaluate(f, vertex=True) == 8, faces=cmds.polyEvaluate(f, face=True),
-             vertices=cmds.polyEvaluate(f, vertex=True))
-        cmds.select(clear=True)
-        # 10. the second pass, on a part made here (mm): a block with one edge
-        # cut at 45 degrees and a round boss on its top
-        cmds.file(new=True, force=True)
-        bV, bF = rb_test_part()
-        pts = om.MPointArray([om.MPoint(*[float(c) / MM for c in p]) for p in bV])
-        tr = om.MFnMesh().create(pts, [3] * len(bF), [int(i) for i in bF.reshape(-1)])
-        part = cmds.rename(om.MFnDagNode(tr).fullPathName(), "RbPart")
-        cmds.sets(part, edit=True, forceElement="initialShadingGroup")
-        cmds.select(part)
-        got = rebuild_scan()
-        tube = REBUILD_GROUP + "|Rebuild_Cylinders"
-        step("rebuild: part (a plane at 45 degrees, a round boss)", got["planes"] == 8 and got["tilted"] == 1
-             and got["cylinders"] == 1 and got["hold"] == 15 and got["form"] == 0 and cmds.objExists(tube)
-             and cmds.polyEvaluate(tube, face=True) == 4 * RB_SEGMENTS and got["explained"] > 95.0, **got)
-        # what is left out, kept as a colour set on the part: shown on demand, gone with Clear
-        psh = cmds.listRelatives(part, shapes=True, fullPath=True)[0]
-        sets = cmds.polyColorSet(psh, query=True, allColorSets=True) or []
-        rebuild_show("red", True)
-        shown = bool(cmds.getAttr(psh + ".displayColors"))
-        cmds.refresh(force=True)
-        shot("13-rebuild-missing")
-        rebuild_show("red", False)
-        step("rebuild: what is missing, in red on the scan", got["red"] and REBUILD_RED_SET in sets and shown
-             and not cmds.getAttr(psh + ".displayColors"), sets=sets, shown=shown)
-        _no_undo(cmds.setAttr, part + ".visibility", 0)
-        cmds.viewFit("persp", REBUILD_GROUP, fitFactor=0.8)
-        cmds.refresh(force=True)
-        shot("12-rebuild-part")
-        rebuild_clear()
-        left = cmds.polyColorSet(psh, query=True, allColorSets=True) or []
-        step("rebuild: Clear takes the colour set away", REBUILD_RED_SET not in left
-             and not cmds.objExists(REBUILD_GROUP), sets=left)
         cmds.select(clear=True)
     except Exception:
         log["ok"] = False
@@ -10674,13 +5634,16 @@ def _selftest_retopo(step, shot):
     a net of four curves on the top face, its spans, a curve bent, the net
     kept in the scene, the plane constraint on the +X side, Extract mesh."""
     cmds.file(new=True, force=True)
-    bV, bF = rb_test_box()
+    bV, bF = test_box()
     pts = om.MPointArray([om.MPoint(*[float(c) / MM for c in p]) for p in bV])
     tr = om.MFnMesh().create(pts, [3] * len(bF), [int(i) for i in bF.reshape(-1)])
     box = cmds.rename(om.MFnDagNode(tr).fullPathName(), "RtBox")
     cmds.sets(box, edit=True, forceElement="initialShadingGroup")
+    # another mesh in the scene, away from the box: the scan slot says which one is the scan
+    decoy = cmds.polyCube(name="Decoy", width=2.0, height=2.0, depth=2.0)[0]
+    cmds.move(20.0, 0.0, 0.0, decoy)
     cmds.select(clear=True)
-    cmds.viewFit(all=True)
+    cmds.viewFit(box)
     cmds.refresh(force=True)
     w = show("retopo")
     w.move(_maya_window().mapToGlobal(QtCore.QPoint(60, 160)))
@@ -10689,8 +5652,15 @@ def _selftest_retopo(step, shot):
     view = active_view()
     at = lambda x, y, z: view.project(om.MPoint(x / MM, y / MM, z / MM))
     mesh = "|" + RT_GROUP + "|" + RT_MESH
-    step("retopo: the tab opens with the tool on, the box to draw on", rt.on and w.tabs.currentIndex() == 2
-         and len(rt.targets) == 1 and rt.surf is not None, targets=sorted(rt.targets))
+    both = len(rt.targets)
+    cmds.select(box + ".f[0:3]")                   # (faces count for their object)
+    w._pick_scan()
+    cmds.select(clear=True)
+    step("retopo: the tab opens with the tool on; the box picked in the SCAN slot is the only mesh drawn on",
+         rt.on and w.tabs.currentIndex() == 1 and both == 2 and len(rt.targets) == 1
+         and list(rt.targets)[0].startswith("|RtBox|") and w.slot.text() == "RtBox"
+         and scan_slot() == "|RtBox" and rt.surf is not None, before=both, targets=sorted(rt.targets),
+         slot=w.slot.text())
 
     def click(x, y, z):
         px = at(x, y, z)
@@ -10779,6 +5749,60 @@ def _selftest_retopo(step, shot):
          and not rt.net.edges[last]["mid"] and off is not None and off < 0.05, off=off, mids=len(rt.net.edges[last]["mid"]) if last is not None else None)
     rt.undo()
     step("retopo: and its undo", len(rt.net.edges) == 4 and rt.counts()[1] == quads, edges=len(rt.net.edges))
+
+    # 3c. a point dragged onto a curve: caught (a ring), connected there (a T); onto a point: merged
+    for c in ((2, 20, 11), (2, 20, 9.4)):
+        click(*c)
+    rt.key("enter", view)
+    a, b = at(2, 20, 9.4), at(2.3, 20, 7.4)
+    rt.hover(view, *a)
+    rt.press(view, *a)
+    for t in (0.3, 0.6, 1.0):
+        rt.drag(view, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+    ring = len(rt.overlay.rings)
+    rt.release(view, *b)
+    tee = [i for i in rt.net.nodes if len(rt.net.edges_at(i)) == 3]
+    on = [float(v) for v in rt.net.where(tee[0])] if len(tee) == 1 else None
+    step("retopo: a point dragged onto a curve connects to it (T)", ring == 1 and len(tee) == 1
+         and abs(on[2] - 7.0) < 0.05 and len(rt.net.edges) == 6 and rt.counts()[0] == 1, ring=ring, tee=on,
+         edges=len(rt.net.edges))
+    shot("rt-3c-snap")
+    rt.undo()
+    rt.undo()
+    step("retopo: and undone", len(rt.net.edges) == 4 and len(rt.net.nodes) == 4 and rt.counts()[1] == quads,
+         edges=len(rt.net.edges), nodes=len(rt.net.nodes))
+
+    # 3d. the camera turned (as Alt + drag does): the net follows at each frame, drawn light while it
+    # moves (no ray on the scan), whole once still
+    rt._draw(view)
+    rays = [0]
+    raycast = rt.pl._raycast
+
+    def counted(*a_, **k_):
+        rays[0] += 1
+        return raycast(*a_, **k_)
+    rt.pl._raycast = counted
+    rx = cmds.getAttr("persp.rotateY")
+    moved, light, slow = 0, 0, 0.0
+    for k in range(1, 9):
+        cmds.setAttr("persp.rotateY", rx + 2.0 * k)
+        t0 = time.time()
+        cmds.refresh(force=True)
+        slow = max(slow, time.time() - t0)
+        moved += rt._moving > 0
+        light += not any(kind == "grid" for _, kind in rt.overlay.fills)
+    during = rays[0]
+    t0 = time.time()
+    while time.time() - t0 < 4 * RT_STILL:
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.01)
+    whole = rt._moving == 0.0 and any(kind == "grid" for _, kind in rt.overlay.fills)
+    rt.pl._raycast = raycast
+    cmds.setAttr("persp.rotateY", rx)
+    cmds.refresh(force=True)
+    step("retopo: the camera turned: the net follows light, then whole", moved >= 6 and light >= 6
+         and during == 0 and whole, frames_moving=moved, frames_light=light, rays_while_moving=during,
+         whole_after=whole, slowest_frame_ms=round(1000 * slow, 1))
 
     # 4. the net stays in the scene: tool off, then on
     w.rt_btn.setChecked(False)
