@@ -43,6 +43,7 @@ PREVIEW_NODE = "plasmaDessinPreview"
 Q = QtCore.QEvent
 KEY_ACTIONS = {
     QtCore.Qt.Key_W: VALIDATE,
+    QtCore.Qt.Key_Q: VALIDATE,      # v0.39.2 (Romain, 7 déc 6 h 03): W, Q, Enter validate
     QtCore.Qt.Key_Return: ENTER,
     QtCore.Qt.Key_Enter: ENTER,
     QtCore.Qt.Key_Escape: CANCEL,
@@ -1242,6 +1243,8 @@ class Controller:
         action = KEY_ACTIONS.get(key)
         if action is None or _typing_widget():
             return False
+        if key == QtCore.Qt.Key_Q and self.session.pending is None and self.session.editing is None:
+            return False        # nothing to validate: Q stays Maya's Select tool
         # W / Enter validate wherever the cursor is (over the palette too): the
         # other keys only act over a 3D view.
         if action not in (VALIDATE, ENTER) and not self._cursor_over_view():

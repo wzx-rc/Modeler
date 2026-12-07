@@ -49,17 +49,41 @@ class RoundedPolyline(unittest.TestCase):
         # each bend is gentle: no turn over 30 deg between two edges
         self.assertLess(max(angle(line[i - 1], line[i], line[i + 1]) for i in range(1, len(line) - 1)), 30.0)
 
-    def test_grip_sets_the_radius_and_the_next_curve_keeps_it(self):
+    def test_each_corner_its_radius_handles_inverted(self):
+        """v0.39.2 (Romain, 6 h 03): each point its own radius; the handle on the
+        curve moves the corner, the far one (the corner) sets its radius."""
+        s, _ = curve("rounded")
+        for x, y in ((40, 40), (240, 40), (240, 200), (40, 200)):
+            click(s, x, y)
+        p = s.pending
+        refs = dict(p.grab_points())
+        self.assertIn(("rad", 1), refs)
+        self.assertIn(("mid", 1), refs)
+        self.assertEqual(refs[("rad", 1)], p.points[1])
+        r1, r2 = p.corner_radius(1), p.corner_radius(2)
+        # the corner itself pulled toward the curve: rounder, that corner only
+        sx, sy = p.points[1][0] * SCALE, p.points[1][1] * SCALE
+        drag(s, sx, sy, sx - 15, sy + 15, steps=4)
+        self.assertGreater(p.corner_radius(1), r1)
+        self.assertAlmostEqual(p.corner_radius(2), r2)
+        self.assertAlmostEqual(s.settings.round_radius, p.corner_radius(1))
+        # the handle on the curve moves the corner, its radius kept
+        r1b = p.fillets[1]
+        m = p.round_mid(1)
+        old = p.points[1]
+        drag(s, m[0] * SCALE, m[1] * SCALE, m[0] * SCALE + 20, m[1] * SCALE, steps=4)
+        self.assertAlmostEqual(p.points[1][0], old[0] + 1.0, places=6)
+        self.assertAlmostEqual(p.points[1][1], old[1], places=6)
+        self.assertEqual(p.fillets[1], r1b)         # its own radius kept (the corner may cap it)
+
+    def test_radius_never_over_the_corner(self):
         s, _ = curve("rounded")
         for x, y in ((40, 40), (240, 40), (240, 200)):
             click(s, x, y)
         p = s.pending
-        r0 = p.bevel_radius()
-        g = p.bevel_grip()
-        sx, sy = g[0] * SCALE, g[1] * SCALE
-        drag(s, sx, sy, sx - 20, sy + 20, steps=4)
-        self.assertGreater(p.bevel_radius(), r0)
-        self.assertAlmostEqual(s.settings.round_radius, p.bevel_radius())
+        sx, sy = p.points[1][0] * SCALE, p.points[1][1] * SCALE
+        drag(s, sx, sy, sx - 400, sy + 400, steps=4)
+        self.assertLessEqual(p.corner_radius(1), p._round_frame(1)[3] + 1e-12)
 
     def test_saved_and_read_back(self):
         s, scene = curve("rounded")
@@ -180,14 +204,13 @@ if __name__ == "__main__":
 class Fixes0391(unittest.TestCase):
     """v0.39.1, PC test of 0.39.0 on the head."""
 
-    def test_round_radius_clamped(self):
-        s, _ = curve("rounded")
-        for x, y in ((40, 40), (240, 40), (240, 200)):
-            click(s, x, y)
-        p = s.pending
-        p.set_bevel_from((-50.0, 50.0))
-        self.assertLessEqual(p.bevel_radius(), p.round_max() + 1e-12)
-        self.assertAlmostEqual(p.bevel, p.bevel_radius())
+    def test_lazy_rope_setting(self):
+        s, _ = curve("lazy")
+        s.set_lazy_rope(0.0)
+        s.on_move(ev(40, 40))
+        s.on_press(ev(40, 40))
+        s.on_move(ev(140, 40))
+        self.assertAlmostEqual(math.dist(s.gesture["pen_s"], (140, 40)), 0.0, places=6)
 
     def test_round_points_anchored_on_a_scan(self):
         from plasma_dessin.core.surface import Lifter, UV

@@ -274,6 +274,10 @@ class Check(QtWidgets.QCheckBox):
         g.end()
 
 
+CURVE_MODE_KEYS = ("points", "rounded", "arcs", "lazy")   # v0.39.2: Pen out of the palette
+LAZY_PX_PER_PERCENT = 0.6                                 # Lazy intensity 100 % = a 60 px rope
+
+
 def _segmented(items, group_parent):
     """Either/or buttons side by side, 20 px high. items: (text, tone, tooltip).
     Returns (widget, [buttons]); the buttons are exclusive."""
@@ -788,19 +792,30 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         # v0.39.0 (Romain, 7 déc 5 h 31): four more ways to draw a Draw Curve
         cm, self.curve_modes = _segmented((
             ("Points", "green", "Draw Curve through each click (click-drag: pull its handles)"),
-            ("Pen", "green", "Pen, like Illustrator: click = a corner, click-drag = a smooth point and its\n"
-                             "two handles at once, Ctrl + drag a handle: break it (that side alone)"),
-            ("Round", "green", "Rounded Polyline: click the corners like a Polyline, one radius rounds them all.\n"
-                               "Radius: pull the sand grip, or middle drag in the view"),
+            ("Round", "green", "Rounded Polyline: click the corners like a Polyline, each corner is rounded.\n"
+                               "Handle on the curve: move the corner. Sand handle (the corner): its radius,\n"
+                               "Shift: every corner. Middle drag in the view: every corner"),
             ("Arcs", "green", "Tangent Arcs, like in CAD: each click adds an arc tangent to the piece before.\n"
                               "Shift + click: a straight piece, tangent. Click-drag the 1st point: its direction"),
             ("Lazy", "green", "Lazy Stroke: drag, the pen follows the mouse on a 20 px rope, the shakes stay\n"
                               "on the rope; at the release, a clean curve with few points"),
         ), self)
-        for b, m in zip(self.curve_modes, ("points", "pen", "rounded", "arcs", "lazy")):
+        for b, m in zip(self.curve_modes, CURVE_MODE_KEYS):
             b.clicked.connect(lambda _=False, m=m: self.session.set_curve_mode(m))
         self.curve_mode_row = _row("Mode", (cm, 1))
         c.addWidget(self.curve_mode_row)
+        # v0.39.2 (Romain, 6 h 03: « Lazy bien : ajouter un slider d'intensité »)
+        self.lazy_spin = Spin()
+        self.lazy_spin.setRange(0, 100)
+        self.lazy_spin.setSuffix(" %")
+        self.lazy_spin.setValue(int(round(self.session.settings.lazy_rope_px / LAZY_PX_PER_PERCENT)))
+        self.lazy_spin.setToolTip("Lazy Stroke intensity: the length of the rope between the mouse and the pen\n"
+                                  "(100 %% = %d px). More: steadier, smoother curve; 0: the pen is the mouse"
+                                  % int(100 * LAZY_PX_PER_PERCENT))
+        self.lazy_spin.valueChanged.connect(
+            lambda v: self.session.set_lazy_rope(v * LAZY_PX_PER_PERCENT))
+        self.lazy_row = ValueRow("Intensity", self.lazy_spin, slider_max=100, field_w=46)
+        c.addWidget(self.lazy_row)
         self.auto_path = Check("Auto Path")
         self.auto_path.setToolTip("Freehand, Auto Path: the stroke is guessed as a clean curve with few points.\n"
                                   "Off: the stroke stays as drawn, a point every few pixels, each one movable.\n"
@@ -1531,7 +1546,8 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.from_row.setVisible(tool == CIRCLE)
         self.curve_mode_row.setVisible(tool == CURVE)
         cmode = s.settings.curve_mode
-        for b, m in zip(self.curve_modes, ("points", "pen", "rounded", "arcs", "lazy")):
+        self.lazy_row.setVisible(tool == CURVE and cmode == "lazy")
+        for b, m in zip(self.curve_modes, CURVE_MODE_KEYS):
             if m == cmode and not b.isChecked():
                 b.setChecked(True)
         self.stroke_row.setVisible(tool == FREEHAND or (tool == CURVE and cmode == "points"))

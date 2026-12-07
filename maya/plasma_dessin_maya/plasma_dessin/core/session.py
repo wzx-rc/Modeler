@@ -331,12 +331,7 @@ class Pending:
     def bevel_grip(self):
         """Poignée au milieu de l'arc du coin : la tirer vers l'intérieur arrondit."""
         if self.kind == CURVE:
-            fr = self._round_frame()
-            if fr is None:
-                return None
-            c, u, theta, _ = fr
-            k = self.bevel_radius() * (1.0 / math.sin(theta / 2.0) - 1.0)
-            return (c[0] + u[0] * k, c[1] + u[1] * k)
+            return None     # v0.39.2: one radius handle per corner (grab_points)
         if self.kind == BEVEL:
             c, u, theta, _ = self._corner_frame()
             if theta is None:
@@ -353,24 +348,52 @@ class Pending:
             self.bevel = self._corner_frame()[3] * 0.35
 
     def round_max(self):
-        """Largest radius a corner of the Rounded Polyline takes (half its sides)."""
+        """Radius every corner of the Rounded Polyline takes (half their sides):
+        v0.39.2 (PC test of 0.39.1: 4.89 read for a corner taking 1.32), the
+        smallest, so the one radius is the radius of each corner."""
         n = len(self.points)
-        best = 0.0
+        best = None
         for k in range(n) if self.closed else range(1, n - 1):
             a, c, b = self.points[k - 1], self.points[k], self.points[(k + 1) % n]
             theta = geo.corner_angle(a, c, b)
             if theta is None or theta < 1e-3 or abs(theta - math.pi) < 1e-3:
                 continue
-            best = max(best, 0.5 * min(geo.dist(a, c), geo.dist(b, c)) * math.tan(theta / 2.0))
-        return best if best > 0 else float("inf")
+            r = 0.5 * min(geo.dist(a, c), geo.dist(b, c)) * math.tan(theta / 2.0)
+            best = r if best is None else min(best, r)
+        return best if best is not None else float("inf")
 
-    def _round_frame(self):
-        """Rounded Polyline: (corner, bisector, angle, max radius) of the corner
-        that carries the radius grip (the 2nd point; the 1st of a closed one)."""
+    def is_round_corner(self, k):
+        n = len(self.points)
+        return n >= 3 and (self.closed or 0 < k < n - 1)
+
+    def corner_radius(self, k):
+        """v0.39.2 (Romain, 7 déc 6 h 03: « Chaque point a sa propre valeur de
+        radius »): the radius of corner k (its own, else the curve's), no more
+        than the corner takes (half its sides)."""
+        fr = self._round_frame(k)
+        if fr is None:
+            return 0.0
+        return max(0.0, min(self.fillets.get(k, self.bevel), fr[3]))
+
+    def round_mid(self, k):
+        """Middle of the arc of corner k (on the curve), or None."""
+        fr = self._round_frame(k)
+        if fr is None:
+            return None
+        c, u, theta, _ = fr
+        d = self.corner_radius(k) * (1.0 / math.sin(theta / 2.0) - 1.0)
+        return (c[0] + u[0] * d, c[1] + u[1] * d)
+
+    def _round_frame(self, k=None):
+        """Rounded Polyline: (corner, bisector, angle, max radius) of corner k
+        (default: the 2nd point; the 1st of a closed one)."""
         n = len(self.points)
         if n < 3:
             return None
-        k = 0 if self.closed else 1
+        if k is None:
+            k = 0 if self.closed else 1
+        if not self.is_round_corner(k):
+            return None
         a, c, b = self.points[k - 1], self.points[k], self.points[(k + 1) % n]
         theta = geo.corner_angle(a, c, b)
         if theta is None or theta < 1e-3 or abs(theta - math.pi) < 1e-3:
@@ -415,6 +438,7 @@ class Pending:
             n = len(self.points)
             self.tangents = {k: v for k, v in self.tangents.items() if k < n}
             self.tin = {k: v for k, v in self.tin.items() if k < n}
+            self.fillets = {k: v for k, v in self.fillets.items() if k < n}
             self.straight = {k for k in self.straight if k < n}
             return
         if self.kind != SEGMENT:
@@ -486,16 +510,35 @@ class Pending:
         ta, tb = self.tangent(k), self.tangent_in((k + 1) % n)
         return a, (a[0] + ta[0], a[1] + ta[1]), (b[0] - tb[0], b[1] - tb[1]), b
 
-    def _curve_polyline(self):
-        out = [self.points[0]]
+    def _span_segments(self):
+        """v0.39.2 (PC test of 0.39.1: a Lazy curve with a short span had edges
+        of 0.02 cm beside edges of 0.3, sharp turns in 3D): the segments of the
+        curved spans follow their length, `segments` on a span of mean length."""
+        n = len(self.points)
         seg = max(1, int(self.segments))
         spans = self.span_count()
+        lens = {}
+        for k in range(spans):
+            if not self.span_straight(k):
+                lens[k] = geo.dist(self.points[k], self.points[(k + 1) % n])
+        if len(lens) < 2:
+            return {k: seg for k in lens}
+        mean = sum(lens.values()) / len(lens)
+        if mean <= 0:
+            return {k: seg for k in lens}
+        return {k: max(1, min(4 * seg, int(round(seg * L / mean)))) for k, L in lens.items()}
+
+    def _curve_polyline(self):
+        out = [self.points[0]]
+        spans = self.span_count()
+        segs = self._span_segments()
         for k in range(spans):
             last = self.closed and k == spans - 1
             if self.span_straight(k):
                 if not last:
                     out.append(self.points[(k + 1) % len(self.points)])
                 continue
+            seg = segs[k]
             a, c1, c2, b = self.span_bezier(k)
             for j in range(1, seg + 1):
                 if last and j == seg:
@@ -580,8 +623,7 @@ class Pending:
         return out
 
     def _rounded_polyline(self):
-        r = self.bevel_radius()
-        radii = {i: self.fillets.get(i, r) for i in range(len(self.points))}
+        radii = {i: self.corner_radius(i) for i in range(len(self.points))}
         return geo.fillet_polyline(self.points, radii, max(1, int(self.segments)), self.closed)
 
     def curve_remove(self, i):
@@ -590,6 +632,7 @@ class Pending:
         shift = lambda d: {(k - 1 if k > i else k): v for k, v in d.items() if k != i}  # noqa: E731
         self.tangents = shift(self.tangents)
         self.tin = shift(self.tin)
+        self.fillets = shift(self.fillets)
         self.refs = {(k - 1 if isinstance(k, int) and k > i else k): v for k, v in self.refs.items() if k != i}
         self.straight = {(k - 1 if k > i else k) for k in self.straight if k != i}
         if self.closed and len(self.points) < 3:
@@ -699,10 +742,22 @@ class Pending:
             # La poignée d'abord : à distance égale du coin, c'est elle qu'on saisit.
             return [(("bevel", 0), self.bevel_grip())] + list(enumerate(self.points))
         if self.kind == CURVE:
-            out = list(enumerate(self.points)) + self.curve_handles()
-            if self.mode == "rounded" and self.bevel_grip() is not None:
-                out.append((("bevel", 0), self.bevel_grip()))
-            return out
+            if self.mode == "rounded":
+                # v0.39.2 (Romain, 6 h 03: « celle sur la curve pour le placement et
+                # celle éloignée pour radius »): a rounded corner has its handle on
+                # the curve (the middle of its arc) to move it, and the corner
+                # itself, away from the curve, for its radius. An end or a
+                # corner without radius: the point, to move it.
+                out = []
+                for i, q in enumerate(self.points):
+                    mid = self.round_mid(i) if self.corner_radius(i) > 0 else None
+                    if mid is None:
+                        out.append((i, q))
+                    else:
+                        out.append((("mid", i), mid))
+                        out.append((("rad", i), q))
+                return out
+            return list(enumerate(self.points)) + self.curve_handles()
         if not self.editable_curve():
             extra = list(self.bevel_edit.get("handles") or ()) if self.bevel_edit else []
             return list(enumerate(self.points)) + extra
@@ -910,10 +965,10 @@ FIT_KINDS = (CIRCLE, ARC, BEVEL)
 
 CURVE_MODE_HINTS = {
     "points": "Draw Curve, Points: the curve goes through each click (click-drag: its handles)",
-    "pen": "Draw Curve, Pen: click = a corner, click-drag = a smooth point and its handles, "
+    "pen": "Draw Curve, Pen (out of the palette since v0.39.2): click = a corner, click-drag = a smooth point and its handles, "
            "Ctrl + drag a handle: break it",
-    "rounded": "Draw Curve, Rounded Polyline: click the corners, one radius rounds them all "
-               "(sand grip or middle drag)",
+    "rounded": "Draw Curve, Rounded Polyline: click the corners  ·  handle on the curve: move a corner  ·  "
+               "sand handle: its radius (Shift: all)",
     "arcs": "Draw Curve, Tangent Arcs: each click adds an arc tangent to the piece before, "
             "Shift + click: straight and tangent",
     "lazy": "Draw Curve, Lazy Stroke: drag, the pen follows the mouse on a rope (the shakes stay on it)",
@@ -1542,6 +1597,13 @@ class Session:
                 p.bevel = self.settings.round_radius or 0.3 * min(geo.dist(p.points[0], p.points[1]),
                                                                   geo.dist(p.points[1], p.points[2]))
         self.message = CURVE_MODE_HINTS[mode]
+        self._changed()
+
+    def set_lazy_rope(self, px):
+        """v0.39.2 (Romain, 7 déc 6 h 03: « Lazy bien : ajouter un slider
+        d'intensité »): the rope between the mouse and the pen, in pixels."""
+        self.settings.lazy_rope_px = max(0.0, float(px))
+        self.message = "Lazy Stroke: rope of %d px" % round(self.settings.lazy_rope_px)
         self._changed()
 
     def set_curve_auto(self, on):
@@ -2201,6 +2263,7 @@ class Session:
             p.bevel = p.bevel_radius()          # clamped to what the corner allows
             if p.kind == CURVE:
                 s.round_radius = p.bevel
+                p.fillets = {}                  # v0.39.2: the middle drag, every corner
             if p.kind == BEVEL and p.segments < 2 and p.bevel > 0:
                 p.segments = max(p.segments, 4)
             self.hover = Target(ev.world, "free") if ev.world is not None else self.hover
@@ -2266,6 +2329,28 @@ class Session:
                     p.refs = {}
                 elif isinstance(ref, tuple) and ref[0] in ("cut", "edge") and p.bevel_edit is not None:
                     self._bevel_handle_drag(p, ref, ev.world, ev.shift)
+                elif isinstance(ref, tuple) and ref[0] == "mid" and p.kind == CURVE:
+                    # v0.39.2 Round: the handle on the curve moves its corner
+                    k = ref[1]
+                    o, a = g["origin"][k], g["anchor"]
+                    p.points[k] = (o[0] + t.pos[0] - a[0], o[1] + t.pos[1] - a[1])
+                    p.refs.pop(k, None)
+                elif isinstance(ref, tuple) and ref[0] == "rad" and p.kind == CURVE:
+                    # v0.39.2 Round: the corner itself, away from the curve, sets its
+                    # radius (toward the curve: rounder); Shift: every corner
+                    k = ref[1]
+                    fr = p._round_frame(k)
+                    if fr is not None:
+                        c, u, theta, _ = fr
+                        r0 = g.setdefault("r0", p.corner_radius(k))
+                        a = g["anchor"]
+                        dd = (ev.world[0] - a[0]) * u[0] + (ev.world[1] - a[1]) * u[1]
+                        r = max(0.0, min(fr[3], r0 + dd / (1.0 / math.sin(theta / 2.0) - 1.0)))
+                        if ev.shift:
+                            p.bevel, p.fillets = r, {}
+                        else:
+                            p.fillets[k] = r
+                        s.round_radius = r
                 elif isinstance(ref, tuple) and ref[0] == "bevel":
                     p.set_bevel_from(ev.world)
                     if p.kind == CURVE:
@@ -2940,8 +3025,10 @@ class Session:
                 return True
             cid = self.scene.create(data)
             self.pending = None
-            self.message = "%s validated" % self.label(p.kind)
-            self._auto_edit(cid)
+            # v0.39.2 (Romain, 7 déc 6 h 03: « Quand j'appuie sur W, Q, Enter pour
+            # toutes les curves : les valide et en sort, prêt pour une nouvelle »):
+            # no edit after W; a click on the line edits it again.
+            self.message = "%s validated  ·  ready for the next one (click a line to edit it)" % self.label(p.kind)
             self._changed()
             return True
         if action == GUIDE:
@@ -3043,7 +3130,7 @@ class Session:
             if p.mode == "rounded":
                 data["curve"]["radius"] = p.bevel_radius()
                 if p.fillets:
-                    data["curve"]["corners"] = {str(k): v for k, v in sorted(p.fillets.items())}
+                    data["curve"]["corners"] = {str(k): p.corner_radius(k) for k in sorted(p.fillets)}
             data["segments"] = p.segments
         if self.guide:
             data["role"] = "guide"
@@ -4430,12 +4517,22 @@ class Session:
                     for ref, pos in p.curve_handles():
                         ov.control_lines.append((p.points[ref[1]], pos))
                         ov.handles.append((pos, "hot" if hot == ref else "tangent"))
-                    grip = p.bevel_grip() if p.mode == "rounded" else None
-                    if grip is not None:
-                        # v0.39.0 Rounded Polyline: one grip, the radius of every corner
-                        ov.handles.append((grip, "hot" if hot == ("bevel", 0) else "tangent"))
-                        if g is not None and (g["mode"] == "radius" or (
-                                g["mode"] == "grab" and g["index"] == ("bevel", 0) and g["dragging"])):
+                    if p.mode == "rounded":
+                        # v0.39.2: on the curve, the handle that moves a corner; away
+                        # from it (the corner itself, sand), the one of its radius
+                        ov.handles = [hd for hd in ov.handles if hd[1] == "mobile"]
+                        grabs = p.grab_points()
+                        for ref, pos in grabs:
+                            kind = "tangent" if isinstance(ref, tuple) and ref[0] == "rad" else "point"
+                            ov.handles.append((pos, "hot" if hot == ref else kind))
+                            if isinstance(ref, tuple) and ref[0] == "rad":
+                                mid = p.round_mid(ref[1])
+                                if mid is not None:
+                                    ov.control_lines.append((pos, mid))
+                        if g is not None and g["mode"] == "grab" and g["dragging"] and isinstance(
+                                g["index"], tuple) and g["index"][0] == "rad":
+                            ov.cursor_label = "radius " + self._fmt(p.corner_radius(g["index"][1]))
+                        elif g is not None and g["mode"] == "radius":
                             ov.cursor_label = "radius " + self._fmt(p.bevel_radius())
                     if p.span_count() and len(line) > 2:
                         ov.badges.append((line[len(line) // 2], str(p.segments)))

@@ -1,4 +1,12 @@
-# PLASMA · Force Lines (v0.39.1)
+# PLASMA · Force Lines (v0.39.2)
+
+Fait en v0.39.2 (Romain, 7 déc 6 h 03) :
+- **Round** : chaque coin a son rayon ; la poignée blanche sur la courbe (milieu de l'arrondi) déplace le coin, la poignée sable (le coin lui-même, à l'écart) règle son rayon (vers la courbe : plus rond ; Maj : tous les coins) ; le glissé du milieu règle tous les coins ; un rayon ne dépasse jamais ce que son coin admet ;
+- **W, Q, Entrée** valident la courbe et en sortent, prêt pour une nouvelle (plus d'édition automatique après W pour les lignes ; un clic sur une ligne l'édite) ; Q sans dessin en cours reste l'outil Select de Maya ;
+- **Pen** retiré de la palette (Points / Round / Arcs / Lazy) ;
+- **Lazy** : curseur Intensity (longueur de la corde, 100 % = 60 px) ;
+- Points / Lazy : segments de chaque portion selon sa longueur (plus d'arêtes de 0,02 cm à côté d'arêtes de 0,3).
+468 tests.
 
 Fait en v0.39.1 (essai de la 0.39.0) : Round posé sur le scan (ses coins cliqués ne sont pas sur sa ligne : chaque point de ses arrondis prend sa place à côté du coin cliqué le plus proche, il flottait de 0,8 cm), rayon de Round borné au plus grand que ses coins admettent ; un point déplacé de son clic (Maj en Arcs) prend aussi sa place ; message de Lazy ; boucle Freehand sans coude à la jonction. 467 tests.
 

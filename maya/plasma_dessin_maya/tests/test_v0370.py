@@ -13,6 +13,13 @@ from test_v0280_freehand import stroke, wave  # noqa: E402
 from plasma_dessin.core.session import CURVE, VALIDATE  # noqa: E402
 
 
+def _seg(p, a, b):
+    ux, uy = b[0] - a[0], b[1] - a[1]
+    L2 = ux * ux + uy * uy
+    t = 0.0 if L2 < 1e-18 else max(0.0, min(1.0, ((p[0] - a[0]) * ux + (p[1] - a[1]) * uy) / L2))
+    return math.hypot(p[0] - a[0] - t * ux, p[1] - a[1] - t * uy)
+
+
 class CurveAutoPath(unittest.TestCase):
     def test_stroke_becomes_a_draw_curve_with_few_points(self):
         s, scene = new_session()
@@ -27,7 +34,8 @@ class CurveAutoPath(unittest.TestCase):
         # the curve follows the stroke (world units = pixels / SCALE)
         for q in pts[::10]:
             w = (q[0] / SCALE, q[1] / SCALE)
-            d = min(math.hypot(w[0] - a[0], w[1] - a[1]) for a in line)
+            # v0.39.2: distance to the line (its edges), the vertices follow the span lengths
+            d = min(_seg(w, line[i], line[i + 1]) for i in range(len(line) - 1))
             self.assertLess(d * SCALE, 12.0)            # within a few pixels of the stroke
         self.assertIn("Auto Path", s.message)
         self.assertTrue(s.on_key(VALIDATE))
@@ -60,7 +68,9 @@ class AutoEdit(unittest.TestCase):
     """« Aussi auto edit mode après creation » ; un clic à côté enregistre et
     commence le dessin suivant."""
 
-    def test_polyline_stays_in_edit_then_click_away_starts_the_next(self):
+    def test_w_validates_and_is_ready_for_the_next(self):
+        """v0.39.2 (Romain, 7 déc 6 h 03: « W, Q, Enter pour toutes les curves :
+        les valide et en sort, prêt pour une nouvelle »): no edit after W."""
         s, scene = new_session()
         with_edit(s, scene)
         s.set_tool(TRACE)
@@ -68,13 +78,10 @@ class AutoEdit(unittest.TestCase):
             click(s, x, y)
         self.assertTrue(s.on_key(VALIDATE))
         self.assertEqual(len(scene.created), 1)
-        self.assertEqual(s.editing, "c0")               # in edit, its points are handles
-        self.assertIn("editing it", s.message)
-        # a corner moved, then a click far away: saved, and a new line starts there
-        s.on_move(ev(300, 300)); s.on_press(ev(300, 300)); s.on_move(ev(340, 300)); s.on_release(ev(340, 300))
-        click(s, 700, 600)
         self.assertIsNone(s.editing)
-        self.assertEqual(scene.created[0]["points"][2][0], 340 / SCALE)
+        self.assertIsNone(s.pending)
+        self.assertIn("ready for the next one", s.message)
+        click(s, 700, 600)
         self.assertEqual(len(s.pending.points), 1)
         self.assertEqual(s.pending.points[0], (700 / SCALE, 600 / SCALE))
 
