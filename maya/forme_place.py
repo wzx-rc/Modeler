@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.12.0"
+VERSION = "0.12.1"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -3814,6 +3814,7 @@ class Retopo(QtCore.QObject):
             self.net = got if got is not None else RtNet(self.size)
             if got is not None and self.surf is not None:
                 try:
+                    self._mend_rings()
                     self.net.settle(self.surf)        # (a net kept by an older version: its loops filled now)
                 except Exception:
                     traceback.print_exc()
@@ -4333,6 +4334,36 @@ class Retopo(QtCore.QObject):
         self.net.purge()
         self.net.settle(self.surf, made)
         self._commit(view)
+
+    def _mend_rings(self):
+        """A freehand curve whose two free ends nearly meet (a round drawn
+        before strokes closed): closed now, four points along it."""
+        net = self.net
+        net.solve(self.surf)
+        done = False
+        for e in list(net.edges):
+            E = net.edges.get(e)
+            if E is None or not E["mid"]:
+                continue
+            a, b = E["a"], E["b"]
+            if len(net.edges_at(a)) != 1 or len(net.edges_at(b)) != 1:
+                continue
+            L = net.curves[e]["line"]
+            length = _rt_along(L)[-1]
+            if length < 1e-6 or np.linalg.norm(L[0] - L[-1]) > max(1.0, 0.08 * length):
+                continue
+            Q = _rt_resample(L, 4)
+            cur = e
+            for q in Q[1:4]:
+                new = net.split_edge(cur, q)
+                net.solve(self.surf)
+                cur = net.find_edge(new, b)
+                if cur is None:
+                    break
+            net.merge_node(b, a)
+            net.solve(self.surf)
+            done = True
+        return done
 
     def _make_shape(self, view, pr, x, y):
         """A circle, a rectangle or a slot drawn by one drag, as seen on the
@@ -6517,6 +6548,7 @@ def selftest_retopo_net(out_dir, obj, net_json, quit_after=False):
         rt._push()
         rt.net = RtNet.load(text)
         rt.net.size = rt.size = float(json.loads(text).get("size", rt.size))
+        rt._mend_rings()                          # (as when the net is read from the scene)
         rt.net.settle(rt.surf)
         rt._commit(view)
         g, q, bad = rt.counts()
@@ -6531,11 +6563,18 @@ def selftest_retopo_net(out_dir, obj, net_json, quit_after=False):
         W, H = view.view.portWidth(), view.view.portHeight()
         top_px = max(view.project(om.MPoint(*(p / MM)))[1] for p in P)
         y0 = min(top_px + 0.12 * H, H * 0.92)
-        for k, (kind, x0, dx, dy) in enumerate((("circle", 0.25, 0.05, 0.0), ("rect", 0.45, 0.08, 0.06),
-                                                ("slot", 0.65, 0.14, 0.05))):
+        mended = [i for i in rt.net.nodes if len(rt.net.edges_at(i)) == 1]
+        step("net: no free end left (a round drawn open is closed when the net is read)", not mended,
+             free_ends=len(mended))
+        # the shapes drawn on the scan just above the net, each wholly on it (drawn as a person would)
+        px = lambda p: view.project(om.MPoint(*(np.asarray(p, float) / MM)))
+        spots = []
+        for kind, p0, p1 in (("circle", (12.0, 91.0), (14.5, 91.0)), ("rect", (2.0, 86.0), (8.0, 90.0)),
+                             ("slot", (17.0, 86.5), (27.0, 89.5))):
+            a, b = px((p0[0], p0[1], mid[2])), px((p1[0], p1[1], mid[2]))
+            spots.append((kind, a, b))
+        for kind, a, b in spots:
             rt.shape = kind
-            a = (W * x0, y0)
-            b = (W * x0 + W * dx, y0 + H * dy) if kind != "circle" else (W * x0 + W * 0.05, y0)
             g0 = rt.counts()[0]
             rt.hover(view, *a)
             rt.press(view, *a)
@@ -6543,7 +6582,7 @@ def selftest_retopo_net(out_dir, obj, net_json, quit_after=False):
                 rt.drag(view, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
             rt.release(view, *b)
             step("net: %s drawn by one drag fills" % kind, rt.counts()[0] == g0 + 1, grids=rt.counts()[0],
-                 status=w.rt_status.text())
+                 status=w.rt_status.text(), drag=[a, b])
         rt.shape = None
         # a freehand round, let go near where it started: closed, four points, filled
         c = (W * 0.85, y0)
