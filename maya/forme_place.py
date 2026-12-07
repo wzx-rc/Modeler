@@ -6428,10 +6428,9 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         cmds.refresh(force=True)
         QtWidgets.QApplication.processEvents()
         try:
-            win = _maya_window()
-            scr = win.screen() if hasattr(win, "screen") else QtGui.QGuiApplication.primaryScreen()
-            g = win.frameGeometry()
-            scr.grabWindow(0, g.x(), g.y(), g.width(), g.height()).save(os.path.join(out_dir, name + ".png"))
+            # Maya's own window drawn by itself (never a grab of the screen: another window in front
+            # would be pictured instead)
+            _maya_window().grab().save(os.path.join(out_dir, name + ".png"))
         except Exception as e:
             log.setdefault("shot_errors", []).append(str(e))
 
@@ -7214,10 +7213,9 @@ def selftest_retopo(out_dir, quit_after=False):
         cmds.refresh(force=True)
         QtWidgets.QApplication.processEvents()
         try:
-            win = _maya_window()
-            scr = win.screen() if hasattr(win, "screen") else QtGui.QGuiApplication.primaryScreen()
-            g = win.frameGeometry()
-            scr.grabWindow(0, g.x(), g.y(), g.width(), g.height()).save(os.path.join(out_dir, name + ".png"))
+            # Maya's own window drawn by itself (never a grab of the screen: another window in front
+            # would be pictured instead)
+            _maya_window().grab().save(os.path.join(out_dir, name + ".png"))
         except Exception as e:
             log.setdefault("shot_errors", []).append(str(e))
 
@@ -7254,10 +7252,9 @@ def selftest_retopo_scan(out_dir, obj, quit_after=False):
         cmds.refresh(force=True)
         QtWidgets.QApplication.processEvents()
         try:
-            win = _maya_window()
-            scr = win.screen() if hasattr(win, "screen") else QtGui.QGuiApplication.primaryScreen()
-            g = win.frameGeometry()
-            scr.grabWindow(0, g.x(), g.y(), g.width(), g.height()).save(os.path.join(out_dir, name + ".png"))
+            # Maya's own window drawn by itself (never a grab of the screen: another window in front
+            # would be pictured instead)
+            _maya_window().grab().save(os.path.join(out_dir, name + ".png"))
         except Exception as e:
             log.setdefault("shot_errors", []).append(str(e))
 
@@ -7433,10 +7430,9 @@ def selftest_retopo_net(out_dir, obj, net_json, quit_after=False, plasma_path=No
         cmds.refresh(force=True)
         QtWidgets.QApplication.processEvents()
         try:
-            win = _maya_window()
-            scr = win.screen() if hasattr(win, "screen") else QtGui.QGuiApplication.primaryScreen()
-            g = win.frameGeometry()
-            scr.grabWindow(0, g.x(), g.y(), g.width(), g.height()).save(os.path.join(out_dir, name + ".png"))
+            # Maya's own window drawn by itself (never a grab of the screen: another window in front
+            # would be pictured instead)
+            _maya_window().grab().save(os.path.join(out_dir, name + ".png"))
         except Exception as e:
             log.setdefault("shot_errors", []).append(str(e))
 
