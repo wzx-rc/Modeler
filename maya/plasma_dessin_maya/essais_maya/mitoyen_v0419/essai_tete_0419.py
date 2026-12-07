@@ -343,6 +343,67 @@ def run(out_dir, log):
         d = {"etape": "1_purge"}; d["reste"] = purge(); step(d)
         N = tracer_tout("1")
         out["1_noms"] = N
+        if os.environ.get("PLASMA_ESSAI_DONNEES"):
+            d = {"etape": "donnees"}
+            try:
+                def js(o, dd=0):
+                    if dd > 10: return str(o)[:120]
+                    if o is None or isinstance(o, (bool, int, float, str)): return o
+                    if isinstance(o, dict): return {str(k): js(x, dd + 1) for k, x in o.items()}
+                    if isinstance(o, (list, tuple, set, frozenset)): return [js(x, dd + 1) for x in o]
+                    if dataclasses.is_dataclass(o) and not isinstance(o, type): return {f.name: js(getattr(o, f.name), dd + 1) for f in dataclasses.fields(o)}
+                    return str(o)[:200]
+                raz(); c.scene.invalidate(); pump(2)
+                comps_ = list(c.scene.components())
+                D = {"note": "Maya de test, WZX Retopo %s, tete HEAD_GPT_Origin, 4 dessins du script essai_tete_0419.py (A, V1, V2, V3), aucun Fill." % plasma_dessin.RETOPO_VERSION,
+                     "version": out["version"], "noms": N, "clics_px": {"A": A_PX, "u_px": u, "centre_px": [cx, cy], "port": [V["view"].portWidth(), V["view"].portHeight()]}, "camera_matrice": V["M"]}
+                D["composants"] = js(comps_)
+                brut = {}
+                for n in [n for n in cmds.ls(long=True) if cmds.attributeQuery("plasmaData", node=n, exists=True)]:
+                    try: brut[n] = json.loads(cmds.getAttr(n + ".plasmaData"))
+                    except Exception as e: brut[n] = {"erreur": str(e)}
+                D["data_brute_des_noeuds"] = brut
+                try: D["uuid_des_noeuds"] = {n: cmds.ls(n, uuid=True)[0] for n in N.values() if n}
+                except Exception: D["uuid_erreur"] = traceback.format_exc()
+                D["lifter"] = js({"name": lf.name, "frame_name": getattr(lf.frame, "name", None), "offset": lf.offset, "lift_offset": getattr(lf, "lift_offset", None) if not callable(getattr(lf, "lift_offset", None)) else "methode", "view": lf.view,
+                                  "follow_scan": getattr(lf, "follow_scan", None), "plane": lf.plane, "active": bool(lf.active)})
+                D["settings_own_plane"] = getattr(s.settings, "own_plane", None); D["controller_side_free"] = getattr(c, "side_free", None); D["controller_auto_side"] = getattr(c, "auto_side", None)
+                D["settings"] = js(s.settings); D["fill_support"] = getattr(c, "fill_support", None); D["fill_size"] = getattr(c, "fill_size", None)
+                D["palette"] = {"rings": pal.rings.value(), "keep": bool(pal.respect.isChecked()), "relax": bool(pal.relax.isChecked())}
+                try: D["comps3"] = js(c._comps3(comps_))
+                except Exception: D["comps3_erreur"] = traceback.format_exc()
+                # centre de A et rognage du scan
+                A3 = None
+                for k in comps_:
+                    if k.get("closed") and k.get("points3"): A3 = [tuple(q) for q in k["points3"]]
+                allp = [tuple(q) for k in comps_ for q in (k.get("points3") or [])]
+                ctr = [sum(q[i] for q in A3) / len(A3) for i in range(3)]; D["centre_de_A"] = ctr
+                far = max(math.dist(q, ctr) for q in allp); D["dessin_le_plus_loin_du_centre_cm"] = far
+                sel = om.MSelectionList(); sel.add(lf.name); dp = sel.getDagPath(0); dp.extendToShape(); fn = om.MFnMesh(dp)
+                P = fn.getPoints(om.MSpace.kWorld); tc, tv = fn.getTriangles()
+                def rogner(R):
+                    R2 = R * R; ok = bytearray(len(P))
+                    for i in range(len(P)):
+                        q = P[i]
+                        if (q.x - ctr[0]) ** 2 + (q.y - ctr[1]) ** 2 + (q.z - ctr[2]) ** 2 <= R2: ok[i] = 1
+                    tris = [(tv[i], tv[i + 1], tv[i + 2]) for i in range(0, len(tv), 3) if ok[tv[i]] and ok[tv[i + 1]] and ok[tv[i + 2]]]
+                    return tris
+                R = 30.0; tris = rogner(R); D["rognage"] = {"rayon_demande_cm": 30.0, "triangles_a_30cm": len(tris)}
+                if len(tris) > 400000:
+                    R = far + 6.0; tris = rogner(R); D["rognage"]["rayon_reduit_cm"] = R; D["rognage"]["raison"] = "30 cm prend presque toute la tete (fichier trop lourd pour le depot) : rayon reduit au dessin le plus loin + 6 cm"
+                D["rognage"]["rayon_cm"] = R; D["rognage"]["triangles"] = len(tris)
+                idx = {}; lines = []
+                for tr in tris:
+                    for i in tr:
+                        if i not in idx:
+                            idx[i] = len(idx) + 1; q = P[i]; lines.append("v %.4f %.4f %.4f" % (q.x, q.y, q.z))
+                for tr in tris: lines.append("f %d %d %d" % (idx[tr[0]], idx[tr[1]], idx[tr[2]]))
+                with open(os.path.join(out_dir, "crop_scan.obj"), "w") as f: f.write("\n".join(lines) + "\n")
+                D["rognage"]["sommets"] = len(idx)
+                with open(os.path.join(out_dir, "donnees.json"), "w", encoding="utf-8") as f: json.dump(D, f, indent=1, ensure_ascii=False, default=str)
+                d["rognage"] = D["rognage"]; d["composants"] = len(comps_); d["cles_composant"] = sorted(comps_[0].keys()) if comps_ else None
+            except Exception: d["erreur"] = traceback.format_exc()
+            step(d); out["termine"] = "donnees"; return
         d = {"etape": "1_fill_tout_ensemble"}
         try:
             fill([n for n in N.values() if n], d, "1_fill_tout_ensemble")
