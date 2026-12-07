@@ -972,8 +972,14 @@ class MayaScene:
                 # voit en edit mode »): the line shown while drawing / editing is the
                 # one saved (same cache), not laid again
                 draw = self.lifter.drape_preview(pts2, closed=data["closed"])
+                at = getattr(draw, "at", None)
+                if at is not None and len(at) == len(pts2) and all(0 <= i < len(draw) for i in at):
+                    # v0.39.4: the vertices are the points of the line laid
+                    p3 = [draw[i] for i in at]
+                else:
+                    p3 = self.lifter.lift_all(pts2)
                 surf = {"mesh": self.lifter.name, "offset": self.lifter.offset, "axis": self.lifter.frame.name,
-                        "points3d": [list(q) for q in self.lifter.lift_all(pts2)]}
+                        "points3d": [list(q) for q in p3]}
                 # v0.38.0: where each point was taken on the scan (front or back)
                 an = [self.lifter.anchor(q) for q in pts2]
                 if any(a is not None for a in an):

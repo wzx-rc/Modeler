@@ -2359,8 +2359,9 @@ class Session:
                     if fr is not None:
                         c, u, theta, _ = fr
                         r0 = g.setdefault("r0", p.corner_radius(k))
+                        hw = self._handle_world(p, ref, ev)     # v0.39.4: in the air, under the mouse
                         a = g["anchor"]
-                        dd = (ev.world[0] - a[0]) * u[0] + (ev.world[1] - a[1]) * u[1]
+                        dd = (hw[0] - a[0]) * u[0] + (hw[1] - a[1]) * u[1]
                         # v0.39.3 (PC test: 30 px took a corner to its maximum):
                         # the radius follows the hand one for one
                         r = max(0.0, min(fr[3], r0 + dd))
@@ -2381,7 +2382,8 @@ class Session:
                     # v0.39.0 Pen: a broken one (Ctrl + drag) moves alone.
                     i = ref[1]
                     a = p.points[i]
-                    d = (ev.world[0] - a[0], ev.world[1] - a[1])
+                    hw = self._handle_world(p, ref, ev)     # v0.39.4: in the air, under the mouse
+                    d = (hw[0] - a[0], hw[1] - a[1])
                     if g.get("break") or i in p.tin:
                         if i not in p.tin:
                             p.tin[i] = p.tangent(i)
@@ -2713,6 +2715,46 @@ class Session:
             c, a = min(known, key=lambda k: (k[0][0] - q[0]) ** 2 + (k[0][1] - q[1]) ** 2)
             p3 = lf.place_near(q, a[0])
             lf.remember(tuple(q), p3 or a[0], a[1])
+
+    def _handle_depth(self, p, ref):
+        """v0.39.4: depth along the axis of a Draw Curve handle (Pen tangent,
+        Round radius): its point's place on the scan, or None."""
+        lf = getattr(self.scene, "lifter", None)
+        if (p is None or p.kind != CURVE or lf is None or getattr(lf, "float_at", None) is None
+                or not isinstance(ref, tuple) or ref[0] not in ("t", "rad", "mid") or not self._on_scan()):
+            return None
+        k = ref[1]
+        if not 0 <= k < len(p.points):
+            return None
+        a = lf.anchor(p.points[k])
+        return None if a is None else a[0][lf.frame.k]
+
+    def _float_handles(self, p):
+        """v0.39.4 (Romain, 7 déc 6 h 39: « les poignées ne doivent pas se snap au
+        scan »): a handle is drawn and picked at its point's depth, in the air,
+        not dropped onto the scan under it."""
+        lf = getattr(self.scene, "lifter", None)
+        if p is None or p.kind != CURVE or lf is None or getattr(lf, "float_at", None) is None:
+            return
+        try:
+            grabs = p.grab_points()
+        except Exception:  # noqa: BLE001
+            return
+        for ref, pos in grabs:
+            w = self._handle_depth(p, ref)
+            if w is not None and lf.anchor(pos) is None:
+                lf.float_at(pos, w)
+
+    def _handle_world(self, p, ref, ev):
+        """The mouse on the plane of the handle's depth (it stays under the mouse),
+        else ev.world."""
+        w = self._handle_depth(p, ref)
+        lf = getattr(self.scene, "lifter", None)
+        if w is not None and getattr(ev, "ray", None) is not None:
+            uv = lf.plane_uv(ev.ray, w)
+            if uv is not None:
+                return uv
+        return ev.world
 
     def _anchor_line(self, line, raw, every=4):
         """v0.38.8 (PC test of 0.38.7: every point of the Freehand line anchored
@@ -4507,6 +4549,7 @@ class Session:
             ov.badges.append((_badge_anchor(p), str(p.segments)))
         elif p is not None:
             self._anchor_derived(p)
+            self._float_handles(p)
             line, closed = p.polyline()
             ov.pending_line, ov.pending_closed = line, closed
             if p.kind == CIRCLE and len(p.points) == 2:

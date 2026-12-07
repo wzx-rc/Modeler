@@ -243,7 +243,9 @@ def lay(surface, anchors, step, offset=0.0, closed=False, smooth=0.15, sink=None
             nrm.append(_unit(_lerp(guides[a][1], guides[b][1], t)))
     # dense samples, every `step`, the points of the line kept
     dense, dn, fixed = [], [], []
+    at = []         # v0.39.4: index in the dense line of each point of base
     for i in range(len(pts) - 1):
+        at.append(len(dense))
         a, b = pts[i], pts[i + 1]
         k = max(1, int(math.ceil(_len(_sub(b, a)) / max(step, 1e-9))))
         k = min(k, 400)
@@ -281,16 +283,26 @@ def lay(surface, anchors, step, offset=0.0, closed=False, smooth=0.15, sink=None
             h1 = height(surface, dense[b], dn[b], max(4.0 * step, 1.0)) or 0.0
             hs = [h + h1 * (j / float(b - a)) for j, h in enumerate(hs)]
         heights[a:b + 1] = hs
+    at = at[:m] if closed else at + [len(dense) - 1]
     if view is not None:
         # depth and offset along the sight line: the line stays exactly where
         # it is drawn on the screen, just in front of the scan, `offset` away
         # from it (measured along the normal)
         out = [_add(p, _mul(sv, h + offset / max(abs(_dot(sv, nv)), 0.35)))
                for p, sv, nv, h in zip(dense, dn, nrm_dense, heights)]
-        if closed:
-            out.pop()
-        return out
-    out = [_add(p, _mul(nv, h + offset)) for p, nv, h in zip(dense, dn, heights)]
+    else:
+        out = [_add(p, _mul(nv, h + offset)) for p, nv, h in zip(dense, dn, heights)]
     if closed:
         out.pop()
-    return out
+    return Laid(out, at)
+
+
+class Laid(list):
+    """v0.39.4: the dense line laid, and `at`: the index in it of each point of
+    the drawing (its vertices sit ON the line, not dropped along the axis:
+    PC test of 0.39.3, Romain 6 h 39 « C'est quoi ces points toujours là ? »,
+    the dots of the line beside it, and the Fill's contour off the line)."""
+
+    def __init__(self, pts, at):
+        super().__init__(pts)
+        self.at = list(at)

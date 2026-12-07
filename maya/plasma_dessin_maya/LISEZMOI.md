@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.39.3)
+# PLASMA · Force Lines (v0.39.4)
+
+Fait en v0.39.4 (Romain, 6 h 39, Pen fermée sur la plaque de la mâchoire) : les points roses d'un dessin enregistré (sommets du futur bord) sont les points de la ligne posée (ils étaient relevés le long de l'axe, à côté d'elle) ; les poignées de Draw Curve (tangentes de Pen, rayon de Round) restent à la profondeur de leur point, en l'air, au lieu de tomber sur le scan, et suivent la souris sur ce plan ; poignées jaune vif sur un anneau sombre, plus grosses ; **Fill d'une forme seule concave** (V, L, encoche) : coupée depuis ses coins rentrants jusqu'au bord d'en face, puis remplie en patchs soudés (la plaque : 306 quads, aucun retourné, angle mini 31°). 480 tests.
 
 Fait en v0.39.3 (Romain, 6 h 24 : « il fallait supprimer Arcs mais garder Pen » ; essai de la 0.39.2) : palette Points / Round / Pen / Lazy (Arcs retiré, Pen revenu) ; Round : la poignée de rayon est poussée hors du coin le long de la bissectrice (au moins 1/5 du côté le plus court de la courbe : sur un coin presque plat, les deux poignées étaient à 3 px), le rayon suit la main un pour un (30 px menaient au maximum), message du rayon pendant le glissé ; Lazy : l'intensité lisse aussi l'ajustement (×1 à 0 %, ×7 à 100 %) ; Arcs : plus d'arête de longueur 0. 472 tests.
 

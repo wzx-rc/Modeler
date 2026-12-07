@@ -769,6 +769,7 @@ class Lifter:
         self._prims = {}    # circles / rectangles kept flat (scene.primitive)
         self._anchors = {}  # v0.38.0: (u, v) -> (3D point on the scan, normal) where it was taken
         self._near = {}     # cell -> keys of _anchors (near_anchor)
+        self._floats = {}   # v0.39.4: (u, v) -> depth of a handle (not on the scan)
         # v0.38.0: (eye, view direction, ortho) of the view the cursor is in:
         # lines are pressed on the scan along the line of sight (pose3d.lay)
         self.view = None
@@ -777,6 +778,7 @@ class Lifter:
     def remember(self, p, p3, n):
         if len(self._anchors) > 200000:
             self._anchors.clear()
+            self._floats.clear()
             self._near.clear()
         k = _akey(p)
         if k not in self._anchors:
@@ -826,6 +828,31 @@ class Lifter:
                 self.remember(p, p3, p.n)    # v0.38.4: kept for the save (plain lists there)
             return (p3, p.n)
         return self._anchors.get(_akey(p))
+
+    # ---- v0.39.4: handles off the scan
+    def float_at(self, p, depth):
+        """A handle at (u, v) = p is drawn at `depth` along the axis (its point's
+        own), not dropped onto the scan (Romain, 7 déc 6 h 39: « les poignées ne
+        doivent pas se snap au scan »)."""
+        if len(self._floats) > 4000:
+            self._floats.clear()
+        self._floats[_akey(p)] = float(depth)
+
+    def floating(self, p):
+        w = self._floats.get(_akey(p)) if self._floats else None
+        return None if w is None else self.frame.to3d(p[0], p[1], w)
+
+    def plane_uv(self, ray, depth):
+        """(u, v) where the mouse ray meets the plane of the axis at `depth` (a
+        handle dragged stays under the mouse), or None."""
+        if ray is None:
+            return None
+        (o, d), k = ray, self.frame.k
+        if abs(d[k]) < 1e-9:
+            return None
+        t = (depth - o[k]) / d[k]
+        q = (o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t)
+        return self.frame.to2d(q)
 
     def off_anchor(self, p3, n):
         """v0.38.6: the place on the scan where a point was taken, offset like
@@ -880,6 +907,7 @@ class Lifter:
         self._drapes.clear()
         self._prims.clear()
         self._anchors.clear()
+        self._floats.clear()
         self._near.clear()
 
     def set_plane(self, plane):
@@ -892,6 +920,7 @@ class Lifter:
         self._drapes.clear()
         self._prims.clear()
         self._anchors.clear()
+        self._floats.clear()
         self._near.clear()
 
     def forget(self):
@@ -900,6 +929,7 @@ class Lifter:
         self._drapes.clear()
         self._prims.clear()
         self._anchors.clear()
+        self._floats.clear()
         self._near.clear()
 
     def set_offset(self, offset):
@@ -914,6 +944,7 @@ class Lifter:
         self._drapes.clear()
         self._prims.clear()
         self._anchors.clear()
+        self._floats.clear()
         self._near.clear()
 
     def sample(self, p):
@@ -952,6 +983,9 @@ class Lifter:
         a = self.anchor(p)
         if a is not None:
             return self.off_anchor(a[0], a[1])
+        f = self.floating(p)
+        if f is not None:
+            return f
         hit = self.sample(p)
         if hit is None:
             return self.frame.to3d(p[0], p[1], self.mid_depth() if fallback is None else fallback)
@@ -999,6 +1033,11 @@ class Lifter:
             hit = self.anchor(p)
             if hit is not None:
                 out[i] = self.off_anchor(hit[0], hit[1])
+                known.append(i)
+                continue
+            f = self.floating(p)
+            if f is not None:
+                out[i] = f
                 known.append(i)
                 continue
             hit = self.sample_near(p) if near else self.sample(p)

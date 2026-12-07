@@ -890,7 +890,8 @@ class Controller:
         try:
             key = (tuple(view.modelViewMatrix()), tuple(view.projectionMatrix()), view.portWidth(), port_h,
                    id(lifter.surface), lifter.offset, lifter.frame.name,
-                   len(getattr(lifter, "_anchors", ())), lifter.view)   # v0.38.6: handles on their anchors
+                   len(getattr(lifter, "_anchors", ())), lifter.view,   # v0.38.6: handles on their anchors
+                   len(getattr(lifter, "_floats", ())))                  # v0.39.4: handles in the air
         except Exception:  # noqa: BLE001 - vue sans matrices lisibles : pas de mémoire
             return None
         if key != self._proj_key:

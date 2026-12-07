@@ -154,12 +154,35 @@ def fill_regions(components, rings=0, respect_segments=True, density=None, lines
     res, why = fill_lines(components, rings=rings, respect_segments=respect_segments, density=density,
                           support=support) if lines else (None, None)
     if res is None:
-        res = _fill_regions(components, rings=rings, respect_segments=respect_segments, density=density)
+        try:
+            res = _fill_regions(components, rings=rings, respect_segments=respect_segments, density=density)
+        except FillError:
+            # v0.39.4 (Romain, 7 déc 6 h 39: « Les Fill ne fonctionnent jamais »): a
+            # single concave shape (V, L, notch) is cut from its inner corners
+            # into patches, the way it would be done by hand
+            res = _fill_cut(components, rings, respect_segments, density, support)
+            if res is None:
+                raise
         if why:
             res.info["lines_note"] = why
     if closing is not None:
         res.info["closing"] = closing
     return res
+
+
+def _fill_cut(components, rings, respect_segments, density, support):
+    """v0.39.4: one closed shape alone, filled after cuts from its inner corners
+    (core/autocut), or None."""
+    from .autocut import fill_cut
+    from .lignes import fill_lines
+    comps = [c for c in components if len(c.get("points") or ()) >= 2]
+    if len(comps) != 1 or not comps[0].get("closed") or len(comps[0]["points"]) < 4:
+        return None
+    try:
+        return fill_cut(comps[0], fill_lines, rings=rings, respect_segments=respect_segments,
+                        density=density, support=support)
+    except Exception:  # noqa: BLE001 - the usual message stays
+        return None
 
 
 def _fill_regions(components, rings=0, respect_segments=True, density=None):

@@ -31,6 +31,9 @@ GREY = om.MColor((0.62, 0.66, 0.70, 0.9))
 DARK = om.MColor((0.08, 0.10, 0.12, 1.0))
 EDGE_BLUE = om.MColor((0.36, 0.62, 1.0, 1.0))   # v0.32.0: flat-line handles of a Bevel Path
 WARN = om.MColor((1.0, 0.62, 0.35, 1.0))
+# v0.39.4 (Romain, 7 déc 6 h 39: « Les poignées sont très peu visibles de cette
+# couleur »): handles bright yellow on a dark ring, seen on the light grey scan
+HANDLE = om.MColor((1.0, 0.86, 0.12, 1.0))
 GUIDE = om.MColor((0.67, 0.55, 1.0, 1.0))      # lignes guides internes
 GUIDE_DIM = om.MColor((0.67, 0.55, 1.0, 0.45))
 # Flat plane (v0.19, Romain: "gris foncé et plus transparent"): dark grey,
@@ -391,8 +394,8 @@ class PreviewOverride(omr.MPxDrawOverride):
                              vy + (q.y / q.w + 1.0) * 0.5 * vh)
 
         # Poignées de tangente des courbes, en pointillés sable.
-        dm.setColor(SAND)
-        dm.setLineWidth(1.0)
+        dm.setColor(HANDLE)
+        dm.setLineWidth(1.6)
         for a, b in ov.control_lines:
             dm.line(w3c(a), w3c(b))
 
@@ -432,13 +435,15 @@ class PreviewOverride(omr.MPxDrawOverride):
             if s is None:
                 continue
             if role == "fixed":
-                dm.setColor(SAND)
-                dm.circle2d(s, 5.0, True)
+                dm.setColor(DARK)
+                dm.circle2d(s, 7.0, True)
+                dm.setColor(HANDLE)
+                dm.circle2d(s, 5.5, True)
             elif role == "mobile":
                 dm.setColor(DARK)
-                dm.circle2d(s, 3.5, True)
+                dm.circle2d(s, 4.0, True)
                 dm.setColor(accent)
-                dm.circle2d(s, 3.5, False)
+                dm.circle2d(s, 4.0, False)
             elif role == "anchor":
                 dm.setColor(accent)
                 dm.rect2d(s, om.MVector(0, 1, 0), 4.0, 4.0, True)
@@ -455,11 +460,15 @@ class PreviewOverride(omr.MPxDrawOverride):
                     dm.setColor(EDGE_BLUE)
                     dm.rect2d(s, om.MVector(1, 1, 0), 4.5, 4.5, True)
             elif role == "grip":  # point saisi sur la courbe
-                dm.setColor(SAND)
-                dm.circle2d(s, 4.0, True)
+                dm.setColor(DARK)
+                dm.circle2d(s, 7.0, True)
+                dm.setColor(WHITE)
+                dm.circle2d(s, 5.0, True)
             elif role == "tangent":
-                dm.setColor(SAND)
-                dm.circle2d(s, 3.0, True)
+                dm.setColor(DARK)
+                dm.circle2d(s, 6.5, True)
+                dm.setColor(HANDLE)
+                dm.circle2d(s, 5.0, True)
             elif role in ("move", "move_hot"):
                 # Centre handle that moves the whole shape: a cross with a ring.
                 big = role == "move_hot"
@@ -473,12 +482,15 @@ class PreviewOverride(omr.MPxDrawOverride):
                 dm.line2d(om.MPoint(s.x, s.y - arm), om.MPoint(s.x, s.y - r))
                 dm.line2d(om.MPoint(s.x, s.y + r), om.MPoint(s.x, s.y + arm))
             elif role == "hot":
-                dm.setColor(SAND)
-                dm.circle2d(s, 8.0, False)
-                dm.circle2d(s, 4.0, True)
+                dm.setColor(DARK)
+                dm.circle2d(s, 9.0, True)
+                dm.setColor(WHITE)
+                dm.circle2d(s, 7.0, True)
             else:
+                dm.setColor(DARK)
+                dm.circle2d(s, 7.0, True)
                 dm.setColor(accent)
-                dm.circle2d(s, 4.0, True)
+                dm.circle2d(s, 5.5, True)
 
         # Classic handles: always on top, a fixed size in pixels (SplitIt V2):
         # a dark ring under a green disc, white and bigger when hot, a square for
@@ -712,7 +724,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.39.3", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.39.4", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,
