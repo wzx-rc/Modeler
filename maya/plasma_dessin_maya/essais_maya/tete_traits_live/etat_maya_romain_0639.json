@@ -1,0 +1,37 @@
+{
+ "note": "Lecture seule dans le Maya ouvert de Romain vers 06:55 (heure du PC), rien modifie, rien selectionne, pas de capture. ATTENTION : la scene ouverte n est plus HEAD_BOSS.mb mais ORK_V3.ma, et elle ne contient aucun dessin PLASMA (scene.components() vide, pas de groupe PLASMA_lines). La Draw Curve fermee en Pen sur la plaque de la machoire (capture de 06:39) n existe donc plus dans ce Maya : ses donnees (points, tangents, tin, surface, draw3d) n ont pas pu etre relevees. A 06:40, encore dans HEAD_BOSS.mb, la courbe etait deja supprimee (derniere action annulable : doDelete). Le reste de l etat (outil, reglages, lifter, camera) est celui de la session PLASMA au moment de la lecture, dans ORK_V3.ma.",
+ "version": "0.39.3",
+ "scene": "ORK_V3.ma",
+ "scene_modifiee": true,
+ "outil": "curve",
+ "message": "No clean fill found for this single shape (64 flipped quads, 161 points outside): shape too irregular for this algorithm",
+ "editing": null,
+ "pending": null,
+ "plane_mode": false,
+ "auto_side": true,
+ "offset": 0.1,
+ "reglages": {"grid_snap": false, "grid_step": 1.0, "point_snap": false, "snap_px": 12.0, "drag_px": 4.0, "px_per_segment": 12.0, "circle_segments": 16, "circle_min": 3, "circle_max": 64, "curve_min": 1, "curve_max": 64, "freehand_px_per_segment": 40.0, "freehand_tolerance_px": 5.0, "stroke_step_px": 2.0, "freehand_auto": false, "curve_auto": false, "auto_edit": true, "pick_px": 8.0, "freehand_step_px": 16.0, "arc_segments": 8, "fillet_segments": 6, "scan_fit": true, "fit_angle": 18.0, "fit_tolerance": 0.0, "fit_phase": 0.0, "circle_from": "center", "min_length": 0.0001, "classic_mode": "smooth", "curve_mode": "pen", "round_radius": 0.0, "lazy_rope_px": 20.0, "lazy_tolerance": 2.5},
+ "lifter": {
+  "name": "|HEAD_GPT_Origin1",
+  "surface": "MayaMeshSurface",
+  "plane": null,
+  "offset": 0.1,
+  "frame": {"name": "-X", "k": 0, "sign": -1, "label": "Left (-X)", "iu": 2, "iv": 1},
+  "view": [[-91.38844074293904, 106.18155555960466, 96.36639337214868], [0.7384818711303955, -0.07912639603015278, -0.6696144707688367], false]
+ },
+ "composants": [],
+ "donnees": {},
+ "noeuds_plasma_dans_la_scene": [["|NEON_Head_1_PLASMA_Info", "transform"], ["|PLASMA_Info", "transform"], ["|PLASMA_Info|PLASMA_InfoShape", "mesh"]],
+ "derniere_action_annulable": "select -r BODY_UPDATE_Imported_geo",
+ "camera": {
+  "nom": "|persp|perspShape",
+  "matrice": [-0.8151277957468404, 6.938893903907228e-18, -0.5792811723169476, 0.0, -0.05188100591870353, 0.9959813380685959, 0.07300366733221436, 0.0, 0.5769532371221785, 0.0895610083635126, -0.8118520727048433, 0.0, 31.796386836730445, 28.061410208139314, -40.240836155154184, 1.0],
+  "eye": [31.796386836730445, 28.061410208139314, -40.240836155154184],
+  "viewDirection": [-0.5769532371221785, -0.0895610083635126, 0.8118520727048433],
+  "up": [-0.05188100591870353, 0.9959813380685959, 0.07300366733221436],
+  "port": [3198, 1856],
+  "ortho": false,
+  "focale": 34.99999999999998,
+  "centre_d_interet": 54.996725325899604
+ }
+}
