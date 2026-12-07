@@ -1208,6 +1208,21 @@ class Lifter:
                 t = (acc[i] - acc[a]) / max(acc[b] - acc[a], 1e-12)
                 w = guide[a][0][fr.k] + (guide[b][0][fr.k] - guide[a][0][fr.k]) * t
             base.append(fr.to3d(p[0], p[1], w))
+        # v0.40.5 (Romain, 7 déc 10 h 35: « les points de force sont bien snap sur le
+        # mesh [...] les points de segmentation doivent surtout interpoler entre 2
+        # points, le scan doit juste guider un peu la forme »): between two force
+        # points (anchors) the line is pure: interpolated, bent by the scan's
+        # curvature at both ends, lifted in one smooth bump only where the scan
+        # would hide it. No point between is pressed onto the scan.
+        keys = {i: (tuple(a[0]), tuple(a[1])) for i, a in enumerate(anchors) if a is not None}
+        if hints is None and len(keys) >= 2 and (closed or (0 in keys and len(points) - 1 in keys)):
+            try:
+                pure = pose3d.pure_line(self.scan, base, keys, self.drape_step() * coarse,
+                                        offset=self.lift_offset, closed=closed, view=self.view)
+            except Exception:  # noqa: BLE001 - the pressed line then
+                pure = None
+            if pure is not None:
+                return pure
         # the anchors are fixed; the hints only guide the depth and the normals
         nrm = [None if g is None else (None, g[1]) for g in guide]
         return pose3d.lay(self.scan, anchors, self.drape_step() * coarse, offset=self.lift_offset,

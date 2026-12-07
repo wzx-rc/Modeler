@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.40.4)
+# PLASMA · Force Lines (v0.40.5)
+
+Fait en v0.40.5 (Romain, 7 déc 10 h 35, scène lue : 256 points de segmentation sur 404 collés au scan, 205° de zigzag sur un tronçon) : **sur le scan, ligne pure entre les points de force** : les points posés (ancres) restent sur le scan ; entre deux, la ligne est interpolée, courbée par la courbure du scan aux deux bouts (`pose3d.pure_line`, déjà utilisée par cercle / rectangle), levée d'une seule bosse douce là où le scan la cacherait ; plus aucun point de segmentation pressé sur le scan (`Lifter._lay`). Même ligne à l'aperçu et à l'enregistrement. Rejeu des ancres de sa courbe hors Maya (sans le scan) : les angles restants hors points de force sont ceux de la Bézier à 6 segments. WZX_Retopo_0.1.5. 515 tests.
 
 Fait en v0.40.4 (Romain, 7 déc 9 h 55) : **WZX Retopo, une Pen ouverte en édition ne se continue plus** : pas de ligne d'aperçu vers le curseur, un clic près de la ligne ne pose pas de point (`session._edit_only`) ; pour la prolonger, reprendre l'outil Pen. **Pen, Maj + glisser sur un point Bézier** : le point redevient un coin (poignées retirées) puis s'arrondit. **Points restés au sol** sous une ligne levée en Ground : ses points sont dessinés sur la ligne levée (`dessin_vue`). WZX_Retopo_0.1.4. 513 tests.
 
