@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.41.11)
+# PLASMA · Force Lines (v0.41.12)
+
+Fait en v0.41.12 (Romain, 7 déc 16 h 46 : « désactive le relax par défaut ») : case Relax de PATCH décochée à l'ouverture de la palette WZX. WZX_Retopo_0.2.12.
 
 Fait en v0.41.11 (Romain, 7 déc 16 h 32 : « on doit pouvoir ajouter plusieurs paths au maillage facilement ») : **Fill d'un trait voisin = il rejoint le maillage existant**. Un trait libre (sélectionné, ou rien de sélectionné) qui se ferme sur une forme déjà dans un Path Container rejoint ce container, et son maillage est refait avec lui : un seul maillage soudé (`controller._neighbour_container`). Si la forme n'a pas encore de maillage, elle vient avec le trait dans le nouveau container (`_neighbour_free`). WZX_Retopo_0.2.11.
 

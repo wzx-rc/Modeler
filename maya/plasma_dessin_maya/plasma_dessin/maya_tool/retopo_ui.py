@@ -451,8 +451,8 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                                 "Off: the algorithm moves them for better matches.")
         pl.addWidget(_row("", self.respect))
         self.relax = Check("Relax")
-        self.relax.setChecked(True)
-        self.ctrl.set_fill_relax(True)     # v0.41.2 (Romain, 7 déc 13 h 59): on by default
+        self.relax.setChecked(False)
+        self.ctrl.set_fill_relax(False)    # v0.41.12 (Romain, 7 déc 16 h 46: « désactive le relax par défaut »)
         self.relax.setToolTip("On: after the Fill, the quads inside are spread out evenly\n"
                               "(same edges; the outline and the lines drawn inside stay put).")
         self.relax.toggled.connect(self.ctrl.set_fill_relax)
