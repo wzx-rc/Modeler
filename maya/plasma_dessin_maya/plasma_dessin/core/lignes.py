@@ -36,6 +36,7 @@ from .fill import FillResult, _along, is_guide, point_in_polygon, quality, signe
 SNAP = 0.03       # bout d'un trait posé sur un autre : à 3 % de la taille
 EXTEND = 0.25     # bout prolongé tout droit jusqu'à un trait : 25 % de la taille au plus
 JUNCTION_BONUS = 40.0   # degrés : un coin là où des traits se rejoignent passe devant
+ROUND_CORNER = 50.0      # v0.41.15: total turn of a rounded run counted as a corner
 MAX_CORNER = 165.0      # degrés : un angle plus ouvert n'est pas un coin
 
 
@@ -437,6 +438,26 @@ def _corners(g, cyc, degree, junctions_first=False, near=0.0):
             score = inner - (JUNCTION_BONUS if junction[i] else 0.0)
         scored.append((score, i))
     scored.sort()
+    if len(scored) < 4:
+        # v0.41.15: a rounded corner turns a little at each of its points; a run
+        # of points turning the same way by ROUND_CORNER or more is one corner,
+        # at its middle (an L whose ends are rounded, cut from its inner corner)
+        taken = {i for _s, i in scored}
+        turn = [180.0 - inner_of[i] for i in range(n)]
+        flat = [i for i in range(n) if turn[i] <= 1.0 or i in taken]
+        if flat:
+            start = flat[0]
+            run, total = [], 0.0
+            for k in range(1, n + 1):
+                i = (start + k) % n
+                if turn[i] > 1.0 and i not in taken:
+                    run.append(i)
+                    total += turn[i]
+                    continue
+                if run and total >= ROUND_CORNER:
+                    scored.append((180.0 - total, run[len(run) // 2]))
+                run, total = [], 0.0
+            scored.sort()
     if len(scored) < 4:
         raise LayoutError("a region of the lines has %d corners, it needs 4: add a line or a corner"
                           % len(scored))

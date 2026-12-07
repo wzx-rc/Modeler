@@ -132,6 +132,45 @@ def alone(components):
             if not any(o is not c and (_inside(c, o) or _inside(o, c)) for o in loops)]
 
 
+SPECK = 0.05
+
+
+def _tiny_runs(pts, sides):
+    """v0.41.15 (bench of 450 Pen shapes): when tiny rounded points are most of
+    the outline's points they are the median side and stay. Reference = the side
+    reached at half the outline's length; a run of sides shorter than SPECK of
+    it, whose whole length is too, is one point (its middle). A real rounded
+    corner is longer than that and keeps its points."""
+    n = len(pts)
+    if n < 6:
+        return pts
+    half, acc, ref = 0.5 * sum(sides), 0.0, sides[-1]
+    for sd in sides:
+        acc += sd
+        if acc >= half:
+            ref = sd
+            break
+    tol = SPECK * ref
+    side = [math.hypot(pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1]) for i in range(n)]
+    if all(sd < tol for sd in side):
+        return pts
+    start = next(i for i in range(n) if side[i] >= tol)      # a long side: runs never wrap
+    keep, run = [], []
+    for k in range(1, n + 1):
+        i = (start + k) % n                                    # point i, then side i
+        run.append(i)
+        if side[i] < tol:
+            continue
+        length = sum(side[j] for j in run[:-1])
+        if len(run) > 1 and length < tol:
+            keep.append(run[len(run) // 2])
+        else:
+            keep.extend(run)
+        run = []
+    keep = sorted(set(keep))
+    return [pts[i] for i in keep] if len(keep) >= 4 else pts
+
+
 def _no_specks(c):
     """v0.41.13 (relevé 1736 : un point arrondi de rayon 0,012 donnait des côtés
     de 0,003 cm) : points of a closed Draw Curve closer than 5 % of its median
@@ -150,6 +189,7 @@ def _no_specks(c):
         out.append(p)
     if len(out) > 3 and math.hypot(out[0][0] - out[-1][0], out[0][1] - out[-1][1]) < tol:
         out.pop()
+    out = _tiny_runs(out, sides)
     if len(out) == n or len(out) < 4:
         return c
     new = dict(c)
@@ -219,6 +259,16 @@ def fill_regions(components, rings=0, respect_segments=True, density=None, lines
             res = _fill_cut(components, rings, respect_segments, density, support)
             if res is None:
                 raise
+        else:
+            if lines and float(res.info.get("min_angle", 90.0)) < POOR_ANGLE:
+                # v0.41.15: a concave shape filled in one block squeezes its quads
+                # into the inner corners (6-13° on V and notches): the cut patches
+                # are tried too, the better mesh is kept. Not with lines=False (a
+                # cut adds border points: a shape closed on its neighbour must keep
+                # exactly the points it shares)
+                cut = _fill_cut(components, rings, respect_segments, density, support)
+                if cut is not None and _better(cut.info, res.info):
+                    res = cut
         if why:
             res.info["lines_note"] = why
     if closing is not None:
@@ -229,6 +279,16 @@ def fill_regions(components, rings=0, respect_segments=True, density=None, lines
         res.vertices = _relax_even(res.vertices, res.faces, components, support)
         res.info["relaxed"] = True
     return res
+
+
+POOR_ANGLE = 20.0
+
+
+def _better(a, b):
+    """True when the fill info a beats b (fewer bad quads, then wider smallest angle)."""
+    def bad(i):
+        return int(i.get("flipped", 0) or 0) + int(i.get("outside", 0) or 0)
+    return (bad(a), -float(a.get("min_angle", 0.0))) < (bad(b), -float(b.get("min_angle", 0.0)))
 
 
 def _fill_shared(components, pairs, rings, respect_segments, density, lines, support, size, relax):
