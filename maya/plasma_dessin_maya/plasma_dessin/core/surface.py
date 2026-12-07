@@ -151,6 +151,77 @@ def side_facing(normal):
     return ("+" if normal[k] >= 0 else "-") + "XYZ"[k]
 
 
+def _bow_at(bow, t):
+    """The bow at t (0..1 along the span): its values joined by a smooth curve."""
+    n = len(bow) - 1
+    x = max(0.0, min(1.0, t)) * n
+    i = min(n - 1, int(x))
+    f = x - i
+    p0 = bow[i - 1] if i > 0 else 2.0 * bow[0] - bow[1]
+    p1, p2 = bow[i], bow[i + 1]
+    p3 = bow[i + 2] if i + 2 <= n else 2.0 * bow[n] - bow[n - 1]
+    return 0.5 * ((2.0 * p1) + (p2 - p0) * f + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * f * f
+                  + (3.0 * p1 - p0 - 3.0 * p2 + p3) * f * f * f)
+
+
+def _smooth3(values, weights, stiff):
+    """values smoothed between two ends held at zero: the least squares of the
+    weighted gaps to `values` plus stiff x (third differences)^2. Seven bands,
+    solved without pivot (the system is symmetric positive)."""
+    n = len(values)
+    m = n + 2
+    # bands of D3' D3 over the n inner values (the two ends are zero)
+    A = [[0.0] * 7 for _ in range(n)]          # A[i][3 + d] = entry (i, i + d)
+    for j in range(m - 3):
+        row = ((j, -1.0), (j + 1, 3.0), (j + 2, -3.0), (j + 3, 1.0))
+        for ia, ca in row:
+            if not 1 <= ia <= n:
+                continue
+            for ib, cb in row:
+                if 1 <= ib <= n:
+                    A[ia - 1][3 + ib - ia] += stiff * ca * cb
+    y = [0.0] * n
+    floor = 1e-6 * stiff + 1e-12
+    for i in range(n):
+        A[i][3] += weights[i] + floor
+        y[i] = weights[i] * values[i]
+    for i in range(n):
+        piv = A[i][3]
+        for r in range(i + 1, min(n, i + 4)):
+            f = A[r][3 + i - r] / piv
+            if f == 0.0:
+                continue
+            for c in range(i, min(n, i + 4)):
+                A[r][3 + c - r] -= f * A[i][3 + c - i]
+            y[r] -= f * y[i]
+    x = [0.0] * n
+    for i in range(n - 1, -1, -1):
+        v = y[i]
+        for c in range(i + 1, min(n, i + 4)):
+            v -= A[i][3 + c - i] * x[c]
+        x[i] = v / A[i][3]
+    return x
+
+
+def _solve(A, y):
+    """Small dense system A x = y (Gauss, partial pivot), or None when singular."""
+    n = len(y)
+    M = [list(A[i]) + [y[i]] for i in range(n)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(M[r][c]))
+        if abs(M[p][c]) < 1e-14:
+            return None
+        M[c], M[p] = M[p], M[c]
+        for r in range(c + 1, n):
+            f = M[r][c] / M[c][c]
+            for k in range(c, n + 1):
+                M[r][k] -= f * M[c][k]
+    x = [0.0] * n
+    for c in range(n - 1, -1, -1):
+        x[c] = (M[c][n] - sum(M[c][k] * x[k] for k in range(c + 1, n))) / M[c][c]
+    return x
+
+
 class TriangleSurface:
     """Surface en Python pur (tests, rendus hors Maya) : triangles + une grille
     2D par axe de projection, construite à la demande."""
@@ -1290,6 +1361,8 @@ class Lifter:
         # curvature at both ends, lifted in one smooth bump only where the scan
         # would hide it. No point between is pressed onto the scan.
         keys = {i: (tuple(a[0]), tuple(a[1])) for i, a in enumerate(anchors) if a is not None}
+        taken = dict(keys)       # where the force points were taken, before their own offset
+        rises = {}
         if self.rise is not None:
             # v0.40.6: each force point at its own offset from the scan
             for i in list(keys):
@@ -1300,9 +1373,10 @@ class Lifter:
                 if h:
                     A, n = keys[i]
                     keys[i] = ((A[0] + n[0] * h, A[1] + n[1] * h, A[2] + n[2] * h), n)
+                    rises[i] = h
         if getattr(self, "follow_scan", False) and hints is None and keys and self.scan is not None:
             try:
-                laid = self._follow(points, keys, closed, coarse)
+                laid = self._follow(points, taken, closed, coarse, rises)
             except Exception:  # noqa: BLE001 - the pure line then
                 laid = None
             if laid is not None:
@@ -1461,89 +1535,170 @@ class Lifter:
             self._drapes[key] = hit
         return hit
 
-    def _follow(self, points, keys, closed, coarse, passes=6):
-        """v0.41.3 (Romain, 7 déc 14 h 07-14 h 10, sphère : « Un Bevel point
-        détruit le reste de la courbe », « Le path ne suit pas du tout » ; le
-        Fill, lui, suivait) : WZX Retopo, the line is laid where the Fill puts
-        its border: each sample of the drawn curve on the scan along the axis of
-        the drawing's own plane, the force points exactly where they were
-        taken. Its depth is smoothed without ever going under the scan (it
-        steps over dips and noise, the scan only guides it), then offset along
-        the scan's normal. Returns Laid, or None (too little of it on the scan)."""
+    def _follow(self, points, keys, closed, coarse, heights=None):
+        """WZX Retopo: the line between the force points, in 3D.
+
+        v0.41.5 (Romain, 7 déc 14 h 46, tête : « la ligne entre 2 points vrille
+        quand je bouge le curseur [...] il ne devrait rien y avoir d'autre qu'une
+        interpolation entre les points », « simplifier le calcul et rendre plus
+        robuste le Pen Draw ») : one rule for every span between two force
+        points (keys: index -> (place on the scan, normal)):
+
+        - its shape seen from the drawing is the drawn curve, nothing else;
+        - its depth goes straight from one force point to the other, plus ONE
+          smooth bow (_span_bow: a few readings of the scan under the span,
+          smoothed until only its curvature is left). The scan gives the curvature, never the detail:
+          no point between is pressed on it, so a rough scan, a hole or a moving
+          handle cannot shake the line;
+        - it is offset along a normal turned from one force point to the other.
+
+        (v0.41.3 read the scan under each point of the line: fine on the smooth
+        sphere, 18 kinks over 20 deg and 2 cm of travel for 0.06 cm of handle on
+        the head.) heights: index -> offset of that force point above the scan.
+        Returns Laid (the dense line, and the index in it of each point)."""
         from . import pose3d
         fr = self.frame
         n = len(points)
-        if n < 2:
+        if n < 2 or not keys:
             return None
-        pts = list(points) + ([points[0]] if closed else [])
-        step = max(self.drape_step() * coarse, 1e-9)
-        dense, at, key_at = [], [], {}
-        for i in range(len(pts) - 1):
-            at.append(len(dense))
-            if i in keys:
-                key_at[len(dense)] = keys[i]
-            a, b = pts[i], pts[i + 1]
-            k = min(200, max(1, int(math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / step))))
-            for j in range(k):
-                dense.append((a[0] + (b[0] - a[0]) * j / float(k), a[1] + (b[1] - a[1]) * j / float(k)))
-        if closed:
-            if 0 in keys:
-                key_at[len(dense)] = keys[0]
-        else:
-            at.append(len(dense))
-            if n - 1 in keys:
-                key_at[len(dense)] = keys[n - 1]
-        dense.append(pts[-1])
-        hits = []
-        for j, q in enumerate(dense):
-            if j in key_at:
-                hits.append(key_at[j])
-                continue
-            h = self.sample_near(q)
-            hits.append(None if h is None else (tuple(h[0]), tuple(h[1])))
-        if sum(1 for h in hits if h is not None) < max(2, len(hits) // 3):
-            return None
-        m = len(dense)
-        # fill the holes (off the scan) with the depth of the neighbours
-        raw = [None if h is None else fr.coord(h[0]) for h in hits]
-        known = [j for j in range(m) if raw[j] is not None]
-        nrm = [None if h is None else h[1] for h in hits]
-        for j in range(m):
-            if raw[j] is None:
-                a = max((k for k in known if k < j), default=None)
-                b = min((k for k in known if k > j), default=None)
-                if a is None or b is None:
-                    c = a if b is None else b
-                    raw[j], nrm[j] = raw[c], nrm[c]
-                else:
-                    t = (j - a) / float(b - a)
-                    raw[j] = raw[a] + (raw[b] - raw[a]) * t
-                    nrm[j] = pose3d._unit(pose3d._lerp(nrm[a], nrm[b], t), nrm[a])
+        heights = heights or {}
         sign = fr.sign
-        d = [r * sign for r in raw]          # larger = nearer the eye
-        floor = list(d)
-        fixed = set(key_at)
-        for _ in range(passes):
-            new = list(d)
-            for j in range(m):
-                if j in fixed or (not closed and j in (0, m - 1)):
-                    continue
-                a = d[j - 1] if j > 0 else d[-2]
-                b = d[j + 1] if j < m - 1 else d[1]
-                new[j] = max(floor[j], 0.25 * a + 0.5 * d[j] + 0.25 * b)
-            d = new
-        off = self.lift_offset
-        out = []
-        for j, q in enumerate(dense):
-            if j in key_at:
-                p3 = key_at[j][0]
-            else:
-                p3 = fr.to3d(q[0], q[1], d[j] * sign)
-            nv = nrm[j] or fr.w()
-            out.append(pose3d._add(p3, pose3d._mul(nv, off)))
+        m = n if closed else n - 1                       # segments of the drawn line
+        seg = [math.hypot(points[(i + 1) % n][0] - points[i][0], points[(i + 1) % n][1] - points[i][1])
+               for i in range(m)]
+        order = sorted(k for k in keys if 0 <= k < n)
+        if not order:
+            return None
+        spans = []                                       # (first segment, segments, key before, key after)
         if closed:
-            out.pop()
+            for c, ia in enumerate(order):
+                ib = order[(c + 1) % len(order)]
+                spans.append((ia, (ib - ia) % n or n, ia, ib))
+        else:
+            if order[0] > 0:
+                spans.append((0, order[0], None, order[0]))
+            spans += [(ia, ib - ia, ia, ib) for ia, ib in zip(order, order[1:])]
+            if order[-1] < n - 1:
+                spans.append((order[-1], n - 1 - order[-1], order[-1], None))
+        where = [None] * m                               # segment -> (profile, t at its start, t at its end)
+        for first, count, ia, ib in spans:
+            idx = [(first + j) % m if closed else first + j for j in range(count)]
+            total = sum(seg[i] for i in idx) or 1e-12
+            ka, kb = keys.get(ia), keys.get(ib)
+            ka, kb = ka or kb, kb or ka
+            da, db = fr.coord(ka[0]) * sign, fr.coord(kb[0]) * sign      # larger = nearer the eye
+            bow = None
+            if ia is not None and ib is not None:
+                line = [points[i] for i in idx] + [points[(idx[-1] + 1) % n]]
+                bow = self._span_bow(line, da, db)
+            prof = (da, db, bow, tuple(ka[1]), tuple(kb[1]),
+                    float(heights.get(ia, 0.0) if ia is not None else heights.get(ib, 0.0)),
+                    float(heights.get(ib, 0.0) if ib is not None else heights.get(ia, 0.0)))
+            run = 0.0
+            for i in idx:
+                where[i] = (prof, run / total, (run + seg[i]) / total)
+                run += seg[i]
+        off = self.lift_offset
+        step = max(self.drape_step() * coarse, 1e-9)
+
+        def place(q, prof, t):
+            da, db, bow, na, nb, ha, hb = prof
+            d = da + (db - da) * t
+            if bow is not None:
+                d += _bow_at(bow, t)
+            nv = pose3d._unit(pose3d._lerp(na, nb, t), na)
+            return pose3d._add(fr.to3d(q[0], q[1], d * sign), pose3d._mul(nv, off + ha + (hb - ha) * t))
+
+        def at_key(i):
+            p3, nv = keys[i]
+            return pose3d._add(p3, pose3d._mul(nv, off + float(heights.get(i, 0.0))))
+
+        out, at = [], []
+        for i in range(m):
+            prof, t0, t1 = where[i]
+            a, b = points[i], points[(i + 1) % n]
+            at.append(len(out))
+            k = min(200, max(1, int(math.ceil(seg[i] / step))))
+            for j in range(k):
+                if j == 0 and i in keys:
+                    out.append(at_key(i))
+                    continue
+                f = j / float(k)
+                out.append(place((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f), prof, t0 + (t1 - t0) * f))
+        if not closed:
+            at.append(len(out))
+            out.append(at_key(n - 1) if n - 1 in keys else place(points[-1], where[-1][0], 1.0))
         return pose3d.Laid(out, at[:n])
+
+    BOW_SAMPLES = 24      # readings of the scan under a span
+    BOW_WAVE = 0.5        # shortest wave the bow may keep, in spans
+    BOW_OVER = 12.0       # weight of a reading over the line against one under it
+    BOW_PASSES = 10
+
+    def _span_bow(self, line, da, db):
+        """The bow of a span between two force points: what is added to the
+        straight depth da -> db, at BOW_SAMPLES + 2 places evenly spread along
+        the drawn span `line` (zero at both ends: the force points stay where
+        they were taken).
+
+        It is the scan read under the span, then smoothed until nothing shorter
+        than BOW_WAVE spans is left (the change of its curvature is what is
+        penalised: an even bow costs nothing, so a sphere or a cylinder is
+        followed, and the grain of a rough scan is not). A reading far under the
+        line (hole, mouth, gap between two parts) pulls little, so the line
+        steps over it; a wall seen edge-on is not read; where nothing is read
+        the bow carries on. Kept for the span as drawn (a span that does not
+        change is not read again)."""
+        key = ("bow", self.frame.name, tuple(line), round(da, 6), round(db, 6))
+        got = self._cache.get(key)
+        if got is not None:
+            return got
+        fr = self.frame
+        sign = fr.sign
+        w = fr.w()
+        acc = [0.0]
+        for p, q in zip(line, line[1:]):
+            acc.append(acc[-1] + math.hypot(q[0] - p[0], q[1] - p[1]))
+        total = acc[-1]
+        n = self.BOW_SAMPLES
+        rs, trust = [0.0] * n, [0.0] * n
+        if total > 1e-9:
+            j = 0
+            for k in range(n):
+                t = (k + 1) / float(n + 1)
+                run = t * total
+                while j < len(acc) - 2 and acc[j + 1] < run:
+                    j += 1
+                f = (run - acc[j]) / max(acc[j + 1] - acc[j], 1e-12)
+                q = (line[j][0] + (line[j + 1][0] - line[j][0]) * f, line[j][1] + (line[j + 1][1] - line[j][1]) * f)
+                hit = self.sample(q)
+                if hit is None:
+                    continue
+                # a wall seen edge-on has no depth to trust: it fades out (0.3 -> 0.7)
+                x = max(0.0, min(1.0, (abs(_dot(hit[1], w)) - 0.3) / 0.4))
+                r = fr.coord(hit[0]) * sign - (da + (db - da) * t)
+                # deeper under the straight line than a quarter of the span: a hole,
+                # not read at all (it fades out from an eighth)
+                y = max(0.0, min(1.0, (r / total + 0.25) / 0.125))
+                rs[k] = max(-0.25 * total, min(0.5 * total, r))
+                trust[k] = x * x * (3.0 - 2.0 * x) * y * y * (3.0 - 2.0 * y)
+        bow = (0.0,) * (n + 2)
+        if any(trust):
+            stiff = 1.0 / (2.0 * math.sin(math.pi / max(self.BOW_WAVE * (n + 1), 2.0001))) ** 6
+            scale = max(0.01 * total, 1e-9)
+            wts = list(trust)
+            g = [0.0] * n
+            for _ in range(self.BOW_PASSES):
+                g = _smooth3(rs, wts, stiff)
+                # the scan over the line hides it: it pulls BOW_OVER times more than
+                # the scan under it; far under (a hole, a gap) it pulls less and less
+                wts = [x * (self.BOW_OVER if v > c else 1.0 if v - c >= -scale else scale / (c - v))
+                       for v, c, x in zip(rs, g, trust)]
+            bow = (0.0,) + tuple(g) + (0.0,)
+        if len(self._cache) > 50000:
+            self._cache.clear()
+        self._cache[key] = bow
+        return bow
 
     def smooth_over(self, pts3, closed=False, passes=24):
         """Lisse la ligne relevée sans jamais passer sous le scan : elle enjambe

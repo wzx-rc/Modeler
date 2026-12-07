@@ -121,6 +121,7 @@ class Settings:
     point_snap: bool = True
     snap_px: float = 12.0
     drag_px: float = 4.0
+    pen_handle_px: float = 18.0            # v0.41.5 Pen: a shorter drag at the press = a corner (Linear)
     px_per_segment: float = 12.0
     circle_segments: int = 16
     circle_min: int = 3
@@ -3010,12 +3011,19 @@ class Session:
             return
 
         if g["mode"] == "place" and g.get("pen"):
-            if not g["dragging"] and geo.dist(ev.screen, g["press"]) > s.drag_px:
+            # v0.41.5 (Romain, 7 déc 14 h 46: « quand on pose un point avec un très
+            # léger glissé ça fait un petit bézier, éviter ça, il faut que ça fasse
+            # un Linear » ; relevé : poignée de 0,16 cm, 4 px, sur des tronçons de
+            # 15 cm): a Pen handle is born past pen_handle_px from the press; nearer
+            # (the hand slipped, or came back) the point is a corner.
+            pen = p.mode == "pen"
+            far = geo.dist(ev.screen, g["press"]) > (max(s.drag_px, s.pen_handle_px) if pen else s.drag_px)
+            if not g["dragging"] and far:
                 g["dragging"] = True
             if g["dragging"] and ev.world is not None:
                 i = g["index"]
                 a = p.points[i]
-                p.tangents[i] = (ev.world[0] - a[0], ev.world[1] - a[1])
+                p.tangents[i] = (ev.world[0] - a[0], ev.world[1] - a[1]) if far or not pen else (0.0, 0.0)
                 self.hover = Target(ev.world, "free")
             self._changed()
             return
