@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.15.7"
+VERSION = "0.16.0"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2808,6 +2808,177 @@ def rt_unmask_points(X0, X, M, pairs):
 _RT_PLASMA = None
 
 
+def rt_quads_angle(X, quads, X0=None):
+    """The worst corner of the quads (degrees); -1 when one is turned over
+    from how it was in X0."""
+    if not len(quads):
+        return 90.0
+    F = np.asarray(quads, int)
+    P = [X[F[:, k]] for k in range(4)]
+    if X0 is not None:
+        P0 = [X0[F[:, k]] for k in range(4)]
+        n0 = np.cross(P0[2] - P0[0], P0[3] - P0[1])
+        n1 = np.cross(P[2] - P[0], P[3] - P[1])
+        if np.any((n0 * n1).sum(axis=1) <= 0.0):
+            return -1.0
+    worst = 180.0
+    for k in range(4):
+        a, b = P[(k + 1) % 4] - P[k], P[k - 1] - P[k]
+        c = (a * b).sum(axis=1) / np.maximum(np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1), 1e-12)
+        worst = min(worst, float(np.degrees(np.arccos(np.clip(c, -1.0, 1.0))).min()))
+    return worst
+
+
+def _rt_dense(G, step):
+    """A polyline resampled every `step` (its ends kept)."""
+    G = np.asarray(G, float)
+    s = _rt_along(G)
+    if s[-1] <= 1e-9:
+        return G[:1].copy()
+    return _rt_resample(G, max(2, int(math.ceil(s[-1] / max(step, 1e-9))) + 1))
+
+
+def rt_guide_pull(X, quads, fixed, G, w, size):
+    """A guide curve G laid in a filled loop (points X, `quads`, its border
+    `fixed`): the row of inner points that runs along it (an edge loop,
+    straight on through the quads, from the point nearest its middle) is drawn onto it
+    by `w` (0..1), the other inner points follow smoothly. Moves stay along
+    the surface (no push in or out). (new X, the row) or (None, None) when
+    no row could be made without turning a quad over."""
+    X = np.asarray(X, float)
+    fixed = np.asarray(fixed, bool)
+    n = len(X)
+    inner = np.flatnonzero(~fixed)
+    if not len(inner) or len(G) < 2 or w <= 0.0:
+        return None, None
+    Gd = _rt_dense(G, 0.25 * size)
+    sG = _rt_along(Gd)
+    near = lambda Q: np.argmin(np.linalg.norm(np.asarray(Q)[:, None, :] - Gd[None], axis=2), axis=1)
+    nb = [set() for _ in range(n)]
+    faces_of = {}
+    for f in quads:
+        for k in range(len(f)):
+            a, b = int(f[k]), int(f[(k + 1) % len(f)])
+            nb[a].add(b)
+            nb[b].add(a)
+            faces_of.setdefault((min(a, b), max(a, b)), []).append(f)
+    tG = np.gradient(Gd, axis=0)
+    tG /= np.maximum(np.linalg.norm(tG, axis=1), 1e-12)[:, None]
+
+    def sides(u, frm):
+        out = set()
+        for f in faces_of.get((min(u, frm), max(u, frm)), []):
+            k = list(f).index(u)
+            out.update((int(f[k - 1]), int(f[(k + 1) % len(f)])))
+        out.discard(frm)
+        return out
+
+    def ahead(u, frm, way):
+        """The next point of the row from u (coming from frm): straight on
+        through the quads (the edge facing the one it came by), else the
+        one going most along the guide."""
+        cand = [v for v in nb[u] if v != frm]
+        if frm >= 0:
+            side = sides(u, frm)
+            straight = [v for v in cand if v not in side]
+            if len(straight) == 1:
+                return straight[0]
+        if not cand:
+            return None
+        k = int(near(X[[u]])[0])
+        d = [float(_rt_unit(X[v] - X[u]) @ tG[k]) * way for v in cand]
+        j = int(np.argmax(d))
+        return cand[j] if d[j] > 0.3 else None
+
+    def walk(u, frm, way):
+        out, seen = [], {u}
+        while True:
+            v = ahead(u, frm, way)
+            if v is None or fixed[v] or v in seen:
+                return out
+            k = int(near(X[[v]])[0])
+            if k in (0, len(Gd) - 1):
+                # past the guide's end: the last point taken only when it is close to that end
+                if np.linalg.norm(X[v] - Gd[k]) < 0.6 * size:
+                    out.append(v)
+                return out
+            out.append(v)
+            seen.add(v)
+            frm, u = u, v
+    def row_from(s0):
+        """The edge loop through s0 that goes along the guide (both ways)."""
+        k0 = int(near(X[[s0]])[0])
+        t_here = tG[k0]
+        first = [v for v in nb[s0] if not fixed[v]]
+        if not first:
+            return [s0]
+        go = max(first, key=lambda v: float(_rt_unit(X[v] - X[s0]) @ t_here))
+        fwd = [go] if float(_rt_unit(X[go] - X[s0]) @ t_here) > 0.3 else []
+        if fwd:
+            fwd += walk(go, s0, 1.0)
+        back = walk(s0, fwd[0] if fwd else -1, -1.0)
+        return back[::-1] + [s0] + fwd
+    # the row: an edge loop through a point near the guide (near its quarter, middle or three
+    # quarters), the one that stays closest along the whole guide
+    cand = []
+    for f in (0.25, 0.5, 0.75):
+        q = Gd[int(round(f * (len(Gd) - 1)))]
+        d = np.linalg.norm(X[inner] - q, axis=1)
+        cand += [int(inner[j]) for j in np.argsort(d)[:2]]
+    row, score = None, np.inf
+    for s0 in dict.fromkeys(cand):
+        r_ = row_from(s0)
+        kk = near(X[r_])
+        gap = float(np.linalg.norm(X[r_] - Gd[kk], axis=1).mean())
+        cover = (sG[kk.max()] - sG[kk.min()]) / max(sG[-1], 1e-12)
+        sc = gap + 2.0 * size * (1.0 - cover)
+        if sc < score:
+            row, score = r_, sc
+    # where each row point goes on the guide: along it as the row is along itself (no bunching)
+    t0, t1 = sG[near(X[row[:1]])[0]], sG[near(X[row[-1:]])[0]]
+    if len(row) == 1:
+        T = Gd[near(X[row])]
+    else:
+        f_ = _rt_along(X[row])
+        f_ = f_ / max(f_[-1], 1e-12)
+        at = t0 + f_ * (t1 - t0)
+        T = np.stack([np.interp(at, sG, Gd[:, c_]) for c_ in range(3)], axis=1)
+    # the surface's normal at each point (its quads'), moves kept along it
+    N = np.zeros((n, 3))
+    for f in quads:
+        q = X[list(f)]
+        N[list(f)] += np.cross(q[2] - q[0], q[3] - q[1]) if len(f) == 4 else np.cross(q[1] - q[0], q[2] - q[0])
+    N /= np.maximum(np.linalg.norm(N, axis=1), 1e-12)[:, None]
+    pairs = np.array(sorted({(min(a, b), max(a, b)) for a in range(n) for b in nb[a]}), int).reshape(-1, 2)
+    on_row = np.zeros(n, bool)
+    on_row[row] = True
+    # near the border (which does not move) the row is drawn less far: its quads there are not crushed
+    hop = np.where(fixed, 0, 10 ** 6)
+    front = list(np.flatnonzero(fixed))
+    while front:
+        nxt = []
+        for u in front:
+            for v in nb[u]:
+                if hop[v] > hop[u] + 1:
+                    hop[v] = hop[u] + 1
+                    nxt.append(v)
+        front = nxt
+    ease = np.array([{1: 0.5, 2: 0.85}.get(int(hop[v]), 1.0) for v in row])[:, None]
+    Q4 = [list(f) for f in quads if len(f) == 4]
+    worst0 = rt_quads_angle(X, Q4)
+    for _ in range(6):
+        D = np.zeros_like(X)
+        D[row] = w * ease * (T - X[row])
+        D = rt_harmonic(D, fixed | on_row, pairs, iters=min(600, 4 * int(math.sqrt(n)) + 60), start=False)
+        D -= (D * N).sum(axis=1)[:, None] * N
+        Y = X + D
+        worst = rt_quads_angle(Y, Q4, X)
+        if worst >= min(RT_GUIDE_ANGLE, worst0):
+            return Y, row
+        w *= 0.7                                   # (a quad turned over or crushed: drawn less far)
+    return None, None
+
+
 def rt_plasma():
     """PLASMA Dessin's fill (WZX Retopo, its own package plasma_dessin in
     Maya's scripts): its assembly module, or None when it is not there."""
@@ -2941,6 +3112,9 @@ class RtNet(object):
         self._kept = {}
         self.fillet_dots = {}  # fillet point: its arc's points (the mesh's), drawn as small dots
         self._uses = None
+        self.guides = {}      # id: {"pts": points on the scan, "n": the scan's normals there, "w": influence 0..1}:
+                              #      curves inside a loop that lead its rows (the loop is not cut, the scan kept)
+        self.guide_rows = {}  # guide: the mesh points it leads (drawn)
 
     # ---- kept in the scene
     def dump(self):
@@ -2956,7 +3130,9 @@ class RtNet(object):
                                "planes": list(E["planes"])} for e, E in self.edges.items()},
             "planes": {str(k): {"o": r(pl["o"]), "n": r(pl["n"]), "hits": [r(h) for h in pl["hits"]],
                                 "nrm": r(pl["nrm"]), "world": pl["world"]} for k, pl in self.planes.items()},
-            "holes": [sorted(h) for h in self.holes]})
+            "holes": [sorted(h) for h in self.holes],
+            "guides": {str(g): {"pts": [r(q) for q in G["pts"]], "n": [r(q) for q in G["n"]],
+                                "w": round(float(G["w"]), 3)} for g, G in self.guides.items()}})
 
     @classmethod
     def load(cls, text):
@@ -2974,7 +3150,9 @@ class RtNet(object):
                                "nrm": a(pl.get("nrm", pl["n"])), "world": float(pl.get("world", RT_PLANE_WORLD))}
                       for k, pl in d.get("planes", {}).items()}
         net.holes = set(frozenset(int(e) for e in h) for h in d.get("holes", []))
-        for coll in (net.nodes, net.edges, net.planes):
+        net.guides = {int(g): {"pts": a(G["pts"]).reshape(-1, 3), "n": a(G.get("n", [])).reshape(-1, 3),
+                               "w": float(G.get("w", 1.0))} for g, G in d.get("guides", {}).items()}
+        for coll in (net.nodes, net.edges, net.planes, net.guides):
             net._id = max([net._id] + list(coll))
         return net
 
@@ -3078,6 +3256,16 @@ class RtNet(object):
         i = self._new()
         self.nodes[i] = {"p": np.array(p, float), "n": _rt_unit(np.array(n, float)), "lin": bool(lin), "r": 0.0}
         return i
+
+    def add_guide(self, pts, nrm, w=1.0):
+        """A guide curve (points on the scan): it leads the rows of the loop
+        it lies in, without cutting it."""
+        P = np.asarray(pts, float).reshape(-1, 3)
+        if len(P) < 2 or _rt_along(P)[-1] < 1e-6:
+            return None
+        g = self._new()
+        self.guides[g] = {"pts": P, "n": np.asarray(nrm, float).reshape(-1, 3), "w": float(w)}
+        return g
 
     def is_lin(self, e):
         """A curve between two linear points: a straight line in space (not
@@ -3595,9 +3783,100 @@ class RtNet(object):
                 except Exception as exc:
                     p["plasma_why"] = "PLASMA Fill failed: %s" % exc
             self.patches.append(p)
-        for k in [k for k in self._kept if k[0] in ("g", "t") and k[1] not in seen]:
+        for k in [k for k in self._kept if k[0] in ("g", "t", "G") and k[1] not in seen]:
             del self._kept[k]
+        self._guide(surf)
         return self
+
+    def _guide(self, surf):
+        """Each guide drawn into the filled loop it lies in: the row of quads
+        that runs along it bent onto it (by its influence), the loop's other
+        rows following; the points stay on the scan (or the loop's planes),
+        the border does not move."""
+        self.guide_rows = {}
+        if not self.guides:
+            return
+        for p in self.patches:
+            if p["hole"]:
+                continue
+            if p.get("plasma") is not None:
+                vkeys, X, Q = p["plasma"]
+                X, fixed, Q = np.asarray(X, float), np.array([k is not None for k in vkeys]), [list(f) for f in Q]
+            elif p.get("grid") is not None and not p.get("tri"):
+                G = p["grid"]
+                rows, cols = G.shape[0], G.shape[1]
+                if rows < 3 or cols < 3:
+                    continue
+                X = G.reshape(-1, 3)
+                fixed = np.ones((rows, cols), bool)
+                fixed[1:-1, 1:-1] = False
+                fixed = fixed.ravel()
+                Q = [[j * cols + i, j * cols + i + 1, (j + 1) * cols + i + 1, (j + 1) * cols + i]
+                     for j in range(rows - 1) for i in range(cols - 1)]
+            else:
+                continue
+            # the guides inside this loop, each its longest run inside: its points nearer the loop's
+            # inner points than its border (a loop on a curved scan can fold over its mean plane)
+            In, Bd = X[~fixed], X[fixed]
+            if not len(In):
+                continue
+            runs = []
+            for g in sorted(self.guides):
+                Gd = self.guides[g]
+                P = np.asarray(Gd["pts"], float)
+                if Gd["w"] <= 0.0 or len(P) < 2:
+                    continue
+                di = np.min(np.linalg.norm(P[:, None] - In[None], axis=2), axis=1)
+                db = np.min(np.linalg.norm(P[:, None] - Bd[None], axis=2), axis=1)
+                inside = (di < 1.5 * self.size) & (di < db + 0.5 * self.size)
+                best, k = None, 0
+                while k < len(P):
+                    if inside[k]:
+                        j = k
+                        while j + 1 < len(P) and inside[j + 1]:
+                            j += 1
+                        if best is None or j - k > best[1] - best[0]:
+                            best = (k, j)
+                        k = j + 1
+                    else:
+                        k += 1
+                if best is not None and best[1] > best[0]:
+                    runs.append((g, P[best[0]:best[1] + 1], Gd["w"]))
+            if not runs:
+                continue
+            key = (X.tobytes(), tuple((g, R.tobytes(), w) for g, R, w in runs), tuple(p["planes"]),
+                   getattr(surf, "mask_version", 0))
+            got = self._kept.get(("G", p["key"]))
+            if got is not None and got[0] == key:
+                Y, made = got[1], got[2]
+            else:
+                Y, made, held = X.copy(), {}, fixed.copy()
+                for g, R, w in runs:
+                    Z, row = rt_guide_pull(Y, Q, held, R, w, self.size)
+                    if Z is None:
+                        continue
+                    Y = Z
+                    held = held.copy()
+                    held[row] = True                     # (a second guide does not move the first's row)
+                    made[g] = list(row)
+                moved = ~fixed & np.any(np.abs(Y - X) > 1e-9, axis=1)
+                flat = not self.follow and all(self.is_lin(e) for e in p["key"])
+                if moved.any() and not flat:
+                    if p["planes"]:
+                        Y[moved] = rt_on_planes(Y[moved], self._pl(p["planes"]))
+                    else:
+                        got3 = np.array(surf.closest(Y[moved])[0], float)
+                        M = getattr(surf, "last_mask", None)
+                        if M is not None and len(M) == len(got3) and np.any(M):
+                            got3[np.asarray(M, bool)] = Y[moved][np.asarray(M, bool)]   # (masked: as moved)
+                        Y[moved] = got3
+                self._kept[("G", p["key"])] = (key, Y, made)
+            for g, row in made.items():
+                self.guide_rows.setdefault(g, []).append(Y[row])
+            if p.get("plasma") is not None:
+                p["plasma"] = (p["plasma"][0], Y, p["plasma"][2])
+            else:
+                p["grid"] = Y.reshape(p["grid"].shape)
 
     def _grid(self, p, surf):
         """A patch's points, rows from its first side to the one facing it:
@@ -4079,6 +4358,7 @@ RT_TRI_TURN = 35.0                 # a loop with three corners turning this much
 RT_TRI_FLAT = 22.0                 # ... and the others less than this: a triangle
 RT_RELAX_GAIN = 2.0                # a grid smoothed only when its worst corner gains this (degrees)
 RT_FILLET_SEGS = 4                 # a fillet point's arc: its segments at first
+RT_GUIDE_ANGLE = 12.0              # a guide is drawn less far when it would close a quad's corner below this
 RT_MASK_SG = "Forme_Mask_SG"       # the scan's faces painted black (masked): ignored by the net
 RT_MASK_MAT = "Forme_Mask_Mat"
 RT_CLOSE_PX = 26.0           # the first point of the line being drawn catches from this far (closing it)
@@ -4460,7 +4740,10 @@ class NetOverlay(Overlay):
                "plane": QtGui.QPen(QtGui.QColor(0x4F, 0xD6, 0xC8), 2.0),
                "hot": QtGui.QPen(QtGui.QColor(0xFF, 0xF1, 0xB8), 3.0),
                "bad": QtGui.QPen(QtGui.QColor(0xFF, 0x4D, 0x4D), 1.5, QtCore.Qt.DashLine),
-               "band": QtGui.QPen(QtGui.QColor(0xFF, 0xF1, 0xB8), 1.5, QtCore.Qt.DashLine)}
+               "band": QtGui.QPen(QtGui.QColor(0xFF, 0xF1, 0xB8), 1.5, QtCore.Qt.DashLine),
+               "guide": QtGui.QPen(QtGui.QColor(0xFF, 0x5C, 0xD6), 2.5),
+               "guide_hot": QtGui.QPen(QtGui.QColor(0xFF, 0xB8, 0xEE), 3.5),
+               "guide_off": QtGui.QPen(QtGui.QColor(0xFF, 0x5C, 0xD6, 140), 1.5, QtCore.Qt.DashLine)}
         for pts, kind in self.lines:
             if len(pts) > 1:
                 p.setPen(pen[kind])
@@ -4510,6 +4793,8 @@ class NetOverlay(Overlay):
                 self._tag(p, fm, x + 16, y - 8, text, QtGui.QColor(0x7C, 0xE3, 0x8B), ink)
             elif kind == "snap":
                 self._tag(p, fm, x + 14, y - 8, text, QtGui.QColor(0xFF, 0xF1, 0xB8), ink)
+            elif kind == "guide":
+                self._tag(p, fm, x + 10, y - 22, text, QtGui.QColor(0xFF, 0x5C, 0xD6), ink)
             else:
                 self._tag(p, fm, x + 10, y - 26, text, QtGui.QColor(0x17, 0x19, 0x1D, 235),
                           QtGui.QColor(0xF2, 0xF3, 0xF5))
@@ -4543,6 +4828,7 @@ class Retopo(QtCore.QObject):
         self.chain = None         # the point the line being drawn goes on from
         self.shape = None         # a shape drawn by one drag: "circle" / "rect" / "slot" (None: curves)
         self.linear = False       # Linear mode: new points are linear (squares), the curves between them straight
+        self.guide = False        # Guide mode: a drag draws a guide curve (it leads a loop's rows, cuts nothing)
         self.painting = None      # painting the scan's mask: "paint" (black, ignored) / "erase"; None
         self._mask_job = None
         self._mask_busy = False
@@ -4967,6 +5253,16 @@ class Retopo(QtCore.QObject):
                 best = (float(d.min()), ("edge", e))
         if best is not None:
             return best[1]
+        for g, S in scr.get("guides", {}).items():
+            if len(S) < 2:
+                continue
+            A, D = S[:-1], np.diff(S, axis=0)
+            t = np.clip(((q - A) * D).sum(axis=1) / np.maximum((D * D).sum(axis=1), 1e-12), 0.0, 1.0)
+            d = np.linalg.norm(q - (A + t[:, None] * D), axis=1)
+            if d.min() < CATCH * 0.7 and (best is None or d.min() < best[0]):
+                best = (float(d.min()), ("guide", g))
+        if best is not None:
+            return best[1]
         for key, S in scr["patches"]:
             if _rt_inside(q, S):
                 return ("patch", key)
@@ -5024,7 +5320,7 @@ class Retopo(QtCore.QObject):
     # ---- the gesture
     def hover(self, view, x, y):
         self.hot = self._pick(view, x, y)
-        self._snap = self._catch(view, x, y)
+        self._snap = None if self.guide else self._catch(view, x, y)
         hit = self._hit(view, x, y)
         self._pointer = None
         pl = self.net.planes.get(self.chain_plane) if self.chain is not None else None
@@ -5067,6 +5363,8 @@ class Retopo(QtCore.QObject):
             hot = pr["hot"]
             if self.shape and pr["hit"] is not None:
                 pr["mode"] = "shape"
+            elif self.guide:
+                pr["mode"], pr["pts"] = ("stroke", [pr["hit"][0]]) if pr["hit"] is not None else ("none", None)
             elif hot is not None and hot[0] == "node" and not pr["free"]:
                 self._push()
                 pr["mode"], pr["node"] = "node", hot[1]
@@ -5118,9 +5416,9 @@ class Retopo(QtCore.QObject):
             lx, ly = pr.get("last", (pr["x"], pr["y"]))
             pr["slen"] = pr.get("slen", 0.0) + math.hypot(x - lx, y - ly) / view.scale
             pr["last"] = (x, y)
-            pr["close"] = (not pr["shift"] and pr["slen"] > 3 * RT_CLOSE_PX
+            pr["close"] = (not pr["shift"] and not self.guide and pr["slen"] > 3 * RT_CLOSE_PX
                            and math.hypot(x - pr["x"], y - pr["y"]) / view.scale < RT_CLOSE_PX)
-            self._snap = pr["snap"] = None if pr["close"] else self._catch(view, x, y)
+            self._snap = pr["snap"] = None if pr["close"] or self.guide else self._catch(view, x, y)
             # Shift: straight as seen, from the press to the pointer, laid on the scan along the view
             pr["line"] = self._seen_line(view, pr["x"], pr["y"], x, y) if pr["shift"] else None
         self._draw(view)
@@ -5134,7 +5432,7 @@ class Retopo(QtCore.QObject):
         if self.linear and pr["mode"] == "stroke":
             pr["shift"] = True
         if pr["mode"] is None and pr.get("ctrl") and not pr["shift"] and pr["hot"] is not None \
-                and pr["hot"][0] in ("node", "mid", "edge"):
+                and pr["hot"][0] in ("node", "mid", "edge", "guide"):
             # Ctrl + click on a point or a curve: it goes (as Delete over it); Ctrl + drag still draws from it
             self.hot = pr["hot"]
             self.delete(view)
@@ -5167,6 +5465,9 @@ class Retopo(QtCore.QObject):
             self.hot = self._pick(view, x, y)
             self._draw(view)
             return
+        if pr["mode"] is None and self.guide:
+            self._say("Guide: drag inside a filled loop (Ctrl+click a guide: delete; middle drag: its influence)")
+            return
         if pr["mode"] is None:
             if self.shape:
                 self._say("Drag to draw the %s (a click alone does nothing)" % {"circle": "circle", "rect": "rectangle",
@@ -5187,6 +5488,8 @@ class Retopo(QtCore.QObject):
             self._snap = None
             self.net.settle(self.surf)
             self._commit(view)
+        elif pr["mode"] == "stroke" and self.guide:
+            self._guide_stroke(view, x, y, pr)
         elif pr["mode"] == "stroke":
             self._stroke(view, x, y, pr)
         self.hot = self._pick(view, x, y)
@@ -5195,6 +5498,10 @@ class Retopo(QtCore.QObject):
     # ---- the middle button on a point: a fillet point
     def mmb_press(self, view, x, y, shift=False):
         hot = self._pick(view, x, y)
+        if hot is not None and hot[0] == "guide" and hot[1] in self.net.guides:
+            self._mmb = {"guide": hot[1], "x": x, "y": y, "moved": False, "before": self.net.dump(),
+                         "w": float(self.net.guides[hot[1]]["w"])}
+            return True
         if hot is None or hot[0] != "node" or hot[1] not in self.net.nodes:
             return False
         N = self.net.nodes[hot[1]]
@@ -5219,6 +5526,19 @@ class Retopo(QtCore.QObject):
         """Middle drag from a point: its fillet's radius, the pointer's
         distance to the point on the scan."""
         m = self._mmb
+        if m is not None and "guide" in m:
+            if m["guide"] not in self.net.guides:
+                return
+            if not m["moved"] and math.hypot(x - m["x"], y - m["y"]) / view.scale < RT_DRAG_PX:
+                return
+            m["moved"] = True
+            # a guide: its influence, 0 to 100 % (right: more), a step every 1.5 px
+            w = min(1.0, max(0.0, m["w"] + (x - m["x"]) / view.scale / 150.0))
+            self.net.guides[m["guide"]]["w"] = round(w, 2)
+            self.net.solve(self.surf)
+            self._say("Guide: %d %%" % int(round(100 * w)))
+            self._draw(view)
+            return
         if m is None or m["node"] not in self.net.nodes:
             return
         if not m["moved"] and math.hypot(x - m["x"], y - m["y"]) / view.scale < RT_DRAG_PX:
@@ -5243,6 +5563,20 @@ class Retopo(QtCore.QObject):
     def mmb_release(self, view, x, y):
         """Middle click on a point: a fillet point (or a corner again)."""
         m, self._mmb = self._mmb, None
+        if m is not None and "guide" in m:
+            g = m["guide"]
+            if g not in self.net.guides:
+                return
+            if not m["moved"]:
+                # middle click: 100 % -> 50 % -> off -> 100 %
+                w = self.net.guides[g]["w"]
+                self.net.guides[g]["w"] = 0.5 if w > 0.75 else (0.0 if w > 0.25 else 1.0)
+            self._undo.append(m["before"])
+            del self._redo[:]
+            self.net.settle(self.surf, split=False)
+            self._commit(view)
+            self._say("Guide: %d %%" % int(round(100 * self.net.guides[g]["w"])))
+            return
         if m is None or m["node"] not in self.net.nodes:
             return
         i = m["node"]
@@ -5430,6 +5764,26 @@ class Retopo(QtCore.QObject):
         self.net.settle(self.surf, made)
         self._commit(view)
 
+    def _guide_stroke(self, view, x, y, pr):
+        """A guide drawn by a drag (straight with Shift): laid on the scan,
+        it leads the rows of the filled loop it lies in."""
+        straight = bool(pr.get("shift"))
+        if straight and pr.get("line") is None:
+            pr["line"] = self._seen_line(view, pr["x"], pr["y"], x, y)
+        pts = np.array(pr["line"] if straight and pr.get("line") is not None else pr["pts"], float)
+        if len(pts) < 2 or _rt_along(pts)[-1] < 0.5:
+            return
+        pts = _rt_dense(pts, 0.25 * self.net.size)
+        Q, N = self.surf.closest(pts)
+        self._push()
+        g = self.net.add_guide(np.array(Q, float), np.array(N, float), 1.0)
+        self.net.settle(self.surf, split=False)
+        self._commit(view)
+        if g is not None and g not in self.net.guide_rows:
+            self._say("Guide: not inside a filled loop, it leads nothing (yet)")
+        else:
+            self._say("Guide: the loop's rows follow it (middle drag on it: its influence)")
+
     def _mend_rings(self):
         """A freehand curve whose two free ends nearly meet (a round drawn
         before strokes closed): closed now, four points along it."""
@@ -5556,6 +5910,8 @@ class Retopo(QtCore.QObject):
             self.net.edges[hot[1]]["mid"].pop(hot[2])
         elif hot[0] == "edge" and hot[1] in self.net.edges:
             self.net.remove_edge(hot[1], keep, held)
+        elif hot[0] == "guide":
+            self.net.guides.pop(hot[1], None)
         elif hot[0] == "patch":
             self.net.holes ^= {hot[1]}
         self.hot = None
@@ -5829,6 +6185,21 @@ class Retopo(QtCore.QObject):
                 for r in rows:
                     ov.inner.append(L[k:k + len(r)])
                     k += len(r)
+        scr["guides"] = {}
+        for g, G in net.guides.items():           # the guides: pink, their influence shown when not full
+            S, eye = rt_screen(view, G["pts"])
+            ok = np.isfinite(S).all(axis=1)
+            if len(G["n"]) == len(S):
+                ok &= np.einsum("ij,ij->i", eye, G["n"]) > -0.2
+            S = S[ok]
+            if len(S) < 2:
+                continue
+            scr["guides"][g] = S
+            is_hot = hot is not None and hot[0] == "guide" and hot[1] == g
+            ov.lines.append((S, "guide_hot" if is_hot else ("guide" if G["w"] > 0 else "guide_off")))
+            if is_hot or G["w"] < 1.0:
+                m = S[len(S) // 2]
+                ov.tags.append((float(m[0]), float(m[1]), "%d %%" % int(round(100 * G["w"])), "guide"))
         for item in net.loops:                    # (a closed loop that cannot fill: said where it is)
             S, _ = rt_screen(view, item[1])
             S = S[np.isfinite(S).all(axis=1)]
@@ -6276,7 +6647,8 @@ class Window(QtWidgets.QWidget):
     def _retopo_shape(self, button):
         kind = button.property("shape") or None
         self.retopo.linear = kind == "linear"
-        self.retopo.shape = None if kind == "linear" else kind
+        self.retopo.guide = kind == "guide"
+        self.retopo.shape = None if kind in ("linear", "guide") else kind
         if not self.rt_btn.isChecked():
             self.rt_btn.setChecked(True)
         if self.retopo.on:
@@ -6305,7 +6677,10 @@ class Window(QtWidgets.QWidget):
                                                 ("Slot", "slot", "Drag corner to corner: a slot (round ends)"),
                                                 ("Linear", "linear", "Linear points (squares): the curves between two "
                                                  "of them are straight lines, and so is the mesh (the scan is "
-                                                 "not followed)"))):
+                                                 "not followed)"),
+                                                ("Guide", "guide", "Guide curves (pink): drag inside a filled loop; its "
+                                                 "rows follow the guide, the loop is not cut and the mesh stays on "
+                                                 "the scan. Middle click / drag on a guide: its influence"))):
             c = QtWidgets.QPushButton(label)
             c.setObjectName("chip")
             c.setCheckable(True)
@@ -6313,7 +6688,7 @@ class Window(QtWidgets.QWidget):
             c.setToolTip(tip)
             c.setProperty("shape", kind or "")
             self.rt_shapes.addButton(c, k)
-            shapes.addWidget(c, k // 4, k % 4)              # (Linear under Curves)
+            shapes.addWidget(c, k // 4, k % 4)              # (Linear under Curves, Guide beside it)
         self.rt_shapes.buttonClicked.connect(self._retopo_shape)
         lay.addLayout(shapes)
         self.rt_status = QtWidgets.QLabel("Curves drawn on the scan, their loops filled with quads")
@@ -6427,6 +6802,8 @@ class Window(QtWidgets.QWidget):
                                 "Shift+click a point: linear / curve point; on a curve: add a point.\n"
                                 "Middle click a point: fillet point; middle drag: its radius.\n"
                                 "Shift+middle click / drag on it: its segments (dots).\n"
+                                "Guide: drag inside a filled loop, a pink guide its rows follow\n"
+                                "(the loop is not cut). Middle click / drag on it: its influence.\n"
                                 "Mask Paint: faces painted black are ignored (as if smooth).\n"
                                 "A closed loop fills with quads (its four sharpest corners).\n"
                                 "Wheel over a curve: its spans (the whole ring follows).\n"
@@ -7635,6 +8012,36 @@ def _selftest_retopo(step, shot):
     step("retopo: Shift + click on a curve: a point added", len(rt.net.edges) == ne + 1 and rt.chain is None
          and rt.counts()[0] == 1, edges=len(rt.net.edges), q=rt.counts())
     shot("rt-7-fillet")
+    # a guide: drawn across the loop in Guide mode, the grid's rows follow it, the loop is not cut
+    [b for b in w.rt_shapes.buttons() if b.property("shape") == "guide"][0].click()
+    grid0 = rt.net.patches[0]["grid"].copy() if rt.net.patches and rt.net.patches[0].get("grid") is not None else None
+    nn, ne = len(rt.net.nodes), len(rt.net.edges)
+    gp = [at(x_, 20.0, 2.5 * math.sin(x_ / 10.0 * math.pi)) for x_ in np.linspace(-9.0, 9.0, 19)]
+    rt.hover(view, *gp[0])
+    rt.press(view, *gp[0])
+    for q in gp[1:]:
+        rt.drag(view, *q)
+    rt.release(view, *gp[-1])
+    g = list(rt.net.guides)[0] if rt.net.guides else None
+    X_ = rt.net.patches[0].get("grid") if rt.net.patches else None
+    moved = grid0 is not None and X_ is not None and X_.shape == grid0.shape and not np.allclose(X_, grid0)
+    step("retopo: Guide: a drag across the loop, its rows follow it, nothing cut", rt.guide and g is not None
+         and g in rt.net.guide_rows and moved and len(rt.net.nodes) == nn and len(rt.net.edges) == ne
+         and rt.counts()[0] == 1, guides=len(rt.net.guides), q=rt.counts())
+    shot("rt-7b-guide")
+    gm = gp[9]
+    rt.hover(view, *gm)
+    took = rt.mmb_press(view, *gm)
+    rt.mmb_release(view, *gm)
+    step("retopo: middle click on the guide: 50 %", took and g in rt.net.guides
+         and abs(rt.net.guides[g]["w"] - 0.5) < 1e-9, w=rt.net.guides.get(g, {}).get("w"))
+    rt.hover(view, *gm)
+    rt.press(view, *gm, False, True)
+    rt.release(view, *gm)
+    X_ = rt.net.patches[0].get("grid") if rt.net.patches else None
+    step("retopo: Ctrl+click on the guide: deleted, the grid as before", not rt.net.guides and X_ is not None
+         and grid0 is not None and np.allclose(X_, grid0))
+    [b for b in w.rt_shapes.buttons() if b.property("shape") == ""][0].click()
     # the mask: faces under the middle of the loop painted (as the Paint Selection tool would select them)
     fn = rt.surf.items[0][2]
     shape = fn.fullPathName()
