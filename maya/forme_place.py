@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.12.1"
+VERSION = "0.13.0"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2674,6 +2674,22 @@ def rt_straight_on(surf, L, up):
     return out, np.where(ok[:, None], Nn, N)
 
 
+_RT_PLASMA = None
+
+
+def rt_plasma():
+    """PLASMA Dessin's fill (WZX Retopo, its own package plasma_dessin in
+    Maya's scripts): its assembly module, or None when it is not there."""
+    global _RT_PLASMA
+    if _RT_PLASMA is None:
+        try:
+            from plasma_dessin.core import assembly
+            _RT_PLASMA = assembly
+        except Exception:
+            _RT_PLASMA = False
+    return _RT_PLASMA or None
+
+
 def rt_stroke_corners(L, closed=False, turn=RT_STROKE_CORNER, win=0.05):
     """Where a drawn line turns sharply (a corner, even rounded): indices
     of its points, its ends left out. The turn is read between the line
@@ -2772,6 +2788,7 @@ def rt_simplify(L, tol, most=6):
 
 
 class RtNet(object):
+    fill = "grid"             # how loops fill, for every net: "grid" (a Coons grid, four corners) / "plasma" (PLASMA's Fill)
     """The net: points (nodes) on the scan, curves (edges) between two of
     them through their own middle points, each with a number of spans, and
     the planes some curves are held on. solve() reads its loops and fills
@@ -3140,7 +3157,7 @@ class RtNet(object):
             out.append(P if not out else P[1:])
         return np.vstack(out)
 
-    def solve(self, surf):
+    def solve(self, surf, plasma=False):
         """Reads the net: where its points are, its curves on the scan (or on
         their planes), its loops, and the grid of every loop with four
         corners whose facing sides have as many spans."""
@@ -3204,6 +3221,12 @@ class RtNet(object):
             p["planes"] = sorted(planes or [])
             if p["ok"] and not p["hole"]:
                 p["grid"] = self._grid(p, surf)
+            p["plasma"] = p["plasma_why"] = None
+            if plasma and self.fill == "plasma" and not p["hole"]:
+                try:
+                    p["plasma"], p["plasma_why"] = self._plasma(face, surf)
+                except Exception as exc:
+                    p["plasma_why"] = "PLASMA Fill failed: %s" % exc
             self.patches.append(p)
         for k in [k for k in self._kept if k[0] == "g" and k[1] not in seen]:
             del self._kept[k]
@@ -3235,6 +3258,85 @@ class RtNet(object):
         self._kept[("g", p["key"])] = (key, X)
         return X
 
+    def _border(self, face):
+        """A loop's border as the mesh has it: the keys its points are
+        shared by (curve ends, curve spans) and their places (mm)."""
+        keys, pts = [], []
+        for e, fwd in face:
+            E, P = self.edges[e], self.curves[e]["pts"]
+            for q in range(E["n"]):
+                k = q if fwd else E["n"] - q
+                keys.append(("n", E["a"]) if k == 0 else ("n", E["b"]) if k == E["n"] else ("e", e, k))
+                pts.append(P[k])
+        return keys, np.array(pts, float)
+
+    def _plasma(self, face, surf):
+        """A loop filled by PLASMA's Fill (any shape, its border points kept):
+        the border laid flat on the loop's mean plane, filled in 2D, its
+        inner points put back on the scan. ((keys, points, quads), None), or
+        (None, why)."""
+        A = rt_plasma()
+        if A is None:
+            return None, "PLASMA Fill not found (plasma_dessin in Maya's scripts)"
+        keys, B = self._border(face)
+        if len(B) % 2:
+            return None, "PLASMA Fill: %d border points (odd): wheel over a curve" % len(B)
+        key = (B.tobytes(), tuple(keys))
+        got = self._kept.get(("p", frozenset(e for e, _ in face)))
+        if got is not None and got[0] == key:
+            return got[1], got[2]
+        c = B.mean(axis=0)
+        n = 0.5 * np.cross(B - c, np.roll(B, -1, axis=0) - c).sum(axis=0)
+        n = _rt_unit(n)
+        dn = self._side(face, "dn").mean(axis=0)
+        if n @ dn < 0:
+            n = -n
+        e1 = B[0] - c
+        e1 = _rt_unit(e1 - (e1 @ n) * n)
+        e2 = np.cross(n, e1)
+        P2 = [((q - c) @ e1, (q - c) @ e2) for q in B]
+        comp = {"id": "rt", "type": "curve", "closed": True, "points": [tuple(map(float, q)) for q in P2], "data": {}}
+        res = A.fill_regions([comp], respect_segments=True, lines=True, shared=False)
+        V2 = np.array(res.vertices, float).reshape(-1, 2)
+        if not len(res.faces):
+            out = (None, "PLASMA Fill gave no quad")
+            self._kept[("p", frozenset(e for e, _ in face))] = (key, out[0], out[1])
+            return out
+        # its border vertices are ours (same places): each found again, the others are new points
+        span = max(float(np.ptp(np.array(P2), axis=0).max()), 1e-9)
+        which = {}
+        for i, q in enumerate(P2):
+            d = np.linalg.norm(V2 - np.array(q), axis=1)
+            j = int(np.argmin(d))
+            if d[j] > 1e-6 * span:
+                out = (None, "PLASMA Fill moved the border (point %d): grid kept" % i)
+                self._kept[("p", frozenset(e for e, _ in face))] = (key, out[0], out[1])
+                return out
+            which[j] = i
+        inner = [j for j in range(len(V2)) if j not in which]
+        X = c + V2[:, :1] * e1 + V2[:, 1:2] * e2
+        if inner:
+            Q = X[inner]
+            got3 = None
+            if hasattr(surf, "along"):
+                reach = max(1.0, 0.3 * float(np.linalg.norm(B.max(axis=0) - B.min(axis=0))))
+                got3 = surf.along(Q, n, reach)
+            near = np.array(surf.closest(Q)[0], float)
+            if got3 is not None:
+                ok = np.isfinite(got3[0]).all(axis=1)
+                Q = np.where(ok[:, None], got3[0], near)
+            else:
+                Q = near
+            X[inner] = Q
+        quads = [list(f) for f in res.faces]
+        a, b, d_ = X[quads[0][0]], X[quads[0][1]], X[quads[0][2]]
+        if np.cross(b - a, d_ - b) @ n < 0:
+            quads = [f[::-1] for f in quads]       # (facing out of the scan)
+        vkeys = [keys[which[j]] if j in which else None for j in range(len(V2))]
+        out = ((vkeys, X, quads), None)
+        self._kept[("p", frozenset(e for e, _ in face))] = (key, out[0], out[1])
+        return out
+
     def _four_sides(self):
         """A closed loop of fewer than four curves gets a point: on its
         longest curve, where it turns most (a corner drawn round), else at
@@ -3260,6 +3362,10 @@ class RtNet(object):
         for item in self.loops:
             out.append((item[1], "%s: cannot fill" % item[2]))
         for p in self.patches:
+            if self.fill == "plasma" and not p["hole"]:
+                if p["plasma"] is None and p["grid"] is None:
+                    out.append((p["line"], p["plasma_why"] or "PLASMA Fill failed"))
+                continue
             if not p["ok"] and not p["hole"]:
                 sp = p["spans"]
                 a, b = (sp[0], sp[2]) if sp[0] != sp[2] else (sp[1], sp[3])
@@ -3341,6 +3447,8 @@ class RtNet(object):
                 break
         else:
             self.solve(surf)                      # (read again after the last change)
+        if self.fill == "plasma":
+            self.solve(surf, plasma=True)         # (PLASMA's Fill once the spans are settled: not at each step)
         return self
 
     # ---- the quads
@@ -3367,6 +3475,15 @@ class RtNet(object):
                 out += run if not out else run[1:]
             return out
         for p in self.patches:
+            if p.get("plasma") is not None:
+                vkeys, X, fq = p["plasma"]
+                vi = [vid(k, X[j]) if k is not None else None for j, k in enumerate(vkeys)]
+                for j in range(len(vi)):
+                    if vi[j] is None:
+                        vi[j] = len(V)
+                        V.append(X[j])
+                quads += [[int(vi[i]) for i in f] for f in fq]
+                continue
             X = p["grid"]
             if X is None:
                 continue
@@ -3420,6 +3537,7 @@ RT_DRAG_PX = 6.0             # a press that moves less than this is a click
 RT_LIFT = 0.1                # mm: the net's mesh is shown this far off the scan (no flicker)
 RT_SEE = 1.5                 # mm: a point this far under the scan still shows
 RT_SNAP_PX = 16.0            # a point or a curve this near the pointer (pixels) catches it
+RT_FILL_VAR = "formePlaceRtFill"   # optionVar: the fill chosen (grid / plasma)
 RT_CLOSE_PX = 26.0           # the first point of the line being drawn catches from this far (closing it)
 RT_STILL = 0.15              # s: the camera still this long, the net is drawn whole again
 
@@ -3883,9 +4001,11 @@ class Retopo(QtCore.QObject):
 
     def counts(self):
         """(grids, quads, loops that are not grids)."""
-        grids = [p for p in self.net.patches if p["grid"] is not None]
-        quads = sum((p["grid"].shape[0] - 1) * (p["grid"].shape[1] - 1) for p in grids)
-        bad = sum(1 for p in self.net.patches if not p["ok"] and not p["hole"])
+        grids = [p for p in self.net.patches if p.get("plasma") is not None or p["grid"] is not None]
+        quads = sum(len(p["plasma"][2]) if p.get("plasma") is not None else
+                    (p["grid"].shape[0] - 1) * (p["grid"].shape[1] - 1) for p in grids)
+        bad = sum(1 for p in self.net.patches if not p["hole"] and p.get("plasma") is None
+                  and (not p["ok"] or p["grid"] is None))
         return len(grids), quads, bad
 
     # ---- the pointer on the scan
@@ -4487,7 +4607,7 @@ class Retopo(QtCore.QObject):
         self.net = RtNet.load(text)
         self.net.size = self.size
         self.chain = self.chain_plane = self.hot = self._press = None
-        self.net.solve(self.surf)
+        self.net.solve(self.surf, plasma=True)
         self._commit()
 
     def undo(self):
@@ -4671,6 +4791,18 @@ class Retopo(QtCore.QObject):
             if p["hole"]:
                 if is_hot:
                     ov.fills.append((S, "hole"))
+                continue
+            if p.get("plasma") is not None:
+                ov.fills.append((S, "hot" if is_hot else "grid"))
+                vkeys, X, fq = p["plasma"]
+                L, _ = rt_screen(view, X)
+                seen_e = set()
+                for f in fq:
+                    for a_, b_ in zip(f, f[1:] + f[:1]):
+                        if (b_, a_) in seen_e or (vkeys[a_] is not None and vkeys[b_] is not None):
+                            continue                  # (the border is drawn as the curves)
+                        seen_e.add((a_, b_))
+                        ov.inner.append(L[[a_, b_]])
                 continue
             if not p["ok"]:
                 ov.fills.append((S, "bad"))
@@ -5173,6 +5305,28 @@ class Window(QtWidgets.QWidget):
         lay.addLayout(form)
         for wd in (self.rt_size, self.rt_reach, self.rt_world):
             wd.valueChanged.connect(self._retopo_settings)
+        # how the loops fill: Forme's grid, or PLASMA's Fill (WZX Retopo's, when it is installed)
+        fill_row = QtWidgets.QHBoxLayout()
+        fill_row.addWidget(QtWidgets.QLabel("Fill"))
+        self.rt_fill = QtWidgets.QComboBox()
+        self.rt_fill.addItem("Grid (Forme, 4 corners)", "grid")
+        self.rt_fill.addItem("PLASMA Fill (WZX Retopo)", "plasma")
+        self.rt_fill.setToolTip("Grid: a Coons grid between the loop's four sharpest corners (facing sides "
+                                "with as many spans). PLASMA Fill: the Fill of PLASMA / WZX Retopo, any shape, "
+                                "the border points kept (an even count round the loop)")
+        if rt_plasma() is None:
+            self.rt_fill.model().item(1).setEnabled(False)
+            self.rt_fill.setItemText(1, "PLASMA Fill (plasma_dessin not found)")
+        try:
+            want = cmds.optionVar(q=RT_FILL_VAR) if cmds.optionVar(exists=RT_FILL_VAR) else "grid"
+        except Exception:
+            want = "grid"
+        if want == "plasma" and rt_plasma() is not None:
+            self.rt_fill.setCurrentIndex(1)
+        RtNet.fill = self.rt_fill.currentData() or "grid"
+        self.rt_fill.currentIndexChanged.connect(self._retopo_fill)
+        fill_row.addWidget(self.rt_fill, 1)
+        lay.addLayout(fill_row)
         self.rt_plane.toggled.connect(self._retopo_settings)
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(6)
@@ -5209,6 +5363,17 @@ class Window(QtWidgets.QWidget):
         self.retopo.stopped.connect(lambda: self.rt_btn.setChecked(False))
         self.retopo.changed.connect(self._retopo_count)
         return page
+
+    def _retopo_fill(self, *_):
+        RtNet.fill = self.rt_fill.currentData() or "grid"
+        try:
+            cmds.optionVar(stringValue=(RT_FILL_VAR, RtNet.fill))
+        except Exception:
+            pass
+        t = self.retopo
+        if t.on and t.surf is not None:
+            t.net.settle(t.surf)
+            t._commit()
 
     def _retopo_settings(self, *_):
         t = self.retopo
@@ -6493,12 +6658,13 @@ def selftest_retopo_scan(out_dir, obj, quit_after=False):
     return log
 
 
-def selftest_retopo_net(out_dir, obj, net_json, quit_after=False):
+def selftest_retopo_net(out_dir, obj, net_json, quit_after=False, plasma_path=None):
     """A net kept by the Retopo tab (its JSON text, in a file) replayed on its
     scan (an OBJ, imported in a new scene, picked in the SCAN slot), seen
     from the front: every closed loop a grid, or what keeps it from filling.
     Then Circle, Rect and Slot drawn by one drag each above the net, and a
-    freehand round let go near its start (Close). Writes
+    freehand round let go near its start (Close); then the same net filled by
+    PLASMA's Fill (`plasma_path`: the folder holding plasma_dessin). Writes
     selftest-retopo-net.json and rn-*.png in `out_dir`."""
     log = {"version": VERSION, "maya": cmds.about(version=True), "obj": obj, "net": net_json,
            "steps": [], "ok": True}
@@ -6599,6 +6765,28 @@ def selftest_retopo_net(out_dir, obj, net_json, quit_after=False):
              and len(rt.net.nodes) == n0 + 4 and rt.counts()[0] == g0 + 1, close=close,
              nodes=len(rt.net.nodes) - n0, grids=rt.counts()[0])
         shot("rn-2-shapes")
+        if plasma_path:
+            import sys
+            if plasma_path not in sys.path:
+                sys.path.insert(0, plasma_path)
+            global _RT_PLASMA
+            _RT_PLASMA = None
+        if rt_plasma() is not None:
+            t0 = time.time()
+            RtNet.fill = "plasma"
+            rt.net.settle(rt.surf)
+            rt._commit(view)
+            took = round(time.time() - t0, 2)
+            per = [{"curves": sorted(int(e) for e in p["key"]), "plasma": p["plasma"] is not None,
+                    "quads": len(p["plasma"][2]) if p["plasma"] is not None else 0, "why": p["plasma_why"]}
+                   for p in rt.net.patches if not p["hole"]]
+            V, Q = rt.net.mesh()
+            step("net: PLASMA Fill fills every loop, one mesh", all(x["plasma"] for x in per) and len(Q) > 0,
+                 loops=per, quads=len(Q), seconds=took, status=w.rt_status.text())
+            shot("rn-3-plasma")
+            RtNet.fill = "grid"
+        else:
+            step("net: PLASMA Fill (plasma_dessin) found", False, plasma_path=plasma_path)
         rt.stop()
     except Exception:
         log["ok"] = False
