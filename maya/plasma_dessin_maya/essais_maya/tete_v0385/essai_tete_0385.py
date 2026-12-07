@@ -1,0 +1,448 @@
+# Essai 0.38.5 : courbes fermees autour de la plaque du viseur (meme trajet que 0.38.4) ; trace affiche contre draw3d, marges au scan.
+import dataclasses, json, math, os, time, traceback
+from maya import cmds
+import maya.api.OpenMaya as om
+import maya.api.OpenMayaUI as omui
+
+HEAD = r"C:\Users\wzx\Dropbox\UNIFORGE\01_PROJECTS\PLASMA-ORKS\NEONS BOSS\HEAD B\HEAD_GPT_Origin.obj"
+SNAP = True
+CAM_M = [0.2722802470493684, 0.0, 0.9622179935267969, 0.0, 0.35012688556353133, 0.9314478652506725, -0.09907592202723584, 0.0,
+         -0.8962558959763205, 0.3638748058329473, 0.2536148548640599, 0.0, -101.91278319120896, 156.9663951606866, 48.40130195085777, 1.0]
+ZONE = [(-11.3, 117.4), (-9.7, 120.7), (-7.2, 119.9), (-2.7, 119.6), (-1.6, 117.3)]
+
+
+def run(out_dir, log):
+    import plasma_dessin
+    import plasma_dessin.maya_tool.bench as b
+    from plasma_dessin.maya_tool import controller as ctl
+    from plasma_dessin.maya_tool import palette as palmod
+    from plasma_dessin.maya_tool import scene as scmod
+    from plasma_dessin.maya_tool import dessin_vue as dv
+    from plasma_dessin.core import session as S
+    from PySide6 import QtWidgets, QtCore, QtGui
+    import maya.utils
+    b._OUT[0] = out_dir
+    out = {"version": plasma_dessin.__version__, "etapes": [], "erreurs": []}
+    path = os.path.join(out_dir, "essai.json")
+
+    def save():
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(out, f, indent=1, ensure_ascii=False, default=str)
+
+    def step(d):
+        out["etapes"].append(d); save(); log("%s : %s" % (d["etape"], json.dumps(d, default=str, ensure_ascii=False)[:500]))
+
+    def r3(p): return [round(float(v), 3) for v in p]
+
+    cmds.file(new=True, force=True)
+    panel = "modelPanel4"
+    pal = palmod.show()
+    c = ctl.get(); s = c.session
+    if not c.active:
+        c.activate()
+    lf = c.scene.lifter
+    V = {}
+    real_cmds = ctl.cmds
+    POS = {"anchor": (0.0, 0.0), "drag": (0.0, 0.0)}
+
+    class Proxy(object):
+        def __getattr__(self, n): return getattr(real_cmds, n)
+        def draggerContext(self, *a, **k):
+            if k.get("q") or k.get("query"):
+                if k.get("anchorPoint"): return [POS["anchor"][0], POS["anchor"][1], 0.0]
+                if k.get("dragPoint"): return [POS["drag"][0], POS["drag"][1], 0.0]
+                if k.get("button"): return 1
+            return real_cmds.draggerContext(*a, **k)
+
+    def wpx(P):
+        r = V["view"].worldToView(om.MPoint(*P)); return float(r[0]), float(r[1])
+    def root(): return c._root_of(V["view"])
+    def ptr(x, y, shift=False, ctrl=False):
+        return dataclasses.replace(c._make_pointer(V["view"], root(), x, y), shift=shift, ctrl=ctrl)
+    def move(a, **k):
+        c._moving, c._move_view = True, V["view"]
+        try: s.on_move(ptr(a[0], a[1], **k))
+        finally: c._moving = False
+    def pump(n=6):
+        for _ in range(n):
+            QtWidgets.QApplication.processEvents(); maya.utils.processIdleEvents()
+    def cpress(a): move(a); POS["anchor"] = a; POS["drag"] = a; c._ctx_press()
+    def cdrag(a): POS["drag"] = a; c._ctx_drag()
+    def crelease(a): POS["drag"] = a; c._ctx_release()
+    def cclick(a): cpress(a); crelease(a); pump(2)
+    def cglisse(a, z, n=8):
+        cpress(a)
+        for i in range(1, n + 1): cdrag((a[0] + (z[0] - a[0]) * i / n, a[1] + (z[1] - a[1]) * i / n))
+        crelease(z); pump(2)
+    def touche(k):
+        r = root(); got = {}
+        for nm, t in (("override", QtCore.QEvent.ShortcutOverride), ("press", QtCore.QEvent.KeyPress), ("release", QtCore.QEvent.KeyRelease)):
+            ev = QtGui.QKeyEvent(t, k, QtCore.Qt.NoModifier)
+            if nm == "override": ev.ignore()
+            ret = QtWidgets.QApplication.sendEvent(r, ev); got[nm] = [bool(ret), bool(ev.isAccepted())]
+        pump(2); return got
+    def names(): return {k["name"] for k in c.scene.components()}
+    def st():
+        p = s.pending
+        return {"outil": s.tool, "pending": None if p is None else p.kind, "points": None if p is None else len(p.points), "editing": s.editing,
+                "message": s.message, "actif": bool(c.active)}
+    def raz():
+        for _ in range(3):
+            try:
+                if s.pending is not None or s.editing is not None or s.tube_edit is not None: s.on_key(S.CANCEL)
+            except Exception: pass
+        cmds.select(clear=True); pump(2)
+    def node_data(node):
+        got = {}
+        for n in [node] + (cmds.listRelatives(node, allDescendents=True, fullPath=True) or []):
+            if cmds.attributeQuery("plasmaData", node=n, exists=True):
+                try: got[n] = json.loads(cmds.getAttr(n + ".plasmaData"))
+                except Exception: pass
+        return got
+    def data_of(name):
+        for v in node_data(cmds.ls(name, long=True)[0]).values():
+            if isinstance(v, dict) and (v.get("draw3d") or v.get("surface")): return v
+        return None
+    def shot_(tag):
+        try:
+            c._refresh_views(); cmds.refresh(force=True); b._shot(tag)
+        except Exception:
+            out["erreurs"].append(traceback.format_exc())
+    def cam_romain(kind="romain"):
+        cmds.modelPanel(panel, e=True, camera="persp"); cmds.setAttr("perspShape.focalLength", 35.0)
+        if kind == "romain": cmds.xform("persp", ws=True, matrix=CAM_M)
+        else: cmds.viewPlace("persp", eye=(-40.0, 128.0, 105.0), lookAt=(-6.0, 118.5, 25.0), up=(0.0, 1.0, 0.0))
+        V["M"] = cmds.xform("persp", q=True, ws=True, matrix=True); V["kind"] = kind
+        cmds.modelEditor(panel, e=True, displayAppearance="smoothShaded", wireframeOnShaded=False, grid=False, polymeshes=True, useDefaultMaterial=True, displayLights="default")
+        cmds.setFocus(panel); cmds.refresh(force=True); V["view"] = omui.M3dView.active3dView()
+        fn = om.MFnCamera(V["view"].getCamera()); e = fn.eyePoint(om.MSpace.kWorld); l = om.MVector(fn.viewDirection(om.MSpace.kWorld)).normal()
+        V["eye"] = (e.x, e.y, e.z); V["look"] = (l.x, l.y, l.z)
+    def zoom(tag, avance=58.0):
+        """Meme orientation, camera avancee le long du regard : capture de pres (apres validation seulement)."""
+        try:
+            M = list(V["M"]); l = V["look"]; M[12] += l[0] * avance; M[13] += l[1] * avance; M[14] += l[2] * avance
+            cmds.xform("persp", ws=True, matrix=M); shot_(tag)
+        finally:
+            cmds.xform("persp", ws=True, matrix=V["M"]); cmds.refresh(force=True)
+    def front(x, y):
+        h = lf.surface.ray_hit((x, y, 300.0), (0.0, 0.0, -1.0)); return None if h is None else tuple(float(v) for v in h[0])
+    def side(y, z):
+        h = lf.surface.ray_hit((-300.0, y, z), (1.0, 0.0, 0.0)); return None if h is None else tuple(float(v) for v in h[0])
+    def sub(a, bb): return (a[0] - bb[0], a[1] - bb[1], a[2] - bb[2])
+    def dot(a, bb): return a[0] * bb[0] + a[1] * bb[1] + a[2] * bb[2]
+    def seg_px(p, a, bb):
+        vx, vy = bb[0] - a[0], bb[1] - a[1]; L2 = vx * vx + vy * vy
+        t = 0.0 if L2 < 1e-9 else max(0.0, min(1.0, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / L2))
+        return math.hypot(p[0] - a[0] - vx * t, p[1] - a[1] - vy * t)
+    def mesure(L3, clics3=None, droite=True):
+        """Mesures d'une ligne 3D vue de la camera de l'essai."""
+        m = {"points": len(L3)}
+        if len(L3) < 2: return m
+        eye, look = V["eye"], V["look"]
+        dep = [dot(sub(P, eye), look) for P in L3]
+        pas = [math.dist(L3[i], L3[i + 1]) for i in range(len(L3) - 1)]
+        m["longueur_3d_cm"] = round(sum(pas), 3); m["pas_3d_max_cm"] = round(max(pas), 3)
+        m["saut_profondeur_max_cm"] = round(max(abs(dep[i + 1] - dep[i]) for i in range(len(dep) - 1)), 3)
+        m["profondeur_min_max"] = [round(min(dep), 2), round(max(dep), 2)]; m["z_min_max"] = [round(min(P[2] for P in L3), 2), round(max(P[2] for P in L3), 2)]
+        caches, marge, hors = 0, [], 0
+        for P in L3:
+            v = sub(P, eye); dist = math.sqrt(dot(v, v)); u = (v[0] / dist, v[1] / dist, v[2] / dist)
+            h = lf.surface.ray_hit(eye, u)
+            if h is None: hors += 1; continue
+            dh = math.dist(eye, tuple(float(x) for x in h[0])); marge.append(dh - dist)
+            if dh < dist - 0.02: caches += 1
+        m["points_caches_derriere_le_scan"] = caches; m["points_hors_du_scan_a_l_ecran"] = hors
+        if marge: m["devant_le_scan_cm_min_median_max"] = [round(min(marge), 3), round(sorted(marge)[len(marge) // 2], 3), round(max(marge), 3)]
+        ang = []
+        for i in range(1, len(L3) - 1):
+            u, w = sub(L3[i], L3[i - 1]), sub(L3[i + 1], L3[i]); lu, lw = math.sqrt(dot(u, u)), math.sqrt(dot(w, w))
+            if lu > 1e-6 and lw > 1e-6: ang.append(math.degrees(math.acos(max(-1.0, min(1.0, dot(u, w) / (lu * lw))))))
+        if ang: m["angle_max_entre_segments_deg"] = round(max(ang), 1); m["angles_de_plus_de_45_deg"] = sum(1 for a in ang if a > 45.0)
+        if clics3:
+            ch = [math.dist(clics3[i], clics3[i + 1]) for i in range(len(clics3) - 1)]
+            m["somme_des_segments_entre_clics_cm"] = round(sum(ch), 3); m["rapport_longueur_sur_segments"] = round(sum(pas) / max(sum(ch), 1e-9), 3)
+            if droite:
+                cp = [wpx(P) for P in clics3]; ec = []
+                for P in L3:
+                    q = wpx(P); ec.append(min(seg_px(q, cp[i], cp[i + 1]) for i in range(len(cp) - 1)))
+                m["ecart_max_a_la_droite_a_l_ecran_px"] = round(max(ec), 1); m["ecart_moyen_px"] = round(sum(ec) / len(ec), 2)
+        return m
+    def supprimer(name, d):
+        try:
+            raz(); cmds.delete(cmds.ls(name, long=True)[0]); c.scene.invalidate(); pump(2); d["supprime_apres_mesure"] = name not in names()
+        except Exception:
+            d["suppression_erreur"] = traceback.format_exc()
+    def valider(n0, d):
+        d["touche_W"] = touche(QtCore.Qt.Key_W)
+        if not (names() - n0): d["touche_sans_effet"] = True; d["on_key"] = bool(s.on_key(S.VALIDATE))
+        new = sorted(names() - n0); d["cree"] = new; d["apres_W"] = st()
+        return new[0] if new else None
+    def clics(pts3, d, tmax=None):
+        """Clics du contexte sur les pixels des points 3D ; note l'ancre reellement prise."""
+        L = []; A = []
+        for P in pts3:
+            a = wpx(P); w = ptr(a[0], a[1]).world; p3 = getattr(w, "p3", None)
+            t0 = time.perf_counter(); cclick(a); dt = time.perf_counter() - t0
+            L.append({"vise": r3(P), "px": [round(a[0]), round(a[1])], "ancre": None if p3 is None else r3(p3), "uv": None if w is None else r3(w), "clic_s": round(dt, 3),
+                      "points": None if s.pending is None else len(s.pending.points), "message": s.message[:110]})
+            if p3 is not None: A.append(tuple(float(v) for v in p3))
+        d["clics"] = L; return A
+
+    try:
+        ctl.cmds = Proxy(); c._cursor_over_view = lambda: True
+        pal.step_buttons[0].click(); pump()
+        if not c.active: c.activate()
+
+        d = {"etape": "a_input_mesh"}
+        try:
+            d["bouton_import_scantest"] = [w.text() for w in pal.findChildren(QtWidgets.QPushButton) if "scantest" in w.text().lower().replace(" ", "")]
+            d["attribut_scan_test"] = hasattr(pal, "scan_test"); d["slot_au_depart"] = {"texte": pal.input_mesh.text(), "placeholder": pal.input_mesh.placeholderText(), "bouton": pal.input_pick.text(), "visible": bool(pal.input_pick.isVisible())}
+            cmds.select(clear=True); pal.input_pick.click(); pump(); d["pick_sans_selection"] = {"texte": pal.input_mesh.text(), "message": s.message}
+            t0 = time.time(); cmds.loadPlugin("objExport", quiet=True); avant = set(cmds.ls(assemblies=True, long=True))
+            real_cmds.file(HEAD, i=True, type="OBJ", ignoreVersion=True, options="mo=1")
+            neufs = [n for n in cmds.ls(assemblies=True, long=True) if n not in avant]; d["import_s"] = round(time.time() - t0, 1)
+            ms = cmds.listRelatives(neufs, allDescendents=True, type="mesh", fullPath=True) or []
+            tete = cmds.listRelatives(ms[0], parent=True, fullPath=True)[0]; d["tete"] = tete; d["sommets"] = cmds.polyEvaluate(tete, vertex=True)
+            d["shading_avant"] = cmds.listConnections(ms[0], type="shadingEngine") or []
+            if not d["shading_avant"]:
+                cmds.sets(ms[0], e=True, forceElement="initialShadingGroup"); d["shading_force"] = True
+            d["visible"] = bool(cmds.getAttr(tete + ".visibility"))
+            cmds.select(tete, replace=True); t0 = time.time(); pal.input_pick.click(); pump(); d["pick_s"] = round(time.time() - t0, 1)
+            d["slot_apres_pick"] = pal.input_mesh.text(); d["message"] = s.message; d["lifter"] = {"nom": lf.name, "actif": bool(lf.active), "cote": lf.frame.name}
+            cmds.select(clear=True)
+            pal.offset.setValue(0.24); pump(); d["offset"] = lf.offset
+            if c.plane_mode: c.set_plane_mode(False)
+            d["auto_side_au_depart"] = bool(c.auto_side); pal.auto_side.setChecked(False); pump(); d["auto_side"] = bool(c.auto_side)
+            d["snap_au_depart"] = {"grid": bool(s.settings.grid_snap), "lines": bool(s.settings.point_snap), "pas": s.settings.grid_step}
+            pal.grid.setChecked(SNAP); pal.points.setChecked(SNAP); pump(); d["snap"] = {"grid": bool(s.settings.grid_snap), "lines": bool(s.settings.point_snap)}
+            if lf.frame.name != "+Z": d["set_projection"] = repr(c.set_projection("+Z"))
+            d["cote"] = lf.frame.name; d["bbox"] = [round(v, 1) for v in cmds.exactWorldBoundingBox(tete)]
+            cam_romain(); d["port"] = [V["view"].portWidth(), V["view"].portHeight()]; shot_("a_tete_camera_romain")
+        except Exception:
+            d["erreur"] = traceback.format_exc()
+        step(d)
+
+        T = [front(x, y) for x, y in ZONE]
+        out["cibles_zone"] = [None if P is None else r3(P) for P in T]; T = [P for P in T if P is not None]
+
+        def purge():
+            raz()
+            try:
+                ch = (cmds.listRelatives("|PLASMA_lines", children=True, fullPath=True) or []) if cmds.objExists("|PLASMA_lines") else []
+                if ch: cmds.delete(ch)
+                c.scene.invalidate(); pump(2)
+            except Exception:
+                out["erreurs"].append(traceback.format_exc())
+            return sorted(names())
+        def clics_px(pxs, d):
+            L = []; A = []
+            for a in pxs:
+                w = ptr(a[0], a[1]).world; p3 = getattr(w, "p3", None)
+                if p3 is None: L.append({"px": [round(a[0]), round(a[1])], "hors_du_scan": True}); continue
+                t0 = time.perf_counter(); cclick(a); dt = time.perf_counter() - t0
+                L.append({"px": [round(a[0]), round(a[1])], "ancre": r3(p3), "uv": r3(w), "clic_s": round(dt, 3), "points": None if s.pending is None else len(s.pending.points), "message": s.message[:110]})
+                A.append(tuple(float(v) for v in p3))
+            d["clics"] = L; return A
+        def cibles_px(kind):
+            if kind == "face": return [wpx(P) for P in T]
+            cx, cy = wpx(front(-6.0, 118.5)); return [(cx - 260, cy - 40), (cx - 120, cy + 50), (cx, cy - 30), (cx + 130, cy + 60), (cx + 250, cy - 20)]
+        def fin_trace(tag, n0, A, d, droite):
+            node = valider(n0, d); v = data_of(node); L3 = [tuple(q) for q in v["draw3d"]]; P3 = [tuple(q) for q in (v.get("surface") or {}).get("points3d") or []]
+            d["cote"] = lf.frame.name; d["ancres_enregistrees"] = sum(1 for a in ((v.get("surface") or {}).get("anchors3d") or []) if a)
+            d["points_de_courbe"] = len((v.get("curve") or {}).get("points") or []) or None
+            if droite and len(P3) == len(A): d["ecart_points_enregistres_aux_ancres_cm"] = [round(math.dist(u, w), 3) for u, w in zip(P3, A)]
+            d["mesure"] = mesure(L3, P3 if (droite and len(P3) > 1) else A, droite=droite); d["edition_auto"] = s.editing is not None
+            return node, v
+
+        T = [front(x, y) for x, y in ZONE]
+        out["cibles_zone"] = [None if P is None else r3(P) for P in T]; T = [P for P in T if P is not None]
+
+        # ---- 0.38.4 : 3 courbes fermees autour de la plaque du viseur, trace en edition contre draw3d enregistre
+        REC = {"calls": []}
+        vrai_drape = lf.drape_preview
+        def espion(points, closed=False, moving=False):
+            r = vrai_drape(points, closed, moving=moving)
+            try:
+                REC["calls"].append({"n_in": len(points), "closed": bool(closed), "moving": bool(moving), "t": time.perf_counter(),
+                                     "line": [tuple(float(x) for x in q) for q in r]})
+                del REC["calls"][:-40]
+            except Exception:
+                pass
+            return r
+        lf.drape_preview = espion
+        out["espion_pose_sur"] = "lifter.drape_preview (instance, essai seulement)"
+
+        def cam_plaque():
+            cmds.modelPanel(panel, e=True, camera="persp"); cmds.setAttr("perspShape.focalLength", 35.0)
+            cmds.viewPlace("persp", eye=(-21.3, 122.8, 61.0), lookAt=(-6.0, 118.5, 25.0), up=(0.0, 1.0, 0.0))
+            V["M"] = cmds.xform("persp", q=True, ws=True, matrix=True); V["kind"] = "plaque"
+            cmds.modelEditor(panel, e=True, displayAppearance="smoothShaded", wireframeOnShaded=False, grid=False, polymeshes=True, useDefaultMaterial=True, displayLights="default")
+            cmds.setFocus(panel); cmds.refresh(force=True); V["view"] = omui.M3dView.active3dView()
+            fn = om.MFnCamera(V["view"].getCamera()); e = fn.eyePoint(om.MSpace.kWorld); l = om.MVector(fn.viewDirection(om.MSpace.kWorld)).normal()
+            V["eye"] = (e.x, e.y, e.z); V["look"] = (l.x, l.y, l.z)
+
+        def y_haut(x):
+            for i in range(len(ZONE) - 1):
+                (x0, y0), (x1, y1) = ZONE[i], ZONE[i + 1]
+                if x0 <= x <= x1: return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+            return ZONE[0][1] if x < ZONE[0][0] else ZONE[-1][1]
+        def bas_de_plaque(x):
+            yt = y_haut(x) - 0.4; P = front(x, yt)
+            if P is None: return yt, yt - 2.0, None
+            z = P[2]; y = yt
+            while y > yt - 4.0:
+                y -= 0.1; Q = front(x, y)
+                if Q is None or abs(Q[2] - z) > 0.5: break
+                z = Q[2]
+            yb = y + 0.3
+            if yt - yb < 1.0: yb = yt - 2.0
+            return yt, yb, round(P[2], 2)
+        XS = [-11.1, -9.9, -7.2, -5.0, -2.6, -1.8]
+        BAS = {-11.1: 116.6, -9.9: 117.0, -7.2: 118.0, -5.0: 117.9, -2.6: 117.0, -1.8: 116.7}   # lancement 2 : bord bas de la plaque, au-dessus de la bague de la lentille
+        B = {x: (y_haut(x) - 0.3, BAS[x], (front(x, BAS[x]) or (0, 0, None))[2]) for x in XS}
+        out["plaque"] = {str(x): [round(B[x][0], 2), round(B[x][1], 2), B[x][2]] for x in XS}
+        COINS = [front(x, B[x][0]) for x in XS] + [front(x, B[x][1]) for x in reversed(XS)]
+        COINS = [P for P in COINS if P is not None]
+        out["coins_boucle"] = [r3(P) for P in COINS]
+
+        def boucle_px(ferme_a=0.92):
+            cp = [wpx(P) for P in COINS]; cp = cp + [cp[0]]; tr = []
+            for i in range(len(cp) - 1):
+                for k in range(10): tr.append((cp[i][0] + (cp[i + 1][0] - cp[i][0]) * k / 10.0, cp[i][1] + (cp[i + 1][1] - cp[i][1]) * k / 10.0))
+            tr = tr[:max(4, int(len(tr) * ferme_a))] if ferme_a < 1.0 else tr + [cp[0]]
+            return [q for q in tr if getattr(ptr(q[0], q[1]).world, "p3", None) is not None]
+        def affiche(apres_t):
+            """Ligne dessinee par la vue au dernier rafraichissement (appels hors geste)."""
+            L = [k for k in REC["calls"] if k["t"] >= apres_t and not k["moving"] and len(k["line"]) >= 8]
+            if not L: return None, {"appels": len([k for k in REC["calls"] if k["t"] >= apres_t])}
+            k = max(L, key=lambda q: len(q["line"]))
+            return k["line"], {"appels": len(L), "points_entree": k["n_in"], "closed": k["closed"], "points_ligne": len(k["line"])}
+        def ecart(A, Bb):
+            if not A or not Bb: return None
+            d = {"points": [len(A), len(Bb)]}
+            if len(A) == len(Bb): d["max_point_a_point_cm"] = round(max(math.dist(u, w) for u, w in zip(A, Bb)), 4)
+            def dseg(P, U, W):
+                v = sub(W, U); L2 = dot(v, v); t = 0.0 if L2 < 1e-12 else max(0.0, min(1.0, dot(sub(P, U), v) / L2))
+                return math.dist(P, (U[0] + v[0] * t, U[1] + v[1] * t, U[2] + v[2] * t))
+            def vers(X, Y): return max(min(dseg(P, Y[i], Y[i + 1]) for i in range(len(Y) - 1)) for P in X)
+            d["max_a_la_ligne_cm"] = round(max(vers(A, Bb), vers(Bb, A)), 4)
+            return d
+        def marges(L3):
+            """Points a plus de 0,5 cm derriere / devant le scan, sur le rayon de la camera."""
+            eye = V["eye"]; der, dev, pire_der, pire_dev = 0, 0, 0.0, 0.0
+            for P in L3:
+                v = sub(P, eye); dist = math.sqrt(dot(v, v)); h = lf.surface.ray_hit(eye, (v[0] / dist, v[1] / dist, v[2] / dist))
+                if h is None: continue
+                m = math.dist(eye, tuple(float(x) for x in h[0])) - dist
+                if m < -0.5: der += 1
+                if m > 0.5: dev += 1
+                pire_der = min(pire_der, m); pire_dev = max(pire_dev, m)
+            return {"points": len(L3), "derriere_plus_de_0_5_cm": der, "devant_plus_de_0_5_cm": dev, "pire_derriere_cm": round(-pire_der, 3), "pire_devant_cm": round(pire_dev, 3)}
+        def cv_maya(node):
+            try:
+                L = []
+                for sh in cmds.listRelatives(cmds.ls(node, long=True)[0], allDescendents=True, type="nurbsCurve", fullPath=True) or []:
+                    n = cmds.getAttr(sh + ".spans") + cmds.getAttr(sh + ".degree")
+                    L.append([tuple(cmds.pointPosition("%s.cv[%d]" % (sh, i), world=True)) for i in range(n)])
+                return max(L, key=len) if L else None
+            except Exception:
+                return None
+        def ailleurs():
+            w_, h_ = V["view"].portWidth(), V["view"].portHeight()
+            for fx, fy in ((0.30, 0.85), (0.25, 0.70), (0.80, 0.50)):
+                a = (w_ * fx, h_ * fy)
+                if getattr(ptr(a[0], a[1]).world, "p3", None) is not None: return a
+            return None
+        def suite(tag, n0, d):
+            """Edition avant W, W (edition auto), sortie par un clic ailleurs ; ecarts entre trace affiche et draw3d."""
+            p = s.pending; d["pending"] = st(); d["ferme_avant_W"] = None if p is None else bool(getattr(p, "closed", False))
+            loin = ailleurs(); d["clic_ailleurs_px"] = None if loin is None else [round(loin[0]), round(loin[1])]
+            t0 = time.perf_counter(); move(loin or (60, 60)); pump(4); shot_(tag + "1_en_dessin_avant_W"); D1, d["affiche_avant_W"] = affiche(t0)
+            node = valider(n0, d)
+            if not node: d["pas_de_noeud"] = True; return
+            v1 = data_of(node); S1 = [tuple(q) for q in v1["draw3d"]]
+            d["edition_auto_apres_W"] = s.editing is not None
+            if s.editing is None:
+                cmds.select(cmds.ls(node, long=True)[0], replace=True); pump(10)
+                if s.editing is None: d["edit_selected"] = bool(c.edit_selected()); pump(2)
+                cmds.select(clear=True); d["edition_forcee"] = s.editing is not None
+            t0 = time.perf_counter(); move(loin or (60, 60)); pump(4); shot_(tag + "2_en_edition"); D2, d["affiche_en_edition"] = affiche(t0)
+            d["etat_en_edition"] = st()
+            if loin is not None:
+                cclick(loin); d["apres_clic_ailleurs"] = st(); d["sorti_par_le_clic"] = s.editing is None
+            if s.editing is not None: d["sortie_par_W"] = bool(s.on_key(S.VALIDATE))
+            raz()
+            v2 = data_of(node) if node in names() else None
+            if v2 is None: d["noeud_disparu_apres_sortie"] = True; return
+            S2 = [tuple(q) for q in v2["draw3d"]]
+            shot_(tag + "3_apres_sortie")
+            d["ecart_affiche_avant_W_vs_enregistre_a_W"] = ecart(D1, S1)
+            d["ecart_affiche_en_edition_vs_enregistre_apres_sortie"] = ecart(D2, S2)
+            d["ecart_affiche_avant_W_vs_enregistre_apres_sortie"] = ecart(D1, S2)
+            d["ecart_enregistre_a_W_vs_apres_sortie"] = ecart(S1, S2)
+            cv = cv_maya(node); d["ecart_courbe_maya_vs_draw3d"] = ecart(cv, S2) if cv else None
+            su = v2.get("surface") or {}; an = su.get("anchors3d") or []
+            d["ferme_enregistre"] = v2.get("closed"); d["type"] = v2.get("type"); d["points"] = len(v2.get("points") or []); d["points3d"] = len(su.get("points3d") or [])
+            d["ancres_enregistrees"] = sum(1 for a in an if a); d["points_de_courbe"] = len((v2.get("curve") or {}).get("points") or []) or None
+            d["marges_enregistre"] = marges(S2); d["marges_affiche_en_edition"] = marges(D2) if D2 else None
+            d["mesure_apres_sortie"] = mesure(S2 + ([S2[0]] if v2.get("closed") and S2 else []))
+            if D2: d["mesure_affiche_en_edition"] = mesure(D2)
+            d["portee_8pct"] = {"taille_scan": getattr(lf.surface, "size", None)}
+
+        d = {"etape": "a_auto_path_ferme"}
+        try:
+            d["purge"] = purge(); cam_plaque(); shot_("0_plaque_camera"); c.select_tool(S.CURVE); pump(); pal.auto_path.setChecked(True); pump(); d["curve_auto"] = bool(s.settings.curve_auto); n0 = names()
+            tr = boucle_px(0.92); d["trait_points"] = len(tr); d["trait_ecran_px"] = round(sum(math.dist(tr[i], tr[i + 1]) for i in range(len(tr) - 1)), 1)
+            cpress(tr[0])
+            for q in tr[1:]: cdrag(q)
+            crelease(tr[-1]); pump(2); d["apres_le_trait"] = st(); p = s.pending
+            if p is not None and not getattr(p, "closed", False) and len(p.points) >= 3:
+                a = wpx(tuple(lf.to3d(p.points[0])))
+                cclick(a); d["clic_sur_le_1er_point"] = {"px": [round(a[0]), round(a[1])], "ferme": bool(getattr(s.pending, "closed", False)), "points": len(s.pending.points), "message": s.message}
+            suite("a", n0, d); pal.auto_path.setChecked(False); pump()
+        except Exception:
+            d["erreur"] = traceback.format_exc()
+        step(d)
+
+        d = {"etape": "b_freehand_ferme"}
+        try:
+            d["purge"] = purge(); cam_plaque(); c.select_tool(S.FREEHAND); pump(); d["freehand_auto"] = bool(s.settings.freehand_auto); n0 = names()
+            tr = boucle_px(1.0); d["trait_points"] = len(tr); d["trait_ecran_px"] = round(sum(math.dist(tr[i], tr[i + 1]) for i in range(len(tr) - 1)), 1)
+            cpress(tr[0])
+            for q in tr[1:]: cdrag(q)
+            crelease(tr[-1]); pump(2); d["apres_le_trait"] = st(); p = s.pending
+            d["ecart_fin_debut_du_trait_px"] = round(math.dist(tr[0], tr[-1]), 1)
+            d["points_de_controle"] = None if p is None or p.ctrl is None else len(p.ctrl)
+            suite("b", n0, d)
+        except Exception:
+            d["erreur"] = traceback.format_exc()
+        step(d)
+
+        d = {"etape": "c_draw_curve_clics_ferme"}
+        try:
+            d["purge"] = purge(); cam_plaque(); c.select_tool(S.CURVE); pump(); pal.auto_path.setChecked(False); pump(); d["curve_auto"] = bool(s.settings.curve_auto); n0 = names()
+            C10 = [P for i, P in enumerate(COINS) if i not in (6, 11)] if len(COINS) == 12 else COINS   # 10 clics, sans les deux coins bas hors de la plaque
+            px = [wpx(P) for P in C10]; A = clics_px(px, d); p = s.pending
+            if p is not None and len(p.points) >= 3:
+                a = wpx(tuple(lf.to3d(p.points[0]))); d["px_du_1er_clic_au_1er_point_affiche"] = round(math.dist(a, px[0]), 1)
+                cclick(a); d["clic_sur_le_1er_point"] = {"ferme": bool(getattr(s.pending, "closed", False)), "points": len(s.pending.points), "message": s.message}
+            suite("c", n0, d)
+        except Exception:
+            d["erreur"] = traceback.format_exc()
+        step(d)
+        try:
+            del lf.drape_preview
+        except Exception:
+            pass
+    except Exception:
+        out["erreurs"].append(traceback.format_exc()); log(out["erreurs"][-1])
+    try:
+        ctl.cmds = real_cmds; del c._cursor_over_view
+    except Exception:
+        pass
+    try:
+        ctl.get().deactivate()
+    except Exception:
+        pass
+    out["termine"] = True
+    save()

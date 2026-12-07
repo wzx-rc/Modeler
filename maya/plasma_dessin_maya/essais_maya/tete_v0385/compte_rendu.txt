@@ -1,0 +1,19 @@
+﻿Essai 0.38.5 sur la tete HEAD_GPT_Origin, vue 3/4 rapprochee vers la plaque du viseur, Snap coche, Front +Z, Auto side off. Un lancement, code 0, 0 erreur.
+Attention aux prefixes des captures : a = Draw Curve + Auto Path, b = Freehand, c = Draw Curve en 10 clics.
+Chiffres 0.38.4 (lancement2) -> 0.38.5.
+
+Auto Path ferme (33 points, 264 points de ligne, 33 ancres)
+  angles > 45 deg : 28 -> 12 ; angle max : 163,2 -> 123,5 deg ; longueur 25,36 -> 24,76 cm ; saut 0,30 -> 0,24 cm
+  ecart edition / enregistre : 0 -> 0 cm
+  derriere le scan > 0,5 cm : 0 point ; devant > 0,5 cm : 26 points sur 264, pire 1,00 cm (0.38.4 : pire 1,09 cm)
+
+Draw Curve en clics, fermee (0.38.4 : 12 clics ; 0.38.5 : 10 clics, sans les deux coins bas hors de la plaque)
+  angles > 45 deg : 4 -> 4 ; angle max : 115,0 -> 96,5 deg ; saut 0,33 -> 0,32 cm
+  ecart edition / enregistre : 0 -> 0 cm ; 10 ancres sur 10
+  derriere > 0,5 cm : 0 point ; devant > 0,5 cm : 28 points sur 98, pire 3,61 cm (0.38.4 : 3,63 cm) ; noeud au coin droit toujours la
+
+Freehand, trait revenu sur son depart (0 px)
+  ne se ferme pas ; ecart affiche (1969 points) / enregistre (65 points) : 0,40 -> 0,40 cm ; 2 ancres ; angle max 83,3 affiche, 168,0 enregistre
+
+Mesures devant / derriere : sur le rayon de la camera de l'essai ; au bord de la plaque le rayon peut passer a cote et toucher ce qui est derriere.
+Trace affiche : espion sur lifter.drape_preview (instance, essai seulement).
