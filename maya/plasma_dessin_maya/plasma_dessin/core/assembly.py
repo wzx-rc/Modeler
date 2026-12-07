@@ -132,6 +132,31 @@ def alone(components):
             if not any(o is not c and (_inside(c, o) or _inside(o, c)) for o in loops)]
 
 
+def _no_specks(c):
+    """v0.41.13 (relevé 1736 : un point arrondi de rayon 0,012 donnait des côtés
+    de 0,003 cm) : points of a closed Draw Curve closer than 5 % of its median
+    side are one point."""
+    pts = c.get("points") or ()
+    if c.get("type") != "curve" or not c.get("closed") or len(pts) < 6:
+        return c
+    pts = [tuple(p) for p in pts]
+    n = len(pts)
+    sides = sorted(math.hypot(pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1]) for i in range(n))
+    tol = 0.05 * sides[n // 2]
+    out = []
+    for p in pts:
+        if out and math.hypot(p[0] - out[-1][0], p[1] - out[-1][1]) < tol:
+            continue
+        out.append(p)
+    if len(out) > 3 and math.hypot(out[0][0] - out[-1][0], out[0][1] - out[-1][1]) < tol:
+        out.pop()
+    if len(out) == n or len(out) < 4:
+        return c
+    new = dict(c)
+    new["points"] = out
+    return new
+
+
 def _even_count(c):
     """v0.41.4 (Romain, 7 déc 14 h 35: « Keep curve segments doit prendre en
     compte les points du fillet vertex »): a closed Draw Curve keeps every
@@ -168,6 +193,7 @@ def fill_regions(components, rings=0, respect_segments=True, density=None, lines
     if pairs:
         # v0.41.8: lines that close on a neighbour shape, one welded mesh.
         return _fill_shared(components, pairs, rings, respect_segments, density, lines, support, size, relax)
+    components = [_no_specks(c) for c in components]
     if respect_segments:
         components = [_even_count(c) for c in components]
     components, closing = close_open(components)

@@ -78,6 +78,27 @@ def reflex_corners(loop):
         turn = _cross(_sub(b, a), _sub(c, b))
         if (turn < 0) == ccw:
             out.append(i)
+    # v0.41.13 (Romain, 7 déc 17 h 36, Pen avec un point arrondi rentrant : « le
+    # fill path échoue ») : a rounded inner corner turns little at each point;
+    # the run of points turning outwards counts as one corner, at its middle
+    turns = []
+    for i in range(n):
+        a, b, c = loop[i - 1], loop[i], loop[(i + 1) % n]
+        u, v = _sub(b, a), _sub(c, b)
+        ang = math.degrees(math.atan2(_cross(u, v), u[0] * v[0] + u[1] * v[1]))
+        turns.append(-ang if ccw else ang)          # > 0: turns outwards (reflex)
+    if any(t <= 1.0 for t in turns):
+        start = next(i for i in range(n) if turns[i] <= 1.0)
+        run, total = [], 0.0
+        for k in range(1, n + 1):
+            i = (start + k) % n
+            if turns[i] > 1.0:
+                run.append(i)
+                total += turns[i]
+                continue
+            if run and total >= REFLEX_TURN and not any(j in out for j in run):
+                out.append(run[len(run) // 2])
+            run, total = [], 0.0
     return out
 
 
