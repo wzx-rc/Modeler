@@ -570,6 +570,13 @@ class PreviewOverride(omr.MPxDrawOverride):
                 dm.circle2d(s, 9.0, True)
                 dm.setColor(WHITE)
                 dm.circle2d(s, 7.0, True)
+            elif role in ("point_sq", "hot_sq"):
+                # v0.41.13 (Romain, 7 déc 17 h 13): a linear Pen point is a square
+                hot_sq = role == "hot_sq"
+                dm.setColor(DARK)
+                dm.rect2d(s, om.MVector(0, 1, 0), 8.0 if hot_sq else 6.5, 8.0 if hot_sq else 6.5, True)
+                dm.setColor(WHITE if hot_sq else accent)
+                dm.rect2d(s, om.MVector(0, 1, 0), 6.0 if hot_sq else 5.0, 6.0 if hot_sq else 5.0, True)
             else:
                 dm.setColor(DARK)
                 dm.circle2d(s, 7.0, True)
@@ -819,7 +826,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.41.12", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.41.13", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

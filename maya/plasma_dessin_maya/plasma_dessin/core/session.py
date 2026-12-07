@@ -5531,6 +5531,15 @@ class Session:
             ov.keys = ASSIST_KEYS
         return ov
 
+    @staticmethod
+    def _linear_tag(p, i):
+        """v0.41.13 (Romain, 7 déc 17 h 13: « matérialise les points linear en carré
+        plutôt que rond »): "_sq" for a Pen point with no handle and not rounded."""
+        if p.kind != CURVE or p.mode != "pen" or i in (p.fillets or {}):
+            return ""
+        t = (p.tangents or {}).get(i, (0.0, 0.0))
+        return "_sq" if abs(t[0]) + abs(t[1]) <= 1e-12 else ""
+
     def _overlay(self):
         ov = Overlay(active=True, tool_label=self.label() if self.guide else LABELS[self.tool],
                      hint=self.hint(), message=self.message, guide=self.guide)
@@ -5615,7 +5624,8 @@ class Session:
                     # Sommets du futur maillage le long de l'arc / des bevels.
                     ov.handles = [(pt, "mobile") for pt in line
                                   if all(geo.dist(pt, q) > 1e-9 for q in p.points)]
-                ov.handles += [(pt, "hot" if i == hot else "point") for i, pt in enumerate(p.points)]
+                ov.handles += [(pt, ("hot" if i == hot else "point") + self._linear_tag(p, i))
+                               for i, pt in enumerate(p.points)]
                 if p.bevel_edit is not None:
                     for ref, pos in p.bevel_edit.get("handles") or ():
                         ov.handles.append((pos, "hot" if hot == ref else ("bevel_cut" if ref[0] == "cut" else "bevel_edge")))

@@ -251,7 +251,9 @@ class FollowScan(unittest.TestCase):
     def test_rounded_point_keeps_the_rest(self):
         h, line, pol = self.replay("etat_maya_sphere_1408.json", 0)
         self.assertGreater(min(h), 0.0)
-        self.assertLess(max(h), 1.0)
+        # v0.41.13: a taut string, it spans the dip the rounded corner's path
+        # makes over the sphere (it was pressed into it)
+        self.assertLess(max(h), 1.5)
 
     def test_straight_spans_follow(self):
         h, line, pol = self.replay("etat_maya_sphere_1416.json", 1)

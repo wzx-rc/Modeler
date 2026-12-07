@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.41.12)
+# PLASMA · Force Lines (v0.41.13)
+
+Fait en v0.41.13 (Romain, 7 déc 17 h 13, relevé `etat_maya_scan_1714.json` : « des lignes qui veulent suivre le scan au lieu de faire une tension lissée entre 2 points ») : **la courbure d'un tronçon entre deux points de force est une corde tendue posée sur le scan** (`Lifter._span_bow`) : elle s'appuie sur ce qui dépasse de la droite (sphère, bosse) et enjambe ce qui est dessous (creux, grain) ; une seule arche, jamais de S, légèrement lissée. Sur son dessin : 2 inflexions au lieu de 4. **Points linéaires de la Pen dessinés en carré** (rôles `point_sq` / `hot_sq`). WZX_Retopo_0.2.13.
 
 Fait en v0.41.12 (Romain, 7 déc 16 h 46 : « désactive le relax par défaut ») : case Relax de PATCH décochée à l'ouverture de la palette WZX. WZX_Retopo_0.2.12.
 

@@ -1690,7 +1690,7 @@ class Lifter:
     BOW_SAMPLES = 24      # readings of the scan under a span
     BOW_WAVE = 0.5        # shortest wave the bow may keep, in spans
     BOW_OVER = 12.0       # weight of a reading over the line against one under it
-    BOW_PASSES = 10
+    BOW_PASSES = 3        # light smoothing of the taut string (v0.41.13)
 
     def _span_bow(self, line, da, db):
         """The bow of a span between two force points: what is added to the
@@ -1740,18 +1740,32 @@ class Lifter:
                 rs[k] = max(-0.25 * total, min(0.5 * total, r))
                 trust[k] = x * x * (3.0 - 2.0 * x) * y * y * (3.0 - 2.0 * y)
         bow = (0.0,) * (n + 2)
-        if any(trust):
-            stiff = 1.0 / (2.0 * math.sin(math.pi / max(self.BOW_WAVE * (n + 1), 2.0001))) ** 6
-            scale = max(0.01 * total, 1e-9)
-            wts = list(trust)
-            g = [0.0] * n
+        if any(t > 0.5 for t in trust):
+            # v0.41.13 (Romain, 7 déc 17 h 13: « des lignes qui veulent suivre le
+            # scan au lieu de faire une tension lissée entre 2 points ») : a taut
+            # string between the two force points, laid over the scan: it rests on
+            # what rises over the straight line (a sphere, a bump: followed) and
+            # spans what lies under it (a hollow, the grain: straight). One arch
+            # at most, never an S. Then slightly smoothed (it stays an arch).
+            ts = [0.0] + [(k + 1) / float(n + 1) for k in range(n)] + [1.0]
+            hs = [0.0] + [max(0.0, r) if t > 0.5 else None for r, t in zip(rs, trust)] + [0.0]
+            pts = [(t, h) for t, h in zip(ts, hs) if h is not None]
+            hull = []
+            for p in pts:                       # upper hull (concave majorant)
+                while len(hull) >= 2 and ((hull[-1][0] - hull[-2][0]) * (p[1] - hull[-2][1])
+                                          - (hull[-1][1] - hull[-2][1]) * (p[0] - hull[-2][0])) >= 0:
+                    hull.pop()
+                hull.append(p)
+            g = []
+            j = 0
+            for t in ts:
+                while j < len(hull) - 2 and hull[j + 1][0] < t:
+                    j += 1
+                (t0, h0), (t1, h1) = hull[j], hull[j + 1]
+                g.append(h0 + (h1 - h0) * (t - t0) / max(t1 - t0, 1e-12))
             for _ in range(self.BOW_PASSES):
-                g = _smooth3(rs, wts, stiff)
-                # the scan over the line hides it: it pulls BOW_OVER times more than
-                # the scan under it; far under (a hole, a gap) it pulls less and less
-                wts = [x * (self.BOW_OVER if v > c else 1.0 if v - c >= -scale else scale / (c - v))
-                       for v, c, x in zip(rs, g, trust)]
-            bow = (0.0,) + tuple(g) + (0.0,)
+                g = [0.0] + [0.25 * g[i - 1] + 0.5 * g[i] + 0.25 * g[i + 1] for i in range(1, n + 1)] + [0.0]
+            bow = tuple(g)
         if len(self._cache) > 50000:
             self._cache.clear()
         self._cache[key] = bow
