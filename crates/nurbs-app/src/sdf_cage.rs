@@ -8,6 +8,15 @@
 //! - Edge mode (2): a click picks one of its 12 edges; its dot, dragged in
 //!   along the bisector, sets that edge's own Bevel (round) or Chamfer
 //!   (flat), Ctrl swaps them while dragging.
+//! - Vertex mode (1): a click picks one of its 8 corners; its three arrows
+//!   (the Cube's X, Y, Z) move it, the three faces meeting there following
+//!   (they stay flat).
+//! Several are picked with Maya's combos (7 Dec., 22 h 51: "reprend le code
+//! de Poly"): Shift toggles, Ctrl takes away, Ctrl + Shift adds; a handle
+//! moves all of them (each face along its own axis), the window's values
+//! go to all of them. A drag on an edge, picked or not, bevels it at once
+//! (as the Forme tab's fillet by drag). Ctrl or Shift + click on a mode's
+//! icon converts what is picked (`sdf_convert`).
 //! Only Cubes have faces and edges here; the other shapes stay whole.
 
 use crate::sdf::{node_world, scene_of};
@@ -18,13 +27,14 @@ use forme_core::{NodeId, PrimKind, Shape};
 use glam::{DVec3, Mat4, Vec3};
 use nurbs_kernel::FeatureId;
 
-/// A drag on a face's arrow or square, or an edge's dot.
+/// A drag on a face's arrow or square, an edge's dot (or the edge itself),
+/// or a corner's arrow.
 #[derive(Clone, Debug)]
 pub struct CageDrag {
     pub handle: Handle,
     pub id: FeatureId,
     pub node: NodeId,
-    /// The face or edge.
+    /// The lead face, edge or corner (the one whose handle is dragged).
     pub what: usize,
     /// The shape's frame: world from local.
     pub m: Mat4,
@@ -34,10 +44,14 @@ pub struct CageDrag {
     /// Where the pointer was on it when the drag began, and the value then.
     pub t0: f32,
     pub v0: f32,
+    /// The cage and the edges as they were when the drag began.
+    pub cage0: Cage,
+    pub edges0: [f32; 12],
     pub chamfer: bool,
     /// An edge's dot: the press on screen, the way "in" on screen (None
     /// until the pointer has gone 4 points when the bisector is seen end
-    /// on), and mm per point there: the size follows the travel on screen.
+    /// on, or when the edge itself is dragged), and mm per point there:
+    /// the size follows the travel on screen.
     pub p0: [f32; 2],
     pub sdir: Option<[f32; 2]>,
     pub mm_pt: f32,
@@ -63,10 +77,64 @@ pub fn planes_of(sh: &Shape) -> [Plane; 6] {
     sh.cage_planes().unwrap_or_else(|| cage::box_planes(sh.size))
 }
 
+/// The three faces meeting at corner `i` (`cage::corner`'s numbering).
+pub fn corner_faces(i: usize) -> [usize; 3] {
+    [i & 1, 2 + ((i >> 1) & 1), 4 + ((i >> 2) & 1)]
+}
+
+/// The corners of a face (4) or of an edge (2).
+pub fn corners_of(faces: &[usize]) -> Vec<usize> {
+    (0..8).filter(|c| faces.iter().all(|f| corner_faces(*c).contains(f))).collect()
+}
+
+/// The 4 edges round a face.
+pub fn face_edges(f: usize) -> Vec<usize> {
+    (0..12).filter(|e| cage::edge_faces(*e).contains(&f)).collect()
+}
+
+/// The 3 edges leaving a corner.
+pub fn corner_edges(c: usize) -> Vec<usize> {
+    let fs = corner_faces(c);
+    (0..12).filter(|e| cage::edge_faces(*e).iter().all(|f| fs.contains(f))).collect()
+}
+
+/// Maya's combos on a set: plain replaces, Shift toggles, Ctrl takes
+/// away, Ctrl + Shift adds. The one clicked ends up last when it is in.
+pub fn combo(set: &mut Vec<usize>, k: usize, shift: bool, ctrl: bool) {
+    let has = set.contains(&k);
+    set.retain(|x| *x != k);
+    match (shift, ctrl) {
+        (false, false) => *set = vec![k],
+        (true, false) if has => {}
+        (_, true) if !shift => {}
+        _ => set.push(k),
+    }
+}
+
 impl AppState {
-    /// The SDF tab in Face or Edge mode: the picked Cube's faces or edges.
+    /// The SDF tab in Vertex, Face or Edge mode: the picked Cube's parts.
     pub fn sdf_parts_mode(&self) -> bool {
-        self.workspace == Workspace::Sdf && matches!(self.sel_mode, SelMode::Face | SelMode::Edge)
+        self.workspace == Workspace::Sdf && self.sel_mode != SelMode::Object
+    }
+
+    /// The lead corner, face, edge (the last picked: its handles show).
+    pub fn sdf_vert(&self) -> Option<usize> {
+        self.sdf_verts.last().copied()
+    }
+    pub fn sdf_face(&self) -> Option<usize> {
+        self.sdf_faces.last().copied()
+    }
+    pub fn sdf_edge(&self) -> Option<usize> {
+        self.sdf_edges.last().copied()
+    }
+
+    /// The set the mode picks.
+    fn sdf_set(&mut self) -> &mut Vec<usize> {
+        match self.sel_mode {
+            SelMode::Vertex => &mut self.sdf_verts,
+            SelMode::Edge => &mut self.sdf_edges,
+            _ => &mut self.sdf_faces,
+        }
     }
 
     /// The picked shape when it is a Cube: its object, node, shape, frame.
@@ -95,19 +163,21 @@ impl AppState {
         Some((id, n, cage::face_at(&planes_of(&sh), hit?)))
     }
 
+    /// Whether a point of a Cube (local) is seen: on a face turned to the eye.
+    fn seen_from(eye: Vec3, pl: &[Plane; 6], faces: &[usize], at: Vec3) -> bool {
+        faces.iter().any(|f| Vec3::new(pl[*f][0], pl[*f][1], pl[*f][2]).dot(eye - at) > 0.0)
+    }
+
     /// The edge of a Cube nearest the pointer on screen (seen edges only),
     /// within 14 points: on the picked Cube first, else the Cube under it.
-    fn edge_under(&self, p: [f32; 2]) -> Option<(FeatureId, NodeId, usize)> {
-        let near = |id: FeatureId, n: NodeId, sh: &Shape, m: &Mat4, reach: f32| -> Option<(f32, usize)> {
+    pub fn edge_under(&self, p: [f32; 2]) -> Option<(FeatureId, NodeId, usize)> {
+        let near = |sh: &Shape, m: &Mat4, reach: f32| -> Option<(f32, usize)> {
             let pl = planes_of(sh);
             let eye = m.inverse().transform_point3(self.view().eye);
             let mut best: Option<(f32, usize)> = None;
             for e in 0..12 {
-                let [a, b] = cage::edge_faces(e);
                 let [x, y] = cage::edge_ends(&pl, e)?;
-                let mid = (x + y) * 0.5;
-                let seen = |f: usize| Vec3::new(pl[f][0], pl[f][1], pl[f][2]).dot(eye - mid) > 0.0;
-                if !seen(a) && !seen(b) {
+                if !Self::seen_from(eye, &pl, &cage::edge_faces(e), (x + y) * 0.5) {
                     continue;
                 }
                 let (Some(sa), Some(sb)) = (self.view().project(m.transform_point3(x)), self.view().project(m.transform_point3(y))) else { continue };
@@ -116,31 +186,74 @@ impl AppState {
                     best = Some((d, e));
                 }
             }
-            let _ = (id, n);
             best
         };
         if let Some((id, n, sh, m)) = self.sdf_cube() {
-            if let Some((_, e)) = near(id, n, &sh, &m, 14.0) {
+            if let Some((_, e)) = near(&sh, &m, 14.0) {
                 return Some((id, n, e));
             }
         }
         let (id, n, sh, m, _) = self.cube_at(p)?;
         (sh.kind == PrimKind::Box).then_some(())?;
-        near(id, n, &sh, &m, 40.0).map(|(_, e)| (id, n, e))
+        near(&sh, &m, 40.0).map(|(_, e)| (id, n, e))
     }
 
-    /// A click in Face or Edge mode: the face or edge under the pointer
-    /// (its Cube picked), else nothing.
-    pub fn sdf_part_click(&mut self, p: [f32; 2]) {
-        let got = if self.sel_mode == SelMode::Face { self.face_under(p) } else { self.edge_under(p) };
-        match got {
+    /// The corner of a Cube nearest the pointer on screen (seen ones), as
+    /// Poly's points are: on the picked Cube within 40 points, else the
+    /// nearest of the Cube under the pointer.
+    fn corner_under(&self, p: [f32; 2]) -> Option<(FeatureId, NodeId, usize)> {
+        let near = |sh: &Shape, m: &Mat4, reach: f32| -> Option<(f32, usize)> {
+            let pl = planes_of(sh);
+            let cs = cage::corners(&pl)?;
+            let eye = m.inverse().transform_point3(self.view().eye);
+            let mut best: Option<(f32, usize)> = None;
+            for (i, c) in cs.iter().enumerate() {
+                if !Self::seen_from(eye, &pl, &corner_faces(i), *c) {
+                    continue;
+                }
+                let Some(s) = self.view().project(m.transform_point3(*c)) else { continue };
+                let d = (s[0] - p[0]).hypot(s[1] - p[1]);
+                if d < reach && best.map(|b| d < b.0).unwrap_or(true) {
+                    best = Some((d, i));
+                }
+            }
+            best
+        };
+        if let Some((id, n, sh, m)) = self.sdf_cube() {
+            if let Some((_, c)) = near(&sh, &m, 40.0) {
+                return Some((id, n, c));
+            }
+        }
+        let (id, n, sh, m, _) = self.cube_at(p)?;
+        (sh.kind == PrimKind::Box).then_some(())?;
+        near(&sh, &m, 1e4).map(|(_, c)| (id, n, c))
+    }
+
+    /// The part of the mode under the pointer.
+    pub fn sdf_part_under(&self, p: [f32; 2]) -> Option<(FeatureId, NodeId, usize)> {
+        match self.sel_mode {
+            SelMode::Vertex => self.corner_under(p),
+            SelMode::Edge => self.edge_under(p),
+            SelMode::Face => self.face_under(p),
+            SelMode::Object => None,
+        }
+    }
+
+    /// A click in Vertex, Face or Edge mode (Maya's combos): the part under
+    /// the pointer (its Cube picked), else nothing.
+    pub fn sdf_part_click(&mut self, p: [f32; 2], shift: bool, ctrl: bool) {
+        match self.sdf_part_under(p) {
             Some((id, n, k)) => {
+                if self.sdf_sel != Some((id, n)) {
+                    // another Cube: its own parts
+                    self.sdf_verts.clear();
+                    self.sdf_faces.clear();
+                    self.sdf_edges.clear();
+                }
                 self.sdf_sel = Some((id, n));
                 self.selection = vec![id];
-                if self.sel_mode == SelMode::Face {
-                    self.sdf_face = Some(k);
-                } else {
-                    self.sdf_edge = Some(k);
+                combo(self.sdf_set(), k, shift, ctrl);
+                if self.sel_mode == SelMode::Edge {
                     self.sdf_chamfer = self.sdf_cube().map(|c| c.2.edge_radius(k) < 0.0).unwrap_or(self.sdf_chamfer);
                 }
             }
@@ -149,21 +262,73 @@ impl AppState {
                     // a shape with no faces or edges of its own here
                     self.sdf_sel = Some((id, n));
                     self.selection = vec![id];
-                    self.toast("Faces and edges: on a Cube only", false);
+                    self.toast("Corners, faces and edges: on a Cube only", false);
                 }
-                self.sdf_face = None;
-                self.sdf_edge = None;
+                if !shift && !ctrl {
+                    self.sdf_set().clear();
+                }
             }
         }
     }
 
-    /// The face or edge under the pointer (drawn lit).
+    /// The part under the pointer (drawn lit).
     pub fn sdf_part_hover(&mut self, p: Option<[f32; 2]>) {
-        let h = p.and_then(|p| if self.sel_mode == SelMode::Face { self.face_under(p) } else { self.edge_under(p) });
-        self.sdf_hover_part = h.map(|(id, n, k)| (id, n, k));
+        self.sdf_hover_part = p.and_then(|p| self.sdf_part_under(p));
     }
 
-    /// The picked face's or edge's handles in the world: (handle, from, to).
+    /// What is picked made another mode's parts (Maya's Convert Selection:
+    /// Ctrl or Shift + click on a mode's icon, or the Ctrl + right menu):
+    /// faces give their edges or corners, edges their faces or ends,
+    /// corners the edges and faces round them; a Cube picked in Object
+    /// mode gives all of them.
+    pub fn sdf_convert(&mut self, to: SelMode) {
+        let from = self.sel_mode;
+        if from == to || self.workspace != Workspace::Sdf {
+            self.set_sel_mode(to);
+            return;
+        }
+        let whole = from == SelMode::Object || self.sdf_cube().is_none();
+        let (vs, fs, es) = (self.sdf_verts.clone(), self.sdf_faces.clone(), self.sdf_edges.clone());
+        let uniq = |v: Vec<usize>| {
+            let mut out: Vec<usize> = vec![];
+            for x in v {
+                if !out.contains(&x) {
+                    out.push(x);
+                }
+            }
+            out
+        };
+        let got: Vec<usize> = if whole {
+            match to {
+                SelMode::Vertex => (0..8).collect(),
+                SelMode::Edge => (0..12).collect(),
+                SelMode::Face => (0..6).collect(),
+                SelMode::Object => vec![],
+            }
+        } else {
+            match (from, to) {
+                (SelMode::Face, SelMode::Edge) => uniq(fs.iter().flat_map(|f| face_edges(*f)).collect()),
+                (SelMode::Face, SelMode::Vertex) => uniq(fs.iter().flat_map(|f| corners_of(&[*f])).collect()),
+                (SelMode::Edge, SelMode::Face) => uniq(es.iter().flat_map(|e| cage::edge_faces(*e)).collect()),
+                (SelMode::Edge, SelMode::Vertex) => uniq(es.iter().flat_map(|e| corners_of(&cage::edge_faces(*e))).collect()),
+                (SelMode::Vertex, SelMode::Edge) => uniq(vs.iter().flat_map(|c| corner_edges(*c)).collect()),
+                (SelMode::Vertex, SelMode::Face) => uniq(vs.iter().flat_map(|c| corner_faces(*c)).collect()),
+                _ => vec![],
+            }
+        };
+        let n = got.len();
+        self.set_sel_mode(to);
+        if to != SelMode::Object {
+            *self.sdf_set() = got;
+            self.toast(&format!("Converted to {n} {}", match to {
+                SelMode::Vertex => if n == 1 { "corner" } else { "corners" },
+                SelMode::Edge => if n == 1 { "edge" } else { "edges" },
+                _ => if n == 1 { "face" } else { "faces" },
+            }), false);
+        }
+    }
+
+    /// The picked parts' handles in the world: (handle, from, to).
     pub fn sdf_part_handles(&self) -> Vec<(Handle, DVec3, DVec3)> {
         let mut out = vec![];
         if !self.sdf_parts_mode() {
@@ -172,21 +337,68 @@ impl AppState {
         let Some((_, _, sh, m)) = self.sdf_cube() else { return out };
         let pl = planes_of(&sh);
         let w = |v: Vec3| m.transform_point3(v).as_dvec3();
-        if self.sel_mode == SelMode::Face {
-            if let Some(f) = self.sdf_face {
-                let (Some(mid), Some(cs)) = (cage::face_middle(&pl, f), cage::face_corners(&pl, f)) else { return out };
-                let axis = m.transform_vector3(cage::axis_of(f)).as_dvec3().normalize_or_zero();
-                let tip = crate::gizmo::push_tip(&self.view(), w(mid), axis);
-                out.push((Handle::SdfMove, w(mid), tip));
-                out.push((Handle::SdfScale, w(mid), w(mid + (cs[0] - mid) * 0.6)));
+        match self.sel_mode {
+            SelMode::Face => {
+                if let Some(f) = self.sdf_face() {
+                    let (Some(mid), Some(cs)) = (cage::face_middle(&pl, f), cage::face_corners(&pl, f)) else { return out };
+                    let axis = m.transform_vector3(cage::axis_of(f)).as_dvec3().normalize_or_zero();
+                    let tip = crate::gizmo::push_tip(&self.view(), w(mid), axis);
+                    out.push((Handle::SdfMove, w(mid), tip));
+                    out.push((Handle::SdfScale, w(mid), w(mid + (cs[0] - mid) * 0.6)));
+                }
             }
-        } else if let Some(e) = self.sdf_edge {
-            let Some([a, b]) = cage::edge_ends(&pl, e) else { return out };
-            let mid = (a + b) * 0.5;
-            let r = sh.edge_radius(e).abs().min(cage::edge_max(&pl, e));
-            out.push((Handle::SdfEdge, w(mid), w(mid + cage::edge_inward(&pl, e) * r)));
+            SelMode::Edge => {
+                if let Some(e) = self.sdf_edge() {
+                    let Some([a, b]) = cage::edge_ends(&pl, e) else { return out };
+                    let mid = (a + b) * 0.5;
+                    let r = sh.edge_radius(e).abs().min(cage::edge_max(&pl, e));
+                    out.push((Handle::SdfEdge, w(mid), w(mid + cage::edge_inward(&pl, e) * r)));
+                }
+            }
+            SelMode::Vertex => {
+                if let Some(c) = self.sdf_vert() {
+                    let Some(at) = cage::corner(&pl, c) else { return out };
+                    for a in 0..3u8 {
+                        // each arrow out of the Cube along its axis there
+                        let mut d = Vec3::ZERO;
+                        d[a as usize] = if (c >> a) & 1 == 0 { 1.0 } else { -1.0 };
+                        let axis = m.transform_vector3(d).as_dvec3().normalize_or_zero();
+                        out.push((Handle::SdfCorner(a), w(at), crate::gizmo::push_tip(&self.view(), w(at), axis)));
+                    }
+                }
+            }
+            SelMode::Object => {}
         }
         out
+    }
+
+    /// A press and drag on an edge with no handle under it (Edge mode):
+    /// the edge picked (added with Shift, kept when it already is) and
+    /// bevelled at once by the drag, as the Forme tab's fillet by drag.
+    pub fn begin_sdf_edge_direct(&mut self, p: [f32; 2], shift: bool) -> bool {
+        if self.sel_mode != SelMode::Edge {
+            return false;
+        }
+        let Some((id, n, e)) = self.edge_under(p) else { return false };
+        if self.sdf_sel != Some((id, n)) {
+            self.sdf_edges.clear();
+            self.sdf_faces.clear();
+            self.sdf_verts.clear();
+        }
+        self.sdf_sel = Some((id, n));
+        self.selection = vec![id];
+        if !self.sdf_edges.contains(&e) {
+            combo(&mut self.sdf_edges, e, shift, false);
+        } else {
+            self.sdf_edges.retain(|x| *x != e);
+            self.sdf_edges.push(e);
+        }
+        self.begin_sdf_part_drag(Handle::SdfEdge, p);
+        if let Some(d) = self.sdf_part_drag.as_mut() {
+            // the pointer's first way is "in"
+            d.sdir = None;
+        }
+        self.sdf_part_drag.is_some()
     }
 
     pub fn begin_sdf_part_drag(&mut self, h: Handle, p: [f32; 2]) {
@@ -194,16 +406,18 @@ impl AppState {
         let pl = planes_of(&sh);
         let (ro, rd) = local_ray(self, &m, p);
         let c = sh.cage.unwrap_or_default();
+        let edges0: [f32; 12] = std::array::from_fn(|k| sh.edge_radius(k));
+        let base = |what: usize, origin: Vec3, dir: Vec3, t0: f32, v0: f32| CageDrag { handle: h, id, node: n, what, m, origin, dir, t0, v0, cage0: c, edges0, chamfer: false, p0: p, sdir: None, mm_pt: 0.0 };
         let d = match h {
             Handle::SdfMove => {
-                let Some(f) = self.sdf_face else { return };
+                let Some(f) = self.sdf_face() else { return };
                 let Some(mid) = cage::face_middle(&pl, f) else { return };
                 let dir = cage::axis_of(f);
                 let Some(t0) = closest_t(mid, dir, ro, rd) else { return };
-                CageDrag { handle: h, id, node: n, what: f, m, origin: mid, dir, t0, v0: c.moves[f], chamfer: false, p0: p, sdir: None, mm_pt: 0.0 }
+                base(f, mid, dir, t0, c.moves[f])
             }
             Handle::SdfScale => {
-                let Some(f) = self.sdf_face else { return };
+                let Some(f) = self.sdf_face() else { return };
                 let Some(mid) = cage::face_middle(&pl, f) else { return };
                 let nrm = Vec3::new(pl[f][0], pl[f][1], pl[f][2]);
                 let k = nrm.dot(rd);
@@ -211,10 +425,18 @@ impl AppState {
                     return;
                 }
                 let x = ro + rd * ((pl[f][3] - nrm.dot(ro)) / k);
-                CageDrag { handle: h, id, node: n, what: f, m, origin: mid, dir: nrm, t0: (x - mid).length().max(1e-3), v0: c.scales[f], chamfer: false, p0: p, sdir: None, mm_pt: 0.0 }
+                base(f, mid, nrm, (x - mid).length().max(1e-3), c.scales[f])
+            }
+            Handle::SdfCorner(a) => {
+                let Some(cn) = self.sdf_vert() else { return };
+                let Some(at) = cage::corner(&pl, cn) else { return };
+                let mut dir = Vec3::ZERO;
+                dir[a as usize] = 1.0;
+                let Some(t0) = closest_t(at, dir, ro, rd) else { return };
+                base(cn, at, dir, t0, 0.0)
             }
             Handle::SdfEdge => {
-                let Some(e) = self.sdf_edge else { return };
+                let Some(e) = self.sdf_edge() else { return };
                 let Some([a, b]) = cage::edge_ends(&pl, e) else { return };
                 let mid = (a + b) * 0.5;
                 let dir = cage::edge_inward(&pl, e);
@@ -235,14 +457,25 @@ impl AppState {
                     }
                     _ => None,
                 };
-                CageDrag { handle: h, id, node: n, what: e, m, origin: mid, dir, t0: 0.0, v0: r.abs().min(cage::edge_max(&pl, e)), chamfer, p0: p, sdir, mm_pt }
+                CageDrag { chamfer, sdir, mm_pt, ..base(e, mid, dir, 0.0, r.abs().min(cage::edge_max(&pl, e))) }
             }
             _ => return,
         };
+        let many = match self.sel_mode {
+            SelMode::Vertex => self.sdf_verts.len(),
+            SelMode::Edge => self.sdf_edges.len(),
+            _ => self.sdf_faces.len(),
+        } > 1;
         self.begin_live(match h {
+            Handle::SdfMove if many => "Move faces",
             Handle::SdfMove => "Move face",
+            Handle::SdfScale if many => "Scale faces",
             Handle::SdfScale => "Scale face",
+            Handle::SdfCorner(_) if many => "Move corners",
+            Handle::SdfCorner(_) => "Move corner",
+            _ if d.chamfer && many => "Chamfer edges",
             _ if d.chamfer => "Chamfer edge",
+            _ if many => "Bevel edges",
             _ => "Bevel edge",
         });
         self.sdf_part_drag = Some(d);
@@ -257,16 +490,20 @@ impl AppState {
         match d.handle {
             Handle::SdfMove => {
                 let Some(t) = closest_t(d.origin, d.dir, ro, rd) else { return };
-                let mut v = d.v0 + t - d.t0;
+                let mut dv = t - d.t0;
                 if snap {
-                    v = (v * 2.0).round() * 0.5;
+                    dv = ((d.v0 + dv) * 2.0).round() * 0.5 - d.v0;
                 }
-                let mut c = sh.cage.unwrap_or_default();
-                c.moves[d.what] = v;
+                // every picked face along its own axis by as much
+                let mut c = d.cage0;
+                for f in &self.sdf_faces {
+                    c.moves[*f] = d.cage0.moves[*f] + dv;
+                }
                 if c.planes(sh.size).is_none() {
                     return;
                 }
                 sh.cage = Some(c);
+                let v = d.v0 + dv;
                 self.gizmo_readout = Some(format!("Move {}{} mm", if v >= 0.0 { "+" } else { "−" }, crate::widgets::fmt_mm(v.abs())));
             }
             Handle::SdfScale => {
@@ -281,13 +518,41 @@ impl AppState {
                 if snap {
                     s = (s * 100.0).round() / 100.0;
                 }
-                let mut c = sh.cage.unwrap_or_default();
-                c.scales[d.what] = s;
+                let ratio = s / d.v0.max(1e-4);
+                let mut c = d.cage0;
+                for f in &self.sdf_faces {
+                    c.scales[*f] = (d.cage0.scales[*f] * ratio).clamp(0.05, 4.0);
+                }
                 if c.planes(sh.size).is_none() {
                     return;
                 }
                 sh.cage = Some(c);
                 self.gizmo_readout = Some(format!("Scale {:.0} %", s * 100.0));
+            }
+            Handle::SdfCorner(a) => {
+                let Some(t) = closest_t(d.origin, d.dir, ro, rd) else { return };
+                let mut dv = t - d.t0;
+                if snap {
+                    dv = (dv * 2.0).round() * 0.5;
+                }
+                // each picked corner's face on that axis moves with it
+                let a = a as usize;
+                let mut c = d.cage0;
+                let mut done: Vec<usize> = vec![];
+                for cn in &self.sdf_verts {
+                    let f = 2 * a + ((cn >> a) & 1);
+                    if done.contains(&f) {
+                        continue;
+                    }
+                    done.push(f);
+                    let sign = if f % 2 == 0 { 1.0 } else { -1.0 };
+                    c.moves[f] = d.cage0.moves[f] + sign * dv;
+                }
+                if c.planes(sh.size).is_none() {
+                    return;
+                }
+                sh.cage = Some(c);
+                self.gizmo_readout = Some(format!("{} {}{} mm", ["X", "Y", "Z"][a], if dv >= 0.0 { "+" } else { "−" }, crate::widgets::fmt_mm(dv.abs())));
             }
             Handle::SdfEdge => {
                 let (dx, dy) = (p[0] - d.p0[0], p[1] - d.p0[1]);
@@ -304,7 +569,8 @@ impl AppState {
                     None => [0.0, 0.0],
                 };
                 let travel = dx * sdir[0] + dy * sdir[1];
-                let max = cage::edge_max(&planes_of(&sh), d.what);
+                let pl = planes_of(&sh);
+                let max = cage::edge_max(&pl, d.what);
                 let mut r = (d.v0 + travel * d.mm_pt).clamp(0.0, max);
                 // Ctrl is the chamfer here, not "no snapping"
                 if self.settings.snap {
@@ -312,7 +578,10 @@ impl AppState {
                 }
                 let chamfer = d.chamfer != ctrl;
                 self.sdf_chamfer = chamfer;
-                sh.set_edge(d.what, if chamfer { -r } else { r });
+                for e in self.sdf_edges.clone() {
+                    let r = r.min(cage::edge_max(&pl, e));
+                    sh.set_edge(e, if chamfer { -r } else { r });
+                }
                 self.gizmo_readout = Some(format!("{} {} mm", if chamfer { "Chamfer" } else { "Bevel" }, crate::widgets::fmt_mm(r)));
             }
             _ => return,
@@ -404,7 +673,7 @@ mod tests {
         let (mut st, id) = cube();
         st.set_sel_mode(SelMode::Face);
         assert_eq!(st.selection, vec![id], "the SDF object stays selected in Face mode");
-        st.sdf_face = Some(2);
+        st.sdf_faces = vec![2];
         let y0 = top_y(&st, id);
         assert!(st.sdf_cube_edit("Move face", false, |s| {
             let mut c = s.cage.unwrap_or_default();
@@ -457,7 +726,7 @@ mod tests {
     fn an_edge_bevelled_and_one_chamfered() {
         let (mut st, id) = cube();
         st.set_sel_mode(SelMode::Edge);
-        st.sdf_edge = Some(0);
+        st.sdf_edges = vec![0];
         assert!(st.sdf_cube_edit("Bevel edge", false, |s| s.set_edge(0, 3.0)));
         let e = cage::edge_between(0, 4).unwrap();
         assert!(st.sdf_cube_edit("Chamfer edge", false, |s| s.set_edge(e, -2.0)));

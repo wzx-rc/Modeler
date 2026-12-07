@@ -559,6 +559,86 @@ impl AppState {
         true
     }
 
+    /// A shape moved out of its SDF object into another one (Romain 7 Dec.,
+    /// 22 h 51: "déplacer un Sub d'un SDF object à un autre. Si on enlève le
+    /// seul, le SDF object disparaît"), dragged from the Sub Outliner onto
+    /// the other object's row. It stays where it is in the world (its frame
+    /// brought into the new object's), goes last in it (at its history
+    /// marker when that is back), keeps its name, operation, blend and
+    /// material; an object left with no shape is deleted. One undo step.
+    pub fn sdf_move_shape(&mut self, from: FeatureId, n: NodeId, to: FeatureId) -> bool {
+        if from == to {
+            return false;
+        }
+        let (Some(ff), Some(tf)) = (self.doc.feature(from), self.doc.feature(to)) else { return false };
+        if !is_sdf(ff) || !is_sdf(tf) {
+            return false;
+        }
+        let Some(sc) = scene_of(ff) else { return false };
+        let Some(node) = sc.node(n).cloned() else { return false };
+        if node.shape().is_none() {
+            return false;
+        }
+        // its frame in the new object's scene (the root's children sit in
+        // the scene's own frame)
+        let world = node_world(ff, sc, n);
+        let local = frame_matrix(tf).inverse() * world;
+        let (s, q, t) = local.to_scale_rotation_translation();
+        let mut spec = NodeSpec { name: node.name.clone(), kind: node.kind.clone(), transform: forme_core::Transform { pos: t, rot: q.normalize(), scale: 1.0 }, combine: node.combine.clone(), repeat: node.repeat.clone(), mirror: node.mirror.clone(), material: node.material };
+        // a uniform scale stays a scale; the rest (an object stretched by
+        // R) goes into the shape's sizes
+        let k = (s.x + s.y + s.z) / 3.0;
+        if (s - Vec3::splat(k)).abs().max_element() < 1e-3 * k.abs().max(1.0) {
+            spec.transform.scale = k;
+        } else if let NodeKind::Shape(sh) = &mut spec.kind {
+            scale_shape(sh, s);
+        }
+        let last = scene_of(ff).map(|s| shapes(s).len()).unwrap_or(0) <= 1;
+        let name = node.name.clone();
+        let target_name = tf.name.clone();
+        let mut made = 0;
+        self.edit(&format!("Move {name} to {target_name}"), |d| {
+            if let Some(md) = crate::common::sdf_model_mut(d, to) {
+                let s = &mut md.scene;
+                let root = s.root;
+                let label = d_name(s, &spec.name);
+                spec.name = label;
+                match md.marker {
+                    Some(m) => {
+                        let shapes = nurbs_kernel::mesh::sdf_shapes(s);
+                        let at = s.node(root).map(|r| r.children().len()).unwrap_or(0);
+                        let index = shapes.get(m).and_then(|x| s.node(root).and_then(|r| r.children().iter().position(|c| c == x))).unwrap_or(at);
+                        made = s.insert(root, spec, Some(index));
+                        md.marker = Some(m + 1);
+                    }
+                    None => made = s.add(root, spec),
+                }
+            }
+            if made == 0 {
+                return;
+            }
+            if last {
+                d.remove(&[from]);
+            } else if let Some(md) = crate::common::sdf_model_mut(d, from) {
+                let at = md.shapes().iter().position(|x| *x == n);
+                md.scene.remove(n);
+                if let (Some(m), Some(at)) = (md.marker, at) {
+                    if at < m {
+                        md.marker = Some(m - 1);
+                    }
+                }
+            }
+        });
+        if made == 0 {
+            return false;
+        }
+        self.sdf_sel = Some((to, made));
+        self.selection = vec![to];
+        self.sdf_tick();
+        self.toast(&if last { format!("{name} moved to {target_name}; its object, left empty, is gone") } else { format!("{name} moved to {target_name}") }, false);
+        true
+    }
+
     // ------------------------------------------------------- gizmo drags
 
     pub fn begin_sdf_drag(&mut self, h: Handle, p: [f32; 2]) {
@@ -574,7 +654,7 @@ impl AppState {
         let Some(grab) = self.handle_param(h, pivot, p) else { return };
         self.begin_live(match h {
             Handle::Rot(_) => "Rotate shape",
-            Handle::Cage(_) => "Size shape",
+            Handle::Cage(_) | Handle::ScaleAll => "Size shape",
             _ => "Move shape",
         });
         self.sdf_drag = Some(SdfDrag { handle: h, id: before.id, node: n, grab, pivot, before, cage });
@@ -618,6 +698,21 @@ impl AppState {
                 let local = c.frame.inverse() * (c0 - about);
                 let c1 = about + c.frame * (local * k);
                 node.transform.pos = inv.transform_point3(c1.as_vec3());
+            }
+            Handle::ScaleAll => {
+                // the white cube in the middle: the shape scaled on its
+                // three axes about its centre (Romain 7 Dec.: "Le ScaleTool
+                // center blanc ne fonctionne pas"), Maya's: to the right
+                // bigger, to the left smaller, twice per 120 points
+                let mut k = 2f64.powf((now.x - d.grab.x) / 120.0);
+                if self.settings.snap {
+                    k = (k * 100.0).round() / 100.0;
+                }
+                let k = k.clamp(0.02, 100.0) as f32;
+                self.gizmo_readout = Some(format!("× {k:.2}"));
+                if let NodeKind::Shape(sh) = &mut node.kind {
+                    scale_shape(sh, Vec3::splat(k));
+                }
             }
             h => {
                 let Some(mask) = crate::state::move_mask(h) else { return };
@@ -871,6 +966,49 @@ mod tests {
         t.size = Vec3::new(8.0, 0.0, 2.0);
         scale_shape(&mut t, Vec3::new(2.0, 0.5, 2.0));
         assert_eq!(t.size, Vec3::new(16.0, 0.0, 1.0));
+    }
+
+    /// A shape moved from one SDF object to another stays where it is in
+    /// the world; the last shape moved out takes its object away; undo
+    /// brings it all back.
+    #[test]
+    fn a_shape_moved_to_another_object() {
+        let mut st = app();
+        st.sdf_add(PrimKind::Box);
+        let a = st.selection[0];
+        let a0 = shapes(scene_of(st.doc.feature(a).unwrap()).unwrap())[0];
+        st.sdf_sel = Some((a, a0));
+        assert!(st.sdf_duplicate());
+        let (_, moved) = st.sdf_sel.unwrap();
+        st.selection.clear();
+        st.sdf_sel = None;
+        st.sdf_add(PrimKind::Sphere);
+        let b = st.selection[0];
+        assert_ne!(a, b);
+        // the second object elsewhere and turned
+        st.edit("place", |d| {
+            let f = d.feature_mut(b).unwrap();
+            f.origin += DVec3::new(30.0, 0.0, -10.0);
+            f.rot = DQuat::from_rotation_y(0.7);
+        });
+        let fa = st.doc.feature(a).unwrap();
+        let before = node_world(fa, scene_of(fa).unwrap(), moved).transform_point3(Vec3::ZERO);
+        assert!(st.sdf_move_shape(a, moved, b));
+        assert_eq!(shapes(scene_of(st.doc.feature(a).unwrap()).unwrap()).len(), 1);
+        let fb = st.doc.feature(b).unwrap();
+        let sb = scene_of(fb).unwrap();
+        assert_eq!(shapes(sb).len(), 2);
+        let (_, n) = st.sdf_sel.unwrap();
+        let after = node_world(fb, sb, n).transform_point3(Vec3::ZERO);
+        assert!((after - before).length() < 1e-3, "{before} → {after}");
+        // the last one: its object goes
+        let last = shapes(scene_of(st.doc.feature(a).unwrap()).unwrap())[0];
+        assert!(st.sdf_move_shape(a, last, b));
+        assert!(st.doc.feature(a).is_none());
+        assert_eq!(shapes(scene_of(st.doc.feature(b).unwrap()).unwrap()).len(), 3);
+        st.undo();
+        assert!(st.doc.feature(a).is_some());
+        assert_eq!(shapes(scene_of(st.doc.feature(b).unwrap()).unwrap()).len(), 2);
     }
 
     /// The object scaled as a whole (R in Object mode): its shapes take the

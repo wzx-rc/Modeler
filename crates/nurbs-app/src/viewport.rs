@@ -795,6 +795,10 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
             let origin = ctx.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
             if let Some(h) = sdf_part_handle_at(st, origin) {
                 st.begin_sdf_part_drag(h, p2(origin));
+            } else {
+                // a drag on an edge bevels it at once (Romain 7 Dec.: "le
+                // bevel direct mode sur une arête comme dans l'espace NURBS")
+                st.begin_sdf_edge_direct(p2(origin), shift);
             }
         }
         if resp.dragged_by(PointerButton::Primary) && st.sdf_part_drag.is_some() {
@@ -808,7 +812,7 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
         }
         if st.sdf_part_drag.is_none() && resp.clicked_by(PointerButton::Primary) {
             if let Some(p) = resp.interact_pointer_pos().or(hover) {
-                st.sdf_part_click(p2(p));
+                st.sdf_part_click(p2(p), shift, ctrl);
             }
         }
         return;
@@ -2201,7 +2205,7 @@ fn sdf_part_handle_at(st: &AppState, p: Pos2) -> Option<Handle> {
         }
     }
     for (h, a, b) in &hs {
-        if *h == Handle::SdfMove {
+        if matches!(h, Handle::SdfMove | Handle::SdfCorner(_)) {
             if let (Some(a), Some(b)) = (world(st, *a), world(st, *b)) {
                 if crate::gizmo::push_at(a, b, p) {
                     return Some(*h);
@@ -2212,41 +2216,87 @@ fn sdf_part_handle_at(st: &AppState, p: Pos2) -> Option<Handle> {
     None
 }
 
-/// The SDF tab's Cube in Face or Edge mode: its edges, the face or edge
-/// under the pointer and the picked one, their handles and values.
+/// The SDF tab's Cube in Vertex, Face or Edge mode: its edges, the part
+/// under the pointer and the picked ones, the lead one's handles and value.
+/// Softimage's colours as in the Poly tab (Romain 7 Dec.: "Trouver un code
+/// couleur… la c'est vert sur vert"): picked red, pre-selected light red,
+/// the object itself not tinted meanwhile.
 fn draw_sdf_parts(p: &Painter, st: &AppState) {
+    use crate::fpoly::draw::{XSI_HOT, XSI_SEL};
     if !st.sdf_parts_mode() {
         return;
     }
-    let face_mode = st.sel_mode == SelMode::Face;
+    let mode = st.sel_mode;
     let poly = |pts: &[DVec3; 4]| -> Option<Vec<Pos2>> { pts.iter().map(|q| world(st, *q)).collect() };
     let seg = |e: &[DVec3; 2]| -> Option<[Pos2; 2]> { Some([world(st, e[0])?, world(st, e[1])?]) };
     let cube = |id: nurbs_kernel::FeatureId, n: forme_core::NodeId| {
         let f = st.doc.feature(id)?;
         let scene = crate::sdf::scene_of(f)?;
         let sh = scene.node(n)?.shape()?.clone();
-        (sh.kind == forme_core::PrimKind::Box).then(|| crate::sdf_cage::cube_lines(&sh, &crate::sdf::node_world(f, scene, n)))
+        let m = crate::sdf::node_world(f, scene, n);
+        (sh.kind == forme_core::PrimKind::Box).then(|| {
+            let (faces, edges) = crate::sdf_cage::cube_lines(&sh, &m);
+            let pl = crate::sdf_cage::planes_of(&sh);
+            let corners: Vec<DVec3> = forme_core::cage::corners(&pl).map(|c| c.iter().map(|v| m.transform_point3(*v).as_dvec3()).collect()).unwrap_or_default();
+            // which faces look at the eye (seen corners are on one of them)
+            let eye = m.inverse().transform_point3(st.view().eye);
+            let seen: Vec<bool> = (0..6).map(|f| glam::Vec3::new(pl[f][0], pl[f][1], pl[f][2]).dot(eye) > pl[f][3]).collect();
+            (faces, edges, corners, seen)
+        })
     };
-    // the hovered face or edge (on any Cube)
+    let set: &[usize] = match mode {
+        SelMode::Vertex => &st.sdf_verts,
+        SelMode::Edge => &st.sdf_edges,
+        _ => &st.sdf_faces,
+    };
+    let dot = |c: Pos2, r: f32, col: Color32| {
+        p.circle_filled(c, r, col);
+        p.circle_stroke(c, r, Stroke::new(1.0, chip_bg()));
+    };
+    // the hovered part (on any Cube)
     if let Some((id, n, k)) = st.sdf_hover_part {
-        let picked = st.sdf_sel == Some((id, n)) && if face_mode { st.sdf_face == Some(k) } else { st.sdf_edge == Some(k) };
-        if let (Some((faces, edges)), false) = (cube(id, n), picked) {
-            if face_mode {
-                if let Some(q) = poly(&faces[k]) {
-                    p.add(Shape::convex_polygon(q.clone(), tint(accent(), 0.10), Stroke::NONE));
-                    p.add(Shape::closed_line(q, Stroke::new(1.2, tint(accent(), 0.6))));
+        let picked = st.sdf_sel == Some((id, n)) && set.contains(&k);
+        if let (Some((faces, edges, corners, _)), false) = (cube(id, n), picked || st.sdf_part_drag.is_some()) {
+            match mode {
+                SelMode::Face => {
+                    if let Some(q) = poly(&faces[k]) {
+                        p.add(Shape::convex_polygon(q.clone(), tint(XSI_HOT, 0.16), Stroke::NONE));
+                        p.add(Shape::closed_line(q, Stroke::new(1.4, XSI_HOT)));
+                    }
                 }
-            } else if let Some([a, b]) = seg(&edges[k]) {
-                p.line_segment([a, b], Stroke::new(3.0, tint(EDGE_SEL, 0.55)));
+                SelMode::Edge => {
+                    if let Some([a, b]) = seg(&edges[k]) {
+                        p.line_segment([a, b], Stroke::new(3.0, XSI_HOT));
+                    }
+                }
+                _ => {
+                    if let Some(c) = corners.get(k).and_then(|c| world(st, *c)) {
+                        dot(c, 5.0, XSI_HOT);
+                    }
+                }
             }
         }
     }
     let Some((id, n, sh, _)) = st.sdf_cube() else { return };
-    let Some((faces, edges)) = cube(id, n) else { return };
+    let Some((faces, edges, corners, seen)) = cube(id, n) else { return };
     // the picked Cube's 12 edges, faint (the cage, even under a bevel)
     for e in &edges {
         if let Some(s) = seg(e) {
-            p.line_segment(s, Stroke::new(1.0, tint(accent(), 0.35)));
+            p.line_segment(s, Stroke::new(1.0, Color32::from_rgba_unmultiplied(235, 238, 242, 110)));
+        }
+    }
+    // its corners in Vertex mode (the ones seen), as Poly's points
+    if mode == SelMode::Vertex {
+        for (i, c) in corners.iter().enumerate() {
+            let on_seen = crate::sdf_cage::corner_faces(i).iter().any(|f| seen[*f]);
+            if let (Some(q), true) = (world(st, *c), on_seen) {
+                if set.contains(&i) {
+                    dot(q, 5.0, XSI_SEL);
+                } else {
+                    dot(q, 3.2, Color32::from_rgb(0x1A, 0x1C, 0x20));
+                    p.circle_stroke(q, 3.2, Stroke::new(1.0, Color32::from_rgb(0xD8, 0xDC, 0xE2)));
+                }
+            }
         }
     }
     let hot = st.hot_handle;
@@ -2256,42 +2306,61 @@ fn draw_sdf_parts(p: &Painter, st: &AppState) {
     let at = |h: Handle| hs.iter().find(|x| x.0 == h).and_then(|x| Some((world(st, x.1)?, world(st, x.2)?)));
     let c = forme_core::cage::Cage::default();
     let cg = sh.cage.unwrap_or(c);
-    if face_mode {
-        let Some(f) = st.sdf_face else { return };
-        if let Some(q) = poly(&faces[f]) {
-            p.add(Shape::convex_polygon(q.clone(), tint(accent(), 0.18), Stroke::NONE));
-            p.add(Shape::closed_line(q, Stroke::new(2.0, accent())));
+    match mode {
+        SelMode::Face => {
+            for f in set {
+                if let Some(q) = poly(&faces[*f]) {
+                    p.add(Shape::convex_polygon(q.clone(), tint(XSI_SEL, 0.22), Stroke::NONE));
+                    p.add(Shape::closed_line(q, Stroke::new(2.0, XSI_SEL)));
+                }
+            }
+            let Some(f) = st.sdf_face() else { return };
+            let col = [AXIS_X, AXIS_Y, AXIS_Z][f / 2];
+            if let Some((a, b)) = at(Handle::SdfMove) {
+                crate::gizmo::draw_push(p, a, b, col, chip_bg(), lit(Handle::SdfMove));
+                if lit(Handle::SdfMove) && st.gizmo_readout.is_none() {
+                    let v = cg.moves[f];
+                    chip(p, b + vec2(14.0, -6.0), Align2::LEFT_BOTTOM, &format!("Move {}{} mm", if v >= 0.0 { "+" } else { "−" }, fmt_mm(v.abs())), col, col);
+                }
+            }
+            if let Some((a, b)) = at(Handle::SdfScale) {
+                let on = lit(Handle::SdfScale);
+                p.line_segment([a, b], Stroke::new(1.0, Color32::from_rgba_unmultiplied(235, 238, 242, 170)));
+                let r = if on { 5.5 } else { 4.5 };
+                p.rect(Rect::from_center_size(b, vec2(r, r) * 2.0), 1.0, if on { HOT } else { chip_bg() }, Stroke::new(1.3, Color32::from_rgb(0xEB, 0xEE, 0xF2)), egui::StrokeKind::Middle);
+                if on && st.gizmo_readout.is_none() {
+                    chip(p, b + vec2(12.0, 8.0), Align2::LEFT_TOP, &format!("Scale {:.0} %", cg.scales[f] * 100.0), TEXT(), TEXT());
+                }
+            }
+            let name = if set.len() > 1 { format!("{} faces", set.len()) } else { forme_core::cage::FACE_NAMES[f].to_string() };
+            chip_name(p, st, &faces[f], &name);
         }
-        let col = [AXIS_X, AXIS_Y, AXIS_Z][f / 2];
-        if let Some((a, b)) = at(Handle::SdfMove) {
-            crate::gizmo::draw_push(p, a, b, col, chip_bg(), lit(Handle::SdfMove));
-            if lit(Handle::SdfMove) && st.gizmo_readout.is_none() {
-                let v = cg.moves[f];
-                chip(p, b + vec2(14.0, -6.0), Align2::LEFT_BOTTOM, &format!("Move {}{} mm", if v >= 0.0 { "+" } else { "−" }, fmt_mm(v.abs())), col, col);
+        SelMode::Edge => {
+            for e in set {
+                if let Some(s) = seg(&edges[*e]) {
+                    p.line_segment(s, Stroke::new(3.0, XSI_SEL));
+                }
+            }
+            let Some(e) = st.sdf_edge() else { return };
+            if let Some((a, b)) = at(Handle::SdfEdge) {
+                let on = lit(Handle::SdfEdge);
+                crate::gizmo::draw_inset(p, a, b, XSI_SEL, chip_bg(), on);
+                if on && st.gizmo_readout.is_none() {
+                    let r = sh.edge_radius(e);
+                    let what = if r < 0.0 || (r == 0.0 && st.sdf_chamfer) { "Chamfer" } else { "Bevel" };
+                    chip(p, b + vec2(14.0, 0.0), Align2::LEFT_CENTER, &format!("{what} {} mm", fmt_mm(r.abs())), XSI_SEL, XSI_SEL);
+                }
             }
         }
-        if let Some((a, b)) = at(Handle::SdfScale) {
-            let on = lit(Handle::SdfScale);
-            p.line_segment([a, b], Stroke::new(1.0, tint(accent(), 0.7)));
-            let r = if on { 5.5 } else { 4.5 };
-            p.rect(Rect::from_center_size(b, vec2(r, r) * 2.0), 1.0, if on { HOT } else { chip_bg() }, Stroke::new(1.3, accent()), egui::StrokeKind::Middle);
-            if on && st.gizmo_readout.is_none() {
-                chip(p, b + vec2(12.0, 8.0), Align2::LEFT_TOP, &format!("Scale {:.0} %", cg.scales[f] * 100.0), accent(), accent());
+        _ => {
+            if st.sdf_vert().is_none() {
+                return;
             }
-        }
-        chip_name(p, st, &faces[f], forme_core::cage::FACE_NAMES[f]);
-    } else {
-        let Some(e) = st.sdf_edge else { return };
-        if let Some(s) = seg(&edges[e]) {
-            p.line_segment(s, Stroke::new(3.0, EDGE_SEL));
-        }
-        if let Some((a, b)) = at(Handle::SdfEdge) {
-            let on = lit(Handle::SdfEdge);
-            crate::gizmo::draw_inset(p, a, b, EDGE_SEL, chip_bg(), on);
-            if on && st.gizmo_readout.is_none() {
-                let r = sh.edge_radius(e);
-                let what = if r < 0.0 || (r == 0.0 && st.sdf_chamfer) { "Chamfer" } else { "Bevel" };
-                chip(p, b + vec2(14.0, 0.0), Align2::LEFT_CENTER, &format!("{what} {} mm", fmt_mm(r.abs())), EDGE_SEL, EDGE_SEL);
+            for a in 0..3u8 {
+                if let Some((x, y)) = at(Handle::SdfCorner(a)) {
+                    let col = [AXIS_X, AXIS_Y, AXIS_Z][a as usize];
+                    crate::gizmo::draw_push(p, x, y, col, chip_bg(), lit(Handle::SdfCorner(a)));
+                }
             }
         }
     }
@@ -2307,7 +2376,7 @@ fn chip_name(p: &Painter, st: &AppState, q: &[DVec3; 4], name: &str) {
     }
     let mid = (q[0] + q[1] + q[2] + q[3]) * 0.25;
     if let Some(c) = world(st, mid) {
-        chip(p, c + vec2(0.0, 14.0), Align2::CENTER_TOP, name, accent(), accent());
+        chip(p, c + vec2(0.0, 14.0), Align2::CENTER_TOP, name, crate::fpoly::draw::XSI_SEL, crate::fpoly::draw::XSI_SEL);
     }
 }
 
@@ -2892,10 +2961,11 @@ fn sculpt_poly_hint(st: &AppState) -> Option<String> {
         return Some("Release: keep it · Ctrl: Chamfer instead of Bevel (an edge) · the faces stay flat".into());
     }
     if st.sdf_parts_mode() && st.tool == Tool::Select {
-        return Some(if st.sel_mode == SelMode::Face {
-            "Click a Cube's face · Arrow: move it along the Cube's axis · Square: scale it · 2: edges · 4: whole shapes".into()
-        } else {
-            "Click a Cube's edge · Dot: drag in for its own Bevel · Ctrl while dragging: Chamfer · 3: faces · 4: whole shapes".into()
+        let combos = "Shift: toggle · Ctrl: take away · Ctrl + Shift: add · Ctrl + 2 3 4 or Ctrl + click a mode: convert · Right button: modes · Shift + right: tools";
+        return Some(match st.sel_mode {
+            SelMode::Face => format!("Click a Cube's face · Arrow: move them along the Cube's axis · Square: scale them · {combos} · 1: corners · 2: edges · 4: whole shapes"),
+            SelMode::Vertex => format!("Click a Cube's corner · Arrows: move its three faces · {combos} · 2: edges · 3: faces · 4: whole shapes"),
+            _ => format!("Drag on an edge: its Bevel at once · Click: pick it · Dot: drag in · Ctrl while dragging: Chamfer · {combos} · 1: corners · 3: faces · 4: whole shapes"),
         });
     }
     if st.workspace == Workspace::Sdf && st.tool == Tool::Select {

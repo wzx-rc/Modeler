@@ -38,8 +38,14 @@ const ARC_SPREAD: f32 = 1.7;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ctx {
     Shape(FeatureId),
-    /// A shape inside an SDF object (the SDF tab).
+    /// A shape inside an SDF object (the SDF tab): the right button alone,
+    /// the modes (as Poly's, Maya's).
     SdfShape(FeatureId, forme_core::NodeId),
+    /// Shift + right on it: the mode's tools (Object mode: the shape's
+    /// Add / Carve…, a Cube's parts: Bevel, Reset…).
+    SdfTools(FeatureId, forme_core::NodeId),
+    /// Ctrl + right on it: what is picked converted to another mode.
+    SdfConvert(FeatureId, forme_core::NodeId),
     /// A fillet, chamfer, inset, move… (an operation, no shape of its own).
     Step(FeatureId),
     Edge,
@@ -50,7 +56,8 @@ pub enum Ctx {
 impl Ctx {
     fn title(self) -> &'static str {
         match self {
-            Ctx::Shape(_) | Ctx::SdfShape(..) => "Shape",
+            Ctx::Shape(_) | Ctx::SdfShape(..) | Ctx::SdfTools(..) => "Shape",
+            Ctx::SdfConvert(..) => "Convert",
             Ctx::Step(_) => "Operation",
             Ctx::Edge => "Edges",
             Ctx::Face => "Faces",
@@ -93,6 +100,16 @@ pub enum Act {
     SdfMode(forme_core::CombineMode),
     /// The picked open borders closed by faces.
     FillHole,
+    /// What is picked made another mode's (Maya's Convert Selection).
+    Convert(SelMode),
+    /// The SDF Cube's picked edges: Bevel (round) or Chamfer (flat).
+    SdfEdgeKind(bool),
+    SdfSharp,
+    SdfSameAll,
+    /// The SDF Cube's picked faces back as they were, or the whole Cube
+    /// back to a box.
+    SdfReset,
+    SdfBox,
 }
 
 pub struct Item {
@@ -113,8 +130,54 @@ pub fn items(st: &AppState, ctx: Ctx) -> Vec<Item> {
     // material, copy and switch on a shape (the same gestures)
     if st.workspace == crate::workspace::Workspace::Sdf {
         use forme_core::{CombineMode as M, PrimKind as K};
+        let m = st.sel_mode;
         match ctx {
-            Ctx::SdfShape(id, n) => {
+            // the right button alone: the modes, as the Poly tab's (Romain
+            // 7 Dec.: "reprend le code de Poly pour Marking menu component")
+            Ctx::SdfShape(..) => {
+                return vec![
+                    it(0, "Edge", m == SelMode::Edge, Act::Mode(SelMode::Edge)),
+                    it(1, "Object", m == SelMode::Object, Act::Mode(SelMode::Object)),
+                    it(2, "Material", false, Act::Material),
+                    it(4, "Face", m == SelMode::Face, Act::Mode(SelMode::Face)),
+                    it(6, "Vertex", m == SelMode::Vertex, Act::Mode(SelMode::Vertex)),
+                ];
+            }
+            Ctx::SdfConvert(..) => {
+                return vec![
+                    it(0, "To Edges", false, Act::Convert(SelMode::Edge)),
+                    it(1, "To Object", false, Act::Convert(SelMode::Object)),
+                    it(4, "To Faces", false, Act::Convert(SelMode::Face)),
+                    it(6, "To Corners", false, Act::Convert(SelMode::Vertex)),
+                ];
+            }
+            Ctx::SdfTools(..) if m == SelMode::Edge => {
+                let chamfer = st.sdf_chamfer;
+                return vec![
+                    it(0, "Bevel", !chamfer, Act::SdfEdgeKind(false)),
+                    it(1, "Chamfer", chamfer, Act::SdfEdgeKind(true)),
+                    it(3, "Same on all 12", false, Act::SdfSameAll),
+                    it(4, "Sharp", false, Act::SdfSharp),
+                    it(6, "Deselect", false, Act::Deselect),
+                    it(7, "Frame", false, Act::Frame),
+                ];
+            }
+            Ctx::SdfTools(..) if m == SelMode::Face => {
+                return vec![
+                    it(0, "Reset faces", false, Act::SdfReset),
+                    it(4, "Back to a box", false, Act::SdfBox),
+                    it(6, "Deselect", false, Act::Deselect),
+                    it(7, "Frame", false, Act::Frame),
+                ];
+            }
+            Ctx::SdfTools(..) if m == SelMode::Vertex => {
+                return vec![
+                    it(4, "Back to a box", false, Act::SdfBox),
+                    it(6, "Deselect", false, Act::Deselect),
+                    it(7, "Frame", false, Act::Frame),
+                ];
+            }
+            Ctx::SdfTools(id, n) => {
                 let mode = st.doc.feature(id).and_then(crate::sdf::scene_of).and_then(|s| s.node(n)).map(|x| x.combine.mode);
                 return vec![
                     it(2, "Material", false, Act::Material),
@@ -145,7 +208,7 @@ pub fn items(st: &AppState, ctx: Ctx) -> Vec<Item> {
         // on the part, the four modes and the materials, as in Maya
         // (Romain 23 nov., 21 h 03: "Vertex : Gauche, Face : Bas, Edge :
         // haut, Matériau : Droite"), Object NE
-        Ctx::Shape(_) | Ctx::SdfShape(..) | Ctx::Step(_) | Ctx::Edge | Ctx::Face => {
+        Ctx::Shape(_) | Ctx::SdfShape(..) | Ctx::SdfTools(..) | Ctx::SdfConvert(..) | Ctx::Step(_) | Ctx::Edge | Ctx::Face => {
             let m = st.sel_mode;
             let mut v = vec![
                 it(0, "Edge", m == SelMode::Edge, Act::Mode(SelMode::Edge)),
@@ -217,6 +280,51 @@ fn run(st: &mut AppState, act: Act, ctx: Ctx, at: [f32; 2]) {
             st.edge_sel.clear();
             st.face_sel.clear();
             st.vert_sel.clear();
+            st.sdf_verts.clear();
+            st.sdf_edges.clear();
+            st.sdf_faces.clear();
+        }
+        Act::Convert(m) => st.sdf_convert(m),
+        Act::SdfEdgeKind(chamfer) => {
+            st.sdf_chamfer = chamfer;
+            let all = st.sdf_edges.clone();
+            st.sdf_cube_edit(if chamfer { "Chamfer edge" } else { "Bevel edge" }, false, |s| {
+                for g in &all {
+                    let v = s.edge_radius(*g).abs();
+                    s.set_edge(*g, if chamfer { -v } else { v });
+                }
+            });
+        }
+        Act::SdfSharp => {
+            let all = st.sdf_edges.clone();
+            st.sdf_cube_edit("Sharp edge", false, |s| {
+                for g in &all {
+                    s.set_edge(*g, 0.0);
+                }
+            });
+        }
+        Act::SdfSameAll => {
+            let Some(e) = st.sdf_edge() else { return };
+            let v = st.sdf_cube().map(|c| c.2.edge_radius(e)).unwrap_or(0.0);
+            st.sdf_cube_edit("Same on all edges", false, |s| {
+                for k in 0..12 {
+                    s.set_edge(k, v);
+                }
+            });
+        }
+        Act::SdfReset => {
+            let all = st.sdf_faces.clone();
+            st.sdf_cube_edit("Reset face", false, |s| {
+                let mut k = s.cage.unwrap_or_default();
+                for g in &all {
+                    k.moves[*g] = 0.0;
+                    k.scales[*g] = 1.0;
+                }
+                s.cage = Some(k);
+            });
+        }
+        Act::SdfBox => {
+            st.sdf_cube_edit("Back to a box", false, |s| s.cage = None);
         }
         Act::ObjectMode => st.set_sel_mode(SelMode::Object),
         Act::Mode(m) => st.set_sel_mode(m),
@@ -224,7 +332,7 @@ fn run(st: &mut AppState, act: Act, ctx: Ctx, at: [f32; 2]) {
         Act::Snap => st.settings.snap = !st.settings.snap,
         Act::TurnOff => match ctx {
             Ctx::Step(id) => st.toggle_op(id),
-            Ctx::SdfShape(id, n) => st.toggle_item(crate::common::Item::Shape(id, n)),
+            Ctx::SdfShape(id, n) | Ctx::SdfTools(id, n) | Ctx::SdfConvert(id, n) => st.toggle_item(crate::common::Item::Shape(id, n)),
             _ => {}
         },
         Act::SdfPlace(k) => st.sdf_add(k),
@@ -296,16 +404,34 @@ fn arc_from(c: Pos2) -> Pos2 {
 
 /// What is under the pointer; picks it as a click would (keeping what is
 /// picked when it is part of it).
-fn context_at(st: &mut AppState, p: [f32; 2]) -> Ctx {
+fn context_at(st: &mut AppState, p: [f32; 2], shift: bool, ctrl: bool) -> Ctx {
     if st.tool != Tool::Select {
         return Ctx::Empty;
     }
     // the SDF tab: the shape under the pointer, picked as a click would
+    // (in a Cube's parts mode the part there too, kept when it is picked)
     if st.workspace == crate::workspace::Workspace::Sdf {
-        if let Some((id, n)) = st.sdf_pick_at(p) {
-            st.sdf_sel = Some((id, n));
-            st.selection = vec![id];
-            return Ctx::SdfShape(id, n);
+        let part = st.sdf_parts_mode().then(|| st.sdf_part_under(p)).flatten();
+        let got = part.map(|(id, n, _)| (id, n)).or_else(|| st.sdf_pick_at(p));
+        if let Some((id, n)) = got {
+            if let Some((_, _, k)) = part {
+                let picked = st.sdf_sel == Some((id, n)) && match st.sel_mode {
+                    SelMode::Vertex => st.sdf_verts.contains(&k),
+                    SelMode::Edge => st.sdf_edges.contains(&k),
+                    _ => st.sdf_faces.contains(&k),
+                };
+                if !picked {
+                    st.sdf_part_click(p, false, false);
+                }
+            } else {
+                st.sdf_sel = Some((id, n));
+                st.selection = vec![id];
+            }
+            return match (shift, ctrl) {
+                (_, true) => Ctx::SdfConvert(id, n),
+                (true, false) => Ctx::SdfTools(id, n),
+                _ => Ctx::SdfShape(id, n),
+            };
         }
         return Ctx::Empty;
     }
@@ -357,12 +483,14 @@ fn context_at(st: &mut AppState, p: [f32; 2]) -> Ctx {
 /// pointer this frame (the viewport then ignores it).
 pub fn input(ctx: &egui::Context, st: &mut AppState, rect: Rect) -> bool {
     let now = st.now;
-    let (pos, pressed, down, alt) = ctx.input(|i| {
+    let (pos, pressed, down, alt, shift, ctrl) = ctx.input(|i| {
         (
             i.pointer.interact_pos().or(i.pointer.hover_pos()),
             i.pointer.button_pressed(egui::PointerButton::Secondary),
             i.pointer.button_down(egui::PointerButton::Secondary),
             i.modifiers.alt,
+            i.modifiers.shift,
+            i.modifiers.ctrl || i.modifiers.command,
         )
     });
     if st.marking.flash.as_ref().map(|f| now - f.t < FLASH).unwrap_or(false) {
@@ -376,7 +504,7 @@ pub fn input(ctx: &egui::Context, st: &mut AppState, rect: Rect) -> bool {
         let in_view = rect.contains(pos) && ctx.layer_id_at(pos).map(|l| l.order == Order::Background).unwrap_or(false);
         let busy = st.drag.is_some() || st.creation.is_some() || st.sketch.is_some() || st.push.is_some() || st.round_drag.is_some() || st.face_drag.is_some() || st.marquee.is_some() || matches!(st.tool, Tool::Knife | Tool::Point);
         if pressed && in_view && !alt && !busy {
-            let c = context_at(st, p);
+            let c = context_at(st, p, shift, ctrl);
             st.marking.menu = Some(Menu { center: p, pointer: p, hover: None, ctx: c, t0: now, shown: false, arc: None, ball: None });
             ctx.request_repaint();
             return true;
@@ -385,6 +513,7 @@ pub fn input(ctx: &egui::Context, st: &mut AppState, rect: Rect) -> bool {
     }
 
     // open: follow the pointer, run the item on release
+    let mat = st.marking.menu.as_ref().map(|m| items(st, m.ctx).iter().any(|i| i.act == Act::Material && i.dir == 2)).unwrap_or(false);
     let menu = st.marking.menu.as_mut().unwrap();
     menu.pointer = p;
     let c = pos2(menu.center[0], menu.center[1]);
@@ -395,7 +524,7 @@ pub fn input(ctx: &egui::Context, st: &mut AppState, rect: Rect) -> bool {
         menu.shown = true;
     }
     // the material arc: opens when the pointer reaches the right item
-    if menu.ctx != Ctx::Empty {
+    if menu.ctx != Ctx::Empty && mat {
         if menu.arc.is_none() && menu.hover == Some(2) && dist > RADIUS * 0.7 {
             menu.arc = Some(now);
             menu.shown = true;
@@ -428,7 +557,7 @@ pub fn input(ctx: &egui::Context, st: &mut AppState, rect: Rect) -> bool {
                     let el = st.paint_owner(st.element_of(id));
                     st.drop_material(crate::state::DropTarget::Shape(el), k as u32);
                 }
-                Ctx::SdfShape(id, n) => st.set_shape_material(id, n, k as u32),
+                Ctx::SdfShape(id, n) | Ctx::SdfTools(id, n) => st.set_shape_material(id, n, k as u32),
                 _ => st.apply_material(k as u32),
             }
         } else if let Some(d) = menu.hover {

@@ -572,9 +572,42 @@ struct SOut {
 struct SFrag {
     @location(0) color: vec4<f32>,
     @builtin(frag_depth) depth: f32,
+    @builtin(sample_mask) mask: u32,
 };
 
-@fragment fn fs_sdf(i: SOut) -> SFrag {
+// one ray marched in the scene's space from t0: x = t, y = 1 when it hit,
+// z = the ray's closest approach to the surface in pixels
+fn sdf_march(ro: vec3<f32>, rd: vec3<f32>, t0: f32, t1: f32, px: f32, steps: u32) -> vec3<f32> {
+    let smin = max(o.lo.w, 1e-4);
+    var t = t0;
+    var close = 1e9;
+    for (var k = 0u; k < steps; k = k + 1u) {
+        let d = run(0u, ro + rd * t).x * smin;
+        let foot = max(t * px, 1e-4);
+        close = min(close, d / foot);
+        if (d < max(0.002, foot * 0.2)) {
+            return vec3<f32>(t, 1.0, close);
+        }
+        t = t + d * 0.95;
+        if (t > t1) {
+            break;
+        }
+    }
+    return vec3<f32>(t, 0.0, close);
+}
+
+// MSAA 4x standard sample places, from the pixel's centre (y down)
+fn sample_off(k: u32) -> vec2<f32> {
+    var s = array<vec2<f32>, 4>(vec2<f32>(-0.125, -0.375), vec2<f32>(0.375, -0.125), vec2<f32>(-0.375, 0.125), vec2<f32>(0.125, 0.375));
+    return s[k];
+}
+
+struct SHit {
+    m: MOut,
+    mask: u32,
+};
+
+fn sdf_hit(i: SOut) -> SHit {
     let eye = u.eye.xyz;
     let rdw = normalize(i.wpos - eye);
     let ro = (o.inv * vec4<f32>(eye, 1.0)).xyz;
@@ -584,30 +617,68 @@ struct SFrag {
     let tw = length(i.wpos - eye);
     // the box's far side only: each pixel marched once, the eye inside too
     if (span.x > 0.0 && abs(tw - span.x) < abs(tw - span.y)) {
-        discard;
+        var none0: SHit;
+        none0.mask = 0u;
+        return none0;
     }
     let px = u.eye.w / (u.view.y * 0.5);
     let smin = max(o.lo.w, 1e-4);
     let steps = u32(o.info.z);
-    var t = span.x;
-    var hit = false;
-    var r = vec2<f32>(EMPTY_DIST, 0.0);
-    for (var k = 0u; k < steps; k = k + 1u) {
-        r = run(0u, ro + rd * t);
-        let d = r.x * smin;
-        if (d < max(0.002, t * px * 0.35)) {
-            hit = true;
-            break;
+    let c = sdf_march(ro, rd, span.x, span.y, px, steps);
+    // the silhouette anti-aliased: each MSAA sample of a pixel near the
+    // surface's outline is covered only when its own ray meets the surface
+    // (a 1-pixel-wide band; inside it one march per sample)
+    var mask = 0u;
+    var t = c.x;
+    var rdh = rdw;
+    if (c.y > 0.5) {
+        mask = 15u;
+        // a sample whose point at that depth lies off the surface by more
+        // than a third of a pixel is marched on its own
+        let z = dot(rdw * t, u.fwd.xyz);
+        for (var k = 0u; k < 4u; k = k + 1u) {
+            let off = sample_off(k);
+            let sw = eye + rdw * t + (u.right.xyz * off.x - u.up.xyz * off.y) * (z * px);
+            let sd = run(0u, (o.inv * vec4<f32>(sw, 1.0)).xyz).x * smin;
+            if (sd > z * px * 0.3) {
+                let srw = normalize(sw - eye);
+                let srd = (o.inv * vec4<f32>(srw, 0.0)).xyz;
+                let ss = sdf_box_hit(ro, srd, o.lo.xyz, o.hi.xyz);
+                let h = sdf_march(ro, srd, ss.x, ss.y, px, steps);
+                if (h.y < 0.5) {
+                    mask = mask & ~(1u << k);
+                }
+            }
         }
-        t = t + d * 0.95;
-        if (t > span.y) {
-            break;
+    } else if (c.z < 1.5) {
+        // missed by less than a pixel and a half: its samples may meet it
+        let z = max(dot(rdw * c.x, u.fwd.xyz), 1e-3);
+        var first = true;
+        for (var k = 0u; k < 4u; k = k + 1u) {
+            let off = sample_off(k);
+            let sw = eye + rdw * c.x + (u.right.xyz * off.x - u.up.xyz * off.y) * (z * px);
+            let srw = normalize(sw - eye);
+            let srd = (o.inv * vec4<f32>(srw, 0.0)).xyz;
+            let ss = sdf_box_hit(ro, srd, o.lo.xyz, o.hi.xyz);
+            let h = sdf_march(ro, srd, ss.x, ss.y, px, steps);
+            if (h.y > 0.5) {
+                mask = mask | (1u << k);
+                if (first) {
+                    first = false;
+                    t = h.x;
+                    rdh = srw;
+                }
+            }
         }
     }
-    if (!hit) {
-        discard;
+    var none: SHit;
+    none.mask = 0u;
+    if (mask == 0u) {
+        return none;
     }
-    let pl = ro + rd * t;
+    let rdl = (o.inv * vec4<f32>(rdh, 0.0)).xyz;
+    let pl = ro + rdl * t;
+    let r = run(0u, pl);
     let e = max(0.004, t * px * 0.5) / smin;
     let k1 = vec3<f32>(1.0, -1.0, -1.0);
     let k2 = vec3<f32>(-1.0, -1.0, 1.0);
@@ -616,7 +687,7 @@ struct SFrag {
     let nl = k1 * run(0u, pl + k1 * e).x + k2 * run(0u, pl + k2 * e).x + k3 * run(0u, pl + k3 * e).x + k4 * run(0u, pl + k4 * e).x;
     // normals go to the world by the inverse transpose
     let nw = normalize((transpose(o.inv) * vec4<f32>(nl, 0.0)).xyz);
-    let wp = eye + rdw * t;
+    let wp = eye + rdh * t;
     let slot = min(u32(r.y + 0.5), u32(o.info.y) - 1u);
     var m: MOut;
     m.clip = project(wp);
@@ -624,8 +695,36 @@ struct SFrag {
     m.wpos = wp;
     m.face = u32(o.info.x) + slot;
     m.dev = 1e9;
+    var h: SHit;
+    h.m = m;
+    h.mask = mask;
+    return h;
+}
+
+// opaque materials
+@fragment fn fs_sdf(i: SOut) -> SFrag {
+    let h = sdf_hit(i);
+    if (h.mask == 0u || faces[h.m.face].alpha < 0.995) {
+        discard;
+    }
     var out: SFrag;
-    out.color = vec4<f32>(shade(m), 1.0);
-    out.depth = clamp(m.clip.z / max(m.clip.w, 1e-6), 0.0, 1.0);
+    out.color = vec4<f32>(shade(h.m), 1.0);
+    out.depth = clamp(h.m.clip.z / max(h.m.clip.w, 1e-6), 0.0, 1.0);
+    out.mask = h.mask;
+    return out;
+}
+
+// a transparent material (Romain 7 Dec.: "La transparence de shader ne
+// fonctionne pas"): its nearest surface blended over what is behind, as the
+// meshes' glass (no depth written)
+@fragment fn fs_sdf_glass(i: SOut) -> SFrag {
+    let h = sdf_hit(i);
+    if (h.mask == 0u || faces[h.m.face].alpha >= 0.995) {
+        discard;
+    }
+    var out: SFrag;
+    out.color = glass(h.m, true);
+    out.depth = clamp(h.m.clip.z / max(h.m.clip.w, 1e-6), 0.0, 1.0);
+    out.mask = h.mask;
     return out;
 }

@@ -2015,6 +2015,9 @@ fn main() {
     if want("sdf-cube") {
         sdf_cube(&mut h);
     }
+    if want("sdf7") {
+        sdf_7dec(&mut h);
+    }
     if want("sdfx") {
         sdf_more(&mut h);
     }
@@ -10799,7 +10802,7 @@ fn sdf_cube(h: &mut Harness) {
     h.shot("sdf-cube-01-face-hover");
     h.click(top);
     h.steps(2);
-    eprintln!("face picked: {:?}", h.st.sdf_face);
+    eprintln!("face picked: {:?}", h.st.sdf_face());
     h.shot("sdf-cube-02-face-top");
     // its arrow dragged 6 mm up (the Cube's Y)
     let (a, b) = handle(h, Handle::SdfMove).expect("the arrow");
@@ -10843,7 +10846,7 @@ fn sdf_cube(h: &mut Harness) {
     h.shot("sdf-cube-07-edge-hover");
     h.click(h.screen_of(em));
     h.steps(2);
-    eprintln!("edge picked: {:?} ({})", h.st.sdf_edge, h.st.sdf_edge.map(forme_core::cage::edge_name).unwrap_or_default());
+    eprintln!("edge picked: {:?} ({})", h.st.sdf_edge(), h.st.sdf_edge().map(forme_core::cage::edge_name).unwrap_or_default());
     let inward = m.transform_vector3(forme_core::cage::edge_inward(&pl, 0)).normalize();
     let (pa, pt) = (h.screen_of(em), h.screen_of(em + inward * 3.0));
     h.drag(pa, pt, 10, false);
@@ -15417,4 +15420,223 @@ fn poly_tools(h: &mut Harness) {
     let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
     let _ = std::fs::write(format!("{}/ptools.txt", h.out), text);
     eprintln!("ptools: {} problem line(s)", log.bad);
+}
+
+
+/// The SDF tab's 7 Dec. 22 h 51 list (Romain): Vertex / Edge / Face modes
+/// as Poly's (1 2 3, Maya's combos, conversion, marking menus), XSI's red,
+/// the bevel dragged straight on an edge, the white centre of R, the
+/// transparency, the raymarcher's edges, a shape dragged from one SDF
+/// object to another in the Sub Outliner, the eye, the outliner's bottom.
+fn sdf_7dec(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    let shapes_of = |h: &Harness, id: u32| h.st.doc.feature(id).and_then(nurbs_app::sdf::scene_of).map(|s| nurbs_app::sdf::shapes(s).len()).unwrap_or(0);
+    h.reset(Doc::default(), "SDF 7 Dec");
+    h.key(Key::F4);
+    h.steps(3);
+    h.key(Key::B);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.st.sdf_edit_node("Size", |n| {
+        if let Some(s) = n.shape_mut() {
+            s.size = Vec3::new(16.0, 10.0, 12.0);
+        }
+    });
+    h.st.sdf_settle();
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.dist *= 2.0;
+    h.steps(3);
+    let a = h.st.selection[0];
+    let world = |h: &Harness, v: Vec3| {
+        let (_, _, _, m) = h.st.sdf_cube().unwrap();
+        m.transform_point3(v)
+    };
+    let handle = |h: &Harness, k: Handle| h.st.sdf_part_handles().into_iter().find(|x| x.0 == k).map(|x| (x.1.as_vec3(), x.2.as_vec3()));
+    // 1: the corners
+    h.key_now(Key::Num1);
+    h.steps(2);
+    h.shot("sdf7-01-vertex");
+    let c = h.screen_of(world(h, Vec3::new(16.0, 10.0, 12.0)));
+    h.click(c);
+    h.steps(2);
+    eprintln!("corner picked: {:?}", h.st.sdf_verts);
+    h.shot("sdf7-02-corner");
+    if let Some((a0, b0)) = handle(h, Handle::SdfCorner(0)) {
+        let g = a0 + (b0 - a0) * 0.7;
+        h.drag(h.screen_of(g), h.screen_of(g + Vec3::X * 4.0), 10, true);
+        h.st.sdf_settle();
+        h.steps(2);
+        eprintln!("cage after corner +X: {:?}", h.st.sdf_cube().and_then(|c| c.2.cage));
+        h.shot("sdf7-03-corner-moved");
+    }
+    // 3: two faces, the second with Shift (Maya: toggle)
+    h.key_now(Key::Num3);
+    h.steps(2);
+    h.click(h.screen_of(world(h, Vec3::new(4.0, 10.0, 3.0))));
+    h.hold(Modifiers::SHIFT);
+    h.click(h.screen_of(world(h, Vec3::new(4.0, -3.0, 12.0))));
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("faces picked: {:?}", h.st.sdf_faces);
+    h.shot("sdf7-04-two-faces");
+    // Ctrl + 2: converted to their edges
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::Num2);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("converted to edges: {:?} mode {:?}", h.st.sdf_edges, h.st.sel_mode);
+    h.shot("sdf7-05-to-edges");
+    // the marking menus: alone, Shift, Ctrl
+    let on = h.screen_of(world(h, Vec3::new(4.0, 2.0, 12.0)));
+    for (m, name) in [(Modifiers::NONE, "sdf7-06-menu"), (Modifiers::SHIFT, "sdf7-07-menu-shift"), (Modifiers::CTRL, "sdf7-08-menu-ctrl")] {
+        h.hold(m);
+        h.rpress(on, true);
+        h.steps(15);
+        h.move_to(on + vec2(0.0, -70.0));
+        h.steps(2);
+        eprintln!("menu {name}: open {} ctx {:?}", h.st.marking.is_open(), h.st.marking.menu.as_ref().map(|m| m.ctx));
+        h.shot(name);
+        h.move_to(on);
+        h.steps(2);
+        h.rpress(on, false);
+        h.hold(Modifiers::NONE);
+        h.steps(2);
+    }
+    // Edge mode, nothing picked: a press on an edge and a drag = its bevel
+    h.st.sdf_edges.clear();
+    h.steps(1);
+    let (_, _, sh, m) = h.st.sdf_cube().unwrap();
+    let pl = nurbs_app::sdf_cage::planes_of(&sh);
+    let e = forme_core::cage::edge_between(2, 4).unwrap_or(0);
+    let [ea, eb] = forme_core::cage::edge_ends(&pl, e).unwrap();
+    let em = m.transform_point3((ea + eb) * 0.5);
+    let inward = m.transform_vector3(forme_core::cage::edge_inward(&pl, e)).normalize();
+    let (pa, pt) = (h.screen_of(em), h.screen_of(em + inward * 3.0));
+    h.drag(pa, pt, 10, false);
+    h.steps(1);
+    h.shot("sdf7-09-direct-bevel-live");
+    h.press(pt, false);
+    h.st.sdf_settle();
+    h.steps(2);
+    eprintln!("direct bevel: edge {e} {:?}", h.st.sdf_cube().map(|c| c.2.edge_radius(e)));
+    h.shot("sdf7-10-direct-bevel");
+    // 4, R: the white centre scales all three ways
+    h.key_now(Key::Num4);
+    h.key_now(Key::R);
+    h.steps(2);
+    let before = h.st.sdf_cube().map(|c| c.2.size);
+    if let Some(p) = h.st.sdf_pivot() {
+        let c = h.screen_of(p.as_vec3());
+        h.drag(c, c + egui::vec2(60.0, 0.0), 10, true);
+        h.st.sdf_settle();
+        h.steps(2);
+    }
+    eprintln!("scale all: {:?} → {:?}", before, h.st.sdf_cube().map(|c| c.2.size));
+    h.shot("sdf7-11-scale-all");
+    h.key_now(Key::W);
+    // the object's ball see-through: mesh, then raymarched
+    let mat = h.st.doc.feature(a).map(|f| f.material).unwrap_or(0);
+    h.st.edit_look(mat, "Transparency", |l| l.transparency = 0.55);
+    h.st.end_look();
+    h.steps(3);
+    h.shot("sdf7-12-glass-mesh");
+    h.st.settings.sdf_raymarch = true;
+    h.steps(3);
+    h.shot("sdf7-13-glass-ray");
+    h.st.edit_look(mat, "Transparency", |l| l.transparency = 0.0);
+    h.st.end_look();
+    h.st.selection.clear();
+    h.st.sdf_sel = None;
+    h.steps(3);
+    h.shot("sdf7-14-ray-edges");
+    h.st.settings.sdf_raymarch = false;
+    h.steps(3);
+    h.shot("sdf7-14b-mesh-edges");
+    h.st.selection = vec![a];
+    h.st.settings.sdf_raymarch = false;
+    // a second object (a cylinder and a sphere), beside the first
+    h.st.selection.clear();
+    h.st.sdf_sel = None;
+    h.steps(1);
+    h.key(Key::C);
+    h.st.sdf_settle();
+    let b = h.st.selection[0];
+    h.st.edit("Place", |d| {
+        if let Some(f) = d.feature_mut(b) {
+            f.origin += glam::DVec3::new(46.0, 0.0, 0.0);
+        }
+    });
+    h.key(Key::O);
+    h.st.sdf_settle();
+    h.st.frame_all();
+    h.settle();
+    h.st.selection = vec![b];
+    h.st.sdf_sel = None;
+    h.st.outline_focus = Some(b);
+    h.steps(4);
+    eprintln!("A {} shapes, B {} shapes", shapes_of(h, a), shapes_of(h, b));
+    h.shot("sdf7-15-two-objects");
+    // the sphere's row in the Sub Outliner dragged onto A's row
+    let items = h.st.element_items(b);
+    let rect_of = |h: &Harness, it: nurbs_app::common::Item| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("item-rect", it))));
+    let row_of = |h: &Harness, id: u32| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("row-rect", id))));
+    let drag_rows = |h: &mut Harness, from: Pos2, to: Pos2, shot: &str| {
+        h.press(from, true);
+        for i in 1..=12 {
+            h.move_to(from + (to - from) * (i as f32 / 12.0));
+        }
+        h.steps(1);
+        h.shot(shot);
+        h.press(to, false);
+        h.st.sdf_settle();
+        h.steps(3);
+    };
+    if let (Some(it), Some(to)) = (items.last().copied(), row_of(h, a)) {
+        match rect_of(h, it) {
+            Some(fr) => drag_rows(h, fr.center(), to.center(), "sdf7-16-drag-live"),
+            None => eprintln!("!! the sphere's row is not drawn"),
+        }
+    }
+    eprintln!("after the drag: A {} shapes, B {} shapes", shapes_of(h, a), shapes_of(h, b));
+    h.shot("sdf7-17-moved");
+    // B's last shape too: B goes
+    h.st.selection = vec![b];
+    h.st.sdf_sel = None;
+    h.st.outline_focus = Some(b);
+    h.steps(3);
+    let items = h.st.element_items(b);
+    if let (Some(it), Some(to)) = (items.first().copied(), row_of(h, a)) {
+        if let Some(fr) = rect_of(h, it) {
+            drag_rows(h, fr.center(), to.center(), "sdf7-18-drag-last");
+        }
+    }
+    eprintln!("after the last: A {} shapes, B there {}", shapes_of(h, a), h.st.doc.feature(b).is_some());
+    h.shot("sdf7-19-b-gone");
+    // the eye on A's row: hidden, then shown again (mesh and raymarched)
+    for ray in [false, true] {
+        h.st.settings.sdf_raymarch = ray;
+        h.steps(2);
+        if let Some(r) = row_of(h, a) {
+            let eye = Pos2::new(r.max.x - 18.0, r.center().y);
+            h.click(eye);
+            h.steps(3);
+            eprintln!("eye (ray {ray}): visible {:?}, shown meshes {}", h.st.doc.feature(a).map(|f| f.visible), h.st.shown_meshes().len());
+            h.shot(if ray { "sdf7-21-hidden-ray" } else { "sdf7-20-hidden" });
+            h.click(eye);
+            h.steps(3);
+        }
+    }
+    h.st.settings.sdf_raymarch = false;
+    // many objects: the outliner's last row in sight
+    for i in 0..9 {
+        h.st.selection.clear();
+        h.st.sdf_sel = None;
+        h.key(if i % 2 == 0 { Key::O } else { Key::B });
+        h.st.sdf_settle();
+    }
+    h.st.selection.clear();
+    h.steps(4);
+    h.shot("sdf7-22-outliner-bottom");
 }

@@ -316,7 +316,9 @@ impl Drawer {
                     } else {
                         0
                     }
-                } else if st.poly_comp() {
+                } else if st.poly_comp() || (sdf && st.sdf_parts_mode()) {
+                    // the SDF Cube's parts worked on: the object not tinted
+                    // (its picked parts are drawn red over it)
                     0
                 } else if st.selection.contains(id) {
                     FACE_SELECTED

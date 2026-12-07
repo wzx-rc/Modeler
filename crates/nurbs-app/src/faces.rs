@@ -81,6 +81,11 @@ impl AppState {
     /// faces round them; shapes (Object mode) all their faces, edges or
     /// vertices. One undo step (a selection step).
     pub fn convert_selection(&mut self, to: SelMode) {
+        if self.workspace == crate::workspace::Workspace::Sdf {
+            // the SDF tab: its Cube's corners, edges, faces
+            self.sdf_convert(to);
+            return;
+        }
         let from = self.sel_mode;
         let Some(m) = self.model.clone() else {
             self.set_sel_mode(to);
