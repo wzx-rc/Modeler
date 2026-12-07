@@ -1,0 +1,25 @@
+﻿Essai 0.38.6 sur la tete HEAD_GPT_Origin, meme vue 3/4 sur la plaque du viseur et meme trajet que tete_v0385, Snap coche, Front +Z, Auto side off. Un lancement, code 0, 0 erreur.
+Prefixes des captures : a = Draw Curve + Auto Path, b = Freehand, c = Draw Curve en 10 clics.
+Chiffres 0.38.5 -> 0.38.6.
+
+a. Auto Path, trait revenu sur son depart (0 px ; en 0.38.5 le trait s'arretait a 92 % puis clic sur le 1er point)
+  ferme au relache : oui, message "Draw Curve, Auto Path: closed loop of 32 points"
+  points 33 -> 32 ; points de ligne 264 -> 256 ; ancres 33/33 -> 32/32
+  angles > 45 deg : 12 -> 5 ; angle max 123,5 -> 123,8 deg ; longueur 24,76 -> 24,20 cm ; saut 0,24 -> 0,23 cm
+  ecart edition / enregistre : 0 -> 0 cm (sortie par un clic ailleurs)
+  derriere > 0,5 cm : 0 -> 0 ; devant > 0,5 cm : 26/264 -> 27/256, pire 1,00 -> 0,93 cm
+
+b. Freehand, trait revenu sur son depart (0 px)
+  ferme au relache : non -> oui, message "Stroke closed: 84 points" ; enregistre closed true
+  ecart affiche / enregistre : 0,40 -> 0,19 cm ; points enregistres 65 -> 166 (affiche : 1969) ; ancres 2 -> 1
+  angle max enregistre 168,0 -> 147,8 deg (affiche : 83,3) ; angles > 45 deg : 4 -> 5
+  derriere > 0,5 cm : 0 ; devant > 0,5 cm : 3/65 -> 7/166, pire 0,66 -> 0,64 cm
+  l'appel de la vue pour la ligne affichee reste closed = False (1969 points)
+
+c. Draw Curve en 10 clics
+  1er clic -> 1er point affiche : 15,2 -> 1,4 px
+  clic exact sur le pixel du 1er clic : ferme ("Draw Curve closed (10 points)")
+  ecart edition / enregistre : 0 -> 0 cm ; 10 ancres sur 10
+  angle max 96,5 -> 96,5 deg ; angles > 45 deg 4 -> 4 ; devant > 0,5 cm 28/98, pire 3,61 -> 3,61 cm : noeud au coin droit inchange
+
+Mesures devant / derriere : sur le rayon de la camera de l'essai. Trace affiche : espion sur lifter.drape_preview (instance, essai seulement).
