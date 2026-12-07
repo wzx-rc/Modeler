@@ -1,0 +1,379 @@
+# Essai 0.41.8 / WZX Retopo 0.2.8 : arete partagee (forme A + traits voisins) sur la tete.
+import dataclasses, json, math, os, time, traceback
+from maya import cmds
+import maya.api.OpenMaya as om
+import maya.api.OpenMayaUI as omui
+
+HEAD = r"C:\Users\wzx\Dropbox\UNIFORGE\01_PROJECTS\PLASMA-ORKS\NEONS BOSS\HEAD B\HEAD_GPT_Origin.obj"
+# camera de Romain (releve etat_maya_scan_1448.json), plaque de la machoire
+CAM_M = [0.4289351334031424, 0.0, 0.9033352928633025, 0.0, -0.013584369696783375, 0.9998869226589764, 0.006450332976162292, 0.0,
+         -0.9032331461103327, -0.015038015014032045, 0.4288866305587855, 0.0, -109.54939392171644, 78.82790633953682, 79.72124973757431, 1.0]
+CENTRE = (-23.6, 92.0, 3.0)
+
+
+def run(out_dir, log):
+    import plasma_dessin
+    import plasma_dessin.maya_tool.bench as b
+    from plasma_dessin.maya_tool import controller as ctl
+    from plasma_dessin.maya_tool import retopo_ui
+    from plasma_dessin.core import session as S
+    from PySide6 import QtWidgets, QtCore, QtGui
+    import maya.utils
+    b._OUT[0] = out_dir
+    out = {"version": [plasma_dessin.__version__, plasma_dessin.RETOPO_VERSION], "etapes": [], "erreurs": []}
+    path = os.path.join(out_dir, "essai.json")
+
+    def save():
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(out, f, indent=1, ensure_ascii=False, default=str)
+
+    def step(d):
+        out["etapes"].append(d); save(); log("%s : %s" % (d["etape"], json.dumps(d, default=str, ensure_ascii=False)[:700]))
+
+    def r3(p): return [round(float(v), 3) for v in p]
+
+    cmds.file(new=True, force=True)
+    panel = "modelPanel4"
+    pal = retopo_ui.show()
+    c = ctl.get(); s = c.session
+    lf = c.scene.lifter
+    V = {}
+    real_cmds = ctl.cmds
+    POS = {"anchor": (0.0, 0.0), "drag": (0.0, 0.0)}
+
+    class Proxy(object):
+        def __getattr__(self, n): return getattr(real_cmds, n)
+        def draggerContext(self, *a, **k):
+            if k.get("q") or k.get("query"):
+                if k.get("anchorPoint"): return [POS["anchor"][0], POS["anchor"][1], 0.0]
+                if k.get("dragPoint"): return [POS["drag"][0], POS["drag"][1], 0.0]
+                if k.get("button"): return 1
+            return real_cmds.draggerContext(*a, **k)
+
+    def wpx(P):
+        r = V["view"].worldToView(om.MPoint(*P)); return float(r[0]), float(r[1])
+    def root(): return c._root_of(V["view"])
+    def ptr(x, y): return c._make_pointer(V["view"], root(), x, y)
+    def move(a):
+        c._moving, c._move_view = True, V["view"]
+        try: s.on_move(ptr(a[0], a[1]))
+        finally: c._moving = False
+    def pump(n=6):
+        for _ in range(n):
+            QtWidgets.QApplication.processEvents(); maya.utils.processIdleEvents()
+    def cpress(a): move(a); POS["anchor"] = a; POS["drag"] = a; c._ctx_press()
+    def crelease(a): POS["drag"] = a; c._ctx_release()
+    def cclick(a): cpress(a); crelease(a); pump(2)
+    def touche(k):
+        r = root(); got = {}
+        for nm, t in (("override", QtCore.QEvent.ShortcutOverride), ("press", QtCore.QEvent.KeyPress), ("release", QtCore.QEvent.KeyRelease)):
+            ev = QtGui.QKeyEvent(t, k, QtCore.Qt.NoModifier)
+            if nm == "override": ev.ignore()
+            ret = QtWidgets.QApplication.sendEvent(r, ev); got[nm] = [bool(ret), bool(ev.isAccepted())]
+        pump(2); return got
+    def comps(): return {k["name"]: k for k in c.scene.components()}
+    def st():
+        p = s.pending
+        return {"outil": s.tool, "drawing": bool(s.drawing), "pending": None if p is None else p.kind, "points": None if p is None else len(p.points),
+                "editing": s.editing, "message": (s.message or "")[:140], "actif": bool(c.active)}
+    def raz():
+        for _ in range(3):
+            try:
+                if s.pending is not None or s.editing is not None: s.on_key(S.CANCEL)
+            except Exception: pass
+        cmds.select(clear=True); pump(2)
+    def data_of(name):
+        node = cmds.ls(name, long=True)[0]
+        for n in [node] + (cmds.listRelatives(node, allDescendents=True, fullPath=True) or []):
+            if cmds.attributeQuery("plasmaData", node=n, exists=True):
+                try:
+                    v = json.loads(cmds.getAttr(n + ".plasmaData"))
+                    if isinstance(v, dict) and v.get("draw3d"): return v
+                except Exception: pass
+        return None
+    def shot_(tag):
+        try:
+            c._refresh_views(); cmds.refresh(force=True); b._shot(tag)
+        except Exception:
+            out["erreurs"].append(traceback.format_exc())
+    def cam():
+        cmds.modelPanel(panel, e=True, camera="persp"); cmds.setAttr("perspShape.focalLength", 35.0)
+        cmds.xform("persp", ws=True, matrix=CAM_M)
+        cmds.modelEditor(panel, e=True, displayAppearance="smoothShaded", wireframeOnShaded=False, grid=False, polymeshes=True, useDefaultMaterial=True, displayLights="default")
+        cmds.setFocus(panel); cmds.refresh(force=True); V["view"] = omui.M3dView.active3dView()
+        V["M"] = cmds.xform("persp", q=True, ws=True, matrix=True)
+    def avancer(dist):
+        M = list(V["M"]); l = (0.9032331461103327, 0.015038015014032045, -0.4288866305587855)
+        M[12] += l[0] * dist; M[13] += l[1] * dist; M[14] += l[2] * dist
+        cmds.xform("persp", ws=True, matrix=M); cmds.refresh(force=True); V["view"] = omui.M3dView.active3dView()
+    def gros_plan(tag):
+        tr = [cmds.listRelatives(m, parent=True, fullPath=True)[0] for m in meshes_fill()]
+        if not tr: return
+        cmds.select(tr, replace=True); cmds.viewFit("persp", fitFactor=0.85); cmds.refresh(force=True); V["view"] = omui.M3dView.active3dView(); pump(2)
+        shot_(tag); cmds.select(clear=True); pump(2); shot_(tag + "_sans_selection")
+    def meshes_fill():
+        r = []
+        for m in cmds.ls(type="mesh", long=True, noIntermediate=True) or []:
+            if "|PLASMA_lines" in m and cmds.nodeType(m) == "mesh": r.append(m)
+        return sorted(r)
+
+    def lire(m):
+        sel = om.MSelectionList(); sel.add(m); dp = sel.getDagPath(0); fn = om.MFnMesh(dp)
+        P = [(p.x, p.y, p.z) for p in fn.getPoints(om.MSpace.kWorld)]
+        F = [list(fn.getPolygonVertices(i)) for i in range(fn.numPolygons)]
+        return P, F
+    def mesure_maillages(ms):
+        """Soudure, sommets en T, sommets communs entre maillages."""
+        R = {"maillages": len(ms), "detail": []}
+        allB = []   # (mesh index, a, b) aretes de bord en positions
+        allV = []
+        for k, m in enumerate(ms):
+            P, F = lire(m)
+            ec = {}
+            for f in F:
+                for i in range(len(f)):
+                    e = tuple(sorted((f[i], f[(i + 1) % len(f)]))); ec[e] = ec.get(e, 0) + 1
+            bord = [e for e, n in ec.items() if n == 1]
+            d = {"nom": m.split("|")[-2], "sommets": len(P), "faces": len(F), "tout_en_quads": all(len(f) == 4 for f in F),
+                 "faces_non_quads": sum(1 for f in F if len(f) != 4), "aretes_de_bord": len(bord), "aretes_a_plus_de_2_faces": sum(1 for n in ec.values() if n > 2)}
+            try: d["coques"] = cmds.polyEvaluate(m, shell=True)
+            except Exception: pass
+            # sommets en double (non soudes) dans le meme maillage
+            seen = {}; dup = 0
+            for p in P:
+                key = (round(p[0], 3), round(p[1], 3), round(p[2], 3))
+                dup += key in seen; seen[key] = 1
+            d["sommets_en_double_a_0_001cm"] = dup
+            R["detail"].append(d)
+            for a, bb in bord: allB.append((k, P[a], P[bb]))
+            bv = set(i for e in bord for i in e)
+            for i in bv: allV.append((k, P[i]))
+        # sommets de bord en T : sur l'interieur d'une arete de bord (du meme maillage ou d'un autre)
+        tj = 0; tj_list = []
+        for kv, p in allV:
+            for ke, a, bb in allB:
+                L2 = sum((bb[i] - a[i]) ** 2 for i in range(3))
+                if L2 < 1e-12: continue
+                t = sum((p[i] - a[i]) * (bb[i] - a[i]) for i in range(3)) / L2
+                if not (0.03 < t < 0.97): continue
+                q = [a[i] + t * (bb[i] - a[i]) for i in range(3)]
+                if math.dist(p, q) < 0.02:
+                    tj += 1; tj_list.append({"sommet_de": kv, "arete_de": ke, "p": r3(p)}); break
+        R["sommets_de_bord_en_T"] = tj; R["exemples_T"] = tj_list[:6]
+        if len(ms) > 1:
+            pairs = {}
+            for i in range(len(allV)):
+                for j in range(i + 1, len(allV)):
+                    if allV[i][0] != allV[j][0] and math.dist(allV[i][1], allV[j][1]) < 0.002:
+                        key = "%d-%d" % (allV[i][0], allV[j][0]); pairs[key] = pairs.get(key, 0) + 1
+            R["sommets_de_bord_confondus_entre_maillages"] = pairs
+            # sommets de bord d'un maillage proches (0,5 cm) du bord d'un autre mais sans jumeau
+            orphelins = 0
+            for kv, p in allV:
+                pres = False; jumeau = False
+                for kw, q in allV:
+                    if kw == kv: continue
+                    dd = math.dist(p, q)
+                    if dd < 0.002: jumeau = True; break
+                if jumeau: continue
+                for ke, a, bb in allB:
+                    if ke == kv: continue
+                    L2 = sum((bb[i] - a[i]) ** 2 for i in range(3))
+                    if L2 < 1e-12: continue
+                    t = max(0.0, min(1.0, sum((p[i] - a[i]) * (bb[i] - a[i]) for i in range(3)) / L2))
+                    q = [a[i] + t * (bb[i] - a[i]) for i in range(3)]
+                    if math.dist(p, q) < 0.05: pres = True; break
+                orphelins += pres
+            R["sommets_sur_le_bord_d_un_voisin_sans_jumeau"] = orphelins
+            ecarts = {}
+            for i in range(len(ms)):
+                for j in range(len(ms)):
+                    if i == j: continue
+                    Vi = [p for k, p in allV if k == i]; Vj = [p for k, p in allV if k == j]
+                    Ei = [(a, bb) for k, a, bb in allB if k == i]
+                    dv = []; de = []
+                    for p in Vj:
+                        best = 1e9
+                        for a, bb in Ei:
+                            L2 = sum((bb[x] - a[x]) ** 2 for x in range(3))
+                            if L2 < 1e-12: continue
+                            t = max(0.0, min(1.0, sum((p[x] - a[x]) * (bb[x] - a[x]) for x in range(3)) / L2))
+                            q = [a[x] + t * (bb[x] - a[x]) for x in range(3)]; best = min(best, math.dist(p, q))
+                        if best < 1.5:
+                            de.append(best); dv.append(min(math.dist(p, q) for q in Vi))
+                    if de:
+                        de2 = sorted(de); dv2 = sorted(dv)
+                        ecarts["%s -> %s" % (R["detail"][j]["nom"], R["detail"][i]["nom"])] = {"sommets_proches": len(de), "a_l_arete_cm_min_med_max": [round(de2[0], 4), round(de2[len(de2) // 2], 4), round(de2[-1], 4)],
+                            "au_sommet_cm_min_med_max": [round(dv2[0], 4), round(dv2[len(dv2) // 2], 4), round(dv2[-1], 4)], "sommets_avec_jumeau_a_0_002": sum(1 for x in dv if x < 0.002), "sommets_avec_jumeau_a_0_05": sum(1 for x in dv if x < 0.05)}
+            R["ecarts_entre_bords"] = ecarts
+        return R
+
+    try:
+        ctl.cmds = Proxy(); c._cursor_over_view = lambda: True
+
+        d = {"etape": "0_scan"}
+        try:
+            t0 = time.time(); cmds.loadPlugin("objExport", quiet=True); avant = set(cmds.ls(assemblies=True, long=True))
+            real_cmds.file(HEAD, i=True, type="OBJ", ignoreVersion=True, options="mo=1")
+            neufs = [n for n in cmds.ls(assemblies=True, long=True) if n not in avant]; d["import_s"] = round(time.time() - t0, 1)
+            ms = cmds.listRelatives(neufs, allDescendents=True, type="mesh", fullPath=True) or []
+            tete = cmds.listRelatives(ms[0], parent=True, fullPath=True)[0]; d["tete"] = tete; d["sommets"] = cmds.polyEvaluate(tete, vertex=True)
+            if not (cmds.listConnections(ms[0], type="shadingEngine") or []):
+                cmds.sets(ms[0], e=True, forceElement="initialShadingGroup")
+            cmds.select(tete, replace=True); pump(4); pal.refresh_selection(); pump(2)
+            t0 = time.time(); pal.sup_scan.click(); pump(4); d["scan_s"] = round(time.time() - t0, 1)
+            cmds.select(clear=True); pump(2)
+            d["source"] = pal.source.text(); d["lifter"] = {"nom": lf.name, "actif": bool(lf.active), "offset": lf.offset, "follow_scan": getattr(lf, "follow_scan", None)}
+            d["titre_palette"] = retopo_ui.TITLE if hasattr(retopo_ui, "TITLE") else None
+            cam(); d["port"] = [V["view"].portWidth(), V["view"].portHeight()]
+            d["etat"] = st()
+            shot_("0_tete_camera")
+        except Exception:
+            d["erreur"] = traceback.format_exc()
+        step(d)
+
+        H = V["view"].portHeight(); u = H / 12.0
+        cx, cy = 0.4094 * V["view"].portWidth(), 0.5584 * H
+        def P(dx, dy): return (cx + dx * u, cy + dy * u)
+        A_PX = [P(-0.7, 0.7), P(0.7, 0.7), P(0.7, -0.7), P(-0.7, -0.7)]
+        out["u_px"] = round(u, 1); out["centre_px"] = [round(cx), round(cy)]
+
+        def outil_pen(d):
+            pal.show_mode(0); pump(2)
+            pal.tool_buttons[S.CURVE].click(); pump(3)
+            if not c.active: c.activate(); pump(2)
+            if not s.drawing or s.tool != S.CURVE:
+                pal.tool_buttons[S.CURVE].click(); pump(3)
+            d["avant_dessin"] = st()
+        def clic_note(a, L):
+            w = ptr(a[0], a[1]).world; p3 = getattr(w, "p3", None)
+            n_avant = len(comps()); cclick(a)
+            L.append({"px": [round(a[0]), round(a[1])], "sur_le_scan": p3 is not None, "ancre": None if p3 is None else r3(p3), "apres": st(), "dessins": len(comps()), "dessins_avant": n_avant})
+        def valider(n0, d):
+            d["touche_W"] = touche(QtCore.Qt.Key_W)
+            if not (set(comps()) - n0):
+                d["touche_sans_effet"] = True
+                try: d["on_key"] = bool(s.on_key(S.VALIDATE))
+                except Exception: d["on_key_erreur"] = traceback.format_exc()
+                pump(2)
+            new = sorted(set(comps()) - n0); d["cree"] = new; d["apres_W"] = st()
+            return new[0] if new else None
+        def dessiner_ferme(pxs, d):
+            outil_pen(d); n0 = set(comps()); L = []
+            for a in pxs: clic_note(a, L)
+            if s.pending is not None and len(s.pending.points) >= 3:
+                clic_note(pxs[0], L); d["ferme_en_cours"] = None if s.pending is None else bool(s.pending.closed)
+            d["clics"] = L
+            node = valider(n0, d)
+            if node:
+                v = data_of(node); d["enregistre"] = {"ferme": bool(v.get("closed")), "points_de_force": len((v.get("curve") or {}).get("points") or []), "points_de_ligne": len(v.get("draw3d") or []), "refs": v.get("refs")}
+            raz(); return node
+        def dessiner_ouvert(pxs, d):
+            """Trait ouvert : premier et dernier clics sur une forme existante."""
+            outil_pen(d); n0 = set(comps()); L = []
+            for a in pxs: clic_note(a, L)
+            d["clics"] = L
+            d["premier_clic_commence_un_dessin"] = bool(L and L[0]["apres"]["pending"] is not None and L[0]["apres"]["editing"] is None and L[0]["apres"]["points"] == 1)
+            node = valider(n0, d)
+            if node:
+                v = data_of(node); d["enregistre"] = {"ferme": bool(v.get("closed")), "points_de_force": len((v.get("curve") or {}).get("points") or []), "points_de_ligne": len(v.get("draw3d") or []), "refs": v.get("refs"),
+                                                      "cles": sorted(v.keys())}
+            raz(); return node
+        def purge():
+            raz()
+            try:
+                ch = (cmds.listRelatives("|PLASMA_lines", children=True, fullPath=True) or []) if cmds.objExists("|PLASMA_lines") else []
+                if ch: cmds.delete(ch)
+                c.scene.invalidate(); pump(2)
+            except Exception:
+                out["erreurs"].append(traceback.format_exc())
+            return sorted(comps())
+        def fill(noms, d, tag):
+            """PATCH, selection des dessins, bouton Fill."""
+            raz(); pal.mode_buttons[1].click(); pump(3)
+            avant = set(meshes_fill())
+            cmds.select(noms, replace=True); pump(4); pal.refresh_selection(); pump(2)
+            d["selection"] = {k: (len(v) if isinstance(v, list) else v) for k, v in c.selection_info().items()}
+            d["reglages"] = {"rings": pal.rings.value(), "keep": bool(pal.respect.isChecked()), "relax": bool(pal.relax.isChecked()), "auto_update": bool(pal.auto_update.isChecked())}
+            t0 = time.time(); pal.fill_btn.click(); pump(6); d["fill_s"] = round(time.time() - t0, 2)
+            d["message"] = (s.message or "")[:300]
+            apres = meshes_fill(); d["maillages_crees"] = [m.split("|")[-2] for m in apres if m not in avant]; d["maillages_en_tout"] = [m.split("|")[-2] for m in apres]
+            d["conteneurs"] = [n for n in (cmds.listRelatives("|PLASMA_lines", children=True) or [])]
+            try: d["mesure"] = mesure_maillages(apres)
+            except Exception: d["mesure_erreur"] = traceback.format_exc()
+            cmds.select([cmds.listRelatives(m, parent=True, fullPath=True)[0] for m in apres], replace=True); pump(2)
+            shot_(tag)
+            cmds.select(clear=True); pump(2); shot_(tag + "_sans_selection")
+            return [m for m in apres if m not in avant]
+
+        def tracer_tout(tag):
+            """A fermee + 3 voisines. Retourne les noms."""
+            N = {}
+            d = {"etape": tag + "_A_fermee"}
+            try:
+                N["A"] = dessiner_ferme(A_PX, d)
+            except Exception: d["erreur"] = traceback.format_exc()
+            step(d)
+            if not N.get("A"): return N
+            cp = list(A_PX)   # haut gauche, haut droite, bas droite, bas gauche
+            V1_PX = [cp[1], (cp[1][0] + 1.0 * u, cp[1][1] - 0.1 * u), (cp[2][0] + 1.0 * u, cp[2][1] + 0.1 * u), cp[2]]
+            d = {"etape": tag + "_V1_voisine_a_droite_de_coin_a_coin"}
+            try:
+                N["V1"] = dessiner_ouvert(V1_PX, d)
+            except Exception: d["erreur"] = traceback.format_exc()
+            step(d)
+            d = {"etape": tag + "_V2_voisine_en_bas_bouts_au_milieu_de_l_arete"}
+            try:
+                a = (cp[3][0] + (cp[2][0] - cp[3][0]) * 0.25, cp[3][1]); z = (cp[3][0] + (cp[2][0] - cp[3][0]) * 0.75, cp[3][1])
+                N["V2"] = dessiner_ouvert([a, (a[0] - 0.05 * u, a[1] - 0.9 * u), (z[0] + 0.05 * u, z[1] - 0.9 * u), z], d)
+            except Exception: d["erreur"] = traceback.format_exc()
+            step(d)
+            d = {"etape": tag + "_V3_voisine_de_la_voisine_V1"}
+            try:
+                if N.get("V1"):
+                    a = V1_PX[1]; z = V1_PX[2]
+                    N["V3"] = dessiner_ouvert([a, ((a[0] + z[0]) / 2 + 0.6 * u, (a[1] + z[1]) / 2), z], d)
+                else: d["saute"] = "pas de V1"
+            except Exception: d["erreur"] = traceback.format_exc()
+            step(d)
+            raz(); move((40, 40)); pump(4); shot_(tag + "_dessins")
+            return N
+
+        # ---------------- cas 1 : tout selectionne, un seul Fill
+        d = {"etape": "1_purge"}; d["reste"] = purge(); step(d)
+        N = tracer_tout("1")
+        out["1_noms"] = N
+        d = {"etape": "1_fill_tout_ensemble"}
+        try:
+            fill([n for n in N.values() if n], d, "1_fill_tout_ensemble")
+        except Exception: d["erreur"] = traceback.format_exc()
+        step(d)
+        try:
+            gros_plan("1_fill_tout_ensemble_de_pres")
+        except Exception: out["erreurs"].append(traceback.format_exc())
+        finally:
+            cam()
+
+        # ---------------- cas 2 : pas a pas, A d'abord, puis chaque voisine seule
+        d = {"etape": "2_purge"}; d["reste"] = purge(); step(d)
+        N = tracer_tout("2")
+        out["2_noms"] = N
+        for k in ("A", "V1", "V2", "V3"):
+            d = {"etape": "2_fill_%s_seul" % k}
+            try:
+                if N.get(k): fill([N[k]], d, "2_fill_%s_seul" % k)
+                else: d["saute"] = "pas de dessin"
+            except Exception: d["erreur"] = traceback.format_exc()
+            step(d)
+        try:
+            gros_plan("2_fill_pas_a_pas_de_pres")
+        except Exception: out["erreurs"].append(traceback.format_exc())
+        finally:
+            cam()
+        out["termine"] = True
+    except Exception:
+        out["erreurs"].append(traceback.format_exc())
+    finally:
+        try: ctl.cmds = real_cmds
+        except Exception: pass
+        save()

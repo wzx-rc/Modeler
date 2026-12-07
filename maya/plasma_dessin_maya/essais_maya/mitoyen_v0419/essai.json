@@ -1,0 +1,1789 @@
+{
+ "version": [
+  "0.41.9",
+  "0.2.9"
+ ],
+ "etapes": [
+  {
+   "etape": "0_scan",
+   "import_s": 5.3,
+   "tete": "|HEAD_GPT_Origin1",
+   "sommets": 1190698,
+   "scan_s": 0.0,
+   "source": "Scan: HEAD_GPT_Origin1",
+   "lifter": {
+    "nom": "|HEAD_GPT_Origin1",
+    "actif": true,
+    "offset": 0.3,
+    "follow_scan": true
+   },
+   "titre_palette": "WZX_Retopo_0.2.9",
+   "port": [
+    3237,
+    1764
+   ],
+   "etat": {
+    "outil": "trace",
+    "drawing": false,
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Source mesh: HEAD_GPT_Origin1. Drawings lie on it, offset by 0.3",
+    "actif": false
+   }
+  },
+  {
+   "etape": "1_purge",
+   "reste": []
+  },
+  {
+   "etape": "1_A_fermee",
+   "avant_dessin": {
+    "outil": "curve",
+    "drawing": true,
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "",
+    "actif": true
+   },
+   "ferme_en_cours": true,
+   "clics": [
+    {
+     "px": [
+      1222,
+      1088
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -19.308,
+      87.356,
+      22.035
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 1,
+      "editing": null,
+      "message": "Draw Curve: 1 point",
+      "actif": true
+     },
+     "dessins": 0,
+     "dessins_avant": 0
+    },
+    {
+     "px": [
+      1428,
+      1088
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -15.506,
+      87.431,
+      27.876
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 2,
+      "editing": null,
+      "message": "Draw Curve: 2 points",
+      "actif": true
+     },
+     "dessins": 0,
+     "dessins_avant": 0
+    },
+    {
+     "px": [
+      1428,
+      882
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -14.405,
+      80.459,
+      27.276
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 3,
+      "editing": null,
+      "message": "Draw Curve: 3 points",
+      "actif": true
+     },
+     "dessins": 0,
+     "dessins_avant": 0
+    },
+    {
+     "px": [
+      1222,
+      882
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -18.917,
+      80.433,
+      21.801
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 4,
+      "editing": null,
+      "message": "Draw Curve: 4 points",
+      "actif": true
+     },
+     "dessins": 0,
+     "dessins_avant": 0
+    },
+    {
+     "px": [
+      1222,
+      1088
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -19.308,
+      87.356,
+      22.035
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": false,
+      "pending": "curve",
+      "points": 4,
+      "editing": "2F3829A1-49FB-D219-65FE-7BB8A624F34A",
+      "message": "Draw Curve done  ·  edit mode: drag its points, W applies  ·  Pen / Circle / Rectangle: a new one",
+      "actif": true
+     },
+     "dessins": 1,
+     "dessins_avant": 0
+    }
+   ],
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "drawing": false,
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve unchanged",
+    "actif": true
+   },
+   "enregistre": {
+    "ferme": true,
+    "points_de_force": 4,
+    "points_de_ligne": 96,
+    "refs": {}
+   }
+  },
+  {
+   "etape": "1_V1_voisine_a_droite_de_coin_a_coin",
+   "avant_dessin": {
+    "outil": "curve",
+    "drawing": true,
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "",
+    "actif": true
+   },
+   "clics": [
+    {
+     "px": [
+      1428,
+      1088
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -15.506,
+      87.431,
+      27.876
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 1,
+      "editing": null,
+      "message": "Draw Curve: 1 point",
+      "actif": true
+     },
+     "dessins": 1,
+     "dessins_avant": 1
+    },
+    {
+     "px": [
+      1575,
+      1073
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -11.368,
+      87.121,
+      31.425
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 2,
+      "editing": null,
+      "message": "Draw Curve: 2 points",
+      "actif": true
+     },
+     "dessins": 1,
+     "dessins_avant": 1
+    },
+    {
+     "px": [
+      1575,
+      897
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -9.813,
+      80.994,
+      30.662
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 3,
+      "editing": null,
+      "message": "Draw Curve: 3 points",
+      "actif": true
+     },
+     "dessins": 1,
+     "dessins_avant": 1
+    },
+    {
+     "px": [
+      1428,
+      882
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -14.405,
+      80.459,
+      27.276
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 4,
+      "editing": null,
+      "message": "Draw Curve: 4 points",
+      "actif": true
+     },
+     "dessins": 1,
+     "dessins_avant": 1
+    }
+   ],
+   "premier_clic_commence_un_dessin": true,
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_02"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "drawing": false,
+    "pending": "curve",
+    "points": 4,
+    "editing": "06D5F969-4466-763E-4675-AA8FC10EBF45",
+    "message": "Draw Curve done  ·  edit mode: drag its points, W applies  ·  Pen / Circle / Rectangle: a new one",
+    "actif": true
+   },
+   "enregistre": {
+    "ferme": false,
+    "points_de_force": 4,
+    "points_de_ligne": 58,
+    "refs": {
+     "0": {
+      "component": "2F3829A1-49FB-D219-65FE-7BB8A624F34A",
+      "point": 6
+     },
+     "3": {
+      "component": "2F3829A1-49FB-D219-65FE-7BB8A624F34A",
+      "point": 12
+     }
+    },
+    "cles": [
+     "closed",
+     "curve",
+     "draw3d",
+     "edited",
+     "points",
+     "refs",
+     "segments",
+     "surface",
+     "type"
+    ]
+   }
+  },
+  {
+   "etape": "1_V2_voisine_en_bas_bouts_au_milieu_de_l_arete",
+   "avant_dessin": {
+    "outil": "curve",
+    "drawing": true,
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "",
+    "actif": true
+   },
+   "clics": [
+    {
+     "px": [
+      1274,
+      882
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -18.164,
+      80.433,
+      23.356
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 1,
+      "editing": null,
+      "message": "Draw Curve: 1 point",
+      "actif": true
+     },
+     "dessins": 2,
+     "dessins_avant": 2
+    },
+    {
+     "px": [
+      1266,
+      750
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -17.613,
+      75.904,
+      22.746
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 2,
+      "editing": null,
+      "message": "Draw Curve: 2 points",
+      "actif": true
+     },
+     "dessins": 2,
+     "dessins_avant": 2
+    },
+    {
+     "px": [
+      1384,
+      750
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -15.341,
+      75.887,
+      26.074
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 3,
+      "editing": null,
+      "message": "Draw Curve: 3 points",
+      "actif": true
+     },
+     "dessins": 2,
+     "dessins_avant": 2
+    },
+    {
+     "px": [
+      1377,
+      882
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -15.727,
+      80.449,
+      25.974
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 4,
+      "editing": null,
+      "message": "Draw Curve: 4 points",
+      "actif": true
+     },
+     "dessins": 2,
+     "dessins_avant": 2
+    }
+   ],
+   "premier_clic_commence_un_dessin": true,
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_03"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "drawing": false,
+    "pending": "curve",
+    "points": 4,
+    "editing": "33F4114B-46EE-3F69-8C76-48B7C75D468A",
+    "message": "Draw Curve done  ·  edit mode: drag its points, W applies  ·  Pen / Circle / Rectangle: a new one",
+    "actif": true
+   },
+   "enregistre": {
+    "ferme": false,
+    "points_de_force": 4,
+    "points_de_ligne": 49,
+    "refs": {},
+    "cles": [
+     "closed",
+     "curve",
+     "draw3d",
+     "edited",
+     "points",
+     "refs",
+     "segments",
+     "surface",
+     "type"
+    ]
+   }
+  },
+  {
+   "etape": "1_V3_voisine_de_la_voisine_V1",
+   "avant_dessin": {
+    "outil": "curve",
+    "drawing": true,
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "",
+    "actif": true
+   },
+   "clics": [
+    {
+     "px": [
+      1575,
+      1073
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -11.368,
+      87.121,
+      31.425
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 1,
+      "editing": null,
+      "message": "Draw Curve: 1 point",
+      "actif": true
+     },
+     "dessins": 3,
+     "dessins_avant": 3
+    },
+    {
+     "px": [
+      1663,
+      985
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -7.421,
+      84.195,
+      32.986
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 2,
+      "editing": null,
+      "message": "Draw Curve: 2 points",
+      "actif": true
+     },
+     "dessins": 3,
+     "dessins_avant": 3
+    },
+    {
+     "px": [
+      1575,
+      897
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -9.813,
+      80.994,
+      30.662
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 3,
+      "editing": null,
+      "message": "Draw Curve: 3 points",
+      "actif": true
+     },
+     "dessins": 3,
+     "dessins_avant": 3
+    }
+   ],
+   "premier_clic_commence_un_dessin": true,
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_04"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "drawing": false,
+    "pending": "curve",
+    "points": 3,
+    "editing": "4D7BA67A-4197-CC4C-68E1-F6A0558B05C9",
+    "message": "Draw Curve done  ·  edit mode: drag its points, W applies  ·  Pen / Circle / Rectangle: a new one",
+    "actif": true
+   },
+   "enregistre": {
+    "ferme": false,
+    "points_de_force": 3,
+    "points_de_ligne": 25,
+    "refs": {
+     "0": {
+      "component": "06D5F969-4466-763E-4675-AA8FC10EBF45",
+      "point": 0
+     },
+     "2": {
+      "component": "06D5F969-4466-763E-4675-AA8FC10EBF45",
+      "point": 12
+     }
+    },
+    "cles": [
+     "closed",
+     "curve",
+     "draw3d",
+     "edited",
+     "points",
+     "refs",
+     "segments",
+     "surface",
+     "type"
+    ]
+   }
+  },
+  {
+   "etape": "1_fill_tout_ensemble",
+   "selection": {
+    "drawings": 4,
+    "open": 3,
+    "closed": 1,
+    "guides": 0,
+    "meshes": 0,
+    "curves": 0,
+    "scans": 0,
+    "other": 0,
+    "containers": 0
+   },
+   "reglages": {
+    "rings": 0,
+    "keep": true,
+    "relax": true,
+    "auto_update": true
+   },
+   "fill_s": 0.87,
+   "message": "Shape 2 of 2 alone: No clean fill found for this single shape (71 flipped quads, 87 points outside): shape too irregular for this algorithm",
+   "maillages_crees": [],
+   "maillages_en_tout": [],
+   "conteneurs": [
+    "plasma_curve_01",
+    "plasma_curve_02",
+    "plasma_curve_03",
+    "plasma_curve_04"
+   ],
+   "mesure": {
+    "maillages": 0,
+    "detail": [],
+    "sommets_de_bord_en_T": 0,
+    "exemples_T": []
+   }
+  },
+  {
+   "etape": "2_purge",
+   "reste": []
+  },
+  {
+   "etape": "2_A_fermee",
+   "avant_dessin": {
+    "outil": "curve",
+    "drawing": true,
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "",
+    "actif": true
+   },
+   "ferme_en_cours": true,
+   "clics": [
+    {
+     "px": [
+      1222,
+      1088
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -19.308,
+      87.356,
+      22.035
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 1,
+      "editing": null,
+      "message": "Draw Curve: 1 point",
+      "actif": true
+     },
+     "dessins": 0,
+     "dessins_avant": 0
+    },
+    {
+     "px": [
+      1428,
+      1088
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -15.506,
+      87.431,
+      27.876
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 2,
+      "editing": null,
+      "message": "Draw Curve: 2 points",
+      "actif": true
+     },
+     "dessins": 0,
+     "dessins_avant": 0
+    },
+    {
+     "px": [
+      1428,
+      882
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -14.405,
+      80.459,
+      27.276
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 3,
+      "editing": null,
+      "message": "Draw Curve: 3 points",
+      "actif": true
+     },
+     "dessins": 0,
+     "dessins_avant": 0
+    },
+    {
+     "px": [
+      1222,
+      882
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -18.917,
+      80.433,
+      21.801
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 4,
+      "editing": null,
+      "message": "Draw Curve: 4 points",
+      "actif": true
+     },
+     "dessins": 0,
+     "dessins_avant": 0
+    },
+    {
+     "px": [
+      1222,
+      1088
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -19.308,
+      87.356,
+      22.035
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": false,
+      "pending": "curve",
+      "points": 4,
+      "editing": "BF352B20-42F2-B0F5-5462-CEAEF3898D74",
+      "message": "Draw Curve done  ·  edit mode: drag its points, W applies  ·  Pen / Circle / Rectangle: a new one",
+      "actif": true
+     },
+     "dessins": 1,
+     "dessins_avant": 0
+    }
+   ],
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "drawing": false,
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve unchanged",
+    "actif": true
+   },
+   "enregistre": {
+    "ferme": true,
+    "points_de_force": 4,
+    "points_de_ligne": 96,
+    "refs": {}
+   }
+  },
+  {
+   "etape": "2_V1_voisine_a_droite_de_coin_a_coin",
+   "avant_dessin": {
+    "outil": "curve",
+    "drawing": true,
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "",
+    "actif": true
+   },
+   "clics": [
+    {
+     "px": [
+      1428,
+      1088
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -15.506,
+      87.431,
+      27.876
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 1,
+      "editing": null,
+      "message": "Draw Curve: 1 point",
+      "actif": true
+     },
+     "dessins": 1,
+     "dessins_avant": 1
+    },
+    {
+     "px": [
+      1575,
+      1073
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -11.368,
+      87.121,
+      31.425
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 2,
+      "editing": null,
+      "message": "Draw Curve: 2 points",
+      "actif": true
+     },
+     "dessins": 1,
+     "dessins_avant": 1
+    },
+    {
+     "px": [
+      1575,
+      897
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -9.813,
+      80.994,
+      30.662
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 3,
+      "editing": null,
+      "message": "Draw Curve: 3 points",
+      "actif": true
+     },
+     "dessins": 1,
+     "dessins_avant": 1
+    },
+    {
+     "px": [
+      1428,
+      882
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -14.405,
+      80.459,
+      27.276
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 4,
+      "editing": null,
+      "message": "Draw Curve: 4 points",
+      "actif": true
+     },
+     "dessins": 1,
+     "dessins_avant": 1
+    }
+   ],
+   "premier_clic_commence_un_dessin": true,
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_02"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "drawing": false,
+    "pending": "curve",
+    "points": 4,
+    "editing": "DB5B615E-4F48-92CC-653A-058292C925CA",
+    "message": "Draw Curve done  ·  edit mode: drag its points, W applies  ·  Pen / Circle / Rectangle: a new one",
+    "actif": true
+   },
+   "enregistre": {
+    "ferme": false,
+    "points_de_force": 4,
+    "points_de_ligne": 58,
+    "refs": {
+     "0": {
+      "component": "BF352B20-42F2-B0F5-5462-CEAEF3898D74",
+      "point": 6
+     },
+     "3": {
+      "component": "BF352B20-42F2-B0F5-5462-CEAEF3898D74",
+      "point": 12
+     }
+    },
+    "cles": [
+     "closed",
+     "curve",
+     "draw3d",
+     "edited",
+     "points",
+     "refs",
+     "segments",
+     "surface",
+     "type"
+    ]
+   }
+  },
+  {
+   "etape": "2_V2_voisine_en_bas_bouts_au_milieu_de_l_arete",
+   "avant_dessin": {
+    "outil": "curve",
+    "drawing": true,
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "",
+    "actif": true
+   },
+   "clics": [
+    {
+     "px": [
+      1274,
+      882
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -18.164,
+      80.433,
+      23.356
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 1,
+      "editing": null,
+      "message": "Draw Curve: 1 point",
+      "actif": true
+     },
+     "dessins": 2,
+     "dessins_avant": 2
+    },
+    {
+     "px": [
+      1266,
+      750
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -17.613,
+      75.904,
+      22.746
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 2,
+      "editing": null,
+      "message": "Draw Curve: 2 points",
+      "actif": true
+     },
+     "dessins": 2,
+     "dessins_avant": 2
+    },
+    {
+     "px": [
+      1384,
+      750
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -15.341,
+      75.887,
+      26.074
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 3,
+      "editing": null,
+      "message": "Draw Curve: 3 points",
+      "actif": true
+     },
+     "dessins": 2,
+     "dessins_avant": 2
+    },
+    {
+     "px": [
+      1377,
+      882
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -15.727,
+      80.449,
+      25.974
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 4,
+      "editing": null,
+      "message": "Draw Curve: 4 points",
+      "actif": true
+     },
+     "dessins": 2,
+     "dessins_avant": 2
+    }
+   ],
+   "premier_clic_commence_un_dessin": true,
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_03"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "drawing": false,
+    "pending": "curve",
+    "points": 4,
+    "editing": "073163B2-4B93-03D3-5241-B6949B759442",
+    "message": "Draw Curve done  ·  edit mode: drag its points, W applies  ·  Pen / Circle / Rectangle: a new one",
+    "actif": true
+   },
+   "enregistre": {
+    "ferme": false,
+    "points_de_force": 4,
+    "points_de_ligne": 49,
+    "refs": {},
+    "cles": [
+     "closed",
+     "curve",
+     "draw3d",
+     "edited",
+     "points",
+     "refs",
+     "segments",
+     "surface",
+     "type"
+    ]
+   }
+  },
+  {
+   "etape": "2_V3_voisine_de_la_voisine_V1",
+   "avant_dessin": {
+    "outil": "curve",
+    "drawing": true,
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "",
+    "actif": true
+   },
+   "clics": [
+    {
+     "px": [
+      1575,
+      1073
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -11.368,
+      87.121,
+      31.425
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 1,
+      "editing": null,
+      "message": "Draw Curve: 1 point",
+      "actif": true
+     },
+     "dessins": 3,
+     "dessins_avant": 3
+    },
+    {
+     "px": [
+      1663,
+      985
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -7.421,
+      84.195,
+      32.986
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 2,
+      "editing": null,
+      "message": "Draw Curve: 2 points",
+      "actif": true
+     },
+     "dessins": 3,
+     "dessins_avant": 3
+    },
+    {
+     "px": [
+      1575,
+      897
+     ],
+     "sur_le_scan": true,
+     "ancre": [
+      -9.813,
+      80.994,
+      30.662
+     ],
+     "apres": {
+      "outil": "curve",
+      "drawing": true,
+      "pending": "curve",
+      "points": 3,
+      "editing": null,
+      "message": "Draw Curve: 3 points",
+      "actif": true
+     },
+     "dessins": 3,
+     "dessins_avant": 3
+    }
+   ],
+   "premier_clic_commence_un_dessin": true,
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_04"
+   ],
+   "apres_W": {
+    "outil": "curve",
+    "drawing": false,
+    "pending": "curve",
+    "points": 3,
+    "editing": "22855462-4138-29E7-F013-629614ECC27F",
+    "message": "Draw Curve done  ·  edit mode: drag its points, W applies  ·  Pen / Circle / Rectangle: a new one",
+    "actif": true
+   },
+   "enregistre": {
+    "ferme": false,
+    "points_de_force": 3,
+    "points_de_ligne": 25,
+    "refs": {
+     "0": {
+      "component": "DB5B615E-4F48-92CC-653A-058292C925CA",
+      "point": 0
+     },
+     "2": {
+      "component": "DB5B615E-4F48-92CC-653A-058292C925CA",
+      "point": 12
+     }
+    },
+    "cles": [
+     "closed",
+     "curve",
+     "draw3d",
+     "edited",
+     "points",
+     "refs",
+     "segments",
+     "surface",
+     "type"
+    ]
+   }
+  },
+  {
+   "etape": "2_fill_A_seul",
+   "selection": {
+    "drawings": 1,
+    "open": 0,
+    "closed": 1,
+    "guides": 0,
+    "meshes": 0,
+    "curves": 0,
+    "scans": 0,
+    "other": 0,
+    "containers": 0
+   },
+   "reglages": {
+    "rings": 0,
+    "keep": true,
+    "relax": true,
+    "auto_update": true
+   },
+   "fill_s": 0.66,
+   "message": "plasma_container_01 made with 1 drawing. 156 quads created on the scan (filled on the shape's own plane, min angle 43 deg): Ctrl+Z to undo",
+   "maillages_crees": [
+    "plasma_container_01_mesh"
+   ],
+   "maillages_en_tout": [
+    "plasma_container_01_mesh"
+   ],
+   "conteneurs": [
+    "plasma_curve_02",
+    "plasma_curve_03",
+    "plasma_curve_04",
+    "plasma_container_01"
+   ],
+   "mesure": {
+    "maillages": 1,
+    "detail": [
+     {
+      "nom": "plasma_container_01_mesh",
+      "sommets": 169,
+      "faces": 156,
+      "tout_en_quads": true,
+      "faces_non_quads": 0,
+      "aretes_de_bord": 24,
+      "aretes_a_plus_de_2_faces": 0,
+      "coques": 1,
+      "sommets_en_double_a_0_001cm": 0
+     }
+    ],
+    "sommets_de_bord_en_T": 0,
+    "exemples_T": []
+   }
+  },
+  {
+   "etape": "2_fill_V1_seul",
+   "selection": {
+    "drawings": 1,
+    "open": 1,
+    "closed": 0,
+    "guides": 0,
+    "meshes": 0,
+    "curves": 0,
+    "scans": 0,
+    "other": 0,
+    "containers": 0
+   },
+   "reglages": {
+    "rings": 0,
+    "keep": true,
+    "relax": true,
+    "auto_update": true
+   },
+   "fill_s": 0.64,
+   "message": "plasma_container_02 made with 1 drawing. 217 quads created on the scan (filled on the shape's own plane, min angle 39 deg, 120 not found on the scan): Ctrl+Z to undo",
+   "maillages_crees": [
+    "plasma_container_02_mesh"
+   ],
+   "maillages_en_tout": [
+    "plasma_container_01_mesh",
+    "plasma_container_02_mesh"
+   ],
+   "conteneurs": [
+    "plasma_curve_03",
+    "plasma_curve_04",
+    "plasma_container_01",
+    "plasma_container_02"
+   ],
+   "mesure": {
+    "maillages": 2,
+    "detail": [
+     {
+      "nom": "plasma_container_01_mesh",
+      "sommets": 169,
+      "faces": 156,
+      "tout_en_quads": true,
+      "faces_non_quads": 0,
+      "aretes_de_bord": 24,
+      "aretes_a_plus_de_2_faces": 0,
+      "coques": 1,
+      "sommets_en_double_a_0_001cm": 0
+     },
+     {
+      "nom": "plasma_container_02_mesh",
+      "sommets": 232,
+      "faces": 217,
+      "tout_en_quads": true,
+      "faces_non_quads": 0,
+      "aretes_de_bord": 28,
+      "aretes_a_plus_de_2_faces": 0,
+      "coques": 1,
+      "sommets_en_double_a_0_001cm": 0
+     }
+    ],
+    "sommets_de_bord_en_T": 0,
+    "exemples_T": [],
+    "sommets_de_bord_confondus_entre_maillages": {},
+    "sommets_sur_le_bord_d_un_voisin_sans_jumeau": 0,
+    "ecarts_entre_bords": {
+     "plasma_container_02_mesh -> plasma_container_01_mesh": {
+      "sommets_proches": 2,
+      "a_l_arete_cm_min_med_max": [
+       0.6646,
+       1.0865,
+       1.0865
+      ],
+      "au_sommet_cm_min_med_max": [
+       0.6928,
+       1.0984,
+       1.0984
+      ],
+      "sommets_avec_jumeau_a_0_002": 0,
+      "sommets_avec_jumeau_a_0_05": 0
+     },
+     "plasma_container_01_mesh -> plasma_container_02_mesh": {
+      "sommets_proches": 4,
+      "a_l_arete_cm_min_med_max": [
+       0.6928,
+       1.1841,
+       1.4872
+      ],
+      "au_sommet_cm_min_med_max": [
+       0.6928,
+       1.1843,
+       1.4872
+      ],
+      "sommets_avec_jumeau_a_0_002": 0,
+      "sommets_avec_jumeau_a_0_05": 0
+     }
+    }
+   }
+  },
+  {
+   "etape": "2_fill_V2_seul",
+   "selection": {
+    "drawings": 1,
+    "open": 1,
+    "closed": 0,
+    "guides": 0,
+    "meshes": 0,
+    "curves": 0,
+    "scans": 0,
+    "other": 0,
+    "containers": 0
+   },
+   "reglages": {
+    "rings": 0,
+    "keep": true,
+    "relax": true,
+    "auto_update": true
+   },
+   "fill_s": 0.73,
+   "message": "plasma_container_03 made with 1 drawing. 65 quads created on the scan (filled on the shape's own plane, min angle 42 deg): Ctrl+Z to undo",
+   "maillages_crees": [
+    "plasma_container_03_mesh"
+   ],
+   "maillages_en_tout": [
+    "plasma_container_01_mesh",
+    "plasma_container_02_mesh",
+    "plasma_container_03_mesh"
+   ],
+   "conteneurs": [
+    "plasma_curve_04",
+    "plasma_container_01",
+    "plasma_container_02",
+    "plasma_container_03"
+   ],
+   "mesure": {
+    "maillages": 3,
+    "detail": [
+     {
+      "nom": "plasma_container_01_mesh",
+      "sommets": 169,
+      "faces": 156,
+      "tout_en_quads": true,
+      "faces_non_quads": 0,
+      "aretes_de_bord": 24,
+      "aretes_a_plus_de_2_faces": 0,
+      "coques": 1,
+      "sommets_en_double_a_0_001cm": 0
+     },
+     {
+      "nom": "plasma_container_02_mesh",
+      "sommets": 232,
+      "faces": 217,
+      "tout_en_quads": true,
+      "faces_non_quads": 0,
+      "aretes_de_bord": 28,
+      "aretes_a_plus_de_2_faces": 0,
+      "coques": 1,
+      "sommets_en_double_a_0_001cm": 0
+     },
+     {
+      "nom": "plasma_container_03_mesh",
+      "sommets": 76,
+      "faces": 65,
+      "tout_en_quads": true,
+      "faces_non_quads": 0,
+      "aretes_de_bord": 20,
+      "aretes_a_plus_de_2_faces": 0,
+      "coques": 1,
+      "sommets_en_double_a_0_001cm": 0
+     }
+    ],
+    "sommets_de_bord_en_T": 0,
+    "exemples_T": [],
+    "sommets_de_bord_confondus_entre_maillages": {
+     "0-2": 3
+    },
+    "sommets_sur_le_bord_d_un_voisin_sans_jumeau": 0,
+    "ecarts_entre_bords": {
+     "plasma_container_02_mesh -> plasma_container_01_mesh": {
+      "sommets_proches": 2,
+      "a_l_arete_cm_min_med_max": [
+       0.6646,
+       1.0865,
+       1.0865
+      ],
+      "au_sommet_cm_min_med_max": [
+       0.6928,
+       1.0984,
+       1.0984
+      ],
+      "sommets_avec_jumeau_a_0_002": 0,
+      "sommets_avec_jumeau_a_0_05": 0
+     },
+     "plasma_container_03_mesh -> plasma_container_01_mesh": {
+      "sommets_proches": 7,
+      "a_l_arete_cm_min_med_max": [
+       0.0,
+       0.6572,
+       1.4704
+      ],
+      "au_sommet_cm_min_med_max": [
+       0.0,
+       0.8632,
+       1.572
+      ],
+      "sommets_avec_jumeau_a_0_002": 3,
+      "sommets_avec_jumeau_a_0_05": 3
+     },
+     "plasma_container_01_mesh -> plasma_container_02_mesh": {
+      "sommets_proches": 4,
+      "a_l_arete_cm_min_med_max": [
+       0.6928,
+       1.1841,
+       1.4872
+      ],
+      "au_sommet_cm_min_med_max": [
+       0.6928,
+       1.1843,
+       1.4872
+      ],
+      "sommets_avec_jumeau_a_0_002": 0,
+      "sommets_avec_jumeau_a_0_05": 0
+     },
+     "plasma_container_01_mesh -> plasma_container_03_mesh": {
+      "sommets_proches": 5,
+      "a_l_arete_cm_min_med_max": [
+       0.0,
+       0.0,
+       0.9231
+      ],
+      "au_sommet_cm_min_med_max": [
+       0.0,
+       0.0,
+       0.9344
+      ],
+      "sommets_avec_jumeau_a_0_002": 3,
+      "sommets_avec_jumeau_a_0_05": 3
+     }
+    }
+   }
+  },
+  {
+   "etape": "2_fill_V3_seul",
+   "selection": {
+    "drawings": 1,
+    "open": 1,
+    "closed": 0,
+    "guides": 0,
+    "meshes": 0,
+    "curves": 0,
+    "scans": 0,
+    "other": 0,
+    "containers": 0
+   },
+   "reglages": {
+    "rings": 0,
+    "keep": true,
+    "relax": true,
+    "auto_update": true
+   },
+   "fill_s": 0.21,
+   "message": "plasma_container_04 made with 1 drawing. 104 quads created (20 points, 4 rings around a 6x4 core, min angle 19 deg): Ctrl+Z to undo · 1 open line closed by the fill (1 gap bridged)",
+   "maillages_crees": [
+    "plasma_container_04_mesh"
+   ],
+   "maillages_en_tout": [
+    "plasma_container_01_mesh",
+    "plasma_container_02_mesh",
+    "plasma_container_03_mesh",
+    "plasma_container_04_mesh"
+   ],
+   "conteneurs": [
+    "plasma_container_01",
+    "plasma_container_02",
+    "plasma_container_03",
+    "plasma_container_04"
+   ],
+   "mesure": {
+    "maillages": 4,
+    "detail": [
+     {
+      "nom": "plasma_container_01_mesh",
+      "sommets": 169,
+      "faces": 156,
+      "tout_en_quads": true,
+      "faces_non_quads": 0,
+      "aretes_de_bord": 24,
+      "aretes_a_plus_de_2_faces": 0,
+      "coques": 1,
+      "sommets_en_double_a_0_001cm": 0
+     },
+     {
+      "nom": "plasma_container_02_mesh",
+      "sommets": 232,
+      "faces": 217,
+      "tout_en_quads": true,
+      "faces_non_quads": 0,
+      "aretes_de_bord": 28,
+      "aretes_a_plus_de_2_faces": 0,
+      "coques": 1,
+      "sommets_en_double_a_0_001cm": 0
+     },
+     {
+      "nom": "plasma_container_03_mesh",
+      "sommets": 76,
+      "faces": 65,
+      "tout_en_quads": true,
+      "faces_non_quads": 0,
+      "aretes_de_bord": 20,
+      "aretes_a_plus_de_2_faces": 0,
+      "coques": 1,
+      "sommets_en_double_a_0_001cm": 0
+     },
+     {
+      "nom": "plasma_container_04_mesh",
+      "sommets": 115,
+      "faces": 104,
+      "tout_en_quads": true,
+      "faces_non_quads": 0,
+      "aretes_de_bord": 20,
+      "aretes_a_plus_de_2_faces": 0,
+      "coques": 1,
+      "sommets_en_double_a_0_001cm": 1
+     }
+    ],
+    "sommets_de_bord_en_T": 0,
+    "exemples_T": [],
+    "sommets_de_bord_confondus_entre_maillages": {
+     "0-2": 3
+    },
+    "sommets_sur_le_bord_d_un_voisin_sans_jumeau": 1,
+    "ecarts_entre_bords": {
+     "plasma_container_02_mesh -> plasma_container_01_mesh": {
+      "sommets_proches": 2,
+      "a_l_arete_cm_min_med_max": [
+       0.6646,
+       1.0865,
+       1.0865
+      ],
+      "au_sommet_cm_min_med_max": [
+       0.6928,
+       1.0984,
+       1.0984
+      ],
+      "sommets_avec_jumeau_a_0_002": 0,
+      "sommets_avec_jumeau_a_0_05": 0
+     },
+     "plasma_container_03_mesh -> plasma_container_01_mesh": {
+      "sommets_proches": 7,
+      "a_l_arete_cm_min_med_max": [
+       0.0,
+       0.6572,
+       1.4704
+      ],
+      "au_sommet_cm_min_med_max": [
+       0.0,
+       0.8632,
+       1.572
+      ],
+      "sommets_avec_jumeau_a_0_002": 3,
+      "sommets_avec_jumeau_a_0_05": 3
+     },
+     "plasma_container_01_mesh -> plasma_container_02_mesh": {
+      "sommets_proches": 4,
+      "a_l_arete_cm_min_med_max": [
+       0.6928,
+       1.1841,
+       1.4872
+      ],
+      "au_sommet_cm_min_med_max": [
+       0.6928,
+       1.1843,
+       1.4872
+      ],
+      "sommets_avec_jumeau_a_0_002": 0,
+      "sommets_avec_jumeau_a_0_05": 0
+     },
+     "plasma_container_04_mesh -> plasma_container_02_mesh": {
+      "sommets_proches": 12,
+      "a_l_arete_cm_min_med_max": [
+       0.0455,
+       0.2238,
+       1.4441
+      ],
+      "au_sommet_cm_min_med_max": [
+       0.1223,
+       0.426,
+       1.4461
+      ],
+      "sommets_avec_jumeau_a_0_002": 0,
+      "sommets_avec_jumeau_a_0_05": 0
+     },
+     "plasma_container_01_mesh -> plasma_container_03_mesh": {
+      "sommets_proches": 5,
+      "a_l_arete_cm_min_med_max": [
+       0.0,
+       0.0,
+       0.9231
+      ],
+      "au_sommet_cm_min_med_max": [
+       0.0,
+       0.0,
+       0.9344
+      ],
+      "sommets_avec_jumeau_a_0_002": 3,
+      "sommets_avec_jumeau_a_0_05": 3
+     },
+     "plasma_container_02_mesh -> plasma_container_04_mesh": {
+      "sommets_proches": 10,
+      "a_l_arete_cm_min_med_max": [
+       0.1223,
+       0.2028,
+       0.9654
+      ],
+      "au_sommet_cm_min_med_max": [
+       0.1223,
+       0.3479,
+       0.9654
+      ],
+      "sommets_avec_jumeau_a_0_002": 0,
+      "sommets_avec_jumeau_a_0_05": 0
+     }
+    }
+   }
+  }
+ ],
+ "erreurs": [],
+ "u_px": 147.0,
+ "centre_px": [
+  1325,
+  985
+ ],
+ "1_noms": {
+  "A": "|PLASMA_lines|plasma_curve_01",
+  "V1": "|PLASMA_lines|plasma_curve_02",
+  "V2": "|PLASMA_lines|plasma_curve_03",
+  "V3": "|PLASMA_lines|plasma_curve_04"
+ },
+ "2_noms": {
+  "A": "|PLASMA_lines|plasma_curve_01",
+  "V1": "|PLASMA_lines|plasma_curve_02",
+  "V2": "|PLASMA_lines|plasma_curve_03",
+  "V3": "|PLASMA_lines|plasma_curve_04"
+ },
+ "termine": true
+}
