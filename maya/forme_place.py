@@ -6792,9 +6792,7 @@ def selftest(out_dir, quit_after=False, scan_obj=None):
         cmds.refresh(force=True)
         QtWidgets.QApplication.processEvents()
         try:
-            # Maya's own window drawn by itself (never a grab of the screen: another window in front
-            # would be pictured instead)
-            _maya_window().grab().save(os.path.join(out_dir, name + ".png"))
+            _shot_maya(os.path.join(out_dir, name + ".png"))
         except Exception as e:
             log.setdefault("shot_errors", []).append(str(e))
 
@@ -7584,6 +7582,35 @@ def _selftest_retopo(step, shot):
     w.tabs.setCurrentIndex(0)
 
 
+def _shot_maya(path):
+    """Maya's window drawn by itself (never a grab of the screen: another
+    window in front would be pictured instead), the viewport read from its
+    own colour buffer (Viewport 2.0 is not in a widget grab) and the tool's
+    overlay drawn over it."""
+    win = _maya_window()
+    pix = win.grab()
+    try:
+        v = omui.M3dView.active3dView()
+        img = om.MImage()
+        v.readColorBuffer(img, True)
+        w_, h_ = img.getSize()
+        tmp = path + ".vp.png"
+        img.writeToFile(tmp, "png")
+        vp = QtGui.QImage(tmp)
+        os.remove(tmp)
+        widget = wrapInstance(int(v.widget()), QtWidgets.QWidget)
+        at_ = widget.mapTo(win, QtCore.QPoint(0, 0))
+        qp = QtGui.QPainter(pix)
+        qp.drawImage(QtCore.QRect(at_, widget.size()), vp)
+        for ov in win.findChildren(Overlay):
+            if ov.isVisible():
+                qp.drawPixmap(ov.mapTo(win, QtCore.QPoint(0, 0)), ov.grab())
+        qp.end()
+    except Exception:
+        traceback.print_exc()
+    pix.save(path)
+
+
 def selftest_retopo(out_dir, quit_after=False):
     """The Retopo part of the selftest alone (a new scene): writes
     selftest-retopo.json and the rt-*.png pictures in `out_dir`."""
@@ -7597,9 +7624,7 @@ def selftest_retopo(out_dir, quit_after=False):
         cmds.refresh(force=True)
         QtWidgets.QApplication.processEvents()
         try:
-            # Maya's own window drawn by itself (never a grab of the screen: another window in front
-            # would be pictured instead)
-            _maya_window().grab().save(os.path.join(out_dir, name + ".png"))
+            _shot_maya(os.path.join(out_dir, name + ".png"))
         except Exception as e:
             log.setdefault("shot_errors", []).append(str(e))
 
@@ -7636,9 +7661,7 @@ def selftest_retopo_scan(out_dir, obj, quit_after=False):
         cmds.refresh(force=True)
         QtWidgets.QApplication.processEvents()
         try:
-            # Maya's own window drawn by itself (never a grab of the screen: another window in front
-            # would be pictured instead)
-            _maya_window().grab().save(os.path.join(out_dir, name + ".png"))
+            _shot_maya(os.path.join(out_dir, name + ".png"))
         except Exception as e:
             log.setdefault("shot_errors", []).append(str(e))
 
@@ -7814,9 +7837,7 @@ def selftest_retopo_net(out_dir, obj, net_json, quit_after=False, plasma_path=No
         cmds.refresh(force=True)
         QtWidgets.QApplication.processEvents()
         try:
-            # Maya's own window drawn by itself (never a grab of the screen: another window in front
-            # would be pictured instead)
-            _maya_window().grab().save(os.path.join(out_dir, name + ".png"))
+            _shot_maya(os.path.join(out_dir, name + ".png"))
         except Exception as e:
             log.setdefault("shot_errors", []).append(str(e))
 
