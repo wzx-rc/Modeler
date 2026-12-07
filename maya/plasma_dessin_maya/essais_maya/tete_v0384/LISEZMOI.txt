@@ -1,0 +1,6 @@
+﻿Essai 0.38.4 sur la tete, vue 3/4 rapprochee vers la plaque du viseur, Snap coche.
+Deux lancements du Maya de test :
+- racine du dossier = lancement 1 : les 3 courbes sont restees ouvertes (le clic de fermeture n'a pas pris le 1er point) et la sortie s'est faite par W ; le bas de la boucle passait sur la bague de la lentille.
+- lancement2/ = le cas demande : boucle sur la plaque, fermeture par clic sur le 1er point, sortie par un clic ailleurs. C'est celui du compte rendu.
+Le script du dossier est celui du lancement 2.
+Mesure du trace affiche : espion pose sur lifter.drape_preview (instance, pour l'essai), dernier appel hors geste de la vue.
