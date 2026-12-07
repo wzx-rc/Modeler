@@ -1521,6 +1521,22 @@ class Controller:
                     self.session._warn("The selected drawings are in %d Path Containers: select one "
                                        "container, or drawings of a single one" % len(owners))
                     return None
+            joined = None
+            if not conts:
+                # v0.41.11 (Romain, 7 déc 16 h 32: « on doit pouvoir ajouter plusieurs
+                # paths au maillage facilement »): free lines that close on a shape
+                # already in a Path Container join it: its mesh is made again with
+                # them, one welded mesh (not a second mesh beside it).
+                free = list(sel["drawings"])
+                if not free:
+                    axis = lifter.frame.name if lifter.active else "+Y"
+                    free = [c["id"] for c in self.scene.components()
+                            if (c.get("axis", "+Y") == axis or not lifter.active or self.side_free)
+                            and self.scene.container_of(c["id"]) is None]
+                joined = self._neighbour_container(free)
+                if joined is not None:
+                    conts = [joined]
+                    sel = dict(sel, drawings=free)
             if conts:
                 cont = conts[0]
                 extra = [i for i in sel["drawings"] if self.scene.container_of(i) != cont]
@@ -1540,6 +1556,8 @@ class Controller:
                     self.session._warn("Select a Path Container to fill it (or update its mesh), "
                                        "or the drawings to group into one")
                     return None
+                # v0.41.11: the shapes these lines close on, not filled yet, come with them
+                ids += [i for i in self._neighbour_free(ids) if i not in ids]
                 for i in ids:
                     found = self.scene.find(i)
                     if found is not None:
@@ -1570,6 +1588,40 @@ class Controller:
             self.session._warn("%s%s updated (%s). %s" % (note, ", ".join(done), self.scene.container_name(cont),
                                                            self.session.message))
         return done[0] if done else None
+
+    def _neighbour_container(self, ids):
+        """The one Path Container whose drawings the free lines `ids` close on
+        (core/mitoyen.hosts_of), or None."""
+        try:
+            from ..core import mitoyen
+            comps = self.scene.components()
+            chosen = set(ids)
+            mine = [c for c in comps if c["id"] in chosen and self.scene.container_of(c["id"]) is None]
+            lines = [c for c in mine if not c.get("closed")]
+            if not lines or len(mine) != len(chosen):
+                return None
+            rest = [c for c in comps if c["id"] not in chosen
+                    and c.get("type") not in ("tube_path", "bevel_path")]
+            owners = {self.scene.container_of(h["id"]) for h in mitoyen.hosts_of(lines, rest)} - {None}
+            return owners.pop() if len(owners) == 1 else None
+        except Exception:  # noqa: BLE001 - filled as before
+            log(traceback.format_exc())
+            return None
+
+    def _neighbour_free(self, ids):
+        """Ids of the drawings in no container that the lines `ids` close on."""
+        try:
+            from ..core import mitoyen
+            comps = self.scene.components()
+            chosen = set(ids)
+            lines = [c for c in comps if c["id"] in chosen and not c.get("closed")]
+            rest = [c for c in comps if c["id"] not in chosen
+                    and c.get("type") not in ("tube_path", "bevel_path")
+                    and self.scene.container_of(c["id"]) is None]
+            return [h["id"] for h in mitoyen.hosts_of(lines, rest)] if lines else []
+        except Exception:  # noqa: BLE001
+            log(traceback.format_exc())
+            return []
 
     def _rebuild(self, linked, ids, rings, respect, cont):
         """Fills rebuilt with the same name; the old mesh stays if it fails."""

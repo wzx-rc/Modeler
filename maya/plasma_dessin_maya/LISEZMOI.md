@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.41.10)
+# PLASMA · Force Lines (v0.41.11)
+
+Fait en v0.41.11 (Romain, 7 déc 16 h 32 : « on doit pouvoir ajouter plusieurs paths au maillage facilement ») : **Fill d'un trait voisin = il rejoint le maillage existant**. Un trait libre (sélectionné, ou rien de sélectionné) qui se ferme sur une forme déjà dans un Path Container rejoint ce container, et son maillage est refait avec lui : un seul maillage soudé (`controller._neighbour_container`). Si la forme n'a pas encore de maillage, elle vient avec le trait dans le nouveau container (`_neighbour_free`). WZX_Retopo_0.2.11.
 
 Fait en v0.41.10 (essai PC 0.41.9 sur la tête, `essais_maya/mitoyen_v0419/`) : **un point accroché sur le point d'un dessin fait dans une autre vue garde sa place sur le scan** (`Lifter.anchored`, appelé par `scene._read_points`) : il n'avait pas d'ancre, le recalage sur le plan propre (`_refit_frame`) le posait sur l'ancre voisine (crochet, 3D faux, Fill refusé ou vrillé). **Voisine remplie seule** : ses bouts posés entre deux points de la forme déjà maillée vont au point le plus proche (aucun sommet en T sur son maillage) ; une voisine d'une voisine prend les deux en contexte (`mitoyen.hosts_of` suit les traits ouverts). Rejeu des données de l'essai (A + V2) : ensemble 272 quads soudés ; V2 seule 65 quads, 3 sommets communs exacts avec A, 0 sommet en T. WZX_Retopo_0.2.10.
 
