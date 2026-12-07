@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.14.0"
+VERSION = "0.14.1"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -3077,16 +3077,14 @@ class RtNet(object):
 
     def remove_node(self, i, keep=(), planes=()):
         """A point taken away. Between two curves only: they become one
-        curve through where it was; else its curves go with it."""
+        straight curve between the two points left; else its curves go with it."""
         es = self.edges_at(i)
         if len(es) == 2:
             E1, E2 = self.edges[es[0]], self.edges[es[1]]
             x = E1["b"] if E1["a"] == i else E1["a"]
             y = E2["b"] if E2["a"] == i else E2["a"]
             if x != y:
-                m1 = E1["mid"] if E1["b"] == i else E1["mid"][::-1]
-                m2 = E2["mid"] if E2["a"] == i else E2["mid"][::-1]
-                mid = list(m1) + [self.where(i)] + list(m2)
+                mid = []  # linear: the two points left are joined straight
                 both = [k for k in E1["planes"] if k in E2["planes"]]
                 n = E1["n"] + E2["n"]
                 del self.edges[es[0]], self.edges[es[1]]
