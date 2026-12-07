@@ -71,7 +71,7 @@ impl Drawer {
         let mkey = st.meshes_key();
         // SDF objects raymarched (their exact surface), unless asked to show
         // their mesh or seen in X-ray (drawn see-through from the mesh)
-        let ray = !st.settings.sdf_mesh && !st.xray;
+        let ray = st.settings.sdf_raymarch && !st.xray;
         if self.model_gen != st.model_gen || self.quads_shown != quads.is_some() || pkey != self.preview_key || form.is_some() || self.previewed || self.meshes_key != mkey || self.sdf_ray != ray {
             self.sdf_ray = ray;
             self.model_gen = st.model_gen;

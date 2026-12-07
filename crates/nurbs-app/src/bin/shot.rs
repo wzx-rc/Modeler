@@ -107,7 +107,7 @@ impl Harness {
         // animation on), so the shots after a tab key do not catch it
         self.st.settings.tab_anim = false;
         // SDF objects drawn from their mesh, as before the raymarcher
-        self.st.settings.sdf_mesh = std::env::var("FORME_SDF_MESH").is_ok();
+        self.st.settings.sdf_raymarch = std::env::var("FORME_SDF_RAY").is_ok();
         self.ctx = egui::Context::default();
         theme::install(&self.ctx);
         self.pending_tex = Default::default();

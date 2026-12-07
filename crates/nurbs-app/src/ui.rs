@@ -874,6 +874,13 @@ fn sdf_controls(ui: &mut Ui, st: &mut AppState) {
         st.end_live();
     }
     small(ui, &format!("{} mm", fmt_mm(b)));
+    island_sep(ui);
+    let on = st.settings.sdf_raymarch;
+    let label = if on { "RAYMARCH ON" } else { "RAYMARCH OFF" };
+    if chip(ui, None, label, on, "SDF objects raymarched (on) or drawn from their mesh (off)").clicked() {
+        st.settings.sdf_raymarch = !on;
+        st.save_settings();
+    }
 }
 
 /// The component modes (like Plasticity): Vertex, Edge, Face, Object, the
@@ -5362,8 +5369,8 @@ fn settings_window(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 st.save_settings();
             }
             // SDF objects raymarched (exact surface) or drawn from their mesh
-            if toggle_row(ui, "Raymarched SDF", !st.settings.sdf_mesh) {
-                st.settings.sdf_mesh = !st.settings.sdf_mesh;
+            if toggle_row(ui, "Raymarched SDF", st.settings.sdf_raymarch) {
+                st.settings.sdf_raymarch = !st.settings.sdf_raymarch;
                 st.save_settings();
             }
             section(ui, "History");
