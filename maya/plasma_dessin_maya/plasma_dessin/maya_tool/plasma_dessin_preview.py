@@ -23,17 +23,20 @@ DB_CLASS = "drawdb/geometry/plasmaDessinPreview"
 REGISTRANT = "plasmaDessinPreviewOverride"
 
 # v0.19: the edge-line green a little darker, lines twice as thick.
-ACCENT = om.MColor((0.95, 0.27, 0.32, 1.0))
-ACCENT_DIM = om.MColor((0.95, 0.27, 0.32, 0.55))
+# v0.40.1 (Romain, 7 déc 9 h 10: « Curve et Outliner aux nouvelles couleurs »): lines
+# yellow-green #cbcd28 (drawings), meshes blue #00abee
+ACCENT = om.MColor((0.80, 0.80, 0.16, 1.0))
+ACCENT_DIM = om.MColor((0.80, 0.80, 0.16, 0.55))
 SAND = om.MColor((0.95, 0.75, 0.45, 1.0))
 WHITE = om.MColor((0.95, 0.96, 0.97, 1.0))
 GREY = om.MColor((0.62, 0.66, 0.70, 0.9))
 DARK = om.MColor((0.08, 0.10, 0.12, 1.0))
-EDGE_BLUE = om.MColor((0.36, 0.62, 1.0, 1.0))   # v0.32.0: flat-line handles of a Bevel Path
+EDGE_BLUE = om.MColor((0.0, 0.67, 0.93, 1.0))   # v0.32.0: flat-line handles of a Bevel Path
 WARN = om.MColor((1.0, 0.62, 0.35, 1.0))
 # v0.39.4 (Romain, 7 déc 6 h 39: « Les poignées sont très peu visibles de cette
 # couleur »): handles bright yellow on a dark ring, seen on the light grey scan
-HANDLE = om.MColor((1.0, 0.86, 0.12, 1.0))
+# v0.40.1: orange, apart from the yellow-green lines
+HANDLE = om.MColor((1.0, 0.55, 0.12, 1.0))
 GUIDE = om.MColor((0.67, 0.55, 1.0, 1.0))      # lignes guides internes
 GUIDE_DIM = om.MColor((0.67, 0.55, 1.0, 0.45))
 # Flat plane (v0.19, Romain: "gris foncé et plus transparent"): dark grey,
@@ -44,7 +47,7 @@ PLANE_GLOW = om.MColor((0.30, 0.32, 0.35, 0.12))   # wide soft band under the bo
 PLANE_HALO = om.MColor((0.45, 0.47, 0.50, 0.30))
 PLANE_EDGE = om.MColor((0.72, 0.74, 0.77, 0.95))
 MODE_PLANE = om.MColor((0.66, 0.68, 0.71, 0.92))   # "FLAT PLANE" banner, grey like the plane
-MODE_FREE = om.MColor((0.95, 0.27, 0.32, 1.0))
+MODE_FREE = om.MColor((0.80, 0.80, 0.16, 1.0))
 MODE_FREE_BACK = om.MColor((0.08, 0.10, 0.12, 0.85))
 FIT_REGION = om.MColor((0.95, 0.75, 0.45, 0.8))   # scan region a fit captured (sand)
 # Classic tool (v0.20): handles drawn like SplitIt V2's (screen pixels, dark ring).
@@ -730,7 +733,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.40.0", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.40.1", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

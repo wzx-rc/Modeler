@@ -39,10 +39,10 @@ def save(name, kind, color):
         pm.save(os.path.join(OUT, "%s%s.png" % (name, suffix)))
 
 
-save("out_plasmaDessin", "trace", icones.GREEN)
-save("plasma_groupe", "group", icones.GREEN)
+save("out_plasmaDessin", "trace", icones.DRAW)
+save("plasma_groupe", "group", icones.DRAW)
 save("plasma_container", "container", icones.GREEN)
-save("plasma_mesh", "mesh", icones.BLUE)
+save("plasma_mesh", "mesh", icones.PATCH)
 save("plasma_logo", "logo", icones.GREEN)
 for px in (64, 128):   # Attribute Editor header
     pm = icones.pixmap("logo", px, px)
@@ -56,6 +56,6 @@ for px, suffix in ((32, ""), (48, "_150"), (64, "_200"), (256, "_256")):
 for kind in icones.KINDS:
     if kind == "fillet":
         continue
-    save("plasma_n_%s" % kind, kind, icones.GREEN)
+    save("plasma_n_%s" % kind, kind, icones.DRAW)
     save("plasma_g_%s" % kind, kind, icones.VIOLET)
 print("icônes écrites dans", OUT, ":", len(os.listdir(OUT)), "fichiers")

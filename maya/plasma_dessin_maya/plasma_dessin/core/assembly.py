@@ -191,6 +191,12 @@ def _fill_regions(components, rings=0, respect_segments=True, density=None):
     Une seule partie : résultat identique à fill_components. Les formes seules
     (v0.20.5) sont remplies entières, à côté des parties."""
     # v0.20.6 : contour à angles droits (et ses trous) -> grille de blocs.
+    # v0.40.1 (Romain, 7 déc 9 h 12: « mettre en algo les réponses IA ») : the
+    # templates the AI chose on the bench, as rules (core/gabarits).
+    from .gabarits import fill_rounded_box
+    box = fill_rounded_box(components, rings=rings, respect_segments=respect_segments, density=density)
+    if box is not None:
+        return box
     from .blocks import fill_blocks
     blk = fill_blocks(components, rings=rings, respect_segments=respect_segments, density=density)
     if blk is not None:

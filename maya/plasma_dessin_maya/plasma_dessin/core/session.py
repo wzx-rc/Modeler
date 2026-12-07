@@ -253,6 +253,7 @@ class Pending:
     bevel: float = 0.0             # rectangle, bevel : rayon du bevel des coins (0 = coins vifs)
     fillets: dict = field(default_factory=dict)  # tracé : indice du coin -> rayon (Bevel point)
     fillet_segments: int = 6
+    fillet_segs: dict = field(default_factory=dict)  # v0.40.1 Pen: rounded point -> its own segments
     edge: Optional[Vec2] = None    # circle drawn across (from its edge): the first point, while placing
     edge_ref: object = None        # snap of that first point (it ends on the rim, index 1)
     corner: bool = False           # v0.38.0: edge is a corner of the circle's square (like a rectangle)
@@ -454,6 +455,7 @@ class Pending:
             self.tangents = {k: v for k, v in self.tangents.items() if k < n}
             self.tin = {k: v for k, v in self.tin.items() if k < n}
             self.fillets = {k: v for k, v in self.fillets.items() if k < n}
+            self.fillet_segs = {k: v for k, v in self.fillet_segs.items() if k < n}
             self.straight = {k for k in self.straight if k < n}
             return
         if self.kind != SEGMENT:
@@ -591,6 +593,48 @@ class Pending:
             return 0.0
         return 0.5 * min(l1, l2) * math.tan(theta / 2.0)
 
+    def pen_round_segments(self, i):
+        """v0.40.1: segments of the arc of rounded point i (its own, else the Pen's)."""
+        return max(1, min(24, int(self.fillet_segs.get(i, self.fillet_segments))))
+
+    def pen_round_grip(self, i):
+        """v0.40.1 (Romain, 7 déc 9 h 10: « une poignée de contrôle du radius et
+        de la segmentation d'un bevel point »): the handle of rounded point i of a
+        Pen, on its arc (its middle), pushed off the point when the arc is tiny.
+        Returns (handle, bisector toward the arc, arc middle per unit of radius)
+        or None."""
+        r = self.fillets.get(i, 0.0)
+        if r <= 1e-9 or self.kind != CURVE or self.mode != "pen":
+            return None
+        marks = []
+        line = self._curve_polyline(marks)
+        n = len(line)
+        if i >= len(marks) or n < 3:
+            return None
+        j = marks[i]
+        if not self.closed and j in (0, n - 1):
+            return None
+        b, a, c = line[j], line[j - 1], line[(j + 1) % n]
+        u1, u2 = (a[0] - b[0], a[1] - b[1]), (c[0] - b[0], c[1] - b[1])
+        l1, l2 = math.hypot(*u1), math.hypot(*u2)
+        if l1 < 1e-12 or l2 < 1e-12:
+            return None
+        u1, u2 = (u1[0] / l1, u1[1] / l1), (u2[0] / l2, u2[1] / l2)
+        theta = math.acos(max(-1.0, min(1.0, u1[0] * u2[0] + u1[1] * u2[1])))
+        if theta < 1e-3 or abs(theta - math.pi) < 1e-3:
+            return None
+        w = (u1[0] + u2[0], u1[1] + u2[1])
+        lw = math.hypot(*w)
+        if lw < 1e-12:
+            return None
+        w = (w[0] / lw, w[1] / lw)
+        per = 1.0 / math.sin(theta / 2.0) - 1.0
+        r = min(r, self.pen_fillet_max(i) or r)
+        m = len(self.points)
+        side = min(geo.dist(self.points[i - 1], b), geo.dist(self.points[(i + 1) % m], b))
+        d = max(r * per, 0.2 * side)
+        return (b[0] + w[0] * d, b[1] + w[1] * d), w, per
+
     def _pen_filleted(self):
         """v0.39.6 (Romain, 7 déc 8 h 42: « Shift + Drag, ça arrondit un point »):
         the Pen line, each rounded point cut back on both sides and joined by a
@@ -619,7 +663,7 @@ class Pending:
             d = r / math.tan(theta / 2.0)
             far_a = (b[0] + u1[0] * 2 * d, b[1] + u1[1] * 2 * d)
             far_c = (b[0] + u2[0] * 2 * d, b[1] + u2[1] * 2 * d)
-            arc = geo.fillet_corner(far_a, b, far_c, r, max(2, self.fillet_segments))
+            arc = geo.fillet_corner(far_a, b, far_c, r, self.pen_round_segments(i))
             # the line's own points within the setback go: walk both ways
             drop = {j}
             for step in (-1, 1):
@@ -736,6 +780,7 @@ class Pending:
         self.tangents = shift(self.tangents)
         self.tin = shift(self.tin)
         self.fillets = shift(self.fillets)
+        self.fillet_segs = shift(self.fillet_segs)
         self.refs = {(k - 1 if isinstance(k, int) and k > i else k): v for k, v in self.refs.items() if k != i}
         self.straight = {(k - 1 if k > i else k) for k in self.straight if k != i}
         if self.closed and len(self.points) < 3:
@@ -862,7 +907,13 @@ class Pending:
                         out.append((("mid", i), mid))
                         out.append((("rad", i), self.round_grip(i)))
                 return out
-            return list(enumerate(self.points)) + self.curve_handles()
+            out = list(enumerate(self.points)) + self.curve_handles()
+            if self.mode == "pen":
+                for i in sorted(self.fillets):
+                    gr = self.pen_round_grip(i)
+                    if gr is not None:
+                        out.append((("prad", i), gr[0]))
+            return out
         if not self.editable_curve():
             extra = list(self.bevel_edit.get("handles") or ()) if self.bevel_edit else []
             return list(enumerate(self.points)) + extra
@@ -1057,6 +1108,7 @@ def pending_from_data(data):
         p.bevel = float(cv.get("radius", 0.0) or 0.0)
         p.fillets = {int(k): float(v) for k, v in (cv.get("corners") or {}).items()}
         p.fillet_segments = int(data.get("fillet_segments", p.fillet_segments))
+        p.fillet_segs = {int(k): int(v) for k, v in (cv.get("corner_segments") or {}).items()}
     elif data.get("base_points"):
         p = Pending(TRACE, [tuple(q) for q in data["base_points"]], closed=bool(data.get("closed")),
                     fillets={int(k): float(v) for k, v in (data.get("fillets") or {}).items()},
@@ -2102,6 +2154,9 @@ class Session:
         if (p is not None and p.kind == FREEHAND and p.ctrl is not None and (ev.ctrl or ev.shift)
                 and self._freehand_modifier_press(ev)):
             return
+        if (p is not None and p.kind == CURVE and p.mode == "pen" and ev.ctrl and not ev.shift
+                and not self._replaying and self._pen_round_seg_press(ev)):
+            return
         if p is not None and p.kind == CURVE and ev.ctrl and not ev.shift and self._curve_ctrl_press(ev):
             return
         if p is not None and p.kind == CURVE and p.mode == "pen" and not self._replaying:
@@ -2297,6 +2352,29 @@ class Session:
         self.message = "Middle drag: move the point, release to save"
         self._changed()
 
+    def _pen_round_seg_press(self, ev):
+        """v0.40.1: Ctrl + drag on the handle of a rounded Pen point sets the
+        segments of its arc. False when no such handle is under the cursor."""
+        p = self.pending
+        best = None
+        for ref, pos in p.grab_points():
+            if not (isinstance(ref, tuple) and ref[0] == "prad"):
+                continue
+            sc = ev.project(pos)
+            if sc is None:
+                continue
+            d = geo.dist(sc, ev.screen)
+            if d <= self.settings.snap_px and (best is None or d < best[0]):
+                best = (d, ref[1])
+        if best is None:
+            return False
+        i = best[1]
+        self.gesture = {"mode": "prad_seg", "index": i, "x0": ev.screen[0], "press": ev.screen,
+                        "n0": p.pen_round_segments(i)}
+        self.message = "Pen: drag left / right for the segments of this rounded point"
+        self._changed()
+        return True
+
     def _pen_round_press(self, ev):
         """v0.39.6: Shift + press on a point of a Pen (not an end of an open one):
         the drag rounds it. False when no such point is under the cursor."""
@@ -2407,6 +2485,14 @@ class Session:
                 g["mode"] = "segments"      # v0.39.6: Ctrl + drag = segments (Pen)
             else:
                 return
+        if g is not None and g["mode"] == "prad_seg":
+            if p is not None:
+                i = g["index"]
+                n = max(1, min(24, g["n0"] + int(round((ev.screen[0] - g["x0"]) / s.px_per_segment))))
+                p.fillet_segs[i] = n
+                self.message = "Pen: rounded point, %d segment%s" % (n, "s" * (n > 1))
+            self._changed()
+            return
         if g is not None and g["mode"] == "pen_round":
             i = g["index"]
             if ev.world is not None and p is not None and i < len(p.points):
@@ -2526,6 +2612,23 @@ class Session:
                     o, a = g["origin"][k], g["anchor"]
                     p.points[k] = (o[0] + t.pos[0] - a[0], o[1] + t.pos[1] - a[1])
                     p.refs.pop(k, None)
+                elif isinstance(ref, tuple) and ref[0] == "prad" and p.kind == CURVE:
+                    # v0.40.1 Pen: the handle of a rounded point sets its radius
+                    # (away from the point: rounder), one for one with the hand
+                    k = ref[1]
+                    gr = p.pen_round_grip(k)
+                    if gr is not None:
+                        _, wdir, per = gr
+                        top = p.pen_fillet_max(k)
+                        r0 = g.setdefault("r0", min(p.fillets.get(k, 0.0), top))
+                        hw = self._handle_world(p, ref, ev)
+                        a = g["anchor"]
+                        dd = (hw[0] - a[0]) * wdir[0] + (hw[1] - a[1]) * wdir[1]
+                        r = max(0.0, min(top, r0 + dd / max(per, 0.05)))
+                        p.fillets[k] = max(r, 1e-6)    # 0 at release: sharp again
+                        g["prad_r"] = r
+                        self.message = "Pen: point radius %s%s" % (
+                            self._fmt(r), "  (its maximum)" if r >= top - 1e-9 else "")
                 elif isinstance(ref, tuple) and ref[0] == "rad" and p.kind == CURVE:
                     # v0.39.2 Round: the corner itself, away from the curve, sets its
                     # radius (toward the curve: rounder); Shift: every corner
@@ -2896,7 +2999,7 @@ class Session:
         Round radius): its point's place on the scan, or None."""
         lf = getattr(self.scene, "lifter", None)
         if (p is None or p.kind != CURVE or lf is None or getattr(lf, "float_at", None) is None
-                or not isinstance(ref, tuple) or ref[0] not in ("t", "rad", "mid") or not self._on_scan()):
+                or not isinstance(ref, tuple) or ref[0] not in ("t", "rad", "mid", "prad") or not self._on_scan()):
             return None
         k = ref[1]
         if not 0 <= k < len(p.points):
@@ -3100,6 +3203,10 @@ class Session:
             finally:
                 self._replaying = False
             return
+        if g["mode"] == "prad_seg":
+            self._push_undo()
+            self._changed()
+            return
         if g["mode"] == "pen_round":
             i = g["index"]
             if p.fillets.get(i, 0.0) <= 1e-9:
@@ -3141,6 +3248,10 @@ class Session:
             self._finish_stroke(g, ev)
         elif g["mode"] == "grab":
             i = g["index"]
+            if isinstance(i, tuple) and i[0] == "prad" and p.fillets.get(i[1], 0.0) <= 1e-5:
+                p.fillets.pop(i[1], None)         # v0.40.1: dragged onto the point, sharp again
+                p.fillet_segs.pop(i[1], None)
+                self.message = "Pen: point sharp again"
             if not g["dragging"] and g.get("break"):
                 p.tangents.pop(i[1], None)
                 p.tin.pop(i[1], None)
@@ -3400,6 +3511,9 @@ class Session:
                 # v0.39.6: the Pen's rounded points
                 data["curve"]["corners"] = {str(k): float(r) for k, r in sorted(p.fillets.items()) if r > 1e-9}
                 data["fillet_segments"] = p.fillet_segments
+                segs = {str(k): int(v) for k, v in sorted(p.fillet_segs.items()) if k in p.fillets}
+                if segs:
+                    data["curve"]["corner_segments"] = segs
             data["segments"] = p.segments
         if self.guide:
             data["role"] = "guide"
@@ -4805,6 +4919,22 @@ class Session:
                             ov.cursor_label = "radius " + self._fmt(p.corner_radius(g["index"][1]))
                         elif g is not None and g["mode"] == "radius":
                             ov.cursor_label = "radius " + self._fmt(p.bevel_radius())
+                    if p.mode == "pen":
+                        # v0.40.1: a rounded point's handle (yellow, on its arc):
+                        # drag = radius, Ctrl + drag = its segments (the badge)
+                        for i in sorted(p.fillets):
+                            gr = p.pen_round_grip(i)
+                            if gr is None:
+                                continue
+                            ref = ("prad", i)
+                            ov.control_lines.append((p.points[i], gr[0]))
+                            ov.handles.append((gr[0], "hot" if hot == ref else "tangent"))
+                            ov.badges.append((gr[0], str(p.pen_round_segments(i))))
+                        if g is not None and g["mode"] == "grab" and g["dragging"] and isinstance(
+                                g["index"], tuple) and g["index"][0] == "prad":
+                            ov.cursor_label = "radius " + self._fmt(g.get("prad_r", 0.0))
+                        elif g is not None and g["mode"] == "prad_seg":
+                            ov.cursor_label = "%d segments" % p.pen_round_segments(g["index"])
                     if p.span_count() and len(line) > 2:
                         ov.badges.append((line[len(line) // 2], str(p.segments)))
                 if p.kind == CIRCLE and p.edge is None:

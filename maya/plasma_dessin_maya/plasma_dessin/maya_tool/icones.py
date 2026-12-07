@@ -7,9 +7,12 @@ GREEN = "#ff5560"
 VIOLET = "#ab8cff"
 SAND = "#f2bf73"
 BLUE = "#5c9dff"      # polygonal: the meshes PLASMA makes (Fill, Thickness), v0.20.4
-# WZX Retopo (Romain, 7 déc 2026 8 h 48: « un vert pomme pas trop clair »)
-APPLE = "#7fbf3f"
-APPLE_DARK = "#132009"
+# WZX Retopo (Romain, 7 déc 2026 8 h 48 then 9 h 10, from two logos): the
+# drawings yellow-green, the meshes blue
+APPLE = "#cbcd28"
+APPLE_DARK = "#1d1e05"
+DRAW = APPLE
+PATCH = "#00abee"
 KINDS = ("segment", "freehand", "trace", "rect", "circle", "arc", "bevel", "path", "fillet", "classic",
          "bevel_path", "curve", "tube_path")
 
@@ -240,14 +243,14 @@ def _paint_brand(g, kind, w, h):
         path.lineTo(3.5 * k, 21 * k)
         path.quadTo(2 * k, 21 * k, 2 * k, 19.5 * k)
         path.closeSubpath()
-        pen = QtGui.QPen(QtGui.QColor(GREEN), max(1.0, 1.4 * k))
+        pen = QtGui.QPen(QtGui.QColor(DRAW), max(1.0, 1.4 * k))
         pen.setJoinStyle(QtCore.Qt.RoundJoin)
         g.setPen(pen)
-        g.setBrush(QtGui.QColor("#1f3a33"))
+        g.setBrush(QtGui.QColor("#33341a"))
         g.drawPath(path)
         g.save()
         g.translate(4.5 * k, 6.5 * k)
-        _force_lines(g, 0, 0, 15 * k, GREEN, max(1.0, 1.5 * k))
+        _force_lines(g, 0, 0, 15 * k, DRAW, max(1.0, 1.5 * k))
         g.restore()
     g.restore()
 

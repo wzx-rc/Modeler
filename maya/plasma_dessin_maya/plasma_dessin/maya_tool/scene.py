@@ -23,7 +23,7 @@ SOURCE_ATTR = "plasmaSource"   # sur un remplissage : ses dessins et ses réglag
 CONTAINER_ATTR = "plasmaContainer"   # Path Container: the drawings a fill takes (v0.19.3)
 CONTAINER_ICON = "plasma_container.png"   # sand box, unlike the PLASMA_lines folder (v0.20.2)
 MESH_ICON = "plasma_mesh.png"   # blue quads: polygonal, unlike the green lines (v0.20.4)
-MESH_COLOR = (0.36, 0.62, 1.0)  # Outliner name + wireframe of the meshes PLASMA makes
+MESH_COLOR = (0.0, 0.67, 0.93)  # Outliner name + wireframe of the meshes PLASMA makes
 NODE_TYPE = "plasmaDessin"
 # Transforms of drawings and containers: rotate / scale / shear locked; translate
 # free since v0.21.1 (Maya's Move tool; the move is then written in the data).

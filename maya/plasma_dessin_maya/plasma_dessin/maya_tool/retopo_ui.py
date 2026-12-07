@@ -35,8 +35,8 @@ _PALETTE = [None]
 # quad meshes are blue in PLASMA), light blue = the flat plane, as in the view.
 PANEL, STRIP, CTRL, FIELD = "#2b2b2b", "#232323", "#363636", "#1f1f1f"
 LINE, LINE_SOFT, TEXT, LABEL, MUTED, DIM = "#555555", "#3a3a3a", "#e4e4e4", "#b4b4b4", "#9a9a9a", "#6e6e6e"
-APPLE, APPLE_HI, APPLE_BG, APPLE_DARK = icones.APPLE, "#9fd463", "#27341c", icones.APPLE_DARK
-BLUE, BLUE_HI, BLUE_BG, BLUE_DARK = "#5c9dff", "#86b6ff", "#1c2a3f", "#0a1628"
+APPLE, APPLE_HI, APPLE_BG, APPLE_DARK = icones.APPLE, "#dfe15a", "#33341a", icones.APPLE_DARK
+BLUE, BLUE_HI, BLUE_BG, BLUE_DARK = icones.PATCH, "#4cc6f5", "#0f2c3a", "#022130"
 PLANE, PLANE_BG = "#8fdcff", "#20394a"
 ORANGE = "#ffb27a"
 LABEL_W = 58
@@ -92,8 +92,8 @@ QToolButton[role="tool"]:checked { background: %(APPLE_BG)s; border-color: %(APP
 QPushButton[role="primary"] { background: %(BLUE)s; border-color: %(BLUE)s; color: %(BLUE_DARK)s;
                               font-weight: 800; letter-spacing: 0.5px; }
 QPushButton[role="primary"]:hover { background: %(BLUE_HI)s; border-color: %(BLUE_HI)s; }
-QPushButton[role="primary"]:disabled { background: #283140; border-color: #283140; color: #5d6b80; }
-QPushButton[role="secondary"] { color: %(BLUE)s; border-color: #3f5f8f; font-weight: 700; }
+QPushButton[role="primary"]:disabled { background: #1d3440; border-color: #1d3440; color: #557584; }
+QPushButton[role="secondary"] { color: %(BLUE)s; border-color: #1f6687; font-weight: 700; }
 QPushButton[role="secondary"]:hover { border-color: %(BLUE)s; }
 QPushButton[role="secondary"][stale="true"] { background: #3a2c1e; border-color: %(ORANGE)s;
                                               color: %(ORANGE)s; }
@@ -117,6 +117,7 @@ QSlider::handle:horizontal:hover { background: #ffffff; }
 SHORTCUTS = ("W / Enter: apply   Esc: cancel   Ctrl+Z: undo a point\n"
              "Pen: click = corner, click-drag = smooth point, click the first point = close\n"
              "Shift + drag a point: round it   Ctrl + drag: segments\n"
+             "Orange handle of a rounded point: drag = radius, Ctrl + drag = its segments\n"
              "Middle drag: move a point   Click a line: edit it")
 
 
@@ -148,7 +149,7 @@ class Check(QtWidgets.QCheckBox):
         b = float(self.BOX)
         box = QtCore.QRectF(0.5, (self.height() - b) / 2.0 + 0.5, b - 1, b - 1)
         if on:
-            fill = border = self.accent if en else "#4a5260"
+            fill = border = self.accent if en else "#3d5560"
         else:
             fill, border = FIELD, ("#7a7a7a" if hover else (LINE if en else LINE_SOFT))
         g.setPen(QtGui.QPen(QtGui.QColor(border), 1))
@@ -668,7 +669,8 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             hint = ("Active line: Segments changes it. W applies, Esc cancels."
                     if s.editing is not None or len(p.points) >= 2 else "Next point...  W applies, Esc cancels.")
         elif active and s.tool in self.tool_buttons:
-            hint = {CURVE: "Pen: click = corner, click-drag = smooth point. Shift + drag a point: round it.",
+            hint = {CURVE: "Pen: click = corner, click-drag = smooth point. Shift + drag a point: round it;\n"
+                           "its orange handle: drag = radius, Ctrl + drag = segments.",
                     CIRCLE: "Circle: click the start, drag the size.",
                     RECT: "Rectangle: click two opposite corners."}[s.tool]
         else:
