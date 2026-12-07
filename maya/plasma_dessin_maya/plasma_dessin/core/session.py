@@ -1205,6 +1205,7 @@ class Session:
         self.point_sel = None        # v0.40.2: the Curve point that has the move manipulator
         self._project = None         # projection of the last mouse event (manipulator size)
         self._gizmo_hover = None
+        self._gizmo_last = None     # v0.40.7: the arrows as last drawn (screen), grabbed from there
         # v0.40.3 (Romain, 7 déc 9 h 43): with settings.edit_after_draw, False =
         # edit mode (no Pen / Circle / Rectangle lit): a click edits, never draws
         self.drawing = True
@@ -2320,19 +2321,24 @@ class Session:
             ppu = L / eps
             tip = (sc[0] + v[0] / L * self.GIZMO_PX, sc[1] + v[1] / L * self.GIZMO_PX)
             out.append((a, tip, ppu))
+        if out:
+            self._gizmo_last = (sc, out)      # v0.40.7: what is drawn is what is grabbed
         return (sc, out) if out else None
 
     def _gizmo_hit(self, ev):
         """Axis of the manipulator under the cursor (0, 1, 2), or None. Its centre
         is the point itself (a plain grab)."""
-        gz = self._gizmo_axes(ev.project, getattr(ev, "project3", None))
+        gz = self._gizmo_axes(ev.project, getattr(ev, "project3", None)) or getattr(self, "_gizmo_last", None)
         if gz is None:
             return None
         sc, axes = gz
         best = None
+        # v0.40.7 (Romain, 7 déc 11 h 35: « la flèche bleue n'est pas sélectionnable »):
+        # a wider grip (10 px around it, a little past its tip, 6 px off the point)
         for a, tip, _ in axes:
-            d = _seg_dist(ev.screen, sc, tip)
-            if geo.dist(ev.screen, sc) > 12.0 and d <= 7.0 and (best is None or d < best[0]):
+            far = (sc[0] + (tip[0] - sc[0]) * 1.2, sc[1] + (tip[1] - sc[1]) * 1.2)
+            d = _seg_dist(ev.screen, sc, far)
+            if geo.dist(ev.screen, sc) > 6.0 and d <= 10.0 and (best is None or d < best[0]):
                 best = (d, a)
         return None if best is None else best[1]
 
@@ -2341,7 +2347,9 @@ class Session:
         if a is None:
             return False
         i = self._gizmo_point()
-        gz = self._gizmo_axes(ev.project, getattr(ev, "project3", None))
+        gz = self._gizmo_axes(ev.project, getattr(ev, "project3", None)) or getattr(self, "_gizmo_last", None)
+        if gz is None or i is None:
+            return False
         sc, axes = gz
         tip, ppu = next((t, q) for k, t, q in axes if k == a)
         L = geo.dist(sc, tip) or 1.0
@@ -2358,8 +2366,8 @@ class Session:
         self.gesture = None
         self._project = ev.project
         self._project3 = getattr(ev, "project3", None)
-        if not ev.middle and not ev.ctrl and not ev.shift and self._gizmo_press(ev):
-            return
+        if not ev.ctrl and not ev.shift and self._gizmo_press(ev):
+            return          # v0.40.7: left or middle button on an arrow
         if not ev.middle and not ev.ctrl and not ev.shift:
             # v0.37.0 (Romain, 21 h 32: « Les draw doivent être selectionnable en
             # click dessus (comme ds outliner) / Aussi auto edit mode après creation »)
@@ -3602,7 +3610,10 @@ class Session:
             if not g["dragging"]:
                 if p.kind in (TRACE, CURVE) and i == 0 and len(p.points) >= 3 and not p.closed:
                     p.closed = True
-                    if p.kind == CURVE and ev.shift:
+                    if p.kind == CURVE and (ev.shift or (s.edit_after_draw and p.mode == "pen")):
+                        # v0.40.7 (Romain, 7 déc 11 h 36: « pour le point end il doit faire
+                        # une poignée linéaire d'office pour éviter les soucis d'interpolation
+                        # avec le START »): the closing span END -> START is straight
                         p.straight.add(0)
                     self.message = "%s closed (%d points): W to validate" % (LABELS[p.kind], len(p.points))
                 elif p.needs_more():
@@ -5367,6 +5378,13 @@ class Session:
         elif p is not None and p.segmentable() and g is None and self.shift_held:
             ov.cursor_label = "Shift + middle drag: %d segments" % p.segments
         gi = self._gizmo_point()
+        if gi is None:
+            self._gizmo_last = None
+        elif self._project is not None:
+            try:
+                self._gizmo_axes(self._project, getattr(self, "_project3", None))
+            except Exception:  # noqa: BLE001
+                pass
         if gi is not None:
             hot = g["axis"] if (g is not None and g["mode"] == "axis") else self._gizmo_hover
             up = None

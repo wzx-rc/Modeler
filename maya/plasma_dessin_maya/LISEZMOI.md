@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.40.6)
+# PLASMA · Force Lines (v0.40.7)
+
+Fait en v0.40.7 (Romain, 7 déc 11 h 34-11 h 36, sphère lue : tronçon de fermeture à 16 cm de la sphère, poignée de 26 cm du dernier point) : **fermeture d'une Pen (WZX Retopo) = tronçon END → START droit d'office** (`p.straight.add(0)`), plus interpolé avec les poignées. **Flèche d'offset saisissable** au clic gauche et au clic milieu : prise plus large (10 px, un peu au-delà de la pointe), et la flèche telle que dessinée sert à la saisie (`_gizmo_last`). WZX_Retopo_0.1.7. 519 tests.
 
 Fait en v0.40.6 (Romain, 7 déc 10 h 58, sphère) : **sur le scan, une seule flèche bleu ciel** sur le point de force sélectionné = son offset propre (tirer / pousser le long de la normale du scan, jamais dans le scan ; `session.offset_on`, `Lifter.raised` sur ancre, clés de `pure_line` décalées) ; plus de flèches U / V sur le scan (un point déplacé par elles perdait son ancre : piste du pli à la fermeture). **Slider Offset global** dans WZX Retopo (Support), défaut 0,3 au lieu de 0,1. **Ligne levée** : enveloppe lissée juste au-dessus de ce qui la cache, au lieu de la bosse sinus divisée par sin(πt) (7 cm au-dessus de la sphère). **Édition directe** : en mode édition, presser sur un point d'un dessin enregistré l'ouvre et le saisit d'un seul geste. WZX_Retopo_0.1.6. 517 tests.
 

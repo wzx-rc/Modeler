@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from plasma_dessin.core import surface  # noqa: E402
 from plasma_dessin.core.session import CURVE, VALIDATE  # noqa: E402
 from tests.test_core import SCALE  # noqa: E402
-from tests.test_v0403_edit_mode import click, drag, ev, pen, proj3, session  # noqa: E402
+from tests.test_v0403_edit_mode import click, drag, ev, pen, proj3, session  # noqa: E402,F401
 
 
 class Flat:
@@ -67,3 +67,23 @@ class DirectEdit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class V0407(unittest.TestCase):
+    def test_middle_button_grabs_the_arrow(self):
+        t = ScanOffsetArrow()
+        s, lf = t.scan_session()
+        s.draw_with(CURVE)
+        s.set_curve_mode("pen")
+        for x, y in ((40, 40), (240, 40), (240, 200)):
+            s.on_press(ev(s, x, y))
+            s.on_release(ev(s, x, y))
+        click(s, 240, 40)
+        s._overlay()
+        s.on_press(ev(s, 240, 40 - 30, middle=True))
+        self.assertEqual(s.gesture["mode"], "axis")
+
+    def test_closing_span_straight(self):
+        s, _ = session()
+        pen(s, ((40, 40), (240, 40), (240, 200)), close=True)
+        self.assertIn(0, s.pending.straight)
