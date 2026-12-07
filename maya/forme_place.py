@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.12.2"
+VERSION = "0.12.1"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -4352,22 +4352,15 @@ class Retopo(QtCore.QObject):
             length = _rt_along(L)[-1]
             if length < 1e-6 or np.linalg.norm(L[0] - L[-1]) > max(1.0, 0.08 * length):
                 continue
-            # four pieces of even length, each keeping the round's shape through its own middle points
-            sl = _rt_along(L)
-            cut = [int(np.argmin(np.abs(sl - f * length))) for f in (0.25, 0.5, 0.75)]
-            dn = net.curves[e]["dn"]
-            del net.edges[e]
-            ends = [a] + [net.add_node(L[i], dn[i]) for i in cut] + [a]
-            bounds = [0] + cut + [len(L) - 1]
-            for j in range(4):
-                P = L[bounds[j]:bounds[j + 1] + 1]
-                if j == 3:
-                    P = np.vstack([P[:-1], net.where(a)])
-                lp = _rt_along(P)[-1]
-                mid = [m for m in rt_simplify(P, max(0.05, 0.01 * lp))
-                       if min(np.linalg.norm(m - P[0]), np.linalg.norm(m - P[-1])) > 0.1 * lp]
-                net.add_edge(ends[j], ends[j + 1], mid=mid)
-            net.purge()
+            Q = _rt_resample(L, 4)
+            cur = e
+            for q in Q[1:4]:
+                new = net.split_edge(cur, q)
+                net.solve(self.surf)
+                cur = net.find_edge(new, b)
+                if cur is None:
+                    break
+            net.merge_node(b, a)
             net.solve(self.surf)
             done = True
         return done
