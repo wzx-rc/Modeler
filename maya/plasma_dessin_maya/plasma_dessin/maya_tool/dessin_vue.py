@@ -22,6 +22,14 @@ _PREPARED = {}   # texte du nœud -> géométrie prête (le JSON n'est lu qu'une
 _BOUNDS = {}     # texte du nœud -> boîte englobante
 
 
+def _fillet_dots(d, dots):
+    """Dots of the arcs of the rounded Pen points (data curve.fillet_marks)."""
+    marks = (d.get("curve") or (d.get("data") or {}).get("curve") or {}).get("fillet_marks") or ()
+    if not marks or len(dots) != len(d.get("points") or ()):
+        return []
+    return [tuple(dots[i]) for i in marks if 0 <= i < len(dots)]
+
+
 def prepare(text):
     """Géométrie à dessiner depuis le JSON du nœud, gardée en mémoire : Maya
     redemande chaque dessin à chaque image, le JSON n'est relu que s'il change."""
@@ -126,6 +134,7 @@ def _prepare(text):
     return {
         "line": [tuple(p) for p in line],
         "dots": [tuple(p) for p in dots],
+        "fdots": _fillet_dots(d, dots),
         "closed": closed,
         "guide": d.get("role") == "guide",
         "type": d.get("type", ""),
@@ -239,6 +248,15 @@ def draw(dm, prepared, status, frameContext=None):
         dm.setColor(om.MColor(st["dot_color"] + (1.0,)))
         dm.setPointSize(st["dot"])
         dm.points(darr, False)
+    elif not SHOW_DOTS and prepared.get("fdots"):
+        # v0.41.16 (Romain, 7 déc 18 h 25): segmentation points hidden, those of
+        # the rounded points (Fillet Points) shown
+        farr = prepared.get("_farr")
+        if farr is None:
+            farr = prepared["_farr"] = om.MPointArray([om.MPoint(*p) for p in prepared["fdots"]])
+        dm.setColor(om.MColor(st["dot_color"] + (1.0,)))
+        dm.setPointSize(st["dot"])
+        dm.points(farr, False)
     if harr is not None and status in ("lead", "active"):
         dm.setColor(om.MColor(st["dot_color"] + (1.0,)))
         dm.setPointSize(st["dot"] + 2.0)

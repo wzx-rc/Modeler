@@ -1736,11 +1736,19 @@ class Controller:
             # v0.23.0: lines on several planes (no scan): a 3D surface between them.
             return self._fill_air(comps, rings, respect_segments, only, name, container)
         on_scan = lifter.scan is not None and lifter.plane is None and lifter.active
-        if on_scan and self.side_free and comps and any(c.get("axis", "+Y") != lifter.frame.name
-                                                        for c in comps):
+        if on_scan and self.side_free and comps:
             # v0.40.9: WZX Retopo, every line whatever the side it was kept from:
             # filled on their own plane, laid on the scan.
-            return self._fill_scan_plane(comps, rings, respect_segments, only, name, container)
+            # v0.41.16 (Romain, 7 déc 18 h 27, relevé 1830: « scène ouverte ça ne
+            # fonctionne pas », 38 of 80 border vertices over 0.5 cm off the line,
+            # up to 3.56 cm): also when the lines are of the current view. Filled
+            # in the view's 2D, each vertex was dropped on the scan along the view,
+            # the border too, while the line runs between its force points: only
+            # this fill keeps the border on the lines. The view's fill if it fails.
+            same = all(c.get("axis", "+Y") == lifter.frame.name for c in comps)
+            made = self._fill_scan_plane(comps, rings, respect_segments, only, name, container, quiet=same)
+            if made or not same:
+                return made
         if lifter.active:
             # Seule la face de l'axe courant : le dessus et le dessous d'une pièce
             # se superposent vus dans l'axe, ils se remplissent séparément.

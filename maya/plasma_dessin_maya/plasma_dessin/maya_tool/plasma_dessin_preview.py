@@ -494,6 +494,12 @@ class PreviewOverride(omr.MPxDrawOverride):
                 # v0.41.6 WZX: the segmentation points, only while Segments change
                 dm.setPointSize(6.0)
                 dm.points(om.MPointArray([om.MPoint(*q) for q in marks]), False)
+            elif getattr(ov, "fillet_marks", None) and marks:
+                # v0.41.16 WZX: the points of a rounded point's arc stay marked
+                fm = [marks[i] for i in ov.fillet_marks if 0 <= i < len(marks)]
+                if fm:
+                    dm.setPointSize(6.0)
+                    dm.points(om.MPointArray([om.MPoint(*q) for q in fm]), False)
 
         # Centre du cercle.
         if ov.center is not None:
@@ -826,7 +832,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.41.15", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.41.16", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

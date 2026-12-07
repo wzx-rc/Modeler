@@ -706,6 +706,25 @@ class Pending:
         d = r * per
         return (b[0] + w[0] * d, b[1] + w[1] * d), w, per
 
+    def fillet_marks(self):
+        """v0.41.16 (Romain, 7 déc 18 h 25: « garde caché les points de segment sur
+        les lignes, mais re-laisse afficher ceux des Fillet Points »): indices, in
+        the line, of the points of the arcs of the rounded Pen points."""
+        if self.kind != CURVE or self.mode != "pen" or not self.fillets:
+            return []
+        try:
+            line = self.polyline()[0]
+            saved = self.fillets
+            self.fillets = {}
+            try:
+                before = self.polyline()[0]
+            finally:
+                self.fillets = saved
+        except Exception:  # noqa: BLE001
+            return []
+        own = {(round(q[0], 6), round(q[1], 6)) for q in before}
+        return [i for i, q in enumerate(line) if (round(q[0], 6), round(q[1], 6)) not in own]
+
     def _pen_filleted(self):
         """v0.39.6 (Romain, 7 déc 8 h 42: « Shift + Drag, ça arrondit un point »):
         the Pen line, each rounded point cut back on both sides and joined by a
@@ -1153,6 +1172,7 @@ class Overlay:
     cursor_label: str = ""
     segment_gesture: bool = False
     seg_marks: bool = False  # v0.41.6 WZX: mark the vertices of the line in progress
+    fillet_marks: list = field(default_factory=list)   # v0.41.16 WZX: line indices of the rounded points' arcs, always marked
     seg_dots: bool = True   # v0.41.6: the segmentation points of the drawing in progress shown
     guide: bool = False   # les lignes dessinées sont des lignes guides (autre couleur)
     lift: Optional[Callable] = None  # mesh source : (x, z) -> (x, y, z) relevé sur le scan
@@ -3622,6 +3642,27 @@ class Session:
                 g["screen"].append(ps)
         g["rope"] = (pw, tuple(ev.world))
 
+    def _only_force_anchors(self, p, lf):
+        """v0.41.16 (Romain, 7 déc 18 h 25, relevé 1827: « il y a encore des
+        soucis », une pointe de 20 cm) : a line that follows the scan is laid
+        between its force points only. A point of the line that kept a place on
+        the scan read earlier under the mouse (behind the edge of a plate here)
+        became a force point and pulled the line to it: only the points of the
+        drawing keep a place on the scan."""
+        if (p.mode != "pen" or not getattr(lf, "follow_scan", False)
+                or getattr(lf, "unanchor", None) is None):
+            return
+        own = {(round(float(q[0]), 5), round(float(q[1]), 5)) for q in p.points}
+        try:
+            line = p.polyline()[0]
+        except Exception:  # noqa: BLE001
+            return
+        for q in line:
+            if getattr(q, "p3", None) is not None:
+                continue
+            if (round(float(q[0]), 5), round(float(q[1]), 5)) not in own and lf.anchor(q) is not None:
+                lf.unanchor(q)
+
     def _anchor_derived(self, p):
         """v0.39.1 (PC test of 0.39.0: a Rounded Polyline had no anchor, its
         clicked corners are not on its line, and floated 0.8 cm off the scan):
@@ -3632,6 +3673,7 @@ class Session:
         if (p is None or p.kind != CURVE or lf is None or getattr(lf, "place_near", None) is None
                 or not self._on_scan()):
             return
+        self._only_force_anchors(p, lf)
         try:
             known = [(q, lf.anchor(q)) for q in p.points]
         except Exception:  # noqa: BLE001
@@ -3699,10 +3741,30 @@ class Session:
             grabs = p.grab_points()
         except Exception:  # noqa: BLE001
             return
+        follow = bool(getattr(lf, "follow_scan", False))
         for ref, pos in grabs:
+            if follow and isinstance(ref, tuple) and ref[0] == "prad":
+                # v0.41.16 (relevé 1827): the radius grip of a rounded Pen point sits
+                # on the line; floating there, the line's own point took its depth
+                # (3 cm behind its neighbours). It stays with the line.
+                unfloat = getattr(lf, "unfloat", None)
+                if unfloat is not None:
+                    unfloat(pos)
+                continue
             w = self._handle_depth(p, ref)
-            if w is not None and lf.anchor(pos) is None:
-                lf.float_at(pos, w)
+            if w is None:
+                continue
+            if lf.anchor(pos) is not None:
+                # v0.41.16 (Romain, 7 déc 18 h 23, relevé 1823: « les tangents aussi
+                # essaie de snap le scan », « elles doivent pas se casser et rester
+                # sur le même axe »): the handle pulled kept the place on the scan
+                # read under the mouse (9.65 cm deeper than its point), its twin
+                # floated: both float at their point's depth, on one axis
+                forget = getattr(lf, "unanchor", None)
+                if forget is None or ref[0] != "t":
+                    continue        # a grip on the line (Round) keeps the line's place
+                forget(pos)
+            lf.float_at(pos, w)
 
     def _raised_target(self, p, ref, ev, t):
         """v0.40.3: a point raised above the ground, dragged, stays at its height
@@ -4219,6 +4281,9 @@ class Session:
                              "tangents": {str(k): list(v) for k, v in sorted(p.tangents.items())},
                              "straight": sorted(p.straight), "segments": p.segments,
                              "mode": p.mode}
+            fm = p.fillet_marks()
+            if fm:
+                data["curve"]["fillet_marks"] = fm       # v0.41.16: their dots stay shown
             if p.tin:
                 data["curve"]["tin"] = {str(k): list(v) for k, v in sorted(p.tin.items())}
             if p.mode == "rounded":
@@ -5753,6 +5818,8 @@ class Session:
         # WZX: while Segments change, every point of the line is marked (on the laid line)
         ov.seg_marks = bool(self.settings.seg_dots_on_change and ov.seg_dots and p is not None
                             and p.kind in self.DRAW_KINDS)
+        if self.settings.seg_dots_on_change and p is not None and p.kind == CURVE:
+            ov.fillet_marks = p.fillet_marks()
         if g is not None and g["mode"] == "segments":
             ov.segment_gesture = True
             ov.cursor_label = "%d segments" % p.segments

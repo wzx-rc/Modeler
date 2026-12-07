@@ -1016,6 +1016,19 @@ class Lifter:
         return self._anchors.get(_akey(p))
 
     # ---- v0.39.4: handles off the scan
+    def unanchor(self, p):
+        """v0.41.16: p is no longer a place on the scan (a Pen handle whose spot
+        had been read under the mouse while it was pulled)."""
+        k = _akey(p)
+        if self._anchors.pop(k, None) is not None:
+            lst = self._near.get(self._near_cell(p))
+            if lst and k in lst:
+                lst.remove(k)
+
+    def unfloat(self, p):
+        """v0.41.16: p is no longer a handle in the air."""
+        self._floats.pop(_akey(p), None)
+
     def float_at(self, p, depth):
         """A handle at (u, v) = p is drawn at `depth` along the axis (its point's
         own), not dropped onto the scan (Romain, 7 déc 6 h 39: « les poignées ne
