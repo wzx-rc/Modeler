@@ -785,6 +785,22 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.circle_corner.clicked.connect(lambda: self.session.set_circle_from("corner"))
         self.from_row = _row("From", (frm, 1))
         c.addWidget(self.from_row)
+        # v0.39.0 (Romain, 7 déc 5 h 31): four more ways to draw a Draw Curve
+        cm, self.curve_modes = _segmented((
+            ("Points", "green", "Draw Curve through each click (click-drag: pull its handles)"),
+            ("Pen", "green", "Pen, like Illustrator: click = a corner, click-drag = a smooth point and its\n"
+                             "two handles at once, Ctrl + drag a handle: break it (that side alone)"),
+            ("Round", "green", "Rounded Polyline: click the corners like a Polyline, one radius rounds them all.\n"
+                               "Radius: pull the sand grip, or middle drag in the view"),
+            ("Arcs", "green", "Tangent Arcs, like in CAD: each click adds an arc tangent to the piece before.\n"
+                              "Shift + click: a straight piece, tangent. Click-drag the 1st point: its direction"),
+            ("Lazy", "green", "Lazy Stroke: drag, the pen follows the mouse on a 20 px rope, the shakes stay\n"
+                              "on the rope; at the release, a clean curve with few points"),
+        ), self)
+        for b, m in zip(self.curve_modes, ("points", "pen", "rounded", "arcs", "lazy")):
+            b.clicked.connect(lambda _=False, m=m: self.session.set_curve_mode(m))
+        self.curve_mode_row = _row("Mode", (cm, 1))
+        c.addWidget(self.curve_mode_row)
         self.auto_path = Check("Auto Path")
         self.auto_path.setToolTip("Freehand, Auto Path: the stroke is guessed as a clean curve with few points.\n"
                                   "Off: the stroke stays as drawn, a point every few pixels, each one movable.\n"
@@ -1513,7 +1529,12 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 spin.blockSignals(False)
                 row._from_spin(value)
         self.from_row.setVisible(tool == CIRCLE)
-        self.stroke_row.setVisible(tool in (FREEHAND, CURVE))
+        self.curve_mode_row.setVisible(tool == CURVE)
+        cmode = s.settings.curve_mode
+        for b, m in zip(self.curve_modes, ("points", "pen", "rounded", "arcs", "lazy")):
+            if m == cmode and not b.isChecked():
+                b.setChecked(True)
+        self.stroke_row.setVisible(tool == FREEHAND or (tool == CURVE and cmode == "points"))
         auto = s.settings.curve_auto if tool == CURVE else s.settings.freehand_auto
         if self.auto_path.isChecked() != auto:
             self.auto_path.blockSignals(True)

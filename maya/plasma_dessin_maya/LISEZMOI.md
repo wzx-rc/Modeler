@@ -1,4 +1,12 @@
-# PLASMA · Force Lines (v0.38.7)
+# PLASMA · Force Lines (v0.39.0)
+
+Fait en v0.39.0 (choix de Romain sur les maquettes, 7 déc 5 h 31) : Draw Curve a une rangée **Mode** dans la palette :
+- **Points** : le mode d'avant (la courbe passe par chaque clic ; Auto Path reste ici) ;
+- **Pen** : clic = coin, clic-glissé = point lisse et ses deux poignées, Ctrl + glisser une poignée = la casser (ce côté seul), Ctrl + clic = point lisse automatique ;
+- **Round** (Rounded Polyline) : des coins comme une Polyline, un seul rayon les arrondit tous (poignée sable ou glissé du milieu), le rayon est gardé pour la suivante ;
+- **Arcs** (Tangent Arcs) : chaque clic ajoute un arc tangent au morceau d'avant ; Maj + clic = morceau droit tangent ; clic-glissé sur le 1er point = sa direction ; segments par quart de tour (arêtes régulières) ;
+- **Lazy** (Lazy Stroke) : glisser, le crayon suit la souris au bout d'une corde de 20 px, les tremblements restent sur la corde ; au relâché, une courbe propre à peu de points.
+Le mode est enregistré avec la courbe (édition dans son mode). Freehand (0.38.8) : un point sur 4 ancré sur le scan (moins anguleux), Segments changé après W garde ses ancres. 463 tests.
 
 Fait en v0.38.7 (essai de la 0.38.6) : chaque point de la ligne Freehand enregistrée prend sa place sur le scan depuis le trait (elle n'avait qu'une ancre et se reposait de travers, 0,19 cm et un coude de 148°), aussi après un changement de Segments ; sur un scan, plus de deuxième courbe fine posée à part sous la ligne. 453 tests.
 

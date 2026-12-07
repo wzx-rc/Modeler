@@ -159,7 +159,10 @@ class FreehandAnchors(unittest.TestCase):
         s.on_release(e(*pts[-1]))
         p = s.pending
         line, _ = p.polyline()
-        self.assertTrue(all(lf.anchor(q) is not None for q in line))
+        # v0.38.8: one point in 4 and the ends
+        self.assertTrue(all(lf.anchor(q) is not None for q in line[::4] + [line[-1]]))
+        self.assertTrue(any(lf.anchor(q) is None for q in line))
+        p.raw = None            # reopened after W: no stroke left, the anchors of its line
         s.set_segments(p.segments - 3)
         line, _ = s.pending.polyline()
-        self.assertTrue(all(lf.anchor(q) is not None for q in line))
+        self.assertTrue(all(lf.anchor(q) is not None for q in line[::4] + [line[-1]]))

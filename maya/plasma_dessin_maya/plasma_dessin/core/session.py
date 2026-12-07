@@ -143,6 +143,12 @@ class Settings:
     #                                        "corner" (v0.38.0: from the start point, like the rectangle)
     min_length: float = 1e-4
     classic_mode: str = "smooth"           # Classic tool: "smooth" (Curve) or "linear"
+    # v0.39.0 (Romain, 7 déc 5 h 31, maquettes « Lazy / Rounded Polyline / Pen /
+    # Tangent Arc »): how Draw Curve builds its curve
+    curve_mode: str = "points"             # points / pen / rounded / arcs / lazy
+    round_radius: float = 0.0              # Rounded Polyline: last radius set (0 = from the first corner)
+    lazy_rope_px: float = 20.0             # Lazy Stroke: the pen follows the mouse on a rope this long
+    lazy_tolerance: float = 2.5            # Lazy Stroke: x freehand_tolerance_px for the fit (fewer points)
 
 
 @dataclass
@@ -194,6 +200,42 @@ def _mid(a, b):
     return ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5)
 
 
+def tangent_arc(a, d, b, segments):
+    """v0.39.0 Tangent Arcs: the circle arc leaving a along the unit direction
+    d and ending at b. Returns (points after a, direction at b). Segments per
+    quarter turn (regular edges in every bend); b on the line of d: straight."""
+    ab = (b[0] - a[0], b[1] - a[1])
+    L2 = ab[0] * ab[0] + ab[1] * ab[1]
+    nrm = (-d[1], d[0])
+    h = ab[0] * nrm[0] + ab[1] * nrm[1]
+    if L2 < 1e-18 or abs(h) < 1e-6 * math.sqrt(L2):
+        L = math.sqrt(L2) or 1.0
+        return [b], (ab[0] / L, ab[1] / L)
+    r = L2 / (2.0 * h)                       # signed: > 0 turns left
+    c = (a[0] + nrm[0] * r, a[1] + nrm[1] * r)
+    a0 = math.atan2(a[1] - c[1], a[0] - c[0])
+    a1 = math.atan2(b[1] - c[1], b[0] - c[0])
+    if r > 0:
+        sweep = (a1 - a0) % (2.0 * math.pi)
+    else:
+        sweep = -((a0 - a1) % (2.0 * math.pi))
+    n = max(1, int(math.ceil(max(1, int(segments)) * abs(sweep) / (0.5 * math.pi) - 1e-9)))
+    R = abs(r)
+    pts = [(c[0] + R * math.cos(a0 + sweep * j / n), c[1] + R * math.sin(a0 + sweep * j / n))
+           for j in range(1, n)] + [b]
+    s = 1.0 if r > 0 else -1.0
+    return pts, (-math.sin(a1) * s, math.cos(a1) * s)
+
+
+class _Sample(tuple):
+    """(u, v) with the place on the scan where it lies (p3, n), like a stroke sample."""
+
+    def __new__(cls, uv, p3, n):
+        self = tuple.__new__(cls, (float(uv[0]), float(uv[1])))
+        self.p3, self.n = p3, n
+        return self
+
+
 def _copy(ctrl):
     return list(ctrl) if ctrl is not None else None
 
@@ -216,6 +258,8 @@ class Pending:
     tangents: dict = field(default_factory=dict)   # Draw Curve: point -> handle offset (else automatic)
     straight: set = field(default_factory=set)     # Draw Curve: i = the span ending at point i is straight
     bevel_edit: Optional[dict] = None   # v0.31.0: Bevel Path being edited (sections, handles in view)
+    mode: str = "points"           # v0.39.0 Draw Curve: points / pen / rounded / arcs / lazy
+    tin: dict = field(default_factory=dict)   # v0.39.0 Pen: point -> its own incoming handle (broken)
 
     # ------------------------------------------------------------ état
     def needs_more(self):
@@ -271,6 +315,8 @@ class Pending:
         return c, u, half
 
     def bevel_radius(self):
+        if self.kind == CURVE:
+            return max(0.0, self.bevel)      # v0.39.0 Rounded Polyline: one radius for its corners
         if self.kind == BEVEL:
             if len(self.points) < 3:
                 return 0.0
@@ -281,6 +327,13 @@ class Pending:
 
     def bevel_grip(self):
         """Poignée au milieu de l'arc du coin : la tirer vers l'intérieur arrondit."""
+        if self.kind == CURVE:
+            fr = self._round_frame()
+            if fr is None:
+                return None
+            c, u, theta, _ = fr
+            k = self.bevel_radius() * (1.0 / math.sin(theta / 2.0) - 1.0)
+            return (c[0] + u[0] * k, c[1] + u[1] * k)
         if self.kind == BEVEL:
             c, u, theta, _ = self._corner_frame()
             if theta is None:
@@ -296,7 +349,33 @@ class Pending:
         if self.kind == BEVEL and len(self.points) == 3 and self.bevel <= 0:
             self.bevel = self._corner_frame()[3] * 0.35
 
+    def _round_frame(self):
+        """Rounded Polyline: (corner, bisector, angle, max radius) of the corner
+        that carries the radius grip (the 2nd point; the 1st of a closed one)."""
+        n = len(self.points)
+        if n < 3:
+            return None
+        k = 0 if self.closed else 1
+        a, c, b = self.points[k - 1], self.points[k], self.points[(k + 1) % n]
+        theta = geo.corner_angle(a, c, b)
+        if theta is None or theta < 1e-3 or abs(theta - math.pi) < 1e-3:
+            return None
+        l1, l2 = geo.dist(a, c), geo.dist(b, c)
+        u = ((a[0] - c[0]) / l1 + (b[0] - c[0]) / l2, (a[1] - c[1]) / l1 + (b[1] - c[1]) / l2)
+        lu = math.hypot(*u)
+        if lu < 1e-12:
+            return None
+        u = (u[0] / lu, u[1] / lu)
+        return c, u, theta, 0.5 * min(l1, l2) * math.tan(theta / 2.0)
+
     def set_bevel_from(self, pos):
+        if self.kind == CURVE:
+            fr = self._round_frame()
+            if fr is not None:
+                c, u, theta, _ = fr
+                t = (pos[0] - c[0]) * u[0] + (pos[1] - c[1]) * u[1]
+                self.bevel = max(0.0, t / (1.0 / math.sin(theta / 2.0) - 1.0))
+            return
         if self.kind == BEVEL:
             c, u, theta, rmax = self._corner_frame()
             if theta is None:
@@ -319,6 +398,7 @@ class Pending:
         if self.kind == CURVE:
             n = len(self.points)
             self.tangents = {k: v for k, v in self.tangents.items() if k < n}
+            self.tin = {k: v for k, v in self.tin.items() if k < n}
             self.straight = {k for k in self.straight if k < n}
             return
         if self.kind != SEGMENT:
@@ -380,10 +460,14 @@ class Pending:
             return ((pts[i][0] - prev[0]) / 3.0, (pts[i][1] - prev[1]) / 3.0)
         return (0.0, 0.0)
 
+    def tangent_in(self, i):
+        """v0.39.0 Pen: the incoming handle of point i (its own once broken)."""
+        return self.tin.get(i) or self.tangent(i)
+
     def span_bezier(self, k):
         n = len(self.points)
         a, b = self.points[k], self.points[(k + 1) % n]
-        ta, tb = self.tangent(k), self.tangent((k + 1) % n)
+        ta, tb = self.tangent(k), self.tangent_in((k + 1) % n)
         return a, (a[0] + ta[0], a[1] + ta[1]), (b[0] - tb[0], b[1] - tb[1]), b
 
     def _curve_polyline(self):
@@ -417,19 +501,79 @@ class Pending:
         n = len(self.points)
         if n < 2:
             return out
+        if self.mode == "rounded":
+            return out          # its corners and one radius grip
+        if self.mode == "arcs":
+            # the direction the first arc leaves in (the others follow, tangent)
+            d = self._arc_start_dir()
+            ln = geo.dist(self.points[0], self.points[1]) / 3.0
+            return [(("t", 0, 1), (self.points[0][0] + d[0] * ln, self.points[0][1] + d[1] * ln))]
         for i in range(n):
             t = self.tangent(i)
+            ti = self.tangent_in(i)
+            corner = self.mode == "pen" and math.hypot(t[0], t[1]) < 1e-12 and i not in self.tin
+            if corner:
+                continue        # a Pen corner: no handle on top of its point
             if (self.closed or i < n - 1) and not self.span_straight(i):
                 out.append((("t", i, 1), (self.points[i][0] + t[0], self.points[i][1] + t[1])))
             if (self.closed or i > 0) and i not in self.straight:
-                out.append((("t", i, -1), (self.points[i][0] - t[0], self.points[i][1] - t[1])))
+                out.append((("t", i, -1), (self.points[i][0] - ti[0], self.points[i][1] - ti[1])))
         return out
+
+    # ------------------------------------------------------------ v0.39.0 Tangent Arcs
+    def _arc_start_dir(self):
+        a, b = self.points[0], self.points[1]
+        t = self.tangents.get(0)
+        if t is not None and math.hypot(t[0], t[1]) > 1e-12:
+            ln = math.hypot(t[0], t[1])
+            return (t[0] / ln, t[1] / ln)
+        d = geo.dist(a, b) or 1.0
+        return ((b[0] - a[0]) / d, (b[1] - a[1]) / d)
+
+    def _arcs(self):
+        """Pieces of a Tangent Arcs curve: [(points without the start, direction
+        at the end)], each arc tangent to the piece before it (the first one
+        leaves along its handle, else straight). Shift-placed points: straight."""
+        n = len(self.points)
+        d = self._arc_start_dir()
+        out = []
+        spans = self.span_count()
+        for k in range(spans):
+            a, b = self.points[k], self.points[(k + 1) % n]
+            first_straight = k == 0 and 0 not in self.tangents
+            if self.span_straight(k) or first_straight:
+                L = geo.dist(a, b) or 1.0
+                d = ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+                out.append(([b], d))
+                continue
+            pts, d = tangent_arc(a, d, b, self.segments)
+            out.append((pts, d))
+        return out
+
+    def arc_dir_at(self, i):
+        """Direction of the Tangent Arcs curve when it reaches point i (i >= 1)."""
+        pieces = self._arcs()
+        return pieces[i - 1][1] if 0 < i <= len(pieces) else self._arc_start_dir()
+
+    def _arcs_polyline(self):
+        out = [self.points[0]]
+        for pts, _d in self._arcs():
+            out.extend(pts)
+        if self.closed and len(out) > 1 and geo.dist(out[0], out[-1]) <= 1e-9:
+            out.pop()
+        return out
+
+    def _rounded_polyline(self):
+        r = self.bevel_radius()
+        radii = {i: self.fillets.get(i, r) for i in range(len(self.points))}
+        return geo.fillet_polyline(self.points, radii, max(1, int(self.segments)), self.closed)
 
     def curve_remove(self, i):
         """Point i of a Draw Curve removed; its neighbours keep their settings."""
         del self.points[i]
         shift = lambda d: {(k - 1 if k > i else k): v for k, v in d.items() if k != i}  # noqa: E731
         self.tangents = shift(self.tangents)
+        self.tin = shift(self.tin)
         self.refs = {(k - 1 if isinstance(k, int) and k > i else k): v for k, v in self.refs.items() if k != i}
         self.straight = {(k - 1 if k > i else k) for k in self.straight if k != i}
         if self.closed and len(self.points) < 3:
@@ -440,6 +584,10 @@ class Pending:
         if self.kind == CURVE:
             if len(self.points) < 2:
                 return list(self.points), False
+            if self.mode == "rounded":
+                return self._rounded_polyline(), self.closed
+            if self.mode == "arcs":
+                return self._arcs_polyline(), self.closed
             return self._curve_polyline(), self.closed
         if self.kind == CIRCLE:
             if len(self.points) < 2:
@@ -535,7 +683,10 @@ class Pending:
             # La poignée d'abord : à distance égale du coin, c'est elle qu'on saisit.
             return [(("bevel", 0), self.bevel_grip())] + list(enumerate(self.points))
         if self.kind == CURVE:
-            return list(enumerate(self.points)) + self.curve_handles()
+            out = list(enumerate(self.points)) + self.curve_handles()
+            if self.mode == "rounded" and self.bevel_grip() is not None:
+                out.append((("bevel", 0), self.bevel_grip()))
+            return out
         if not self.editable_curve():
             extra = list(self.bevel_edit.get("handles") or ()) if self.bevel_edit else []
             return list(enumerate(self.points)) + extra
@@ -725,6 +876,10 @@ def pending_from_data(data):
                     segments=int(cv.get("segments", 8)))
         p.tangents = {int(k): tuple(v) for k, v in (cv.get("tangents") or {}).items()}
         p.straight = {int(k) for k in cv.get("straight") or ()}
+        p.mode = cv.get("mode") or "points"
+        p.tin = {int(k): tuple(v) for k, v in (cv.get("tin") or {}).items()}
+        p.bevel = float(cv.get("radius", 0.0) or 0.0)
+        p.fillets = {int(k): float(v) for k, v in (cv.get("corners") or {}).items()}
     elif data.get("base_points"):
         p = Pending(TRACE, [tuple(q) for q in data["base_points"]], closed=bool(data.get("closed")),
                     fillets={int(k): float(v) for k, v in (data.get("fillets") or {}).items()},
@@ -736,6 +891,17 @@ def pending_from_data(data):
 
 
 FIT_KINDS = (CIRCLE, ARC, BEVEL)
+
+CURVE_MODE_HINTS = {
+    "points": "Draw Curve, Points: the curve goes through each click (click-drag: its handles)",
+    "pen": "Draw Curve, Pen: click = a corner, click-drag = a smooth point and its handles, "
+           "Ctrl + drag a handle: break it",
+    "rounded": "Draw Curve, Rounded Polyline: click the corners, one radius rounds them all "
+               "(sand grip or middle drag)",
+    "arcs": "Draw Curve, Tangent Arcs: each click adds an arc tangent to the piece before, "
+            "Shift + click: straight and tangent",
+    "lazy": "Draw Curve, Lazy Stroke: drag, the pen follows the mouse on a rope (the shakes stay on it)",
+}
 
 
 class LifterFitter:
@@ -1344,6 +1510,24 @@ class Session:
                         % self.settings.freehand_step_px)
         self._changed()
 
+    CURVE_MODES = ("points", "pen", "rounded", "arcs", "lazy")
+
+    def set_curve_mode(self, mode):
+        """v0.39.0 (Romain, 7 déc 5 h 31, from the mockups: « Lazy / Rounded
+        Polyline / Pen / Tangent Arc »): how Draw Curve builds its curve. The
+        curve in progress (or in edit) takes it too."""
+        if mode not in self.CURVE_MODES:
+            raise ValueError(mode)
+        self.settings.curve_mode = mode
+        p = self.pending
+        if p is not None and p.kind == CURVE and p.mode != mode:
+            p.mode = mode
+            if mode == "rounded" and p.bevel <= 0 and len(p.points) >= 3:
+                p.bevel = self.settings.round_radius or 0.3 * min(geo.dist(p.points[0], p.points[1]),
+                                                                  geo.dist(p.points[1], p.points[2]))
+        self.message = CURVE_MODE_HINTS[mode]
+        self._changed()
+
     def set_curve_auto(self, on):
         """v0.37.0 (Romain, 21 h 32: « Tu as pas laissé l'option auto path sur
         Draw Curve comme il réagissait avant »): Draw Curve with Auto Path, a
@@ -1609,9 +1793,13 @@ class Session:
         p = self.pending
         if p is not None and p.segmentable():
             lo, hi = self._seg_range(p.kind)
+            old = p.polyline()[0] if p.kind == FREEHAND else None
             p.segments = geo.clamp(int(n), lo, hi)
-            if p.kind == FREEHAND and getattr(p, "raw", None):
-                self._anchor_from_stroke(p.polyline()[0], p.raw)    # v0.38.7: new points, their place
+            if p.kind == FREEHAND:
+                # v0.38.7: new points, their place; v0.38.8 (PC test of 0.38.7: a
+                # Freehand reopened after W had no stroke left, 2 anchors on 156
+                # points): from the anchors of the line it had.
+                self._anchor_line(p.polyline()[0], getattr(p, "raw", None) or self._line_samples(old))
             if p.kind == CIRCLE:
                 self.settings.circle_segments = p.segments
             elif p.kind == ARC:
@@ -1731,14 +1919,19 @@ class Session:
                             "refs": dict(p.refs), "anchor": t.pos}
             self._changed()
             return
-        if p is None and self.tool == CURVE and s.curve_auto:
+        if p is None and self.tool == CURVE and (s.curve_mode == "lazy"
+                                                  or (s.curve_auto and s.curve_mode == "points")):
             # v0.37.0: Draw Curve, Auto Path: a stroke (a click alone: a point)
+            # v0.39.0: Lazy Stroke: the stroke is the pen on its rope behind the mouse
             start = self._snap_existing(ev) or Target(ev.world, "free")
             p = self.pending = Pending(FREEHAND, [start.pos])
             if start.kind == "point":
                 p.refs["start"] = start.ref
             self.gesture = {"mode": "stroke", "raw": [start.pos], "screen": [ev.screen],
                             "press": ev.screen, "to_curve": True, "start": start}
+            if s.curve_mode == "lazy":
+                self.gesture.update({"lazy": True, "pen_w": tuple(start.pos), "pen_s": ev.screen,
+                                     "mouse": [ev.world], "rope": None})
         elif p is None and self.tool == FREEHAND:
             start = self._snap_existing(ev) or Target(ev.world, "free")
             p = self.pending = Pending(FREEHAND, [start.pos])
@@ -1750,6 +1943,8 @@ class Session:
             p = self.pending = Pending(self.tool, [t.pos], segments=(
                 s.circle_segments if self.tool == CIRCLE else 4 if self.tool in (RECT, BEVEL)
                 else s.arc_segments if self.tool in (ARC, CURVE) else s.curve_min))
+            if self.tool == CURVE:
+                p.mode = s.curve_mode
             if self.tool == CIRCLE and s.circle_from in ("edge", "corner"):
                 p.edge = t.pos
                 p.corner = s.circle_from == "corner"
@@ -1778,10 +1973,20 @@ class Session:
         if p.kind == CURVE and g is not None and g["mode"] == "place":
             # Draw Curve: dragging after the click pulls the handles of the new
             # point (a curve through it); Shift: the span to it is straight.
-            g["pen"], g["first"] = True, False
+            # v0.39.0: Rounded Polyline and Tangent Arcs have no handles: the
+            # drag moves the point (the first point of Tangent Arcs: its direction).
             i = g["index"]
+            g["pen"] = p.mode in ("points", "pen", "lazy") or (p.mode == "arcs" and i == 0)
+            g["first"] = False
             if ev.shift and i > 0:
                 p.straight.add(i)
+                if p.mode == "arcs" and i >= 2:
+                    # straight AND tangent: the point goes on the line the curve leaves along
+                    a, d = p.points[i - 1], p.arc_dir_at(i - 1)
+                    q = p.points[i]
+                    t = max((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1], 10.0 * s.min_length)
+                    p.points[i] = (a[0] + d[0] * t, a[1] + d[1] * t)
+                    p.refs.pop(i, None)
             self.message = "Draw Curve: %d point%s%s" % (
                 len(p.points), "s" if len(p.points) > 1 else "",
                 ", straight to this one" if i in p.straight else "")
@@ -1831,8 +2036,9 @@ class Session:
                 self._start_grab(ref, ev)
                 self._changed()
                 return
-            if (p.kind == BEVEL and len(p.points) == 3) or (p.kind == RECT and len(p.points) == 2):
-                c = p.points[1] if p.kind == BEVEL else p.points[0]
+            if ((p.kind == BEVEL and len(p.points) == 3) or (p.kind == RECT and len(p.points) == 2)
+                    or (p.kind == CURVE and p.mode == "rounded" and len(p.points) >= 3)):
+                c = p.points[1] if p.kind in (BEVEL, CURVE) else p.points[0]
                 a, b = ev.project(c), ev.project((c[0] + 1.0, c[1]))
                 ppu = geo.dist(a, b) if (a is not None and b is not None) else 0.0
                 self.gesture = {"mode": "radius", "x0": ev.screen[0], "r0": p.bevel_radius(),
@@ -1880,9 +2086,20 @@ class Session:
         if best is None:
             return False
         ref = best[1]
-        if isinstance(ref, tuple):
+        if isinstance(ref, tuple) and ref[0] == "t" and p.mode == "pen":
+            # v0.39.0 Pen: Ctrl + drag a handle breaks it (that side alone);
+            # Ctrl + click: the point smooth and automatic again (at the release)
+            self._start_grab(ref, ev)
+            self.gesture["break"] = True
+            self.message = "Pen: drag to move this handle alone (broken tangent)"
+            self._changed()
+            return True
+        if isinstance(ref, tuple) and ref[0] == "t":
             p.tangents.pop(ref[1], None)
+            p.tin.pop(ref[1], None)
             self.message = "Draw Curve: automatic handles again on this point"
+        elif isinstance(ref, tuple):
+            return False
         elif len(p.points) <= 2:
             self._warn("A curve keeps two points at least: Esc cancels it")
             return True
@@ -1966,9 +2183,17 @@ class Session:
             r = max(0.0, g["r0"] + (ev.screen[0] - g["x0"]) / g["ppu"])
             p.bevel = r
             p.bevel = p.bevel_radius()          # clamped to what the corner allows
+            if p.kind == CURVE:
+                s.round_radius = p.bevel
             if p.kind == BEVEL and p.segments < 2 and p.bevel > 0:
                 p.segments = max(p.segments, 4)
             self.hover = Target(ev.world, "free") if ev.world is not None else self.hover
+            self._changed()
+            return
+        if g is not None and g["mode"] == "stroke" and g.get("lazy"):
+            if ev.world is not None:
+                self._lazy_move(g, ev)
+            self.hover = Target(ev.world, "free") if ev.world is not None else None
             self._changed()
             return
         if g is not None and g["mode"] == "stroke":
@@ -2027,11 +2252,23 @@ class Session:
                     self._bevel_handle_drag(p, ref, ev.world, ev.shift)
                 elif isinstance(ref, tuple) and ref[0] == "bevel":
                     p.set_bevel_from(ev.world)
+                    if p.kind == CURVE:
+                        s.round_radius = p.bevel         # v0.39.0: the next Rounded Polyline too
                 elif isinstance(ref, tuple) and ref[0] == "t":
                     # Draw Curve handle: both sides of the point move together (smooth).
-                    a = p.points[ref[1]]
+                    # v0.39.0 Pen: a broken one (Ctrl + drag) moves alone.
+                    i = ref[1]
+                    a = p.points[i]
                     d = (ev.world[0] - a[0], ev.world[1] - a[1])
-                    p.tangents[ref[1]] = d if ref[2] > 0 else (-d[0], -d[1])
+                    if g.get("break") or i in p.tin:
+                        if i not in p.tin:
+                            p.tin[i] = p.tangent(i)
+                        if ref[2] > 0:
+                            p.tangents[i] = d
+                        else:
+                            p.tin[i] = (-d[0], -d[1])
+                    else:
+                        p.tangents[i] = d if ref[2] > 0 else (-d[0], -d[1])
                 elif isinstance(ref, tuple):
                     self._grab_curve(ref, t, ev, g)
                 else:
@@ -2191,7 +2428,7 @@ class Session:
         s = self.settings
         p = self.pending
         raw, screen = g["raw"], g["screen"]
-        end = self._snap_existing(ev)
+        end = None if g.get("lazy") else self._snap_existing(ev)
         if end is not None:
             raw = raw + [end.pos]
             screen = screen + [ev.screen]
@@ -2201,7 +2438,8 @@ class Session:
         keep = g.get("keep")
         ctrl = None
         if screen_len >= 3 * s.drag_px and world_len >= s.min_length:
-            ctrl = self._stroke_ctrl(raw, world_len / screen_len, auto=True if g.get("to_curve") else None)
+            ctrl = self._stroke_ctrl(raw, world_len / screen_len, auto=True if g.get("to_curve") else None,
+                                     scale=s.lazy_tolerance if g.get("lazy") else 1.0)
         if g.get("to_curve"):
             return self._stroke_to_curve(g, ctrl)
         if not ctrl:
@@ -2242,7 +2480,7 @@ class Session:
         # two ends, and was laid again from it, 0.19 cm off the stroke, a 148°
         # kink): each point of the saved line takes its place from the stroke.
         p.raw = list(raw)
-        self._anchor_from_stroke(p.polyline()[0], raw)
+        self._anchor_line(p.polyline()[0], raw)
 
     def _kept_segments(self, ctrl):
         """v0.38.6 (PC test of 0.38.4: the saved Freehand line, 64 segments,
@@ -2251,15 +2489,15 @@ class Session:
         s = self.settings
         return geo.clamp(2 * (len(ctrl) - 1), self.curve_segments(), 4 * s.curve_max)
 
-    def _stroke_loops(self, screen, ctrl):
+    def _stroke_loops(self, screen, ctrl, extra=0.0):
         """v0.38.6: the stroke ended back on its start (within 1.5 x snap_px on
-        the screen) after going round: a loop."""
+        the screen, + the rope of a Lazy Stroke) after going round: a loop."""
         if len(screen) < 4 or len(ctrl) < 4:
             return False
         s = self.settings
         gap = geo.dist(screen[0], screen[-1])
         far = max(geo.dist(screen[0], q) for q in screen)
-        return gap <= 1.5 * s.snap_px and far >= 4.0 * s.snap_px
+        return gap <= 1.5 * s.snap_px + extra and far >= 4.0 * s.snap_px + extra
 
     def _stroke_to_curve(self, g, ctrl):
         """v0.37.0: the stroke of Draw Curve + Auto Path made a Draw Curve (its
@@ -2269,6 +2507,7 @@ class Session:
         if not ctrl:
             start = g["start"]
             q = self.pending = Pending(CURVE, [start.pos], segments=self.settings.arc_segments)
+            q.mode = self.settings.curve_mode
             if start.kind == "point":
                 q.refs[0] = start.ref
             self.message = "Draw Curve: 1 point (drag a stroke for an Auto Path curve)"
@@ -2278,20 +2517,71 @@ class Session:
         n = sp.spans(ctrl)
         pts = ([tuple(ctrl[0])] + [tuple(sp.point(ctrl, j, 0.5)) for j in range(n)] + [tuple(ctrl[-1])]
                if n >= 1 else [tuple(c) for c in ctrl])
-        loop = "end" not in refs and len(pts) >= 4 and self._stroke_loops(g["screen"], ctrl)
+        lazy = bool(g.get("lazy"))
+        loop = "end" not in refs and len(pts) >= 4 and self._stroke_loops(
+            g["screen"], ctrl, extra=self.settings.lazy_rope_px if lazy else 0.0)
         if loop:
             pts = pts[:-1]      # v0.38.6: back on its start, a closed Draw Curve
         q = self.pending = Pending(CURVE, pts, segments=self.settings.arc_segments, closed=loop)
+        q.mode = "lazy" if lazy else "points"
         if "start" in refs:
             q.refs[0] = refs["start"]
         if "end" in refs:
             q.refs[len(pts) - 1] = refs["end"]
         q.sync()
-        self._anchor_from_stroke(q.points, g["raw"])
+        self._anchor_from_stroke(q.points, g.get("mouse") or g["raw"])
         self.message = ("Draw Curve, Auto Path: %d points  ·  click: next point  ·  drag a point or its "
                         "handles to correct  ·  W" % len(pts)) if not loop else (
             "Draw Curve, Auto Path: closed loop of %d points  ·  drag a point or its handles to correct  ·  W"
             % len(pts))
+
+    def _lazy_move(self, g, ev):
+        """v0.39.0 Lazy Stroke: the pen stays still until the mouse is a rope
+        length away, then is pulled behind it: the shakes of the hand stay on
+        the rope, the stroke is the path of the pen."""
+        s = self.settings
+        if geo.dist(ev.screen, g["mouse_s"] if "mouse_s" in g else g["press"]) >= s.stroke_step_px:
+            g["mouse"].append(ev.world)
+            g["mouse_s"] = ev.screen
+        pw, ps = g["pen_w"], g["pen_s"]
+        d = geo.dist(ps, ev.screen)
+        rope = s.lazy_rope_px
+        if d > rope:
+            f = 1.0 - rope / d
+            pw = (pw[0] + (ev.world[0] - pw[0]) * f, pw[1] + (ev.world[1] - pw[1]) * f)
+            ps = (ps[0] + (ev.screen[0] - ps[0]) * f, ps[1] + (ev.screen[1] - ps[1]) * f)
+            g["pen_w"], g["pen_s"] = pw, ps
+            if geo.dist(ps, g["screen"][-1]) >= s.stroke_step_px:
+                g["raw"].append(pw)
+                g["screen"].append(ps)
+        g["rope"] = (pw, tuple(ev.world))
+
+    def _anchor_line(self, line, raw, every=4):
+        """v0.38.8 (PC test of 0.38.7: every point of the Freehand line anchored
+        followed each bump of the scan, 18 angles over 45 deg): one point in
+        `every` (and the ends) takes its place from the stroke, the line is laid
+        smooth between them."""
+        if not line or not raw:
+            return
+        pick = list(line[::every])
+        if tuple(pick[-1]) != tuple(line[-1]):
+            pick.append(line[-1])
+        self._anchor_from_stroke(pick, raw)
+
+    def _line_samples(self, line):
+        """The anchored points of a line, as stroke samples (place on the scan)."""
+        lf = getattr(self.scene, "lifter", None)
+        if lf is None or not line or getattr(lf, "anchor", None) is None:
+            return []
+        out = []
+        for q in line:
+            try:
+                a = lf.anchor(q)
+            except Exception:  # noqa: BLE001
+                return []
+            if a is not None:
+                out.append(_Sample(q, a[0], a[1]))
+        return out
 
     def _anchor_from_stroke(self, points, raw):
         """v0.38.4 (Romain, 7 déc 5 h 01: « Il faut bien garder le tracé qu'on voit
@@ -2320,12 +2610,12 @@ class Session:
             # the depth of the sample, not at the sample (a few px aside)
             lf.remember(tuple(q), p3 or best.p3, best.n)
 
-    def _stroke_ctrl(self, raw, world_per_px, auto=None):
+    def _stroke_ctrl(self, raw, world_per_px, auto=None, scale=1.0):
         """Control polygon of a stroke: the vectorization (Auto Path) or the
         stroke as drawn, a point every freehand_step_px, lightly smoothed."""
         s = self.settings
         if s.freehand_auto if auto is None else auto:
-            return sp.fit_stroke(raw, s.freehand_tolerance_px * world_per_px)
+            return sp.fit_stroke(raw, s.freehand_tolerance_px * scale * world_per_px)
         pts = sp.clean_stroke(raw, s.freehand_step_px * world_per_px)
         pts = sp.smooth_stroke(pts, 1)
         if len(pts) < 2 or geo.dist(pts[0], pts[-1]) < s.min_length and len(pts) < 3:
@@ -2454,6 +2744,12 @@ class Session:
             self._finish_stroke(g, ev)
         elif g["mode"] == "grab":
             i = g["index"]
+            if not g["dragging"] and g.get("break"):
+                p.tangents.pop(i[1], None)
+                p.tin.pop(i[1], None)
+                self.message = "Pen: this point smooth again, automatic handles"
+                self._changed()
+                return
             if not g["dragging"]:
                 if p.kind in (TRACE, CURVE) and i == 0 and len(p.points) >= 3 and not p.closed:
                     p.closed = True
@@ -2478,6 +2774,12 @@ class Session:
                 return
             if p.kind == CIRCLE and len(p.points) == 2:
                 p.edge, p.edge_ref, p.corner = None, None, False   # from now on: center + rim
+            if p.kind == CURVE and p.mode == "pen" and not g.get("dragging"):
+                p.tangents[i] = (0.0, 0.0)          # v0.39.0 Pen: a click is a corner
+            if p.kind == CURVE and p.mode == "rounded" and p.bevel <= 0 and len(p.points) >= 3:
+                fr = p._round_frame()
+                p.bevel = s.round_radius or (0.3 * min(geo.dist(p.points[0], p.points[1]),
+                                                       geo.dist(p.points[1], p.points[2])) if fr else 0.0)
             p.default_bevel()
             if not p.needs_more() and p.kind in (CIRCLE, ARC, BEVEL, RECT, SEGMENT):
                 # v0.30.1 (PC test of 0.30.0): the second click of a circle said nothing
@@ -2686,7 +2988,14 @@ class Session:
         if p.kind == CURVE:
             data["curve"] = {"points": [list(q) for q in p.points],
                              "tangents": {str(k): list(v) for k, v in sorted(p.tangents.items())},
-                             "straight": sorted(p.straight), "segments": p.segments}
+                             "straight": sorted(p.straight), "segments": p.segments,
+                             "mode": p.mode}
+            if p.tin:
+                data["curve"]["tin"] = {str(k): list(v) for k, v in sorted(p.tin.items())}
+            if p.mode == "rounded":
+                data["curve"]["radius"] = p.bevel_radius()
+                if p.fillets:
+                    data["curve"]["corners"] = {str(k): v for k, v in sorted(p.fillets.items())}
             data["segments"] = p.segments
         if self.guide:
             data["role"] = "guide"
@@ -3908,7 +4217,8 @@ class Session:
                 SEGMENT: "Segment: click for the start (or click-drag)",
                 FREEHAND: "Freehand: press and draw like a pencil",
                 TRACE: "Polyline: click for the first point",
-                CURVE: "Draw Curve: click a point (click-drag: pull its handles)",
+                CURVE: ("Draw Curve: click a point (click-drag: pull its handles)"
+                        if self.settings.curve_mode == "points" else CURVE_MODE_HINTS[self.settings.curve_mode]),
                 CIRCLE: {"edge": "Circle: click a point of its edge (or click-drag across)",
                          "corner": "Circle: click for a corner of its square (or click-drag), like a rectangle"
                          }.get(self.settings.circle_from, "Circle: click for the center (or click-drag)"),
@@ -3958,6 +4268,8 @@ class Session:
             if p.closed:
                 return ("Closed curve: drag a point or a sand handle to correct it, Ctrl+click a point: "
                         "remove it, W to validate")
+            if p.mode not in ("points", "lazy"):
+                return CURVE_MODE_HINTS[p.mode] + "  ·  1st point: close  ·  W"
             return ("Draw Curve: click: next point (curved)  ·  Shift+click: straight  ·  click-drag: "
                     "pull the handles  ·  sand handles: correct  ·  Ctrl+click a point: remove  ·  "
                     "1st point: close  ·  W")
@@ -4011,6 +4323,8 @@ class Session:
 
         if g is not None and g["mode"] == "stroke":
             ov.raw_stroke = (sp.polyline(g["keep"], 24) if g.get("keep") else []) + list(g["raw"])
+            if g.get("rope") is not None:
+                ov.control_lines.append(g["rope"])       # v0.39.0 Lazy Stroke: the rope to the mouse
         elif p is not None and p.editable_curve():
             line, closed = p.polyline()
             ov.pending_line, ov.pending_closed = line, closed
@@ -4067,6 +4381,13 @@ class Session:
                     for ref, pos in p.curve_handles():
                         ov.control_lines.append((p.points[ref[1]], pos))
                         ov.handles.append((pos, "hot" if hot == ref else "tangent"))
+                    grip = p.bevel_grip() if p.mode == "rounded" else None
+                    if grip is not None:
+                        # v0.39.0 Rounded Polyline: one grip, the radius of every corner
+                        ov.handles.append((grip, "hot" if hot == ("bevel", 0) else "tangent"))
+                        if g is not None and (g["mode"] == "radius" or (
+                                g["mode"] == "grab" and g["index"] == ("bevel", 0) and g["dragging"])):
+                            ov.cursor_label = "radius " + self._fmt(p.bevel_radius())
                     if p.span_count() and len(line) > 2:
                         ov.badges.append((line[len(line) // 2], str(p.segments)))
                 if p.kind == CIRCLE and p.edge is None:
@@ -4109,6 +4430,13 @@ class Session:
                 elif p.kind == CIRCLE:
                     ov.ghost_circle = (p.points[0], geo.dist(p.points[0], ghost_target))
                     ov.cursor_label = "radius " + self._fmt(geo.dist(last, ghost_target))
+                elif p.kind == CURVE and p.mode == "arcs" and len(p.points) >= 2:
+                    # v0.39.0 Tangent Arcs: the next arc, tangent, to the cursor
+                    d = p.arc_dir_at(len(p.points) - 1)
+                    pts, _d = tangent_arc(last, d, ghost_target, max(p.segments, 6))
+                    ov.ghost_lines = []
+                    ov.ghost_strips.append([last] + pts)
+                    ov.cursor_label = ""
                 elif p.kind == ARC and len(p.points) == 2:
                     # L'arc fantôme passe par le curseur.
                     ov.ghost_lines = []
