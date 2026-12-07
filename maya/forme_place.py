@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.11.1"
+VERSION = "0.12.0"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2548,6 +2548,7 @@ def test_box(size=(40.0, 20.0, 24.0), r_side=6.0, r_cap=1.0, step=0.5):
 # --------------------------------------------------------------------------
 RT_SIZE = 4.0                # mm: a quad's wanted side (a new curve's spans: its length / this)
 RT_CORNER = 35.0             # degrees: a loop of more than four points turns at least this much at a corner
+RT_STROKE_CORNER = 55.0      # degrees: a freehand stroke turning this much (over 5 % of its length) gets a point there
 RT_JOIN = 2.0                # mm: a curve's end this near its plane is put on it
 RT_PLANE_REACH = 4.0         # mm: the scan is read this far round a click for its plane
 RT_PLANE_WORLD = 7.0         # degrees: a plane this near a world axis is square to it
@@ -2654,6 +2655,101 @@ def _rt_resample(L, n):
     return np.stack([np.interp(t, s, L[:, k]) for k in range(3)], axis=1)
 
 
+def rt_straight_on(surf, L, up):
+    """The points L (a straight line, mm) put on the scan along `up` only:
+    each where the line through it along `up` meets the scan, the nearest
+    meeting; where none is near, its closest point's height along `up`.
+    Seen along `up`, the line stays straight."""
+    L = np.array(L, dtype=float).reshape(-1, 3)
+    Q, N = surf.closest(L)
+    Q, N = np.array(Q, float), np.array(N, float)
+    flat = L + ((Q - L) @ up)[:, None] * up        # (the closest point's height, not its side step)
+    reach = max(1.0, 0.25 * float(np.linalg.norm(L[-1] - L[0])))
+    got = surf.along(L, up, reach) if hasattr(surf, "along") else None
+    if got is None:
+        return flat, N
+    P, Nn = got
+    ok = np.isfinite(P).all(axis=1)
+    out = np.where(ok[:, None], P, flat)
+    return out, np.where(ok[:, None], Nn, N)
+
+
+def rt_stroke_corners(L, closed=False, turn=RT_STROKE_CORNER, win=0.05):
+    """Where a drawn line turns sharply (a corner, even rounded): indices
+    of its points, its ends left out. The turn is read between the line
+    `win` of its length before and after each point, so a wobble or a
+    smooth round (a circle) has none."""
+    L = np.asarray(L, float)
+    if len(L) < 5:
+        return []
+    s = _rt_along(L)
+    if s[-1] < 1e-9:
+        return []
+    n = 240
+    t = np.linspace(0.0, s[-1], n + 1)
+    R = np.stack([np.interp(t, s, L[:, k]) for k in range(3)], axis=1)
+    if closed:
+        R, t = R[:-1], t[:-1]
+    m = max(2, int(round(win * n)))
+    k = len(R)
+    idx = np.arange(k)
+    if closed:
+        A, C = R[(idx - m) % k], R[(idx + m) % k]
+    else:
+        A, C = R[np.clip(idx - m, 0, k - 1)], R[np.clip(idx + m, 0, k - 1)]
+    d0, d1 = R - A, C - R
+    d0 /= np.maximum(np.linalg.norm(d0, axis=1), 1e-12)[:, None]
+    d1 /= np.maximum(np.linalg.norm(d1, axis=1), 1e-12)[:, None]
+    ang = np.degrees(np.arccos(np.clip((d0 * d1).sum(axis=1), -1.0, 1.0)))
+    if not closed:
+        ang[:m] = ang[k - m:] = 0.0
+    out = []
+    for i in range(k):
+        if ang[i] < turn:
+            continue
+        near = [(i + j) % k if closed else i + j for j in range(-m, m + 1) if closed or 0 <= i + j < k]
+        if ang[i] < max(ang[j] for j in near) or any(ang[j] == ang[i] for j in near if j < i):
+            continue                              # (the sharpest of its neighbourhood, the first of a plateau)
+        out.append(int(np.argmin(np.abs(s - t[i]))))
+    return sorted(set(i for i in out if 0 < i < len(L) - 1))
+
+
+def rt_shape_outline(kind, x0, y0, x1, y1, per=4):
+    """A shape drawn by a drag from (x0, y0) to (x1, y1), on the screen
+    (port pixels): its four sides, each a list of points from one of its
+    four points to the next. Circle: centre to edge; rectangle and slot:
+    corner to corner (the slot's ends round, along its long side). None
+    when too small."""
+    if kind == "circle":
+        r = math.hypot(x1 - x0, y1 - y0)
+        if r < 4.0:
+            return None
+        a0 = math.atan2(y1 - y0, x1 - x0)
+        return [[(x0 + r * math.cos(a), y0 + r * math.sin(a))
+                 for a in np.linspace(a0 + k * math.pi / 2, a0 + (k + 1) * math.pi / 2, per + 1)] for k in range(4)]
+    xa, xb, ya, yb = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+    if xb - xa < 4.0 or yb - ya < 4.0:
+        return None
+    if kind == "rect":
+        P = [(xa, ya), (xb, ya), (xb, yb), (xa, yb)]
+        return [[P[k], P[(k + 1) % 4]] for k in range(4)]
+    if kind != "slot":
+        return None
+    flip = (yb - ya) > (xb - xa)                  # (a slot standing up: drawn lying, then turned)
+    if flip:
+        xa, xb, ya, yb = ya, yb, xa, xb
+    r = 0.5 * (yb - ya)
+    ym, c1, c2 = 0.5 * (ya + yb), xa + r, xb - r
+    if c2 - c1 < 1.0:
+        c2 = c1 + 1.0
+    arc = lambda c, a, b: [(c + r * math.cos(t), ym + r * math.sin(t)) for t in np.linspace(a, b, 2 * per + 1)]
+    out = [[(c1, ym - r), (c2, ym - r)], arc(c2, -math.pi / 2, math.pi / 2),
+           [(c2, ym + r), (c1, ym + r)], arc(c1, math.pi / 2, 3 * math.pi / 2)]
+    if flip:
+        out = [[(b, a) for a, b in piece] for piece in out]
+    return out
+
+
 def rt_simplify(L, tol, most=6):
     """The few points a drawn line goes through: points of the stroke are
     added, the farthest first, until the smooth line through them is within
@@ -2691,7 +2787,7 @@ class RtNet(object):
         self.pos = {}         # node: where it is (its point put on its planes), by solve()
         self.curves = {}      # edge: {"line": dense points, "pts": spans + 1 points, "nrm": their normals}
         self.patches = []     # the loops with four corners
-        self.loops = []       # the other loops: (curves, line, why)
+        self.loops = []       # the other loops: (curves, line, why, the loop's curves in order)
         self._kept = {}
 
     # ---- kept in the scene
@@ -2967,13 +3063,21 @@ class RtNet(object):
             return got[1]
         pl = self._pl(ids)
         mid = list(rt_on_planes(E["mid"], pl)) if (pl and E["mid"]) else list(E["mid"])
-        line = _rt_spline(np.array([pa] + mid + [pb]), per=12 if mid else max(8, 3 * E["n"]))
+        line = _rt_spline(np.array([pa] + mid + [pb]), per=12 if mid else max(16, 3 * E["n"]))
+        # a curve with no middle point stays straight: its points go onto the scan along the ends'
+        # normal only (never sideways onto a nearby edge, a fillet or a pocket's rim)
+        up = None
+        if not mid and not pl:
+            up = self.nodes[E["a"]]["n"] + self.nodes[E["b"]]["n"]
+            up = _rt_unit(up) if np.linalg.norm(up) > 1e-6 else _rt_unit(self.nodes[E["a"]]["n"])
 
         def on(L):
             if pl:
                 n = _rt_unit(sum(nk if nk @ self.nodes[E["a"]]["n"] >= 0 else -nk for _, nk in pl))
                 L = rt_on_planes(L, pl)
                 Nn = np.tile(n, (len(L), 1))
+            elif up is not None:
+                L, Nn = rt_straight_on(surf, L, up)
             else:
                 L, Nn = surf.closest(L)
                 L, Nn = np.array(L, float), np.array(Nn, float)
@@ -3060,21 +3164,32 @@ class RtNet(object):
             seen.add(key)
             k = len(face)
             if k < 4:
-                self.loops.append((key, line, "%d sides" % k))
+                self.loops.append((key, line, "%d sides" % k, face))
                 continue
             turn = []
             for j in range(k):
                 A = self._side([face[j - 1]], "line")
                 B = self._side([face[j]], "line")
-                d0, d1 = _rt_unit(A[-1] - A[-2]), _rt_unit(B[1] - B[0])
-                turn.append(math.degrees(math.acos(max(-1.0, min(1.0, float(d0 @ d1))))))
+                # (the way in and out over a sixth of each curve, flat on the loop: a curve's very last step
+                # can be a kink on the scan)
+                un = _rt_unit(nrm)
+                d0, d1 = A[-1] - A[-1 - max(1, (len(A) - 1) // 6)], B[max(1, (len(B) - 1) // 6)] - B[0]
+                d0, d1 = _rt_unit(d0 - (d0 @ un) * un), _rt_unit(d1 - (d1 @ un) * un)
+                a_ = math.degrees(math.acos(max(-1.0, min(1.0, float(d0 @ d1)))))
+                turn.append(a_ if float(np.cross(d0, d1) @ nrm) >= 0 else -a_)    # (< 0: a corner going in)
             if k == 4:
                 corners = [0, 1, 2, 3]
             else:
-                order = sorted(range(k), key=lambda j: -turn[j])
-                if turn[order[3]] < RT_CORNER or turn[order[4]] >= RT_CORNER:
-                    self.loops.append((key, line, "%d corners" % sum(1 for t in turn if t >= RT_CORNER)))
-                    continue
+                # the four corners that turn most outwards; the others (a step, a notch, a corner going
+                # in) are kept along the sides
+                # (fewer than four turn that much: the four that turn most all the same, so that a closed
+                # loop always fills)
+                # a corner between two short curves (a little step) counts less than one between long ones
+                ln = [_rt_along(self.curves[e]["line"])[-1] for e, _ in face]
+                half = 0.125 * max(sum(ln), 1e-9)
+                score = [turn[j] * min(1.0, min(ln[j - 1], ln[j]) / half) if turn[j] > 0 else turn[j]
+                         for j in range(k)]
+                order = sorted(range(k), key=lambda j: -score[j])
                 corners = sorted(order[:4])
             face = face[corners[0]:] + face[:corners[0]]
             cut = [c_ - corners[0] for c_ in corners] + [k]
@@ -3119,6 +3234,37 @@ class RtNet(object):
         X[0], X[-1], X[:, 0], X[:, -1] = B, T, L, R
         self._kept[("g", p["key"])] = (key, X)
         return X
+
+    def _four_sides(self):
+        """A closed loop of fewer than four curves gets a point: on its
+        longest curve, where it turns most (a corner drawn round), else at
+        its middle. True when a point was added (the net is read again)."""
+        for item in self.loops:
+            face = item[3]
+            e = max((x for x, _ in face), key=lambda x: _rt_along(self.curves[x]["line"])[-1])
+            L = self.curves[e]["line"]
+            if _rt_along(L)[-1] < 1e-6:
+                continue
+            got = rt_stroke_corners(L, False, turn=RT_CORNER)
+            if got:
+                q = L[got[int(np.argmin([abs(i - 0.5 * (len(L) - 1)) for i in got]))]]
+            else:
+                q = _rt_resample(L, 2)[1]
+            self.split_edge(e, q)
+            return True
+        return False
+
+    def problems(self):
+        """What keeps closed loops from filling, said simply: [(line, why)]."""
+        out = []
+        for item in self.loops:
+            out.append((item[1], "%s: cannot fill" % item[2]))
+        for p in self.patches:
+            if not p["ok"] and not p["hole"]:
+                sp = p["spans"]
+                a, b = (sp[0], sp[2]) if sp[0] != sp[2] else (sp[1], sp[3])
+                out.append((p["line"], "facing sides %d / %d spans: wheel over a curve to match" % (a, b)))
+        return out
 
     # ---- spans
     def spans(self, e, delta):
@@ -3165,8 +3311,10 @@ class RtNet(object):
         spans are made grids when they can be: the curves just drawn
         (`prefer`) follow the ones that were there."""
         prefer = set(prefer)
-        for _ in range(12):
+        for _ in range(40):
             self.solve(surf)
+            if self._four_sides():
+                continue
             moved = False
             for p in self.patches:
                 if p["ok"] or p["hole"]:
@@ -3178,7 +3326,10 @@ class RtNet(object):
                     tries = [(p["sides"][ax], sb - sa), (p["sides"][ax + 2], sa - sb)]
                     tries.sort(key=lambda t: (not any(x in prefer for x, _ in t[0]), -t[1]))
                     for side, d in tries:
-                        es = sorted((x for x, _ in side), key=lambda x: (x not in prefer, -self.edges[x]["n"]))
+                        # (the span goes to the curve with the longest spans, or comes off the shortest: a step's
+                        # short curves keep one)
+                        per = lambda x: _rt_along(self.curves[x]["line"])[-1] / max(self.edges[x]["n"], 1)
+                        es = sorted((x for x, _ in side), key=lambda x: (x not in prefer, -per(x) if d > 0 else per(x)))
                         if any(self.spans(x, d) for x in es):
                             moved = True
                             break
@@ -3188,6 +3339,8 @@ class RtNet(object):
                     break
             if not moved:
                 break
+        else:
+            self.solve(surf)                      # (read again after the last change)
         return self
 
     # ---- the quads
@@ -3267,6 +3420,7 @@ RT_DRAG_PX = 6.0             # a press that moves less than this is a click
 RT_LIFT = 0.1                # mm: the net's mesh is shown this far off the scan (no flicker)
 RT_SEE = 1.5                 # mm: a point this far under the scan still shows
 RT_SNAP_PX = 16.0            # a point or a curve this near the pointer (pixels) catches it
+RT_CLOSE_PX = 26.0           # the first point of the line being drawn catches from this far (closing it)
 RT_STILL = 0.15              # s: the camera still this long, the net is drawn whole again
 
 
@@ -3316,6 +3470,41 @@ class RtSurface(object):
             if best is not None:
                 Q[k] = (best[1].x * MM, best[1].y * MM, best[1].z * MM)
                 N[k] = _rt_unit(np.array([best[2].x, best[2].y, best[2].z]))
+        return Q, N
+
+    def along(self, P, d, reach):
+        """Where the lines through the points P (mm) along d meet the meshes,
+        the meeting nearest each point within `reach` (mm), and its normal:
+        NaN where there is none."""
+        P = np.array(P, dtype=float).reshape(-1, 3)
+        Q = np.full_like(P, np.nan)
+        N = np.zeros_like(P)
+        N[:, 1] = 1.0
+        vec = om.MFloatVector(float(d[0]), float(d[1]), float(d[2]))
+        for k in range(len(P)):
+            src = om.MFloatPoint(P[k, 0] / MM, P[k, 1] / MM, P[k, 2] / MM)
+            best = None
+            for item in self.items:
+                fn = item[2]
+                try:
+                    try:
+                        r = fn.closestIntersection(src, vec, om.MSpace.kWorld, reach / MM, True,
+                                                   accelParams=fn.autoUniformGridParams())
+                    except TypeError:
+                        r = fn.closestIntersection(src, vec, om.MSpace.kWorld, reach / MM, True)
+                except Exception:
+                    continue
+                if r and r[2] >= 0 and abs(r[1]) <= reach / MM and (best is None or abs(r[1]) < best[0]):
+                    best = (abs(r[1]), r[0], fn, r[2])
+            if best is None:
+                continue
+            q = best[1]
+            Q[k] = (q.x * MM, q.y * MM, q.z * MM)
+            try:
+                n = best[2].getPolygonNormal(best[3], om.MSpace.kWorld)
+                N[k] = _rt_unit(np.array([n.x, n.y, n.z]))
+            except Exception:
+                pass
         return Q, N
 
 
@@ -3503,8 +3692,11 @@ class NetOverlay(Overlay):
                 p.drawEllipse(QtCore.QPointF(x, y), r, r)
         p.setBrush(QtCore.Qt.NoBrush)
         # a point or a curve caught by the pointer: it connects there
-        p.setPen(QtGui.QPen(QtGui.QColor(0xFF, 0xF1, 0xB8), 2.0))
-        for x, y, r in self.rings:
+        for ring in self.rings:
+            x, y, r = ring[:3]
+            close = len(ring) > 3 and ring[3] == "close"
+            p.setPen(QtGui.QPen(QtGui.QColor(0x7C, 0xE3, 0x8B) if close else QtGui.QColor(0xFF, 0xF1, 0xB8),
+                                2.5 if close else 2.0))
             p.drawEllipse(QtCore.QPointF(x, y), r, r)
         f = QtGui.QFont(self.font())
         f.setPixelSize(11)
@@ -3514,6 +3706,10 @@ class NetOverlay(Overlay):
         for x, y, text, kind in self.tags:
             if kind == "bad":
                 self._tag(p, fm, x - 14, y - 9, text, QtGui.QColor(0xFF, 0x4D, 0x4D), ink)
+            elif kind == "close":
+                self._tag(p, fm, x + 16, y - 8, text, QtGui.QColor(0x7C, 0xE3, 0x8B), ink)
+            elif kind == "snap":
+                self._tag(p, fm, x + 14, y - 8, text, QtGui.QColor(0xFF, 0xF1, 0xB8), ink)
             else:
                 self._tag(p, fm, x + 10, y - 26, text, QtGui.QColor(0x17, 0x19, 0x1D, 235),
                           QtGui.QColor(0xF2, 0xF3, 0xF5))
@@ -3543,6 +3739,9 @@ class Retopo(QtCore.QObject):
         self.surf = None
         self.targets = set()
         self.chain = None         # the point the line being drawn goes on from
+        self.shape = None         # a shape drawn by one drag: "circle" / "rect" / "slot" (None: curves)
+        self.chain_start = None   # the line's first point (clicked again: the line is closed)
+        self.chain_edges = 0      # the curves the line has made so far
         self.chain_plane = None   # the plane that line is held on
         self.hot = None           # under the pointer: ("node", id) / ("mid", edge, k) / ("edge", id) / ("patch", key)
         self._press = None
@@ -3613,6 +3812,11 @@ class Retopo(QtCore.QObject):
         if net:
             got = rt_saved_net()
             self.net = got if got is not None else RtNet(self.size)
+            if got is not None and self.surf is not None:
+                try:
+                    self.net.settle(self.surf)        # (a net kept by an older version: its loops filled now)
+                except Exception:
+                    traceback.print_exc()
             self.net.size = self.size
             self.chain = self.chain_plane = self.hot = None
             self._undo, self._redo = [], []
@@ -3665,8 +3869,15 @@ class Retopo(QtCore.QObject):
                 text = "Nothing to draw on: import a scan (PLACE) or show a mesh"
             elif self.chain is not None:
                 text = "Click: next point · on a point or a curve: join and end · Enter / right click: end"
+            elif self.shape:
+                text = {"circle": "Drag on the scan: a circle, from its centre",
+                        "rect": "Drag on the scan: a rectangle, corner to corner",
+                        "slot": "Drag on the scan: a slot, its box corner to corner"}[self.shape]
             else:
                 text = "Click points or drag a curve on the scan" + (" · plane constraint on" if self.plane_on else "")
+            bad = self.net.problems() if self.net is not None else []
+            if bad:
+                text = "Not filled (%d): %s" % (len(bad), "; ".join(sorted(set(w for _, w in bad))))
         self.status.emit(text)
 
     def counts(self):
@@ -3790,9 +4001,12 @@ class Retopo(QtCore.QObject):
             return None
         lx, ly = x / view.scale, (view.ph - 1 - y) / view.scale
         own = set(self.net.edges_at(skip)) if skip is not None else set()
+        first = self.chain_start if self._closes() else None
         best = None
         for i, (sx, sy, see) in scr["nodes"].items():
             d = math.hypot(sx - lx, sy - ly)
+            if i == first:
+                d *= RT_SNAP_PX / RT_CLOSE_PX            # (the line's first point reaches farther)
             if see and i != skip and i in self.net.nodes and d < RT_SNAP_PX and (best is None or d < best[0]):
                 best = (d, i)
         if best is not None:
@@ -3817,10 +4031,19 @@ class Retopo(QtCore.QObject):
             return ("edge", best[1], np.array(best[2], float))
         return None
 
+    def _closes(self, snap=None):
+        """The line being drawn can be closed on its first point (it has two
+        curves at least); with `snap`: and the pointer is caught by it."""
+        ok = (self.chain is not None and self.chain_start is not None and self.chain_start != self.chain
+              and self.chain_start in self.net.nodes and self.chain_edges >= 2)
+        if snap is not None:
+            ok = ok and snap[0] == "node" and snap[1] == self.chain_start
+        return ok
+
     # ---- the gesture
     def hover(self, view, x, y):
         self.hot = self._pick(view, x, y)
-        self._snap = self._catch(view, x, y) if self.chain is not None else None
+        self._snap = self._catch(view, x, y)
         hit = self._hit(view, x, y)
         self._pointer = None
         pl = self.net.planes.get(self.chain_plane) if self.chain is not None else None
@@ -3845,7 +4068,8 @@ class Retopo(QtCore.QObject):
         press: a curve drawn from the point or curve under it (instead of
         moving or bending it)."""
         self._press = {"x": x, "y": y, "shift": shift, "free": bool(shift or ctrl),
-                       "hot": self._pick(view, x, y), "hit": self._hit(view, x, y), "mode": None}
+                       "hot": self._pick(view, x, y), "hit": self._hit(view, x, y), "mode": None,
+                       "catch": self._catch(view, x, y)}
         return True
 
     def drag(self, view, x, y, shift=None):
@@ -3858,7 +4082,9 @@ class Retopo(QtCore.QObject):
             if math.hypot(x - pr["x"], y - pr["y"]) / view.scale < RT_DRAG_PX:
                 return
             hot = pr["hot"]
-            if hot is not None and hot[0] == "node" and not pr["free"]:
+            if self.shape and pr["hit"] is not None:
+                pr["mode"] = "shape"
+            elif hot is not None and hot[0] == "node" and not pr["free"]:
                 self._push()
                 pr["mode"], pr["node"] = "node", hot[1]
             elif hot is not None and hot[0] == "mid" and not pr["free"]:
@@ -3898,7 +4124,17 @@ class Retopo(QtCore.QObject):
         elif pr["mode"] == "stroke" and hit is not None:
             if np.linalg.norm(hit[0] - pr["pts"][-1]) > 0.05:
                 pr["pts"].append(hit[0])
+        if pr["mode"] == "shape":
+            pr["end"] = (x, y)
         if pr["mode"] == "stroke":
+            # back near where it started (after a round): it closes there; else its end near a point
+            # or a curve: caught there (a ring), connected when let go
+            lx, ly = pr.get("last", (pr["x"], pr["y"]))
+            pr["slen"] = pr.get("slen", 0.0) + math.hypot(x - lx, y - ly) / view.scale
+            pr["last"] = (x, y)
+            pr["close"] = (not pr["shift"] and pr["slen"] > 3 * RT_CLOSE_PX
+                           and math.hypot(x - pr["x"], y - pr["y"]) / view.scale < RT_CLOSE_PX)
+            self._snap = pr["snap"] = None if pr["close"] else self._catch(view, x, y)
             # Shift: straight as seen, from the press to the pointer, laid on the scan along the view
             pr["line"] = self._seen_line(view, pr["x"], pr["y"], x, y) if pr["shift"] else None
         self._draw(view)
@@ -3910,7 +4146,13 @@ class Retopo(QtCore.QObject):
         if shift is not None:
             pr["shift"] = bool(shift)
         if pr["mode"] is None:
+            if self.shape:
+                self._say("Drag to draw the %s (a click alone does nothing)" % {"circle": "circle", "rect": "rectangle",
+                                                                                "slot": "slot"}[self.shape])
+                return
             self.click(view, pr["x"], pr["y"], pr["hot"], pr["hit"])
+        elif pr["mode"] == "shape":
+            self._make_shape(view, pr, x, y)
         elif pr["mode"] in ("node", "mid"):
             snap = pr.get("snap") if pr["mode"] == "node" else None
             if snap is not None and pr["node"] in self.net.nodes:
@@ -3986,13 +4228,18 @@ class Retopo(QtCore.QObject):
                 p = on if on is not None else p
             tid = self.net.add_node(p, n)
         made = None
-        if self.chain is not None and self.chain in self.net.nodes and tid != self.chain:
+        started = self.chain is None or self.chain not in self.net.nodes
+        if not started and tid != self.chain:
             made = self.net.add_edge(self.chain, tid, plane=plane)
-        ended = (not free) and self.chain is not None
+        ended = (not free) and not started
         if ended or (self.chain is not None and tid == self.chain):
             self.chain = self.chain_plane = None
             self.net.purge()
         else:
+            if started:
+                self.chain_start, self.chain_edges = tid, 0
+            elif made is not None:
+                self.chain_edges += 1
             self.chain, self.chain_plane = tid, (plane if self.plane_on else None)
             self.net.purge([tid], [plane] if plane is not None else [])
         self.net.settle(self.surf, [made] if made is not None else ())
@@ -4023,30 +4270,99 @@ class Retopo(QtCore.QObject):
             return
         self._push()
         self._pointer_on = pts[0]
-        a = self._join(pr["hot"])
+        start, got = pr["hot"], pr.get("catch")
+        if got is not None and (start is None or start[0] == "patch"):
+            start = (got[0], got[1])               # (pressed a little farther than the pick reaches)
+            if got[0] == "edge":
+                self._pointer_on = got[2]
+        a = self._join(start)
         if a is None:
             a = self.net.add_node(pts[0], self._smooth_normal(pr["hit"]))
         else:
             self.net.solve(self.surf)
             self._draw(view)
-        hit = self._hit(view, x, y)
-        self._pointer_on = pts[-1]
-        b = self._join(self._pick(view, x, y))
-        if b is None or b == a:
-            b = self.net.add_node(pts[-1], self._smooth_normal(hit) if hit is not None else self.net.nodes[a]["n"])
-        length = _rt_along(pts)[-1]
-        mid = [m for m in rt_simplify(pts, max(0.3, 0.015 * length))
-               if min(np.linalg.norm(m - pts[0]), np.linalg.norm(m - pts[-1])) > 0.25 * self.net.size]
+        closed = bool(pr.get("close")) and not straight
+        if closed:
+            pts = np.vstack([pts, pts[:1]])        # (round to where it started: a closed loop)
+            b = a
+        else:
+            hit = self._hit(view, x, y)
+            self._pointer_on = pts[-1]
+            end, got = self._pick(view, x, y), pr.get("snap")
+            if got is not None:
+                end = (got[0], got[1])             # where the ring showed
+                if got[0] == "edge":
+                    self._pointer_on = got[2]
+            b = self._join(end)
+            if b is None or b == a:
+                b = self.net.add_node(pts[-1], self._smooth_normal(hit) if hit is not None else self.net.nodes[a]["n"])
+        # the sharp turns of the stroke become points of the net (corners of the loops it makes); a
+        # closed loop gets four points at least (the others at even lengths), so that it fills
+        cuts = [] if straight else rt_stroke_corners(pts, closed)
+        if closed:
+            s = _rt_along(pts)
+            at = [0.0] + [float(s[i]) for i in cuts]
+            while len(at) < 4:
+                gaps = [((at[(j + 1) % len(at)] if j + 1 < len(at) else s[-1]) - at[j], j) for j in range(len(at))]
+                g, j = max(gaps)
+                at.insert(j + 1, at[j] + 0.5 * g)
+            cuts = sorted(set(int(np.argmin(np.abs(s - v))) for v in at[1:]))
+            cuts = [i for i in cuts if 0 < i < len(pts) - 1]
+        ends = [a]
+        for i in cuts:
+            q = self.surf.closest(pts[i:i + 1])[1][0]
+            ends.append(self.net.add_node(pts[i], np.array(q, float)))
+        ends.append(b)
+        bounds = [0] + list(cuts) + [len(pts) - 1]
         plane = None
         if self.plane_on:
             k = len(pts) // 2
             ro_hit = (pts[k], pr["hit"][1], pr["hit"][2], pr["hit"][3])
             got = self._fit(ro_hit)
             plane = self.net.add_plane(got[0], got[1], self.world) if got is not None else None
-        made = self.net.add_edge(a, b, mid=mid, plane=plane)
+        made = []
+        for j in range(len(ends) - 1):
+            P = pts[bounds[j]:bounds[j + 1] + 1]
+            length = _rt_along(P)[-1]
+            mid = [m for m in rt_simplify(P, max(0.3, 0.015 * length))
+                   if min(np.linalg.norm(m - P[0]), np.linalg.norm(m - P[-1])) > 0.25 * self.net.size]
+            e = self.net.add_edge(ends[j], ends[j + 1], mid=mid, plane=plane)
+            if e is not None:
+                made.append(e)
         self.chain = self.chain_plane = None
         self.net.purge()
-        self.net.settle(self.surf, [made] if made is not None else ())
+        self.net.settle(self.surf, made)
+        self._commit(view)
+
+    def _make_shape(self, view, pr, x, y):
+        """A circle, a rectangle or a slot drawn by one drag, as seen on the
+        screen, laid on the scan: four points and four curves (straight
+        sides stay straight, arcs go through their points), a closed loop
+        that fills."""
+        pieces = rt_shape_outline(self.shape, pr["x"], pr["y"], x, y)
+        if not pieces:
+            self._say("Too small: drag farther")
+            self._draw(view)
+            return
+        on = []
+        for piece in pieces:
+            hits = [self._hit(view, px, py) for px, py in piece]
+            if any(h is None for h in hits):
+                self._say("The shape goes off the scan: draw it over the scan only")
+                self._draw(view)
+                return
+            on.append(hits)
+        self._push()
+        ends = [self.net.add_node(h[0][0], self._smooth_normal(h[0])) for h in on]
+        made = []
+        for j, hits in enumerate(on):
+            mid = [h[0] for h in hits[1:-1]]
+            e = self.net.add_edge(ends[j], ends[(j + 1) % len(ends)], mid=mid)
+            if e is not None:
+                made.append(e)
+        self.chain = self.chain_plane = None
+        self.net.purge()
+        self.net.settle(self.surf, made)
         self._commit(view)
 
     def end_chain(self):
@@ -4342,13 +4658,36 @@ class Retopo(QtCore.QObject):
                 for r in rows:
                     ov.inner.append(L[k:k + len(r)])
                     k += len(r)
+        for item in net.loops:                    # (a closed loop that cannot fill: said where it is)
+            S, _ = rt_screen(view, item[1])
+            S = S[np.isfinite(S).all(axis=1)]
+            if len(S) > 2:
+                ov.lines.append((S, "bad"))
+                c = S.mean(axis=0)
+                ov.tags.append((float(c[0]), float(c[1]), item[2], "bad"))
         for i, (sx, sy, ok) in scr["nodes"].items():
             if ok:
                 kind = "last" if i == self.chain else ("hot" if hot == ("node", i) else "node")
                 ov.knots.append((sx, sy, kind))
         pr = self._press
-        if pr is not None and pr.get("mode") == "stroke" and len(pr["pts"]) > 1:
-            S, _ = rt_screen(view, pr["line"] if pr.get("shift") and pr.get("line") is not None else np.array(pr["pts"]))
+        if pr is not None and pr.get("mode") == "shape" and pr.get("end") is not None:
+            pieces = rt_shape_outline(self.shape, pr["x"], pr["y"], pr["end"][0], pr["end"][1])
+            if pieces:
+                for piece in pieces:
+                    S = np.array([(px / view.scale, (view.ph - 1 - py) / view.scale) for px, py in piece])
+                    ov.lines.append((S, "band"))
+                    ov.knots.append((float(S[0, 0]), float(S[0, 1]), "hot"))
+        elif pr is not None and pr.get("mode") == "stroke" and len(pr["pts"]) > 1:
+            L = pr["line"] if pr.get("shift") and pr.get("line") is not None else np.array(pr["pts"])
+            if pr.get("snap") is not None:
+                L = np.vstack([L, pr["snap"][2]])         # (on to where it connects)
+            elif pr.get("close"):
+                L = np.vstack([L, L[:1]])
+                c = rt_screen(view, L[:1])[0]
+                if np.isfinite(c).all():
+                    ov.rings.append((float(c[0, 0]), float(c[0, 1]), 13.0, "close"))
+                    ov.tags.append((float(c[0, 0]), float(c[0, 1]), "Close", "close"))
+            S, _ = rt_screen(view, L)
             ov.lines.append((S[np.isfinite(S).all(axis=1)], "band"))
         elif self.chain is not None and self.chain in scr["nodes"] and (self._pointer is not None or self._snap):
             end = self._snap[2] if self._snap and self._snap[1] != self.chain else self._pointer
@@ -4358,11 +4697,18 @@ class Retopo(QtCore.QObject):
                     ov.lines.append((S, "band"))
                     n = max(1, int(round(np.linalg.norm(end - net.pos.get(self.chain, end)) / max(net.size, 1e-6))))
                     ov.tags.append((float(S[1, 0]), float(S[1, 1]), str(n), "spans"))
-        snap = self._snap if pr is None or pr.get("mode") == "node" else None
+        snap = self._snap if pr is None or pr.get("mode") in ("node", "stroke") else None
         if snap and not (snap[0] == "node" and snap[1] == self.chain):
             S, _ = rt_screen(view, np.array([snap[2]]))
             if np.isfinite(S).all():
-                ov.rings.append((float(S[0, 0]), float(S[0, 1]), 10.0))
+                x, y = float(S[0, 0]), float(S[0, 1])
+                if self._closes(snap) and pr is None:
+                    ov.rings.append((x, y, 13.0, "close"))       # the line's first point: it closes there
+                    ov.tags.append((x, y, "Close", "close"))
+                else:
+                    ov.rings.append((x, y, 10.0))
+                    if self.chain is not None or pr is not None:
+                        ov.tags.append((x, y, "Connect", "snap"))
         if self._disc is not None and self._press is None:
             o, n = self._disc
             t1 = _rt_unit(np.cross(n, [0.0, 0.0, 1.0] if abs(n[2]) < 0.9 else [1.0, 0.0, 0.0]))
@@ -4736,6 +5082,14 @@ class Window(QtWidgets.QWidget):
         self.tabs.addTab(self._retopo_page(), "RETOPO")
 
     # ---- the Retopo tab
+    def _retopo_shape(self, button):
+        self.retopo.shape = button.property("shape") or None
+        if not self.rt_btn.isChecked():
+            self.rt_btn.setChecked(True)
+        if self.retopo.on:
+            self.retopo.end_chain()
+            self.retopo._say()
+
     def _retopo_page(self):
         page = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(page)
@@ -4747,6 +5101,25 @@ class Window(QtWidgets.QWidget):
         self.rt_btn.setToolTip("Draw curves on the scan: every loop with four corners fills with quads")
         self.rt_btn.toggled.connect(self._retopo_toggle)
         lay.addWidget(self.rt_btn)
+        # what one drag draws: curves (clicks and freehand), or a whole closed shape
+        shapes = QtWidgets.QHBoxLayout()
+        shapes.setSpacing(6)
+        self.rt_shapes = QtWidgets.QButtonGroup(page)
+        self.rt_shapes.setExclusive(True)
+        for k, (label, kind, tip) in enumerate((("Curves", None, "Clicks: points and curves; drag: a freehand curve"),
+                                                ("Circle", "circle", "Drag from the centre: a circle, four sides"),
+                                                ("Rect", "rect", "Drag corner to corner: a rectangle"),
+                                                ("Slot", "slot", "Drag corner to corner: a slot (round ends)"))):
+            c = QtWidgets.QPushButton(label)
+            c.setObjectName("chip")
+            c.setCheckable(True)
+            c.setChecked(kind is None)
+            c.setToolTip(tip)
+            c.setProperty("shape", kind or "")
+            self.rt_shapes.addButton(c, k)
+            shapes.addWidget(c)
+        self.rt_shapes.buttonClicked.connect(self._retopo_shape)
+        lay.addLayout(shapes)
         self.rt_status = QtWidgets.QLabel("Curves drawn on the scan, their loops filled with quads")
         self.rt_status.setObjectName("status")
         self.rt_status.setWordWrap(True)
@@ -4791,7 +5164,9 @@ class Window(QtWidgets.QWidget):
                                 "Click a point or a curve of the net: join it, end the line.\n"
                                 "Drag a point onto a point or a curve: it snaps (ring), connects.\n"
                                 "Enter, right click or a double click: end the line.\n"
-                                "A loop with four corners fills with quads.\n"
+                                "Drag back to where a curve started: Close (a loop).\n"
+                                "Circle / Rect / Slot: one drag draws the whole shape.\n"
+                                "A closed loop fills with quads (its four sharpest corners).\n"
                                 "Wheel over a curve: its spans (the whole ring follows).\n"
                                 "Drag a point: move it.  Drag a curve: bend it.\n"
                                 "Delete over a point, a curve, a grid: remove it.\n"
@@ -6079,6 +6454,118 @@ def selftest_retopo_scan(out_dir, obj, quit_after=False):
         log["error"] = traceback.format_exc()
     try:
         with open(os.path.join(out_dir, "selftest-retopo-scan.json"), "w") as f:
+            json.dump(log, f, indent=1, default=str)
+    except Exception:
+        traceback.print_exc()
+    if quit_after:
+        cmds.evalDeferred("import maya.cmds as c; c.quit(force=True)")
+    return log
+
+
+def selftest_retopo_net(out_dir, obj, net_json, quit_after=False):
+    """A net kept by the Retopo tab (its JSON text, in a file) replayed on its
+    scan (an OBJ, imported in a new scene, picked in the SCAN slot), seen
+    from the front: every closed loop a grid, or what keeps it from filling.
+    Then Circle, Rect and Slot drawn by one drag each above the net, and a
+    freehand round let go near its start (Close). Writes
+    selftest-retopo-net.json and rn-*.png in `out_dir`."""
+    log = {"version": VERSION, "maya": cmds.about(version=True), "obj": obj, "net": net_json,
+           "steps": [], "ok": True}
+
+    def step(name, ok, **info):
+        log["steps"].append(dict(name=name, ok=bool(ok), **info))
+        log["ok"] = log["ok"] and bool(ok)
+
+    def shot(name):
+        cmds.refresh(force=True)
+        QtWidgets.QApplication.processEvents()
+        try:
+            win = _maya_window()
+            scr = win.screen() if hasattr(win, "screen") else QtGui.QGuiApplication.primaryScreen()
+            g = win.frameGeometry()
+            scr.grabWindow(0, g.x(), g.y(), g.width(), g.height()).save(os.path.join(out_dir, name + ".png"))
+        except Exception as e:
+            log.setdefault("shot_errors", []).append(str(e))
+
+    try:
+        if not os.path.isdir(out_dir):
+            os.makedirs(out_dir)
+        with open(net_json) as f:
+            text = f.read()
+        cmds.file(new=True, force=True)
+        import_scan(obj)                          # (as the PLACE tab's Import Scan does)
+        meshes = ["|" + SCAN_GROUP] if cmds.objExists("|" + SCAN_GROUP) else []
+        step("net: the scan imported", bool(meshes), meshes=meshes,
+             bbox=cmds.exactWorldBoundingBox(meshes[0]) if meshes else None)
+        # the camera in front of the net (along +Z, as it was drawn)
+        P = np.array([n["p"] for n in json.loads(text)["nodes"].values()], float)
+        lo, hi = P.min(axis=0), P.max(axis=0)
+        mid = 0.5 * (lo + hi)
+        span = float(max(hi[0] - lo[0], hi[1] - lo[1])) * 1.6
+        cmds.setAttr("persp.rotate", 0.0, 0.0, 0.0, type="double3")
+        cmds.setAttr("persp.translate", mid[0] / MM, mid[1] / MM, (hi[2] + span / (2 * math.tan(math.radians(27)))) / MM,
+                     type="double3")
+        cmds.refresh(force=True)
+        w = show("retopo")
+        w.move(_maya_window().mapToGlobal(QtCore.QPoint(60, 160)))
+        QtWidgets.QApplication.processEvents()
+        rt = w.retopo
+        cmds.select(meshes[0])
+        w._pick_scan()
+        cmds.select(clear=True)
+        view = active_view()
+        rt._push()
+        rt.net = RtNet.load(text)
+        rt.net.size = rt.size = float(json.loads(text).get("size", rt.size))
+        rt.net.settle(rt.surf)
+        rt._commit(view)
+        g, q, bad = rt.counts()
+        loops = []
+        for p in rt.net.patches:
+            loops.append({"curves": sorted(int(e) for e in p["key"]), "grid": p["grid"] is not None,
+                          "spans": [int(v) for v in p["spans"]]})
+        probs = [wy for _, wy in rt.net.problems()]
+        step("net: every closed loop fills, or says why", bad == 0 and not rt.net.loops, grids=g, quads=q,
+             loops=loops, problems=probs, status=w.rt_status.text())
+        shot("rn-1-net")
+        W, H = view.view.portWidth(), view.view.portHeight()
+        top_px = max(view.project(om.MPoint(*(p / MM)))[1] for p in P)
+        y0 = min(top_px + 0.12 * H, H * 0.92)
+        for k, (kind, x0, dx, dy) in enumerate((("circle", 0.25, 0.05, 0.0), ("rect", 0.45, 0.08, 0.06),
+                                                ("slot", 0.65, 0.14, 0.05))):
+            rt.shape = kind
+            a = (W * x0, y0)
+            b = (W * x0 + W * dx, y0 + H * dy) if kind != "circle" else (W * x0 + W * 0.05, y0)
+            g0 = rt.counts()[0]
+            rt.hover(view, *a)
+            rt.press(view, *a)
+            for t in (0.25, 0.5, 0.75, 1.0):
+                rt.drag(view, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+            rt.release(view, *b)
+            step("net: %s drawn by one drag fills" % kind, rt.counts()[0] == g0 + 1, grids=rt.counts()[0],
+                 status=w.rt_status.text())
+        rt.shape = None
+        # a freehand round, let go near where it started: closed, four points, filled
+        c = (W * 0.85, y0)
+        r = 0.04 * W
+        g0, n0 = rt.counts()[0], len(rt.net.nodes)
+        pts = [(c[0] + r * math.cos(t), c[1] + r * math.sin(t)) for t in np.linspace(0.0, 2 * math.pi - 0.15, 40)]
+        rt.hover(view, *pts[0])
+        rt.press(view, *pts[0])
+        for x, y in pts[1:]:
+            rt.drag(view, x, y)
+        close = [t[2] for t in rt.overlay.tags if t[3] == "close"]
+        rt.release(view, *pts[-1])
+        step("net: a freehand round let go near its start closes (4 points) and fills", close == ["Close"]
+             and len(rt.net.nodes) == n0 + 4 and rt.counts()[0] == g0 + 1, close=close,
+             nodes=len(rt.net.nodes) - n0, grids=rt.counts()[0])
+        shot("rn-2-shapes")
+        rt.stop()
+    except Exception:
+        log["ok"] = False
+        log["error"] = traceback.format_exc()
+    try:
+        with open(os.path.join(out_dir, "selftest-retopo-net.json"), "w") as f:
             json.dump(log, f, indent=1, default=str)
     except Exception:
         traceback.print_exc()
