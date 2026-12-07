@@ -53,6 +53,19 @@ def _unit(a, fallback=(0.0, 1.0, 0.0)):
     return fallback if n < 1e-12 else (a[0] / n, a[1] / n, a[2] / n)
 
 
+def offset_vector(sv, nv, offset):
+    """The offset of a point on the scan: along the line of sight sv where the
+    scan faces the eye (the line stays where it is seen), along the normal nv
+    where it does not. v0.41.0 (drawing in 3D, a line going round a shape):
+    on the far side, the line of sight went into the scan; between, a blend.
+    The part along the normal is always `offset`."""
+    c = _dot(sv, nv)
+    s = min(1.0, max(0.0, (c - 0.2) / 0.4))
+    s = s * s * (3.0 - 2.0 * s)
+    d = _unit(_lerp(nv, sv, s), nv)
+    return _mul(d, offset / max(_dot(d, nv), 0.35))
+
+
 def _lerp(a, b, t):
     return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
 
@@ -414,7 +427,7 @@ def pure_line(surface, pts3, keys, step, offset=0.0, closed=False, view=None):
         nv = nv or (0.0, 1.0, 0.0)
         if view is not None and offset:
             sv = _unit(_mul(look, -1.0)) if ortho else _unit(_sub(eye, q))
-            res.append(_add(q, _mul(sv, offset / max(abs(_dot(sv, nv)), 0.35))))
+            res.append(_add(q, offset_vector(sv, nv, offset)))
         else:
             res.append(_add(q, _mul(nv, offset)))
     if closed:

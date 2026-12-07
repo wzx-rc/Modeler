@@ -146,7 +146,7 @@ def run(out_dir=None, scan=None, quit_after=True, only=None):
 
     # ------------------------------------------------------------ the spot
     size = max(surf.hi[i] - surf.lo[i] for i in range(3))
-    lo, hi = (surf.lo[fr.iu], surf.lo[fr.iv]), (surf.hi[fr.iu], surf.hi[fr.iv])
+    lo, hi = fr.box2d(surf.lo, surf.hi)
     R = 0.045 * size
 
     def spot(tilt_lo, tilt_hi):

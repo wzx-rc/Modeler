@@ -426,7 +426,7 @@ def _wall(surface, seed, frame, angle, tol_fit, rf, np):
         flat.extend(pts)
         owner.extend([i] * len(pts))
     P3 = np.asarray(flat, float)
-    Q = P3[:, [frame.iu, frame.iv]]
+    Q = P3 @ np.asarray([frame.e1, frame.e2], float).T     # v0.41.0: any frame
     owner = np.asarray(owner, int)
     counts = np.maximum(np.bincount(owner, minlength=len(region)), 1)
     q_unit = 1e-6 * float(getattr(surface, "size", 1.0) or 1.0)
@@ -448,7 +448,7 @@ def _wall(surface, seed, frame, angle, tol_fit, rf, np):
 
     def as_fit(rows, sec):
         (cx, cy), r, rms, mask = sec
-        depth = float(np.mean(P3[rows, frame.k] * frame.sign)) * frame.sign
+        depth = float(np.mean(P3[rows] @ np.asarray(frame.axis_vector(), float)))
         u = frame.to3d(1.0, 0.0, 0.0)
         v = frame.to3d(0.0, 1.0, 0.0)
         return dict(center=np.asarray(frame.to3d(cx, cy, depth), float), axis=np.asarray(w, float),

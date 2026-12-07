@@ -1,0 +1,164 @@
+"""v0.41.0 (Romain, 7 déc 2026 12 h 44, carte « dessin tout en 3D, sans aucun
+axe ») : WZX Retopo, a drawing on the scan is no longer kept seen from an axis
+of the world: a free frame (the view of the first click), then its own plane
+when a Pen is saved, so a line can go round a shape."""
+import math
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from plasma_dessin.core import surface  # noqa: E402
+from plasma_dessin.core.session import CURVE, Pending  # noqa: E402
+from plasma_dessin.core.surface import UV, Frame  # noqa: E402
+from tests.test_v0403_edit_mode import session  # noqa: E402
+
+R = 10.0
+
+
+def sphere(n=24, m=48):
+    v, t = [], []
+    for i in range(n + 1):
+        th = math.pi * i / n
+        for j in range(m):
+            ph = 2 * math.pi * j / m
+            v.append((R * math.sin(th) * math.cos(ph), R * math.cos(th), R * math.sin(th) * math.sin(ph)))
+    for i in range(n):
+        for j in range(m):
+            a, b = i * m + j, i * m + (j + 1) % m
+            c, d = a + m, b + m
+            t += [(a, c, b), (b, c, d)]
+    return surface.TriangleSurface(v, t, cells=48)
+
+
+class FreeFrame(unittest.TestCase):
+    def test_axis_frames_unchanged(self):
+        f = Frame("-X")
+        self.assertEqual(f.to3d(1, 2, 3), (3, 2, 1))
+        self.assertEqual(f.to2d((1, 2, 3)), (3, 2))
+        self.assertEqual(f.coord((1, 2, 3)), 1)
+        self.assertEqual(f.depth((1, 2, 3)), -1)
+
+    def test_free_frame_round_trip(self):
+        f = Frame(Frame.free_name((0.3, 0.4, 0.85)))
+        p = (1.5, -2.0, 7.0)
+        u, v = f.to2d(p)
+        q = f.to3d(u, v, f.coord(p))
+        for a, b in zip(p, q):
+            self.assertAlmostEqual(a, b, places=9)
+        self.assertEqual(Frame(f.name).name, f.name)
+        self.assertAlmostEqual(f.depth(p), sum(a * b for a, b in zip(p, f.w())), places=9)
+
+    def test_scan_seen_from_any_direction(self):
+        surf = sphere()
+        w = (0.5, 0.3, 0.81)
+        f = Frame(Frame.free_name(w))
+        hit = surf.lift(f, 0.0, 0.0)          # the centre of the view: the front of the sphere
+        self.assertIsNotNone(hit)
+        p, n = hit
+        wu = f.w()
+        self.assertGreater(sum(p[i] * wu[i] for i in range(3)), 0.95 * R)
+        self.assertGreater(sum(n[i] * wu[i] for i in range(3)), 0.9)
+
+    def test_lifter_on_a_free_frame(self):
+        lf = surface.Lifter(sphere(), offset=0.3, name="s", frame=Frame(Frame.free_name((0.0, 0.6, 0.8))))
+        p3 = lf.to3d((2.0, 1.0))
+        self.assertAlmostEqual(math.dist(p3, (0, 0, 0)), R + 0.3, delta=0.2)
+
+
+class OwnPlane(unittest.TestCase):
+    def ring_session(self):
+        s, scene = session(own_plane=True)
+        view = Frame(Frame.free_name((0.0, 0.0, 1.0)))       # seen from the front
+        lf = surface.Lifter(sphere(), offset=0.3, name="s", frame=view)
+        lf.drape_step = lambda: 0.5
+        scene.lifter = lf
+        s.access.lifter = lf
+        # a ring round the sphere (its equator, tilted 20 deg): seen from the front, a flat line
+        pts, tan = [], {}
+        tilt = math.radians(20)
+        for k in range(8):
+            a = 2 * math.pi * k / 8
+            x, z = math.cos(a), math.sin(a)
+            y = z * math.sin(tilt)
+            z = z * math.cos(tilt)
+            p3 = (R * x, R * y, R * z)
+            pts.append(UV(view.to2d(p3), p3, (x, y, z)))
+        p = Pending(CURVE, pts, closed=True, mode="pen", segments=6)
+        p.tangents = {0: (0.0, 1.0)}
+        return s, lf, p
+
+    def test_ring_goes_into_its_own_plane(self):
+        s, lf, p = self.ring_session()
+        old_e = lf.frame.e1, lf.frame.e2
+        t3 = tuple(old_e[0][i] * 0.0 + old_e[1][i] * 1.0 for i in range(3))
+        self.assertTrue(s._refit_frame(p))
+        w = lf.frame.w()
+        self.assertGreater(abs(w[1]), 0.9)          # the plane of the ring, not the view
+        # seen in its own plane, the ring is round: every point at R from the centre
+        for q in p.points:
+            self.assertAlmostEqual(math.hypot(q[0], q[1]), R, delta=0.5)
+        # the points keep their anchors on the scan
+        for q in p.points:
+            self.assertIsNotNone(lf.anchor(q))
+        # the handle turned with the frame: same 3D vector, seen in the new plane
+        t = p.tangents[0]
+        nt = tuple(lf.frame.e1[i] * t[0] + lf.frame.e2[i] * t[1] for i in range(3))
+        dot_w = sum(t3[i] * w[i] for i in range(3))
+        proj = tuple(t3[i] - dot_w * w[i] for i in range(3))
+        for a, b in zip(nt, proj):
+            self.assertAlmostEqual(a, b, places=6)
+
+    def test_flat_in_view_is_kept(self):
+        s, scene = session(own_plane=True)
+        view = Frame(Frame.free_name((0.0, 0.0, 1.0)))
+        lf = surface.Lifter(sphere(), offset=0.3, name="s", frame=view)
+        scene.lifter = lf
+        s.access.lifter = lf
+        pts = []
+        for k in range(6):
+            a = 2 * math.pi * k / 6
+            x, y = 0.3 * math.cos(a), 0.3 * math.sin(a)
+            z = math.sqrt(1 - x * x - y * y)
+            p3 = (R * x, R * y, R * z)
+            pts.append(UV(view.to2d(p3), p3, (x, y, z)))
+        p = Pending(CURVE, pts, closed=True, mode="pen")
+        name = lf.frame.name
+        self.assertFalse(s._refit_frame(p))
+        self.assertEqual(lf.frame.name, name)
+
+    def test_saved_in_its_own_plane(self):
+        from plasma_dessin.core.session import VALIDATE
+        s, lf, p = self.ring_session()
+        s.set_tool(CURVE)
+        s.drawing = True
+        s.pending = p
+        self.assertTrue(s.on_key(VALIDATE))
+        self.assertGreater(abs(lf.frame.w()[1]), 0.9)
+        data = s.scene.created[-1]
+        self.assertEqual(len(data["points"]) > 8, True)
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class FarSide(unittest.TestCase):
+    def test_offset_never_into_the_scan(self):
+        from plasma_dessin.core.pose3d import offset_vector
+        n = (0.0, 0.0, -1.0)                       # far side of the sphere
+        v = offset_vector((0.0, 0.0, 1.0), n, 0.3)
+        self.assertAlmostEqual(v[2], -0.3, places=9)
+        v = offset_vector((0.0, 0.0, 1.0), (0.0, 0.0, 1.0), 0.3)   # facing the eye: along the sight
+        self.assertAlmostEqual(v[2], 0.3, places=9)
+
+    def test_ring_laid_round_the_sphere(self):
+        t = OwnPlane()
+        s, lf, p = t.ring_session()
+        lf.view = ((0.0, 0.0, 60.0), (0.0, 0.0, -1.0), False)
+        s._refit_frame(p)
+        line = lf.drape(p.points, True) if hasattr(lf, "drape") else None
+        self.assertIsNotNone(line)
+        for q in line:
+            self.assertGreater(math.dist(q, (0, 0, 0)), R - 0.05)    # never inside
+            self.assertLess(math.dist(q, (0, 0, 0)), R + 3.0)

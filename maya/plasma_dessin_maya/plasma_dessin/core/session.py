@@ -134,6 +134,7 @@ class Settings:
     curve_auto: bool = False               # v0.37.0: Draw Curve, Auto Path: a dragged stroke becomes its points
     auto_edit: bool = True                 # v0.37.0: a drawing just made stays in edit (its handles)
     edit_after_draw: bool = False          # v0.40.3 WZX Retopo: a drawing done -> edit mode, no tool armed
+    own_plane: bool = False                # v0.41.0 WZX Retopo: a Pen on the scan kept in its own plane
     pick_px: float = 8.0                   # v0.37.0: a click this near a saved drawing's line edits it
     freehand_step_px: float = 16.0         # Freehand without Auto Path: a point every ... pixels
     arc_segments: int = 8
@@ -1482,7 +1483,7 @@ class Session:
         p.bevel_edit = {"sections": copy.deepcopy(force["sections"]), "handles": []}
         self._before_edit = (self.tool, self.guide)
         self._bevel_editing = {"force": force, "corners2d": list(pts),
-                               "depths": [c[frame.k] if frame is not None else c[1] for c in corners]}
+                               "depths": [frame.coord(c) if frame is not None else c[1] for c in corners]}
         self.pending = p
         self.editing = comp_id
         self._edit_type = BEVEL_PATH
@@ -1903,6 +1904,62 @@ class Session:
         if best is None:
             return None
         return Target(best[1].pos, "point", (best[1].comp_id, best[1].index))
+
+    def _refit_frame(self, p, keep=0.85):
+        """v0.41.0 (Romain, 7 déc 12 h 44, « dessin tout en 3D, sans aucun axe ») :
+        a Pen on the scan is kept flat in the plane where it lies best (its own
+        mean plane through the points taken on the scan), not the view of its
+        first click : a line that goes round a shape is no longer squashed or
+        folded. Done when it is saved, only when the current frame shortens it
+        (its length seen there < keep x its length in its own plane). The
+        points keep their place on the scan; the handles turn with the frame."""
+        from .surface import Frame, UV, _smallest_axis
+        lf = self._lifter()
+        if (lf is None or not self._on_scan() or p is None or p.kind != CURVE or len(p.points) < 3
+                or getattr(lf, "frame", None) is None):
+            return False
+        old = lf.frame
+        took = []
+        for q in p.points:
+            a = lf.anchor(q)
+            took.append((tuple(a[0]), tuple(a[1])) if a is not None else (tuple(lf.to3d(q)), None))
+        pts3 = [t[0] for t in took]
+        _c, w = _smallest_axis(pts3)
+        wo = old.w()
+        if sum(w[i] * wo[i] for i in range(3)) < 0:
+            w = (-w[0], -w[1], -w[2])
+        new = Frame(Frame.free_name(w, old.u_vector()))
+
+        def length(fr):
+            q2 = [fr.to2d(x) for x in pts3]
+            pairs = list(zip(q2, q2[1:])) + ([(q2[-1], q2[0])] if p.closed else [])
+            return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in pairs)
+        if length(old) >= keep * length(new):
+            return False
+
+        def turn(t):
+            v3 = tuple(old.e1[i] * t[0] + old.e2[i] * t[1] for i in range(3))
+            return (sum(v3[i] * new.e1[i] for i in range(3)), sum(v3[i] * new.e2[i] for i in range(3)))
+        pts = []
+        for (p3, n) in took:
+            q = new.to2d(p3)
+            pts.append(UV(q, p3, n) if n is not None else q)
+        ctrl = None
+        if p.ctrl is not None:
+            ctrl = [new.to2d(lf.to3d(q)) for q in p.ctrl]
+        lf.set_frame(new.name)
+        for q, (p3, n) in zip(pts, took):
+            if n is not None:
+                lf.remember(q, p3, n)
+        p.points = pts
+        p.ctrl = ctrl
+        p.tangents = {i: turn(t) for i, t in p.tangents.items()}
+        p.tin = {i: turn(t) for i, t in p.tin.items()}
+        self.cursor_world = None
+        inv = getattr(self.scene, "invalidate", None)
+        if inv is not None:
+            inv()
+        return True
 
     def _on_scan(self):
         """v0.38.2: lines are laid on a scan (not the ground, not a flat plane)."""
@@ -3384,7 +3441,7 @@ class Session:
         if not 0 <= k < len(p.points):
             return None
         a = lf.anchor(p.points[k])
-        return None if a is None else a[0][lf.frame.k]
+        return None if a is None else lf.frame.coord(a[0])
 
     def _float_handles(self, p):
         """v0.39.4 (Romain, 7 déc 6 h 39: « les poignées ne doivent pas se snap au
@@ -3412,7 +3469,7 @@ class Session:
         if abs(self.point_height(ref)) < 1e-12:
             return t
         try:
-            uv = lf.plane_uv(ev.ray, lf.to3d(p.points[ref])[lf.frame.k])
+            uv = lf.plane_uv(ev.ray, lf.frame.coord(lf.to3d(p.points[ref])))
         except Exception:  # noqa: BLE001
             uv = None
         return t if uv is None else Target(uv, "free")
@@ -3426,7 +3483,7 @@ class Session:
                 and 0 <= ref[1] < len(p.points) and self.heights_on() and getattr(lf, "rise", None) is not None
                 and abs(self.point_height(ref[1])) > 1e-12):
             try:
-                w = lf.to3d(p.points[ref[1]])[lf.frame.k]     # v0.40.3: its raised point's height
+                w = lf.frame.coord(lf.to3d(p.points[ref[1]]))     # v0.40.3: its raised point's height
             except Exception:  # noqa: BLE001
                 w = None
         if w is not None and getattr(ev, "ray", None) is not None:
@@ -3791,6 +3848,8 @@ class Session:
                     lines, "s" * (lines != 1), turns, "s" * (turns != 1), self._update_note())
                 self._changed()
                 return True
+            if self.settings.own_plane:
+                self._refit_frame(p)
             data = self.export(p)
             if self.editing is not None:
                 if self._edit_type == "path":

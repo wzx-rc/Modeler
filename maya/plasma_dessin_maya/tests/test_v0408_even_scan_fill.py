@@ -149,7 +149,7 @@ class SideFree(unittest.TestCase):
         c = self.src("controller.py")
         self.assertIn("self.side_free = False", c)
         self.assertIn('("" if c.side_free else', c)           # no side in the viewport label
-        self.assertIn("n = (-d[0], -d[1], -d[2])", c)           # kept from the view
+        self.assertIn("Frame.free_name((-d[0], -d[1], -d[2]))", c)   # v0.41.0: the view, no axis
         self.assertIn("or self.side_free)", c)                  # container: every side
 
 

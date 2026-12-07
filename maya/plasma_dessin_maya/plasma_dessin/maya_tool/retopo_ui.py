@@ -490,6 +490,7 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.session.drawing = False
         self.ctrl.auto_side = True
         self.ctrl.side_free = True     # v0.40.9: no side (Auto, -X...) shown nor limiting
+        s.own_plane = True             # v0.41.0: a Pen saved in its own plane (3D drawing)
         if self.session.pending is None:
             self.session.set_draw_segments(self._seg_default)
         self.session.message = ""      # the hint line under the tools says what to do

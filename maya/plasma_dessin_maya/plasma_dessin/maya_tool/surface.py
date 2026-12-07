@@ -112,11 +112,11 @@ class MayaMeshSurface:
 
     def lift(self, frame, u, v):
         """Premier point du scan vu depuis l'observateur, dans l'axe du repère."""
-        k = frame.k
-        start = self.hi[k] + self.margin if frame.sign > 0 else self.lo[k] - self.margin
+        c0, c1 = frame.coord_range(self.lo, self.hi)     # v0.41.0: any direction
+        start = c1 + self.margin if frame.sign > 0 else c0 - self.margin
         w = frame.w()
         hit = self._hit(frame.to3d(u, v, start), (-w[0], -w[1], -w[2]),
-                        self.hi[k] - self.lo[k] + 2 * self.margin)
+                        c1 - c0 + 2 * self.margin)
         if hit is None:
             return None
         p, face = hit

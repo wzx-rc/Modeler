@@ -53,37 +53,92 @@ _UV = {1: (0, 2), 0: (2, 1), 2: (0, 1)}  # axe -> indices (u, v)
 
 
 class Frame:
-    """Repère de projection : (u, v) dans le plan, w vers l'observateur."""
+    """Repère de projection : (u, v) dans le plan, w vers l'observateur.
+
+    Axis frames ("+Y", "-X"...) as before. v0.41.0 (Romain, 7 déc 12 h 44 :
+    dessin tout en 3D, sans aucun axe) : a free frame, named "@" + its
+    vectors, has any direction (the view at the first click, then the
+    drawing's own plane) ; its third coordinate is the depth along w."""
 
     def __init__(self, name="+Y"):
         self.name = name
-        self.k, self.sign, self.label = AXES[name]
-        self.iu, self.iv = _UV[self.k]
+        if name.startswith("@"):
+            vals = [float(x) for x in name[1:].split(",")]
+            w, e1 = _unit(tuple(vals[0:3])), tuple(vals[3:6])
+            k_ = _dot(e1, w)
+            e1 = _unit((e1[0] - w[0] * k_, e1[1] - w[1] * k_, e1[2] - w[2] * k_))
+            self.k, self.sign, self.label = None, 1, "View"
+            self.iu = self.iv = None
+            self.a, self.e1, self.e2 = w, e1, _cross(w, e1)
+            self.free = True
+        else:
+            self.k, self.sign, self.label = AXES[name]
+            self.iu, self.iv = _UV[self.k]
+            self.a = tuple(1.0 if i == self.k else 0.0 for i in range(3))
+            self.e1 = tuple(1.0 if i == self.iu else 0.0 for i in range(3))
+            self.e2 = tuple(1.0 if i == self.iv else 0.0 for i in range(3))
+            self.free = False
+
+    @staticmethod
+    def free_name(w, e1=None):
+        """Name of the free frame looking along -w (w toward the viewer)."""
+        w = _unit(tuple(w))
+        if e1 is None:
+            up = (0.0, 1.0, 0.0) if abs(w[1]) < 0.95 else (0.0, 0.0, -1.0)
+            e1 = _cross(up, w)
+        k_ = _dot(e1, w)
+        e1 = _unit((e1[0] - w[0] * k_, e1[1] - w[1] * k_, e1[2] - w[2] * k_))
+        return "@" + ",".join("%.9f" % x for x in tuple(w) + tuple(e1))
 
     def to3d(self, u, v, w):
-        p = [0.0, 0.0, 0.0]
-        p[self.iu], p[self.iv], p[self.k] = u, v, w
-        return tuple(p)
+        if not self.free:
+            p = [0.0, 0.0, 0.0]
+            p[self.iu], p[self.iv], p[self.k] = u, v, w
+            return tuple(p)
+        a, e1, e2 = self.a, self.e1, self.e2
+        return tuple(e1[i] * u + e2[i] * v + a[i] * w for i in range(3))
 
     def to2d(self, p):
-        return (p[self.iu], p[self.iv])
+        if not self.free:
+            return (p[self.iu], p[self.iv])
+        return (_dot(p, self.e1), _dot(p, self.e2))
+
+    def coord(self, p):
+        """The third coordinate of to3d: p[k] on an axis, depth on a free frame."""
+        return p[self.k] if not self.free else _dot(p, self.a)
 
     def depth(self, p):
         """Plus grand = plus près de l'observateur."""
-        return p[self.k] * self.sign
+        return self.coord(p) * self.sign
 
     def w(self):
-        v = [0.0, 0.0, 0.0]
-        v[self.k] = float(self.sign)
-        return tuple(v)
+        return tuple(x * self.sign for x in self.a)
+
+    def axis_vector(self):
+        """Unit vector of the third coordinate (+k for an axis frame)."""
+        return self.a
+
+    def u_vector(self):
+        return self.e1
+
+    def box2d(self, lo, hi):
+        """((u, v) min, (u, v) max) of the box lo..hi seen in this frame."""
+        if not self.free:
+            return (lo[self.iu], lo[self.iv]), (hi[self.iu], hi[self.iv])
+        pts = [self.to2d((x, y, z)) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+        return ((min(p[0] for p in pts), min(p[1] for p in pts)),
+                (max(p[0] for p in pts), max(p[1] for p in pts)))
+
+    def coord_range(self, lo, hi):
+        """(min, max) of the third coordinate over the box lo..hi."""
+        if not self.free:
+            return lo[self.k], hi[self.k]
+        cs = [self.coord((x, y, z)) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+        return min(cs), max(cs)
 
     def uv_cross_w(self):
         """Signe de (u x v) . w : orientation des faces vues de l'observateur."""
-        u = [0.0, 0.0, 0.0]
-        v = [0.0, 0.0, 0.0]
-        u[self.iu] = 1.0
-        v[self.iv] = 1.0
-        return _dot(_cross(tuple(u), tuple(v)), self.w())
+        return _dot(_cross(self.e1, self.e2), self.w())
 
 
 TOP = Frame("+Y")
@@ -111,48 +166,53 @@ class TriangleSurface:
         self.size = max(self.hi[i] - self.lo[i] for i in range(3)) or 1e-9
         self._grids = {}
 
-    def _grid(self, k):
-        g = self._grids.get(k)
+    def _grid(self, frame):
+        """Grid of the triangles seen in the frame: (cells, cu, cv, ix, lo2,
+        projected vertices (u, v, third coordinate)). Keyed by the frame's name
+        (v0.41.0: any direction, not only the axes)."""
+        g = self._grids.get(frame.name)
         if g is not None:
             return g
-        iu, iv = _UV[k]
-        cu = max((self.hi[iu] - self.lo[iu]) / self.cells, 1e-9)
-        cv = max((self.hi[iv] - self.lo[iv]) / self.cells, 1e-9)
+        proj = [frame.to2d(p) + (frame.coord(p),) for p in self.v]
+        lo2 = (min(p[0] for p in proj), min(p[1] for p in proj))
+        hi2 = (max(p[0] for p in proj), max(p[1] for p in proj))
+        cu = max((hi2[0] - lo2[0]) / self.cells, 1e-9)
+        cv = max((hi2[1] - lo2[1]) / self.cells, 1e-9)
         cells = {}
 
         def ix(x, i, c):
-            return max(0, min(self.cells - 1, int((x - self.lo[i]) / c)))
+            return max(0, min(self.cells - 1, int((x - lo2[i]) / c)))
         for n, tri in enumerate(self.t):
-            pts = [self.v[i] for i in tri]
-            i0, i1 = ix(min(p[iu] for p in pts), iu, cu), ix(max(p[iu] for p in pts), iu, cu)
-            j0, j1 = ix(min(p[iv] for p in pts), iv, cv), ix(max(p[iv] for p in pts), iv, cv)
+            pts = [proj[i] for i in tri]
+            i0, i1 = ix(min(p[0] for p in pts), 0, cu), ix(max(p[0] for p in pts), 0, cu)
+            j0, j1 = ix(min(p[1] for p in pts), 1, cv), ix(max(p[1] for p in pts), 1, cv)
             for i in range(i0, i1 + 1):
                 for j in range(j0, j1 + 1):
                     cells.setdefault((i, j), []).append(n)
-        g = (cells, cu, cv, ix)
-        self._grids[k] = g
+        g = (cells, cu, cv, ix, proj)
+        self._grids[frame.name] = g
         return g
 
     def lift(self, frame, u, v):
         """Premier point du scan vu depuis l'observateur, à la verticale de (u, v)
         dans l'axe du repère : (point 3D, normale tournée vers l'observateur)."""
-        cells, cu, cv, ix = self._grid(frame.k)
-        iu, iv, k = frame.iu, frame.iv, frame.k
+        cells, cu, cv, ix, proj = self._grid(frame)
         best = None
-        for n in cells.get((ix(u, iu, cu), ix(v, iv, cv)), ()):
-            a, b, c = (self.v[i] for i in self.t[n])
-            d = (b[iv] - c[iv]) * (a[iu] - c[iu]) + (c[iu] - b[iu]) * (a[iv] - c[iv])
+        wv = frame.w()
+        for n in cells.get((ix(u, 0, cu), ix(v, 1, cv)), ()):
+            a, b, c = (proj[i] for i in self.t[n])
+            d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
             if abs(d) < 1e-15:
                 continue
-            l1 = ((b[iv] - c[iv]) * (u - c[iu]) + (c[iu] - b[iu]) * (v - c[iv])) / d
-            l2 = ((c[iv] - a[iv]) * (u - c[iu]) + (a[iu] - c[iu]) * (v - c[iv])) / d
+            l1 = ((b[1] - c[1]) * (u - c[0]) + (c[0] - b[0]) * (v - c[1])) / d
+            l2 = ((c[1] - a[1]) * (u - c[0]) + (a[0] - c[0]) * (v - c[1])) / d
             l3 = 1.0 - l1 - l2
             if min(l1, l2, l3) < -1e-9:
                 continue
-            w = l1 * a[k] + l2 * b[k] + l3 * c[k]
+            w = l1 * a[2] + l2 * b[2] + l3 * c[2]
             if best is None or w * frame.sign > best[0]:
                 nrm = self.normals[n]
-                if nrm[k] * frame.sign < 0:
+                if _dot(nrm, wv) < 0:
                     nrm = (-nrm[0], -nrm[1], -nrm[2])
                 best = (w * frame.sign, frame.to3d(u, v, w), nrm)
         return None if best is None else (best[1], best[2])
@@ -891,10 +951,11 @@ class Lifter:
         handle dragged stays under the mouse), or None."""
         if ray is None:
             return None
-        (o, d), k = ray, self.frame.k
-        if abs(d[k]) < 1e-9:
+        (o, d), a = ray, self.frame.axis_vector()
+        dk = _dot(d, a)
+        if abs(dk) < 1e-9:
             return None
-        t = (depth - o[k]) / d[k]
+        t = (depth - _dot(o, a)) / dk
         q = (o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t)
         return self.frame.to2d(q)
 
@@ -910,8 +971,7 @@ class Lifter:
             eye, look, ortho = self.view
             sv = pose3d._unit(pose3d._mul(look, -1.0)) if ortho else pose3d._unit(pose3d._sub(eye, p3))
             if sv is not None:
-                c = max(abs(pose3d._dot(sv, n)), 0.35)
-                return pose3d._add(p3, pose3d._mul(sv, d / c))
+                return pose3d._add(p3, pose3d.offset_vector(sv, tuple(n), d))   # v0.41.0: far side too
         return (p3[0] + n[0] * d, p3[1] + n[1] * d, p3[2] + n[2] * d)
 
     def remember_data(self, data):
@@ -1017,8 +1077,9 @@ class Lifter:
             return False
         fr = self.frame
         eps = 1e-9 * (getattr(s, "size", 1.0) or 1.0)
-        return (p[0] < lo[fr.iu] - eps or p[0] > hi[fr.iu] + eps
-                or p[1] < lo[fr.iv] - eps or p[1] > hi[fr.iv] + eps)
+        lo2, hi2 = fr.box2d(lo, hi)
+        return (p[0] < lo2[0] - eps or p[0] > hi2[0] + eps
+                or p[1] < lo2[1] - eps or p[1] > hi2[1] + eps)
 
     def to3d(self, p, fallback=None):
         """Point 3D décalé. Hors du mesh : profondeur `fallback` (ou 0), sans décalage."""
@@ -1069,7 +1130,7 @@ class Lifter:
                 q3, n = max(hits, key=lambda h: fr.depth(h[0]))
                 if _dot(n, w) < 0.5:
                     n = w  # bord vertical : décalage dans l'axe, pas sur le côté
-                return (fr.to3d(p[0], p[1], q3[fr.k]), n)
+                return (fr.to3d(p[0], p[1], fr.coord(q3)), n)
         return None
 
     def lift_all(self, points, near=True):
@@ -1125,7 +1186,7 @@ class Lifter:
             if out[i] is not None:
                 last = i
             nxt[i] = last
-        k = self.frame.k
+        coord = self.frame.coord
         filled = list(out)
         mid = self.mid_depth()
         for i, p in enumerate(points):
@@ -1134,7 +1195,7 @@ class Lifter:
                 a, b = prev[i], nxt[i]
                 j = a if b is None or (a is not None and i - a <= b - i) else b
                 if j is not None:
-                    w = out[j][k]
+                    w = coord(out[j])
                 filled[i] = self.frame.to3d(p[0], p[1], w)
         return filled
 
@@ -1147,7 +1208,8 @@ class Lifter:
         lo, hi = getattr(scan, "lo", None), getattr(scan, "hi", None)
         if scan is None or lo is None or hi is None:
             return 0.0
-        return 0.5 * (lo[self.frame.k] + hi[self.frame.k])
+        c0, c1 = self.frame.coord_range(lo, hi)
+        return 0.5 * (c0 + c1)
 
     def to2d(self, p3):
         """Point 3D -> (u, v) du repère courant (sol : (x, z))."""
@@ -1210,15 +1272,15 @@ class Lifter:
                 base.append(tuple(anchors[i][0]))
                 continue
             if guide[i] is not None:
-                base.append(fr.to3d(p[0], p[1], guide[i][0][fr.k]))
+                base.append(fr.to3d(p[0], p[1], fr.coord(guide[i][0])))
                 continue
             a = max((k for k in known if k < i), default=None)
             b = min((k for k in known if k > i), default=None)
             if a is None or b is None:
-                w = guide[a if b is None else b][0][fr.k]
+                w = fr.coord(guide[a if b is None else b][0])
             else:
                 t = (acc[i] - acc[a]) / max(acc[b] - acc[a], 1e-12)
-                w = guide[a][0][fr.k] + (guide[b][0][fr.k] - guide[a][0][fr.k]) * t
+                w = fr.coord(guide[a][0]) + (fr.coord(guide[b][0]) - fr.coord(guide[a][0])) * t
             base.append(fr.to3d(p[0], p[1], w))
         # v0.40.5 (Romain, 7 déc 10 h 35: « les points de force sont bien snap sur le
         # mesh [...] les points de segmentation doivent surtout interpoler entre 2
@@ -1257,7 +1319,7 @@ class Lifter:
             return None
         from . import pose3d
         fr = self.frame
-        est = fr.to3d(p[0], p[1], near3[fr.k])
+        est = fr.to3d(p[0], p[1], fr.coord(near3))
         if self.view is None:
             return None
         eye, look, ortho = self.view
@@ -1396,9 +1458,8 @@ class Lifter:
             d = new
         out = []
         for p, r, v in zip(pts3, raw, d):
-            q = list(p)
-            q[fr.k] += (v - r) * fr.sign
-            out.append(tuple(q))
+            ax = fr.axis_vector()
+            out.append(tuple(p[i] + ax[i] * (v - r) * fr.sign for i in range(3)))
         return out
 
     def missing(self, points):
@@ -1496,14 +1557,17 @@ def beside_scan(lifter, origin, direction, margin=0.3):
     if scan is None or lo is None or hi is None:
         return None
     fr = lifter.frame
-    k = fr.k
-    if abs(direction[k]) < 1e-9:
+    a = fr.axis_vector()
+    dk = _dot(direction, a)
+    if abs(dk) < 1e-9:
         return None
-    w0 = 0.5 * (lo[k] + hi[k])
-    t = (w0 - origin[k]) / direction[k]
+    c0, c1 = fr.coord_range(lo, hi)
+    w0 = 0.5 * (c0 + c1)
+    t = (w0 - _dot(origin, a)) / dk
     q = tuple(origin[i] + direction[i] * t for i in range(3))
     u, v = fr.to2d(q)
     m = margin * (getattr(scan, "size", None) or max(hi[i] - lo[i] for i in range(3)))
-    if not (lo[fr.iu] - m <= u <= hi[fr.iu] + m and lo[fr.iv] - m <= v <= hi[fr.iv] + m):
+    lo2, hi2 = fr.box2d(lo, hi)
+    if not (lo2[0] - m <= u <= hi2[0] + m and lo2[1] - m <= v <= hi2[1] + m):
         return None
     return (u, v)

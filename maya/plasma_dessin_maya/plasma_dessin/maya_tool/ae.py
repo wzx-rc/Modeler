@@ -75,7 +75,8 @@ def describe(text):
         extra.append("%d rounded corner%s" % (len(d["fillets"]), "s" if len(d["fillets"]) > 1 else ""))
     surf = d.get("surface") or {}
     if surf.get("source"):
-        extra.append("on %s %s" % (surf["source"].split("|")[-1], surf.get("axis", "")))
+        extra.append(("on %s %s" % (surf["source"].split("|")[-1], "" if str(surf.get("axis", "")).startswith("@")
+                                    else surf.get("axis", ""))).strip())
     elif surf.get("plane"):
         extra.append("on a flat plane")
     if extra:

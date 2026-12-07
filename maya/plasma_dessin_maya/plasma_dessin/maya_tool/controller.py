@@ -989,11 +989,15 @@ class Controller:
         if n[0] * d[0] + n[1] * d[1] + n[2] * d[2] > 0:
             n = (-n[0], -n[1], -n[2])
         if self.side_free:
-            # v0.40.9: the drawing is kept flat as seen from the view, not from
-            # the surface under the first click (a shape on the front of a sphere
-            # begun on its flank was kept from the side, and folded).
-            n = (-d[0], -d[1], -d[2])
-        side = surf_core.side_facing(n)
+            # v0.41.0 (Romain, 7 déc 12 h 44: « dessin tout en 3D, sans aucun axe »):
+            # no axis of the world: the new drawing is kept flat as seen from the
+            # view of its first click (then in its own plane when saved, see
+            # session._refit_frame). In edit mode a click changes nothing.
+            if not s.drawing:
+                return
+            side = surf_core.Frame.free_name((-d[0], -d[1], -d[2]))
+        else:
+            side = surf_core.side_facing(n)
         if side != lf.frame.name:
             lf.set_frame(side)
             self.scene.invalidate()
@@ -1058,8 +1062,7 @@ class Controller:
             self._grid, self._quad, self._cells = [], [], []
             return
         half = half or plane.size * 0.15
-        along = [0.0, 0.0, 0.0]
-        along[lifter.frame.iu] = 1.0
+        along = list(lifter.frame.u_vector())
         pts = scan_footprint(lifter.scan)
         if pts:
             # v0.30.0: the plane covers the whole scan, not a patch around the click.
