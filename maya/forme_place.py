@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.15.0"
+VERSION = "0.15.1"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -3959,9 +3959,12 @@ def rt_mask_assign(faces, on):
     if on:
         cmds.sets(faces, e=True, forceElement=rt_mask_sg())
         return
-    by = {}
+    by, seen = {}, {}
     for f in faces:
-        sh = _rt_shape_of(f.split(".f[", 1)[0])
+        o = f.split(".f[", 1)[0]
+        if o not in seen:
+            seen[o] = _rt_shape_of(o)
+        sh = seen[o]
         if sh is not None:
             by.setdefault(sh, []).append(f)
     for sh, fs in by.items():
@@ -4221,6 +4224,10 @@ class Retopo(QtCore.QObject):
         self._mask_timer.setInterval(400)
         self._mask_timer.timeout.connect(self._mask_refresh)
         self._mmb = None          # a middle-button press on a point: its fillet
+        self._mask_take_timer = QtCore.QTimer(self)
+        self._mask_take_timer.setSingleShot(True)
+        self._mask_take_timer.setInterval(250)
+        self._mask_take_timer.timeout.connect(self._mask_take)
         self.chain_start = None   # the line's first point (clicked again: the line is closed)
         self.chain_edges = 0      # the curves the line has made so far
         self.chain_plane = None   # the plane that line is held on
@@ -4337,6 +4344,19 @@ class Retopo(QtCore.QObject):
                 pass
         return out
 
+    def _net_shown(self, on):
+        g = rt_group(make=False)
+        if g is not None:
+            try:
+                _no_undo(cmds.setAttr, g + ".visibility", bool(on))
+            except Exception:
+                pass
+        if self.overlay is not None:
+            if on:
+                self.overlay.show()
+            else:
+                self.overlay.hide()
+
     def paint_mask(self, mode):
         """Maya's Paint Selection tool on the scan's faces: what is painted is
         masked (black), or with "erase" given back. None: back to the net."""
@@ -4356,7 +4376,12 @@ class Retopo(QtCore.QObject):
                 cmds.setToolTo("selectSuperContext")
             except Exception:
                 pass
+            self._net_shown(True)
             self._mask_refresh()
+            try:
+                self._draw(active_view())
+            except Exception:
+                pass
             return
         if not self.on:
             self.start()
@@ -4366,6 +4391,7 @@ class Retopo(QtCore.QObject):
             self._say("Nothing to paint on: pick or import a scan first")
             return
         self.painting = mode
+        self._net_shown(False)                    # (only the scan while painting: lighter, and nothing in the way)
         tr = []
         for sh in shapes:
             par = cmds.listRelatives(sh, parent=True, fullPath=True) or []
@@ -4391,14 +4417,20 @@ class Retopo(QtCore.QObject):
     def _mask_selected(self, *_):
         if self.painting is None or self._mask_busy:
             return
-        QtCore.QTimer.singleShot(0, self._mask_take)
+        self._mask_take_timer.start()             # (once the stroke pauses: one assignment for the whole stroke)
 
     def _mask_take(self):
         if self.painting is None or self._mask_busy:
             return
         shapes = set(self._mask_shapes())
         try:
-            sel = [f for f in (cmds.ls(sl=True) or []) if ".f[" in f and _rt_shape_of(f.split(".f[", 1)[0]) in shapes]
+            sel = [f for f in (cmds.ls(sl=True) or []) if ".f[" in f]
+            objs = {}
+            for f in sel:
+                o = f.split(".f[", 1)[0]
+                if o not in objs:
+                    objs[o] = _rt_shape_of(o) in shapes    # (one look per object, not per face)
+            sel = [f for f in sel if objs[f.split(".f[", 1)[0]]]
         except Exception:
             sel = []
         if not sel:
@@ -4411,7 +4443,8 @@ class Retopo(QtCore.QObject):
             traceback.print_exc()
         finally:
             self._mask_busy = False
-        self._mask_timer.start()
+        if self.painting is None:
+            self._mask_timer.start()              # (while painting, the net waits: read when Paint is let go)
 
     def _mask_refresh(self):
         """The mask read again, the net laid over it again."""
@@ -4426,7 +4459,16 @@ class Retopo(QtCore.QObject):
         sg = rt_mask_sg(make=False)
         if sg is None:
             return
-        faces = [m for m in (cmds.sets(sg, q=True) or []) if ".f[" in m and _rt_shape_of(m.split(".f[", 1)[0]) in shapes]
+        seen = {}
+        faces = []
+        for m in cmds.sets(sg, q=True) or []:
+            if ".f[" not in m:
+                continue
+            o = m.split(".f[", 1)[0]
+            if o not in seen:
+                seen[o] = _rt_shape_of(o) in shapes
+            if seen[o]:
+                faces.append(m)
         rt_mask_assign(faces, False)
         self._mask_refresh()
 
@@ -4689,6 +4731,8 @@ class Retopo(QtCore.QObject):
             return
         if shift is not None:
             pr["shift"] = bool(shift)              # (Shift can be pressed or let go along the drag)
+        if self.linear:
+            pr["shift"] = True                     # (Linear: a drag draws a straight line, as with Shift)
         if pr["mode"] is None:
             if math.hypot(x - pr["x"], y - pr["y"]) / view.scale < RT_DRAG_PX:
                 return
@@ -4759,6 +4803,8 @@ class Retopo(QtCore.QObject):
             return
         if shift is not None:
             pr["shift"] = bool(shift)
+        if self.linear and pr["mode"] == "stroke":
+            pr["shift"] = True
         if pr["mode"] is None and pr.get("ctrl") and not pr["shift"] and pr["hot"] is not None \
                 and pr["hot"][0] in ("node", "mid", "edge"):
             # Ctrl + click on a point or a curve: it goes (as Delete over it); Ctrl + drag still draws from it
@@ -5310,6 +5356,9 @@ class Retopo(QtCore.QObject):
     def _draw(self, view=None, light=False):
         ov = self.overlay
         if view is None or ov is None:
+            return
+        if self.painting is not None:
+            ov.hide()                             # (painting the mask: the net is hidden)
             return
         if view is not self._view:
             self._view, self._cam = view, None
@@ -7178,6 +7227,7 @@ def _selftest_retopo(step, shot):
     w.rt_mask.buttons()[0].setChecked(True)
     QtWidgets.QApplication.processEvents()
     ctx = cmds.currentCtx()
+    hidden = not cmds.getAttr("|" + RT_GROUP + ".visibility") and not rt.overlay.isVisible()
     cmds.select(["%s.f[%d]" % (shape, int(f)) for f in pick], replace=True)
     rt._mask_take()
     rt._mask_refresh()
@@ -7185,11 +7235,13 @@ def _selftest_retopo(step, shot):
     black = len(cmds.ls(cmds.sets(RT_MASK_SG, q=True) or [], flatten=True)) == len(pick)
     step("retopo: Mask Paint: Maya's paint selection on the scan, painted faces black and read as masked",
          ctx == "artSelectContext" and len(pick) > 0 and masked and black and not cmds.ls(sl=True)
-         and rt.counts()[0] == 1, ctx=ctx, faces=int(len(pick)), masked=masked, black=black)
+         and rt.counts()[0] == 1 and hidden, ctx=ctx, faces=int(len(pick)), masked=masked, black=black,
+         net_hidden=hidden)
     shot("rt-8-mask")
     w.rt_mask.buttons()[0].setChecked(False)
     QtWidgets.QApplication.processEvents()
-    back = rt.painting is None and rt.on and cmds.currentCtx() != "artSelectContext"
+    back = rt.painting is None and rt.on and cmds.currentCtx() != "artSelectContext" \
+        and bool(cmds.getAttr("|" + RT_GROUP + ".visibility"))
     w._retopo_do(rt.clear_mask)
     step("retopo: Paint off: back to the net; Clear mask: no face masked", back
          and not rt.surf.any_mask() and not cmds.sets(RT_MASK_SG, q=True), ctx=cmds.currentCtx())
