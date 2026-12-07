@@ -1,0 +1,36 @@
+﻿Essai 0.39.0 sur la tete HEAD_GPT_Origin, vue 3/4 sur la plaque du viseur, Snap coche, Front +Z, Auto side off. 0 erreur, code 0.
+Deux lancements : racine = lancement 1 (tout) ; lancement2/ = Round et Pen seulement, parce que ma mesure du trace affiche avait pris la ligne fantome vers le curseur (Pen) et que le clic ailleurs n'avait pas sorti de l'edition (Round).
+
+Palette : rangee Mode visible avec Points, Pen, Round, Arcs, Lazy (p_palette_mode.png).
+
+1. Round (5 clics + clic exact sur le 1er point : ferme)
+  rayon par defaut 0,62 cm ; apres la poignee sable tiree de 45 px : 1,45 cm (rayon max du coin qui porte la poignee : 1,32 cm) ; enregistre radius 1,446, mode rounded
+  ecart edition / enregistre : 0 cm
+  ancres enregistrees : 0 ; ligne devant le scan : mediane 0,82 cm, 69 points sur 70 a plus de 0,5 cm, pire 1,37 cm ; 0 derriere
+  angle max 85,4 deg, 5 angles > 45 deg ; saut 0,56 cm
+  sortie par un clic ailleurs : non au lancement 1 (message "Draw Curve ready: W to validate", sortie par W), oui au lancement 2, meme pixel
+
+2. Pen (2 clics, 2 clics-glisses de 70 px)
+  coins aux points 0 et 1 (pas de poignee), poignees aux points 2 et 3
+  Ctrl + glisser la poignee sortante du point 2 : elle bouge de 0,80 cm, l'autre de 0,00 cm ; tin enregistre
+  ecart edition / enregistre : 0 cm (lancement 2)
+  4 ancres sur 4 ; angle max 58,7 deg, 2 angles > 45 deg ; 0 derriere ; devant > 0,5 cm : 9 sur 53, pire 3,50 cm
+
+3. Arcs (5 clics, le 4e en Maj + clic)
+  ligne 2D : angle max 11,07 deg ; aux points cliques 5,54 / 5,54 / 4,32 deg (la moitie du pas de l'arc : tangent, pas de coin)
+  aretes : 1er morceau droit 7,35 cm ; arc de 15 aretes de 0,2022 cm (toutes egales) ; morceau droit Maj 4,46 cm ; arc de 4 aretes de 0,7408 cm (toutes egales)
+  le point Maj + clic est deplace sur la tangente (voulu) : 4 ancres sur 5
+  ecart edition / enregistre : 0 cm ; en 3D angle max 39,2 deg, 0 angle > 45 deg ; 0 derriere ; devant > 0,5 cm : 15 sur 61, pire 3,56 cm
+
+4. Lazy (trait de 121 points avec zigzag de +/- 5 px, revenu au depart : 2146 px contre 1746 px sans zigzag)
+  17 points, ferme au relache ; message "Draw Curve, Auto Path: closed loop of 17 points" (dit Auto Path, pas Lazy)
+  ecart edition / enregistre : 0 cm ; 17 ancres sur 17
+  angle max 104,3 deg, 8 angles > 45 deg ; 0 derriere ; devant > 0,5 cm : 10 sur 136, pire 0,80 cm
+  (Auto Path 0.38.6, meme trajet sans zigzag : 32 points, 123,8 deg, 5 angles > 45 deg)
+
+5. Freehand (0.38.7 -> 0.39.0)
+  a W : ancres 166/166 -> 43/166 (1 sur 4) ; angles > 45 deg 18 -> 8 ; angle max 146,8 -> 147,7 deg ; ecart affiche / enregistre 0 cm ; au trait brut 9,4 -> 7,6 px ; devant > 0,5 cm 16 sur 166, pire 0,94 cm
+  apres Segments 166 -> 156 : ancres 2/156 -> 40/156 ; angle max 150,9 -> 145,5 deg ; angles > 45 deg 4 -> 6 ; au trait brut 25,9 -> 8,0 px ; devant pire 3,85 -> 0,82 cm
+
+Devant / derriere : sur le rayon de la camera de l'essai (au bord de la plaque le rayon peut toucher ce qui est derriere).
+En edition d'une courbe ouverte (Pen, Arcs), les captures montrent le trait fantome vers le curseur, gare en haut a gauche.
