@@ -46,6 +46,10 @@ def _prepare(text):
         return None
     surf = d.get("surface") or {}
     dots = surf.get("points3d") or [[p[0], 0.0, p[1]] for p in d.get("points", [])]
+    if not surf.get("points3d") and d.get("heights") and len(d.get("draw3d") or ()) == len(dots):
+        # v0.40.3 (Romain, 7 déc 9 h 57: « encore des points d'accroche visibles »):
+        # points raised above the ground, their dots on the raised line
+        dots = d["draw3d"]
     line = d.get("draw3d") or dots
     cd = d.get("classic") if d.get("type") == "classic" else None
     if isinstance(cd, dict) and cd.get("points"):

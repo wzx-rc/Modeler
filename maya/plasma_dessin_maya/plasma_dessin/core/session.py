@@ -2642,6 +2642,12 @@ class Session:
         if p.pen_fillet_max(i) <= 0:
             self._warn("This point cannot be rounded (an end, or a flat point)")
             return True
+        if (any(abs(c) > 1e-12 for c in p.tangents.get(i, (0.0, 0.0))) or i in p.tin) and i not in p.fillets:
+            # v0.40.4 (Romain, 7 déc 9 h 57: « le Fillet point ne marche pas si c'est
+            # un point avec déjà un Bézier [...] il réinitialise le point sans
+            # poignées »): a smooth point becomes a corner first, then it rounds
+            p.tangents[i] = (0.0, 0.0)
+            p.tin.pop(i, None)
         self.gesture = {"mode": "pen_round", "index": i, "r0": p.fillets.get(i, 0.0),
                         "d0": geo.dist(ev.world, p.points[i]) if ev.world is not None else 0.0,
                         "dragging": False, "press": ev.screen}

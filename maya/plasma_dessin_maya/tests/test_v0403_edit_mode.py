@@ -135,6 +135,36 @@ class EditMode(unittest.TestCase):
         self.assertIsNotNone(s.pending)
 
 
+class PenRoundSmoothPoint(unittest.TestCase):
+    def test_bezier_point_reset_then_rounded(self):
+        s, _ = session()
+        s.draw_with(CURVE)
+        s.set_curve_mode("pen")
+        click(s, 40, 40)
+        drag(s, 240, 40, 300, 40)                 # a smooth point (its handles)
+        click(s, 240, 200)
+        self.assertIn(1, s.pending.tangents)
+        self.assertGreater(abs(s.pending.tangents[1][0]), 0)
+        s.on_move(ev(s, 240, 40, shift=True))
+        s.on_press(ev(s, 240, 40, shift=True))
+        for k in range(1, 5):
+            s.on_move(ev(s, 240 - 10 * k, 40 + 10 * k, shift=True))
+        s.on_release(ev(s, 200, 80, shift=True))
+        self.assertEqual(s.pending.tangents[1], (0.0, 0.0))
+        self.assertGreater(s.pending.fillets.get(1, 0.0), 0.0)
+
+
+class DotsOfRaisedLines(unittest.TestCase):
+    def test_dots_on_the_raised_line(self):
+        from plasma_dessin.maya_tool import dessin_vue
+        import json
+        data = {"type": "curve", "points": [[0, 0], [1, 0]], "closed": False, "heights": {"1": 2.0},
+                "draw3d": [[0, 0, 0], [1, 2, 0]]}
+        prep = dessin_vue._prepare(json.dumps(data))
+        dots = prep[0] if isinstance(prep, tuple) else prep["dots"]
+        self.assertEqual([list(q) for q in dots][1], [1, 2, 0])
+
+
 class GroundHeights(unittest.TestCase):
     def test_up_arrow_raises_the_point(self):
         s, scene = session()
