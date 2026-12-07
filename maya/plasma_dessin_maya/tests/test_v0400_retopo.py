@@ -186,3 +186,44 @@ class RoundedBoxTemplate(unittest.TestCase):
         self.assertIsNone(gabarits.rounded_box([(0, 0), (4, 0), (4, 3), (0, 3)]))
         circle = [(math.cos(t * math.pi / 12), math.sin(t * math.pi / 12)) for t in range(24)]
         self.assertIsNone(gabarits.rounded_box(circle))
+
+
+class PointManipulator(unittest.TestCase):
+    """v0.40.2 (Romain, 7 déc 9 h 17): a small manipulator with axes on the
+    selected point of a Curve, to move it."""
+
+    def pen(self):
+        s, _ = new_session(grid_snap=False, point_snap=False)
+        s.set_tool(CURVE)
+        s.set_curve_mode("pen")
+        for x, y in ((40, 40), (240, 40), (240, 200)):
+            click(s, x, y)
+        return s
+
+    def test_click_on_a_point_shows_it(self):
+        s = self.pen()
+        click(s, 240, 40)
+        self.assertEqual(s.point_sel, 1)
+        ov = s._overlay()
+        self.assertIsNotNone(ov.gizmo)
+        self.assertEqual(ov.gizmo["at"], s.pending.points[1])
+
+    def test_arrow_moves_along_its_axis_only(self):
+        from tests.test_core import SCALE
+        s = self.pen()
+        click(s, 240, 40)
+        before = s.pending.points[1]
+        drag(s, 240 + 40, 40, 240 + 80, 40 + 15, steps=4)      # on the U arrow, hand a bit off
+        after = s.pending.points[1]
+        self.assertAlmostEqual(after[0] - before[0], 40 / SCALE, places=6)
+        self.assertAlmostEqual(after[1], before[1], places=9)
+        drag(s, 280, 40 + 40, 280 - 10, 40 + 70, steps=4)      # the V arrow
+        self.assertAlmostEqual(s.pending.points[1][1] - before[1], 30 / SCALE, places=6)
+        self.assertAlmostEqual(s.pending.points[1][0], after[0], places=9)
+
+    def test_gone_with_its_drawing(self):
+        s = self.pen()
+        click(s, 240, 40)
+        s.on_key(VALIDATE)
+        self.assertIsNone(s.point_sel)
+        self.assertIsNone(s._overlay().gizmo)

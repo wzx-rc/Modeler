@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.40.1)
+# PLASMA · Force Lines (v0.40.2)
+
+Fait en v0.40.2 (Romain, 7 déc 9 h 17) : **manipulateur de point de Curve** : un clic sur un point de la Curve en cours le sélectionne, deux flèches de 56 px apparaissent (axes U / V du plan de dessin, couleurs des axes Maya, jaune au survol) ; glisser une flèche déplace le point sur cet axe seul, un Ctrl+Z par déplacement. WZX_Retopo_0.1.2. 500 tests.
 
 Fait en v0.40.1 (Romain, 7 déc 9 h 10-9 h 12) : **Pen**, un point arrondi a une poignée orange sur son arc (glisser = rayon, jusqu'au point = vif ; Ctrl + glisser = segments de cet arrondi seul, enregistrés par point) ; **couleurs** : traits et icônes de l'Outliner vert-jaune #cbcd28, maillages bleu #00abee, poignées orange, palette WZX Retopo aux mêmes couleurs (WZX_Retopo_0.1.1) ; **Fill, gabarit « boîte arrondie »** (`core/gabarits.py`, le découpage de l'IA du banc devenu règle) : contour convexe à 4 côtés droits + 4 arcs = coins en 3 patchs, bandes, grille (bord gardé, 53-72° hors Maya, planche `captures/fill_gabarit_boite_arrondie_v0401.png`). 497 tests.
 

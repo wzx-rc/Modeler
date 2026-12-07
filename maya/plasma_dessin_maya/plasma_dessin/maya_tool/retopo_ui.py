@@ -118,6 +118,7 @@ SHORTCUTS = ("W / Enter: apply   Esc: cancel   Ctrl+Z: undo a point\n"
              "Pen: click = corner, click-drag = smooth point, click the first point = close\n"
              "Shift + drag a point: round it   Ctrl + drag: segments\n"
              "Orange handle of a rounded point: drag = radius, Ctrl + drag = its segments\n"
+             "Click a point: arrows, drag one = move along that axis\n"
              "Middle drag: move a point   Click a line: edit it")
 
 
@@ -670,7 +671,8 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                     if s.editing is not None or len(p.points) >= 2 else "Next point...  W applies, Esc cancels.")
         elif active and s.tool in self.tool_buttons:
             hint = {CURVE: "Pen: click = corner, click-drag = smooth point. Shift + drag a point: round it;\n"
-                           "its orange handle: drag = radius, Ctrl + drag = segments.",
+                           "its orange handle: drag = radius, Ctrl + drag = segments.\n"
+                           "Click a point: drag an arrow to move it along that axis.",
                     CIRCLE: "Circle: click the start, drag the size.",
                     RECT: "Rectangle: click two opposite corners."}[s.tool]
         else:

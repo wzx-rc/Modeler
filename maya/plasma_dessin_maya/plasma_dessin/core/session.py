@@ -1015,6 +1015,14 @@ class Pending:
         return True, ""
 
 
+def _seg_dist(p, a, b):
+    """Distance from p to the segment a-b (screen pixels)."""
+    d = (b[0] - a[0], b[1] - a[1])
+    l2 = d[0] * d[0] + d[1] * d[1]
+    t = 0.0 if l2 < 1e-18 else max(0.0, min(1.0, ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2))
+    return math.hypot(p[0] - a[0] - d[0] * t, p[1] - a[1] - d[1] * t)
+
+
 @dataclass
 class Overlay:
     """Tout ce que la couche d'affichage doit dessiner. Coordonnées sol (x, z)."""
@@ -1050,6 +1058,7 @@ class Overlay:
     mode: str = ""   # « DESSIN LIBRE » ou « PLAN NET : ON », affiché en grand dans la vue
     classic: Optional[dict] = None   # Classic tool: curve (3D), closed, handles
     bevel3d: list = field(default_factory=list)   # v0.31.0: Bevel Path being edited, [(3D line, kind)]
+    gizmo: Optional[dict] = None   # v0.40.2: move manipulator of a Curve point {at, axes, hot}
 
 
 def _badge_anchor(p):
@@ -1185,6 +1194,9 @@ class Session:
         self.message = ""
         self.shift_held = False
         self._replaying = False   # v0.39.6: a Ctrl click of the Pen replayed at its release
+        self.point_sel = None        # v0.40.2: the Curve point that has the move manipulator
+        self._project = None         # projection of the last mouse event (manipulator size)
+        self._gizmo_hover = None
         self.unit = "cm"
         # Ligne guide : interne, elle oriente le remplissage sans en être un bord.
         self.guide = False
@@ -1229,6 +1241,8 @@ class Session:
                 self._bevel_handles(self.pending)
             except Exception:  # noqa: BLE001 - handles only, never blocks the edit
                 pass
+        if self.pending is None:
+            self.point_sel = None   # v0.40.2: the manipulator goes with its drawing
         if self.pending is None and self.pose_undo:
             self.pose_undo = []     # validated, cancelled or fully undone: a new drawing starts clean
         if self.on_change:
@@ -2100,9 +2114,82 @@ class Session:
             self.hover = None
             self._changed()
 
+    GIZMO_PX = 56.0
+
+    def _gizmo_point(self):
+        """v0.40.2 (Romain, 7 déc 9 h 17: « un petit manipulateur avec axes quand je
+        sélectionne un point de Curve pour pouvoir le déplacer »): the index of
+        the selected point of the Curve in progress or in edit, or None."""
+        p, i = self.pending, self.point_sel
+        if p is None or p.kind != CURVE or i is None or not 0 <= i < len(p.points):
+            return None
+        return i
+
+    def _gizmo_axes(self, project):
+        """The manipulator on screen: (centre, [(axis, tip, pixels per unit)]),
+        its two arrows along the drawing plane's axes, GIZMO_PX long; None."""
+        i = self._gizmo_point()
+        if i is None or project is None:
+            return None
+        c = self.pending.points[i]
+        sc = project(c)
+        if sc is None:
+            return None
+        pts = self.pending.points
+        span = max(max(q[0] for q in pts) - min(q[0] for q in pts),
+                   max(q[1] for q in pts) - min(q[1] for q in pts), 1e-6)
+        eps = 1e-3 * span
+        out = []
+        for a, d in enumerate(((1.0, 0.0), (0.0, 1.0))):
+            q = project((c[0] + d[0] * eps, c[1] + d[1] * eps))
+            if q is None:
+                continue
+            v = (q[0] - sc[0], q[1] - sc[1])
+            L = math.hypot(*v)
+            if L < 1e-9 or L / eps < 1e-9:
+                continue
+            ppu = L / eps
+            tip = (sc[0] + v[0] / L * self.GIZMO_PX, sc[1] + v[1] / L * self.GIZMO_PX)
+            out.append((a, tip, ppu))
+        return (sc, out) if out else None
+
+    def _gizmo_hit(self, ev):
+        """Axis of the manipulator under the cursor (0 or 1), or None. Its centre
+        is the point itself (a plain grab)."""
+        gz = self._gizmo_axes(ev.project)
+        if gz is None:
+            return None
+        sc, axes = gz
+        best = None
+        for a, tip, _ in axes:
+            d = _seg_dist(ev.screen, sc, tip)
+            if geo.dist(ev.screen, sc) > 12.0 and d <= 7.0 and (best is None or d < best[0]):
+                best = (d, a)
+        return None if best is None else best[1]
+
+    def _gizmo_press(self, ev):
+        a = self._gizmo_hit(ev)
+        if a is None:
+            return False
+        i = self._gizmo_point()
+        gz = self._gizmo_axes(ev.project)
+        sc, axes = gz
+        tip, ppu = next((t, q) for k, t, q in axes if k == a)
+        L = geo.dist(sc, tip) or 1.0
+        self._press_before = (copy.deepcopy(self.pending), self.editing)
+        self.gesture = {"mode": "axis", "axis": a, "index": i, "origin": self.pending.points[i],
+                        "press": ev.screen, "dir": ((tip[0] - sc[0]) / L, (tip[1] - sc[1]) / L),
+                        "ppu": ppu, "dragging": False}
+        self.message = "Move along %s" % ("U" if a == 0 else "V")
+        self._changed()
+        return True
+
     def on_press(self, ev):
         self.message = ""
         self.gesture = None
+        self._project = ev.project
+        if not ev.middle and not ev.ctrl and not ev.shift and self._gizmo_press(ev):
+            return
         if not ev.middle and not ev.ctrl and not ev.shift:
             # v0.37.0 (Romain, 21 h 32: « Les draw doivent être selectionnable en
             # click dessus (comme ds outliner) / Aussi auto edit mode après creation »)
@@ -2477,6 +2564,21 @@ class Session:
         s = self.settings
         g = self.gesture
         p = self.pending
+        self._project = ev.project
+        self._gizmo_hover = self._gizmo_hit(ev) if g is None else None
+        if g is not None and g["mode"] == "axis":
+            if p is not None and g["index"] < len(p.points):
+                dx, dy = ev.screen[0] - g["press"][0], ev.screen[1] - g["press"][1]
+                t = (dx * g["dir"][0] + dy * g["dir"][1]) / max(g["ppu"], 1e-12)
+                if abs(dx) + abs(dy) >= s.drag_px:
+                    g["dragging"] = True
+                o = g["origin"]
+                pos = (o[0] + t, o[1]) if g["axis"] == 0 else (o[0], o[1] + t)
+                self._set_point(g["index"], Target(pos, "free"))
+                p.sync()
+                self.message = "Moved %s along %s" % (self._fmt(abs(t)), "U" if g["axis"] == 0 else "V")
+            self._changed()
+            return
         self.cursor_world = ev.world      # v0.30.4: None off the scan (no snaps shown then)
         if ev.shift != self.shift_held:
             self.shift_held = ev.shift
@@ -3194,6 +3296,10 @@ class Session:
             self._changed()
             return
         s = self.settings
+        if g["mode"] == "axis":
+            self._push_undo()
+            self._changed()
+            return
         if g["mode"] == "ctrl_seg":
             # v0.39.6: a Ctrl click (no drag): a point placed without snapping, as before
             self._replaying = True
@@ -3248,6 +3354,8 @@ class Session:
             self._finish_stroke(g, ev)
         elif g["mode"] == "grab":
             i = g["index"]
+            if p.kind == CURVE and isinstance(i, int):
+                self.point_sel = i                # v0.40.2: the manipulator goes on it
             if isinstance(i, tuple) and i[0] == "prad" and p.fillets.get(i[1], 0.0) <= 1e-5:
                 p.fillets.pop(i[1], None)         # v0.40.1: dragged onto the point, sharp again
                 p.fillet_segs.pop(i[1], None)
@@ -5016,4 +5124,9 @@ class Session:
             ov.cursor_label = "%d segments" % p.segments
         elif p is not None and p.segmentable() and g is None and self.shift_held:
             ov.cursor_label = "Shift + middle drag: %d segments" % p.segments
+        gi = self._gizmo_point()
+        if gi is not None:
+            hot = g["axis"] if (g is not None and g["mode"] == "axis") else self._gizmo_hover
+            ov.gizmo = {"at": p.points[gi], "axes": [(1.0, 0.0), (0.0, 1.0)], "hot": hot,
+                        "px": self.GIZMO_PX}
         return ov

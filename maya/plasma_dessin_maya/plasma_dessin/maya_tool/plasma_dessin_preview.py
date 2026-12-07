@@ -99,6 +99,57 @@ def _perf(name, t0):
         pass
 
 
+
+AXIS_COLORS = (om.MColor((0.93, 0.27, 0.27, 1.0)), om.MColor((0.40, 0.85, 0.30, 1.0)),
+               om.MColor((0.25, 0.55, 1.0, 1.0)))
+AXIS_HOT = om.MColor((1.0, 0.92, 0.35, 1.0))
+
+
+def _draw_gizmo(dm, gz, pxc, w3c):
+    """Two arrows from the point, gz["px"] pixels long, the colour of the
+    world axis each one runs along (X red, Y green, Z blue), yellow when hot."""
+    at = gz["at"]
+    c = pxc(at)
+    if c is None:
+        return
+    a3 = w3c(at)
+    length = float(gz.get("px", 56.0))
+    eps = 1e-3
+    for k, (ux, uy) in enumerate(gz["axes"]):
+        q2 = (at[0] + ux * eps, at[1] + uy * eps)
+        t = pxc(q2)
+        if t is None:
+            continue
+        vx_, vy_ = t.x - c.x, t.y - c.y
+        L = (vx_ * vx_ + vy_ * vy_) ** 0.5
+        if L < 1e-9:
+            continue
+        vx_, vy_ = vx_ / L, vy_ / L
+        d3 = w3c(q2) - a3
+        comp = [abs(d3.x), abs(d3.y), abs(d3.z)]
+        col = AXIS_HOT if gz.get("hot") == k else AXIS_COLORS[comp.index(max(comp))]
+        tip = om.MPoint(c.x + vx_ * length, c.y + vy_ * length)
+        base = om.MPoint(c.x + vx_ * (length - 11.0), c.y + vy_ * (length - 11.0))
+        nx, ny = -vy_, vx_
+        dm.setColor(om.MColor((0.08, 0.10, 0.12, 1.0)))
+        dm.setLineWidth(5.0)
+        dm.line2d(om.MPoint(c.x + vx_ * 9.0, c.y + vy_ * 9.0), base)
+        dm.setColor(col)
+        dm.setLineWidth(2.6)
+        dm.line2d(om.MPoint(c.x + vx_ * 9.0, c.y + vy_ * 9.0), base)
+        tri = om.MPointArray([tip, om.MPoint(base.x + nx * 5.0, base.y + ny * 5.0),
+                              om.MPoint(base.x - nx * 5.0, base.y - ny * 5.0)])
+        try:
+            dm.mesh2d(omr.MUIDrawManager.kTriangles, tri)
+        except Exception:  # noqa: BLE001 - older draw managers: the outline
+            dm.line2d(tip, tri[1])
+            dm.line2d(tip, tri[2])
+            dm.line2d(tri[1], tri[2])
+    dm.setColor(om.MColor((0.08, 0.10, 0.12, 1.0)))
+    dm.rect2d(c, om.MVector(0, 1, 0), 5.0, 5.0, True)
+    dm.setColor(om.MColor((1.0, 0.55, 0.12, 1.0)))
+    dm.rect2d(c, om.MVector(0, 1, 0), 3.5, 3.5, True)
+
 class PreviewNode(omui.MPxLocatorNode):
     def __init__(self):
         omui.MPxLocatorNode.__init__(self)
@@ -501,6 +552,12 @@ class PreviewOverride(omr.MPxDrawOverride):
                 dm.setColor(accent)
                 dm.circle2d(s, 5.5, True)
 
+        # v0.40.2 (Romain, 7 déc 9 h 17): move manipulator of the selected Curve
+        # point, two arrows along the drawing plane, coloured like Maya's axes
+        gz = getattr(ov, "gizmo", None)
+        if gz:
+            _draw_gizmo(dm, gz, pxc, w3c)
+
         # Classic handles: always on top, a fixed size in pixels (SplitIt V2):
         # a dark ring under a green disc, white and bigger when hot, a square for
         # a sharp corner, a ring around the first point of an open curve.
@@ -733,7 +790,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.40.1", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.40.2", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,
