@@ -1,0 +1,376 @@
+{
+ "version": "0.38.7",
+ "etapes": [
+  {
+   "etape": "a_input_mesh",
+   "bouton_import_scantest": [],
+   "attribut_scan_test": false,
+   "slot_au_depart": {
+    "texte": "",
+    "placeholder": "no input mesh",
+    "bouton": "Pick",
+    "visible": true
+   },
+   "pick_sans_selection": {
+    "texte": "",
+    "message": "Select the input mesh in the view or the Outliner first, then Pick"
+   },
+   "import_s": 5.7,
+   "tete": "|HEAD_GPT_Origin1",
+   "sommets": 1190698,
+   "shading_avant": [
+    "tripo_convert_37f38baa_9aa1_4d75_a5bc_14c4d3bf1c33_shd_SG",
+    "tripo_convert_37f38baa_9aa1_4d75_a5bc_14c4d3bf1c33_shd_SG"
+   ],
+   "visible": true,
+   "pick_s": 0.1,
+   "slot_apres_pick": "HEAD_GPT_Origin1",
+   "message": "Source mesh: HEAD_GPT_Origin1. Drawings lie on it, offset by 0.1",
+   "lifter": {
+    "nom": "|HEAD_GPT_Origin1",
+    "actif": true,
+    "cote": "+Y"
+   },
+   "offset": 0.24,
+   "auto_side_au_depart": true,
+   "auto_side": false,
+   "snap_au_depart": {
+    "grid": true,
+    "lines": true,
+    "pas": 1.0
+   },
+   "snap": {
+    "grid": true,
+    "lines": true
+   },
+   "set_projection": "True",
+   "cote": "+Z",
+   "bbox": [
+    -27.1,
+    60.3,
+    -36.9,
+    27.1,
+    134.1,
+    36.9
+   ],
+   "port": [
+    3237,
+    1764
+   ]
+  },
+  {
+   "etape": "b_freehand_ferme",
+   "purge": [],
+   "freehand_auto": false,
+   "trait_points": 121,
+   "ecart_fin_debut_du_trait_px": 0.0,
+   "apres_le_trait": {
+    "outil": "freehand",
+    "pending": "freehand",
+    "points": 2,
+    "editing": null,
+    "message": "Stroke closed: 84 points  ·  Ctrl+click a point: remove it  ·  Shift + drag from a point: continue the stroke",
+    "actif": true
+   },
+   "ferme_au_relache": true,
+   "message_au_relache": "Stroke closed: 84 points  ·  Ctrl+click a point: remove it  ·  Shift + drag from a point: continue the stroke",
+   "points_de_controle": 84,
+   "segments_au_relache": 166,
+   "affiche_avant_W": {
+    "appels": 3,
+    "points_entree": 166,
+    "closed": true,
+    "points_ligne": 170
+   },
+   "touche_W": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_freehand_01"
+   ],
+   "apres_W": {
+    "outil": "freehand",
+    "pending": "freehand",
+    "points": 2,
+    "editing": "040BD90E-4C92-EDF0-9374-44BB5AC7278F",
+    "message": "Freehand validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done",
+    "actif": true
+   },
+   "edition_auto_apres_W": true,
+   "affiche_en_edition": {
+    "appels": 3,
+    "points_entree": 166,
+    "closed": true,
+    "points_ligne": 170
+   },
+   "enregistre_a_W": {
+    "ferme": true,
+    "points_enregistres": 166,
+    "points_de_ligne_draw3d": 170,
+    "ancres": 166,
+    "ancres_liste": 166,
+    "ecart_au_trait_brut_sur_le_scan_cm": {
+     "points": [
+      171,
+      121
+     ],
+     "max_a_la_ligne_cm": 0.6461
+    },
+    "offset": 0.24,
+    "ecart_max_au_trait_a_l_ecran_px": 9.4,
+    "ecart_affiche_vs_enregistre": {
+     "points": [
+      170,
+      170
+     ],
+     "max_point_a_point_cm": 0.0,
+     "max_a_la_ligne_cm": 0.0
+    },
+    "mesure": {
+     "points": 171,
+     "longueur_3d_cm": 25.91,
+     "pas_3d_max_cm": 0.41,
+     "saut_profondeur_max_cm": 0.401,
+     "profondeur_min_max": [
+      36.56,
+      40.16
+     ],
+     "z_min_max": [
+      24.4,
+      26.79
+     ],
+     "points_caches_derriere_le_scan": 0,
+     "points_hors_du_scan_a_l_ecran": 0,
+     "devant_le_scan_cm_min_median_max": [
+      0.006,
+      0.277,
+      0.686
+     ],
+     "angle_max_entre_segments_deg": 146.8,
+     "angles_de_plus_de_45_deg": 18
+    },
+    "marges": {
+     "points": 170,
+     "derriere_plus_de_0_5_cm": 0,
+     "devant_plus_de_0_5_cm": 18,
+     "pire_derriere_cm": -0.0,
+     "pire_devant_cm": 0.686
+    }
+   },
+   "segments_avant": {
+    "palette": 166,
+    "pending": 166,
+    "actif": true
+   },
+   "segments_apres": {
+    "palette": 156,
+    "pending": 156,
+    "message": "Freehand validated  ·  editing it: drag its handles, click elsewhere for the next one, W / Esc: done"
+   },
+   "affiche_apres_segments": {
+    "appels": 3,
+    "points_entree": 156,
+    "closed": true,
+    "points_ligne": 159
+   },
+   "apres_clic_ailleurs": {
+    "outil": "freehand",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Stroke too short: press and drag to draw",
+    "actif": true
+   },
+   "sorti_par_le_clic": true,
+   "enregistre_apres_segments_moins_10": {
+    "ferme": true,
+    "points_enregistres": 156,
+    "points_de_ligne_draw3d": 159,
+    "ancres": 2,
+    "ancres_liste": 156,
+    "ecart_au_trait_brut_sur_le_scan_cm": {
+     "points": [
+      160,
+      121
+     ],
+     "max_a_la_ligne_cm": 1.3859
+    },
+    "offset": 0.24,
+    "ecart_max_au_trait_a_l_ecran_px": 25.9,
+    "ecart_affiche_vs_enregistre": {
+     "points": [
+      159,
+      159
+     ],
+     "max_point_a_point_cm": 0.0,
+     "max_a_la_ligne_cm": 0.0
+    },
+    "mesure": {
+     "points": 160,
+     "longueur_3d_cm": 23.681,
+     "pas_3d_max_cm": 0.321,
+     "saut_profondeur_max_cm": 0.29,
+     "profondeur_min_max": [
+      36.47,
+      39.8
+     ],
+     "z_min_max": [
+      24.8,
+      26.45
+     ],
+     "points_caches_derriere_le_scan": 0,
+     "points_hors_du_scan_a_l_ecran": 0,
+     "devant_le_scan_cm_min_median_max": [
+      0.108,
+      0.369,
+      3.85
+     ],
+     "angle_max_entre_segments_deg": 150.9,
+     "angles_de_plus_de_45_deg": 4
+    },
+    "marges": {
+     "points": 159,
+     "derriere_plus_de_0_5_cm": 0,
+     "devant_plus_de_0_5_cm": 65,
+     "pire_derriere_cm": -0.0,
+     "pire_devant_cm": 3.85
+    }
+   }
+  }
+ ],
+ "erreurs": [],
+ "cibles_zone": [
+  [
+   -11.3,
+   117.4,
+   24.281
+  ],
+  [
+   -9.7,
+   120.7,
+   25.199
+  ],
+  [
+   -7.2,
+   119.9,
+   25.015
+  ],
+  [
+   -2.7,
+   119.6,
+   25.417
+  ],
+  [
+   -1.6,
+   117.3,
+   22.473
+  ]
+ ],
+ "espion_pose_sur": "lifter.drape_preview (instance, essai seulement)",
+ "plaque": {
+  "-11.1": [
+   117.51,
+   116.6,
+   24.70688247680664
+  ],
+  "-9.9": [
+   119.99,
+   117.0,
+   25.23375129699707
+  ],
+  "-7.2": [
+   119.6,
+   118.0,
+   26.07843017578125
+  ],
+  "-5.0": [
+   119.45,
+   117.9,
+   25.396690368652344
+  ],
+  "-2.6": [
+   119.09,
+   117.0,
+   25.104616165161133
+  ],
+  "-1.8": [
+   117.42,
+   116.7,
+   22.39943504333496
+  ]
+ },
+ "coins_boucle": [
+  [
+   -11.1,
+   117.512,
+   24.423
+  ],
+  [
+   -9.9,
+   119.988,
+   25.146
+  ],
+  [
+   -7.2,
+   119.6,
+   25.17
+  ],
+  [
+   -5.0,
+   119.453,
+   25.234
+  ],
+  [
+   -2.6,
+   119.091,
+   25.432
+  ],
+  [
+   -1.8,
+   117.418,
+   22.366
+  ],
+  [
+   -1.8,
+   116.7,
+   22.399
+  ],
+  [
+   -2.6,
+   117.0,
+   25.105
+  ],
+  [
+   -5.0,
+   117.9,
+   25.397
+  ],
+  [
+   -7.2,
+   118.0,
+   26.078
+  ],
+  [
+   -9.9,
+   117.0,
+   25.234
+  ],
+  [
+   -11.1,
+   116.6,
+   24.707
+  ]
+ ],
+ "termine": true
+}

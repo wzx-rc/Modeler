@@ -1,0 +1,19 @@
+﻿Essai 0.38.7 sur la tete, Freehand seul, meme vue et meme trajet que tete_v0386 (trait revenu sur son depart, 0 px). Snap coche. Un lancement, code 0, 0 erreur.
+
+A la validation (W), puis edition automatique
+  ferme au relache : oui ("Stroke closed: 84 points"), enregistre closed true
+  ancres : 166 sur 166 points (0.38.6 : 1)
+  ecart affiche / enregistre : 0 cm (0.38.6 : 0,19 cm) ; la vue demande maintenant la meme ligne (166 points, fermee)
+  ecart au trait brut de la souris releve sur le scan : 0,65 cm au plus (dont 0,24 cm d'offset), 9,4 px a l'ecran
+  angle max 146,8 deg (0.38.6 : 147,8) ; angles > 45 deg : 18 (0.38.6 : 5)
+  derriere > 0,5 cm : 0 ; devant > 0,5 cm : 18 sur 170, pire 0,69 cm
+
+Apres Segments 166 -> 156 (spin de la palette, pendant l'edition automatique apres W), sortie par un clic ailleurs
+  ancres : 2 sur 156 points
+  ecart affiche / enregistre : 0 cm
+  ecart au trait brut : 1,39 cm au plus, 25,9 px a l'ecran
+  angle max 150,9 deg ; angles > 45 deg : 4
+  derriere > 0,5 cm : 0 ; devant > 0,5 cm : 65 sur 159, pire 3,85 cm
+
+Captures : b1 avant W, b2 en edition, b3 apres Segments -10 en edition, b4 apres la sortie.
+Devant / derriere : sur le rayon de la camera de l'essai. Trace affiche : espion sur lifter.drape_preview (essai seulement).
