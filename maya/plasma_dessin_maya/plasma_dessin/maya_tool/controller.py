@@ -1648,7 +1648,22 @@ class Controller:
                 chosen = set()
         if chosen:
             # Des dessins sont sélectionnés : on ne remplit qu'entre eux.
+            every = comps
             comps = [c for c in comps if c["id"] in chosen]
+            # v0.41.8 (Romain, 7 déc 15 h 45: « gérer les edge draw partagés »): a
+            # selected open line that closes on a shape not selected takes it as
+            # its neighbour: only the line's side is filled, with the neighbour's
+            # points on the shared edge.
+            try:
+                from ..core import mitoyen
+                rest = [c for c in every if c["id"] not in chosen
+                        and c.get("type") not in ("tube_path", "bevel_path")]
+                for h in mitoyen.hosts_of([c for c in comps if not c.get("closed")], rest):
+                    ghost = dict(h)
+                    ghost["data"] = dict(h.get("data") or {}, context=True)
+                    comps.append(ghost)
+            except Exception:  # noqa: BLE001 - filled as before
+                log(traceback.format_exc())
         tubes = [c for c in comps if c.get("type") == "tube_path"]
         if tubes:
             # v0.32.0: Tube Paths are filled on their own, a tube of quads each.
@@ -1705,7 +1720,7 @@ class Controller:
         exact = lifter.plane is not None or not lifter.active
         planes = {"vertices": len(res.vertices),
                   "groups": [{"start": 0, "end": len(res.vertices), "exact": exact}]}
-        source = {"ids": [c["id"] for c in comps], "rings": int(rings), "respect": bool(respect_segments),
+        source = {"ids": [c["id"] for c in comps if not (c.get("data") or {}).get("context")], "rings": int(rings), "respect": bool(respect_segments),
                   "axis": lifter.frame.name if lifter.active else "+Y", "vertices": len(res.vertices),
                   "support": support, "size": size}
         if container:
@@ -2062,7 +2077,7 @@ class Controller:
         self._closing = info.get("closing")
         n = len(verts3)
         planes = {"vertices": n, "groups": [{"start": 0, "end": n, "exact": False}]}
-        source = {"ids": [c["id"] for c in comps], "rings": int(rings), "respect": bool(respect_segments),
+        source = {"ids": [c["id"] for c in comps if not (c.get("data") or {}).get("context")], "rings": int(rings), "respect": bool(respect_segments),
                   "axis": "3d", "vertices": n}
         if container:
             source["container"] = container
@@ -2119,7 +2134,7 @@ class Controller:
         self._lines_note = info.get("lines_note")
         n = len(verts3)
         planes = {"vertices": n, "groups": [{"start": 0, "end": n, "exact": False}]}
-        source = {"ids": [c["id"] for c in comps], "rings": int(rings), "respect": bool(respect_segments),
+        source = {"ids": [c["id"] for c in comps if not (c.get("data") or {}).get("context")], "rings": int(rings), "respect": bool(respect_segments),
                   "axis": "3d", "vertices": n}
         if container:
             source["container"] = container

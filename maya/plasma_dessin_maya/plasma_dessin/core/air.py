@@ -23,7 +23,7 @@ import math
 from .fill import FillError, is_guide, signed_area
 from .surface import _smallest_axis
 
-KEEP_DATA = ("segments", "role")
+KEEP_DATA = ("segments", "role", "context")
 
 
 def _sub(a, b):
@@ -630,10 +630,12 @@ def fill_on_scan(comps3, hit, offset, rings=0, respect_segments=True, density=No
                 best = (d, tuple(pa[k] + (pb[k] - pa[k]) * t for k in range(3)))
         return best[1] if best else None
     border = _border(faces)
+    shared = bool(res.info.get("shared"))
     verts3, pressed, kept = [], 0, 0
     back = tuple(-x for x in out)
     for i, (v2, g) in enumerate(zip(res.vertices, guess)):
-        p = on_line(v2) if i in border else None
+        # v0.41.8: a shared edge runs inside the welded mesh, its vertices stay on the line too
+        p = on_line(v2) if (i in border or shared) else None
         if p is not None:
             verts3.append(p)
             kept += 1

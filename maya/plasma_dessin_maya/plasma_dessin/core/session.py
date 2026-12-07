@@ -1900,6 +1900,10 @@ class Session:
         """v0.40.3 WZX Retopo, Pen / Circle / Rectangle clicked: what is drawn or
         edited is applied first, then a new drawing of that kind."""
         self._close_current()
+        if self.editing is not None:
+            # v0.41.8: never drawing and editing at once (relevé 1547)
+            self.pending = None
+            self._end_edit()
         if self.tool != kind:
             self.set_tool(kind)
         self.drawing = True
@@ -2602,8 +2606,14 @@ class Session:
                 if self.editing is None:
                     self._press_after_save(ev)
                 return
+            # v0.41.8 (Romain, 7 déc 15 h 45: « il n'arrive pas à enchaîner une nouvelle
+            # curve quand je veux reprendre une zone en mitoyen d'une existante » ;
+            # relevé 1547 : le clic sur la courbe voisine l'ouvrait en édition) : with a
+            # tool lit (WZX, drawing), a click on a saved drawing starts the new one
+            # there, snapped to its point; it is edited only when no tool is lit
+            armed = self.settings.edit_after_draw and self.drawing
             if (self.pending is None and self.editing is None and self.tube_edit is None
-                    and self.begin_edit is not None and self.tool != FILLET
+                    and self.begin_edit is not None and self.tool != FILLET and not armed
                     and (self.tool != CLASSIC or self.classic.empty())):
                 cid = self._pick_saved(ev)
                 if cid is not None and self.begin_edit(cid):

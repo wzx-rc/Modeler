@@ -302,8 +302,8 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.offset.setDecimals(2)
         self.offset.setSingleStep(0.05)
         self.offset.setValue(float(self.ctrl.scene.lifter.offset))
-        self.offset.setToolTip("Distance of the lines from the scan (each force point can add its own:\n"
-                               "click it, drag its sky-blue arrow).")
+        self.offset.setToolTip("Distance of the lines from the scan. With a point or a line selected,\n"
+                               "it sets the offset of that point or line.")
         self.offset.valueChanged.connect(self._offset_changed)
         self.offset_row = ValueRow("Offset", self.offset, slider_max=2, field_w=46, scale=50.0)
         self.offset_row.setToolTip(self.offset.toolTip())
