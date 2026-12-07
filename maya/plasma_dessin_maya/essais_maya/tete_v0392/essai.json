@@ -1,0 +1,2222 @@
+{
+ "version": "0.39.2",
+ "etapes": [
+  {
+   "etape": "a_input_mesh",
+   "bouton_import_scantest": [],
+   "attribut_scan_test": false,
+   "slot_au_depart": {
+    "texte": "",
+    "placeholder": "no input mesh",
+    "bouton": "Pick",
+    "visible": true
+   },
+   "pick_sans_selection": {
+    "texte": "",
+    "message": "Select the input mesh in the view or the Outliner first, then Pick"
+   },
+   "import_s": 6.1,
+   "tete": "|HEAD_GPT_Origin1",
+   "sommets": 1190698,
+   "shading_avant": [
+    "tripo_convert_37f38baa_9aa1_4d75_a5bc_14c4d3bf1c33_shd_SG",
+    "tripo_convert_37f38baa_9aa1_4d75_a5bc_14c4d3bf1c33_shd_SG"
+   ],
+   "visible": true,
+   "pick_s": 0.2,
+   "slot_apres_pick": "HEAD_GPT_Origin1",
+   "message": "Source mesh: HEAD_GPT_Origin1. Drawings lie on it, offset by 0.1",
+   "lifter": {
+    "nom": "|HEAD_GPT_Origin1",
+    "actif": true,
+    "cote": "+Y"
+   },
+   "offset": 0.24,
+   "auto_side_au_depart": true,
+   "auto_side": false,
+   "snap_au_depart": {
+    "grid": true,
+    "lines": true,
+    "pas": 1.0
+   },
+   "snap": {
+    "grid": true,
+    "lines": true
+   },
+   "set_projection": "True",
+   "cote": "+Z",
+   "bbox": [
+    -27.1,
+    60.3,
+    -36.9,
+    27.1,
+    134.1,
+    36.9
+   ],
+   "port": [
+    3237,
+    1764
+   ]
+  },
+  {
+   "etape": "p_palette",
+   "purge": [],
+   "boutons_mode": [
+    "Points",
+    "Round",
+    "Arcs",
+    "Lazy"
+   ],
+   "rangee_mode_visible": true,
+   "intensity_visible_en_points": false,
+   "intensity_visible_en_lazy": true,
+   "intensity_par_defaut": 33,
+   "corde_px_par_defaut": 20.0,
+   "palette_lazy_png": true
+  },
+  {
+   "etape": "1_round",
+   "purge": [],
+   "bouton": "Round",
+   "curve_mode": "rounded",
+   "dessin": {
+    "points": 5,
+    "ferme": true,
+    "mode": "rounded",
+    "message": "Draw Curve closed (5 points): W to validate"
+   },
+   "poignees": [
+    [
+     "mid",
+     0
+    ],
+    [
+     "rad",
+     0
+    ],
+    [
+     "mid",
+     1
+    ],
+    [
+     "rad",
+     1
+    ],
+    [
+     "mid",
+     2
+    ],
+    [
+     "rad",
+     2
+    ],
+    [
+     "mid",
+     3
+    ],
+    [
+     "rad",
+     3
+    ],
+    [
+     "mid",
+     4
+    ],
+    [
+     "rad",
+     4
+    ]
+   ],
+   "rayons_par_defaut": [
+    0.6241,
+    0.6241,
+    0.6241,
+    0.6241,
+    0.6241
+   ],
+   "rayons_max": [
+    1.3218,
+    1.175,
+    0.8402,
+    4.8876,
+    0.9951
+   ],
+   "a_tirer_sable_coin_1": {
+    "coin": 1,
+    "px": 30.0,
+    "maj": false,
+    "distance_coin_milieu_px": 17.0,
+    "rayons": [
+     0.6241,
+     1.175,
+     0.6241,
+     0.6241,
+     0.6241
+    ],
+    "max": [
+     1.3218,
+     1.175,
+     0.8402,
+     4.8876,
+     0.9951
+    ],
+    "propres": {
+     "1": 1.175
+    },
+    "message": ""
+   },
+   "a_seul_le_coin_1_change": true,
+   "b_maj_tirer_sable_coin_2": {
+    "coin": 2,
+    "px": 25.0,
+    "maj": true,
+    "distance_coin_milieu_px": 26.6,
+    "rayons": [
+     0.8402,
+     0.8402,
+     0.8402,
+     0.8402,
+     0.8402
+    ],
+    "max": [
+     1.3218,
+     1.175,
+     0.8402,
+     4.8876,
+     0.9951
+    ],
+    "propres": {},
+    "message": ""
+   },
+   "b_tous_les_coins_changent": true,
+   "b_plus_de_rayon_propre": true,
+   "c_tirer_loin_coin_3": {
+    "coin": 3,
+    "px": 400.0,
+    "maj": false,
+    "distance_coin_milieu_px": 3.2,
+    "rayons": [
+     0.8402,
+     0.8402,
+     0.8402,
+     4.8876,
+     0.8402
+    ],
+    "max": [
+     1.3218,
+     1.175,
+     0.8402,
+     4.8876,
+     0.9951
+    ],
+    "propres": {
+     "3": 4.8876
+    },
+    "message": ""
+   },
+   "c_rayon_au_max": [
+    4.8876,
+    4.8876
+   ],
+   "c_aucun_rayon_au_dela_du_max": true,
+   "d_poignee_blanche_coin_4": {
+    "deplacement_des_coins_cm": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.4645
+    ],
+    "rayons_avant": [
+     0.8402,
+     0.8402,
+     0.8402,
+     4.8876,
+     0.8402
+    ],
+    "rayons_apres": [
+     0.8402,
+     0.8402,
+     0.8402,
+     4.8876,
+     0.8402
+    ],
+    "max_apres": [
+     1.6291,
+     1.175,
+     0.8402,
+     5.154,
+     0.9661
+    ],
+    "message": ""
+   },
+   "touche": "W",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 5,
+   "points_de_ligne": 79,
+   "ancres": [
+    45,
+    45
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     79,
+     79
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 125.4,
+    "indice": 74,
+    "sur": 79,
+    "position": [
+     -10.039,
+     118.087,
+     24.943
+    ],
+    "aretes_voisines_cm": [
+     0.345,
+     0.713
+    ],
+    "clic_le_plus_proche": 4,
+    "distance_au_clic_cm": 1.884
+   },
+   "angles_de_plus_de_45_deg": 5,
+   "devant_min_mediane_max_cm": [
+    0.068,
+    0.412,
+    1.182
+   ],
+   "marges": {
+    "points": 79,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 34,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 1.182
+   },
+   "aretes_3d": {
+    "aretes": 79,
+    "min_cm": 0.1337,
+    "max_cm": 0.7135,
+    "mediane_cm": 0.2188,
+    "rapport_max_sur_min": 5.3,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "rounded",
+    "radius": 0.8401608559178768,
+    "corners": {
+     "3": 4.887644110612067
+    },
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "2_touche_points_W",
+   "purge": [],
+   "bouton": "Points",
+   "curve_mode": "points",
+   "dessin": {
+    "points": 10,
+    "ferme": true,
+    "mode": "points",
+    "message": "Draw Curve closed (10 points): W to validate"
+   },
+   "touche": "W",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 10,
+   "points_de_ligne": 85,
+   "ancres": [
+    10,
+    79
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     85,
+     85
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 122.5,
+    "indice": 49,
+    "sur": 85,
+    "position": [
+     -2.923,
+     117.096,
+     25.714
+    ],
+    "aretes_voisines_cm": [
+     0.101,
+     0.153
+    ],
+    "clic_le_plus_proche": 6,
+    "distance_au_clic_cm": 0.696
+   },
+   "angles_de_plus_de_45_deg": 4,
+   "devant_min_mediane_max_cm": [
+    0.071,
+    0.311,
+    0.867
+   ],
+   "marges": {
+    "points": 85,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 25,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 0.867
+   },
+   "aretes_3d": {
+    "aretes": 85,
+    "min_cm": 0.1007,
+    "max_cm": 0.5043,
+    "mediane_cm": 0.283,
+    "rapport_max_sur_min": 5.0,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "points",
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "2_touche_points_Q",
+   "purge": [],
+   "bouton": "Points",
+   "curve_mode": "points",
+   "dessin": {
+    "points": 10,
+    "ferme": true,
+    "mode": "points",
+    "message": "Draw Curve closed (10 points): W to validate"
+   },
+   "touche": "Q",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     false,
+     false
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 10,
+   "points_de_ligne": 85,
+   "ancres": [
+    10,
+    79
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     85,
+     85
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 122.5,
+    "indice": 49,
+    "sur": 85,
+    "position": [
+     -2.923,
+     117.096,
+     25.714
+    ],
+    "aretes_voisines_cm": [
+     0.101,
+     0.153
+    ],
+    "clic_le_plus_proche": 6,
+    "distance_au_clic_cm": 0.696
+   },
+   "angles_de_plus_de_45_deg": 4,
+   "devant_min_mediane_max_cm": [
+    0.071,
+    0.311,
+    0.867
+   ],
+   "marges": {
+    "points": 85,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 25,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 0.867
+   },
+   "aretes_3d": {
+    "aretes": 85,
+    "min_cm": 0.1007,
+    "max_cm": 0.5043,
+    "mediane_cm": 0.283,
+    "rapport_max_sur_min": 5.0,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "points",
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "2_touche_points_Entree",
+   "purge": [],
+   "bouton": "Points",
+   "curve_mode": "points",
+   "dessin": {
+    "points": 10,
+    "ferme": true,
+    "mode": "points",
+    "message": "Draw Curve closed (10 points): W to validate"
+   },
+   "touche": "Entree",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 10,
+   "points_de_ligne": 85,
+   "ancres": [
+    10,
+    79
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     85,
+     85
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 122.5,
+    "indice": 49,
+    "sur": 85,
+    "position": [
+     -2.923,
+     117.096,
+     25.714
+    ],
+    "aretes_voisines_cm": [
+     0.101,
+     0.153
+    ],
+    "clic_le_plus_proche": 6,
+    "distance_au_clic_cm": 0.696
+   },
+   "angles_de_plus_de_45_deg": 4,
+   "devant_min_mediane_max_cm": [
+    0.071,
+    0.311,
+    0.867
+   ],
+   "marges": {
+    "points": 85,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 25,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 0.867
+   },
+   "aretes_3d": {
+    "aretes": 85,
+    "min_cm": 0.1007,
+    "max_cm": 0.5043,
+    "mediane_cm": 0.283,
+    "rapport_max_sur_min": 5.0,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "points",
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "2_touche_rounded_W",
+   "purge": [],
+   "bouton": "Round",
+   "curve_mode": "rounded",
+   "dessin": {
+    "points": 5,
+    "ferme": true,
+    "mode": "rounded",
+    "message": "Draw Curve closed (5 points): W to validate"
+   },
+   "touche": "W",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 5,
+   "points_de_ligne": 69,
+   "ancres": [
+    43,
+    43
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     69,
+     69
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 136.8,
+    "indice": 68,
+    "sur": 69,
+    "position": [
+     -10.147,
+     118.518,
+     26.002
+    ],
+    "aretes_voisines_cm": [
+     0.258,
+     0.17
+    ],
+    "clic_le_plus_proche": 0,
+    "distance_au_clic_cm": 1.719
+   },
+   "angles_de_plus_de_45_deg": 6,
+   "devant_min_mediane_max_cm": [
+    0.167,
+    0.451,
+    1.062
+   ],
+   "marges": {
+    "points": 69,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 26,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 1.062
+   },
+   "aretes_3d": {
+    "aretes": 69,
+    "min_cm": 0.1696,
+    "max_cm": 0.532,
+    "mediane_cm": 0.2783,
+    "rapport_max_sur_min": 3.1,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "rounded",
+    "radius": 0.8401608559178768,
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "2_touche_rounded_Q",
+   "purge": [],
+   "bouton": "Round",
+   "curve_mode": "rounded",
+   "dessin": {
+    "points": 5,
+    "ferme": true,
+    "mode": "rounded",
+    "message": "Draw Curve closed (5 points): W to validate"
+   },
+   "touche": "Q",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     false,
+     false
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 5,
+   "points_de_ligne": 69,
+   "ancres": [
+    43,
+    43
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     69,
+     69
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 136.8,
+    "indice": 68,
+    "sur": 69,
+    "position": [
+     -10.147,
+     118.518,
+     26.002
+    ],
+    "aretes_voisines_cm": [
+     0.258,
+     0.17
+    ],
+    "clic_le_plus_proche": 0,
+    "distance_au_clic_cm": 1.719
+   },
+   "angles_de_plus_de_45_deg": 6,
+   "devant_min_mediane_max_cm": [
+    0.167,
+    0.451,
+    1.062
+   ],
+   "marges": {
+    "points": 69,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 26,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 1.062
+   },
+   "aretes_3d": {
+    "aretes": 69,
+    "min_cm": 0.1696,
+    "max_cm": 0.532,
+    "mediane_cm": 0.2783,
+    "rapport_max_sur_min": 3.1,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "rounded",
+    "radius": 0.8401608559178768,
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "2_touche_rounded_Entree",
+   "purge": [],
+   "bouton": "Round",
+   "curve_mode": "rounded",
+   "dessin": {
+    "points": 5,
+    "ferme": true,
+    "mode": "rounded",
+    "message": "Draw Curve closed (5 points): W to validate"
+   },
+   "touche": "Entree",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 5,
+   "points_de_ligne": 69,
+   "ancres": [
+    43,
+    43
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     69,
+     69
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 136.8,
+    "indice": 68,
+    "sur": 69,
+    "position": [
+     -10.147,
+     118.518,
+     26.002
+    ],
+    "aretes_voisines_cm": [
+     0.258,
+     0.17
+    ],
+    "clic_le_plus_proche": 0,
+    "distance_au_clic_cm": 1.719
+   },
+   "angles_de_plus_de_45_deg": 6,
+   "devant_min_mediane_max_cm": [
+    0.167,
+    0.451,
+    1.062
+   ],
+   "marges": {
+    "points": 69,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 26,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 1.062
+   },
+   "aretes_3d": {
+    "aretes": 69,
+    "min_cm": 0.1696,
+    "max_cm": 0.532,
+    "mediane_cm": 0.2783,
+    "rapport_max_sur_min": 3.1,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "rounded",
+    "radius": 0.8401608559178768,
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "2_touche_arcs_W",
+   "purge": [],
+   "bouton": "Arcs",
+   "curve_mode": "arcs",
+   "dessin": {
+    "points": 5,
+    "ferme": false,
+    "mode": "arcs",
+    "message": "Draw Curve: 5 points"
+   },
+   "touche": "W",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": false,
+   "points_de_courbe": 5,
+   "points_de_ligne": 61,
+   "ancres": [
+    5,
+    22
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     61,
+     61
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 43.4,
+    "indice": 41,
+    "sur": 61,
+    "position": [
+     -5.284,
+     117.146,
+     27.139
+    ],
+    "aretes_voisines_cm": [
+     0.907,
+     0.335
+    ],
+    "clic_le_plus_proche": 3,
+    "distance_au_clic_cm": 2.351
+   },
+   "angles_de_plus_de_45_deg": 0,
+   "devant_min_mediane_max_cm": [
+    0.08,
+    0.265,
+    3.556
+   ],
+   "marges": {
+    "points": 61,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 16,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 3.556
+   },
+   "aretes_3d": {
+    "aretes": 60,
+    "min_cm": 0.0,
+    "max_cm": 0.9068,
+    "mediane_cm": 0.3399,
+    "rapport_max_sur_min": 906807380.3,
+    "moins_de_0_05_cm": 1
+   },
+   "courbe_enregistree": {
+    "mode": "arcs",
+    "segments": 8,
+    "straight": [
+     3
+    ]
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "2_touche_arcs_Q",
+   "purge": [],
+   "bouton": "Arcs",
+   "curve_mode": "arcs",
+   "dessin": {
+    "points": 5,
+    "ferme": false,
+    "mode": "arcs",
+    "message": "Draw Curve: 5 points"
+   },
+   "touche": "Q",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     false,
+     false
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": false,
+   "points_de_courbe": 5,
+   "points_de_ligne": 61,
+   "ancres": [
+    5,
+    22
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     93,
+     61
+    ],
+    "max_a_la_ligne_cm": 12.5349
+   },
+   "angle_max_ou": {
+    "angle_deg": 43.4,
+    "indice": 41,
+    "sur": 61,
+    "position": [
+     -5.284,
+     117.146,
+     27.139
+    ],
+    "aretes_voisines_cm": [
+     0.907,
+     0.335
+    ],
+    "clic_le_plus_proche": 3,
+    "distance_au_clic_cm": 2.351
+   },
+   "angles_de_plus_de_45_deg": 0,
+   "devant_min_mediane_max_cm": [
+    0.08,
+    0.265,
+    3.556
+   ],
+   "marges": {
+    "points": 61,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 16,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 3.556
+   },
+   "aretes_3d": {
+    "aretes": 60,
+    "min_cm": 0.0,
+    "max_cm": 0.9068,
+    "mediane_cm": 0.3399,
+    "rapport_max_sur_min": 906807380.3,
+    "moins_de_0_05_cm": 1
+   },
+   "courbe_enregistree": {
+    "mode": "arcs",
+    "segments": 8,
+    "straight": [
+     3
+    ]
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "2_touche_arcs_Entree",
+   "purge": [],
+   "bouton": "Arcs",
+   "curve_mode": "arcs",
+   "dessin": {
+    "points": 5,
+    "ferme": false,
+    "mode": "arcs",
+    "message": "Draw Curve: 5 points"
+   },
+   "touche": "Entree",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": false,
+   "points_de_courbe": 5,
+   "points_de_ligne": 61,
+   "ancres": [
+    5,
+    22
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     82,
+     61
+    ],
+    "max_a_la_ligne_cm": 7.6135
+   },
+   "angle_max_ou": {
+    "angle_deg": 43.4,
+    "indice": 41,
+    "sur": 61,
+    "position": [
+     -5.284,
+     117.146,
+     27.139
+    ],
+    "aretes_voisines_cm": [
+     0.907,
+     0.335
+    ],
+    "clic_le_plus_proche": 3,
+    "distance_au_clic_cm": 2.351
+   },
+   "angles_de_plus_de_45_deg": 0,
+   "devant_min_mediane_max_cm": [
+    0.08,
+    0.265,
+    3.556
+   ],
+   "marges": {
+    "points": 61,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 16,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 3.556
+   },
+   "aretes_3d": {
+    "aretes": 60,
+    "min_cm": 0.0,
+    "max_cm": 0.9068,
+    "mediane_cm": 0.3399,
+    "rapport_max_sur_min": 906807380.3,
+    "moins_de_0_05_cm": 1
+   },
+   "courbe_enregistree": {
+    "mode": "arcs",
+    "segments": 8,
+    "straight": [
+     3
+    ]
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "2_touche_lazy_W",
+   "purge": [],
+   "bouton": "Lazy",
+   "curve_mode": "lazy",
+   "dessin": {
+    "points": 17,
+    "ferme": true,
+    "mode": "lazy",
+    "message": "Draw Curve, Lazy Stroke: closed loop of 17 points  ·  drag a point or its handles to correct  ·  W"
+   },
+   "touche": "W",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 17,
+   "points_de_ligne": 138,
+   "ancres": [
+    17,
+    137
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     138,
+     138
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 102.1,
+    "indice": 74,
+    "sur": 138,
+    "position": [
+     -3.663,
+     117.899,
+     26.058
+    ],
+    "aretes_voisines_cm": [
+     0.156,
+     0.416
+    ],
+    "clic_le_plus_proche": 8,
+    "distance_au_clic_cm": 1.492
+   },
+   "angles_de_plus_de_45_deg": 9,
+   "devant_min_mediane_max_cm": [
+    0.097,
+    0.285,
+    0.79
+   ],
+   "marges": {
+    "points": 138,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 9,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 0.79
+   },
+   "aretes_3d": {
+    "aretes": 138,
+    "min_cm": 0.0748,
+    "max_cm": 0.4157,
+    "mediane_cm": 0.1537,
+    "rapport_max_sur_min": 5.6,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "lazy",
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point (drag a stroke for an Auto Path curve)",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "2_touche_lazy_Q",
+   "purge": [],
+   "bouton": "Lazy",
+   "curve_mode": "lazy",
+   "dessin": {
+    "points": 17,
+    "ferme": true,
+    "mode": "lazy",
+    "message": "Draw Curve, Lazy Stroke: closed loop of 17 points  ·  drag a point or its handles to correct  ·  W"
+   },
+   "touche": "Q",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     false,
+     false
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 17,
+   "points_de_ligne": 138,
+   "ancres": [
+    17,
+    137
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     138,
+     138
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 102.1,
+    "indice": 74,
+    "sur": 138,
+    "position": [
+     -3.663,
+     117.899,
+     26.058
+    ],
+    "aretes_voisines_cm": [
+     0.156,
+     0.416
+    ],
+    "clic_le_plus_proche": 8,
+    "distance_au_clic_cm": 1.492
+   },
+   "angles_de_plus_de_45_deg": 9,
+   "devant_min_mediane_max_cm": [
+    0.097,
+    0.285,
+    0.79
+   ],
+   "marges": {
+    "points": 138,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 9,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 0.79
+   },
+   "aretes_3d": {
+    "aretes": 138,
+    "min_cm": 0.0748,
+    "max_cm": 0.4157,
+    "mediane_cm": 0.1537,
+    "rapport_max_sur_min": 5.6,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "lazy",
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point (drag a stroke for an Auto Path curve)",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "2_touche_lazy_Entree",
+   "purge": [],
+   "bouton": "Lazy",
+   "curve_mode": "lazy",
+   "dessin": {
+    "points": 17,
+    "ferme": true,
+    "mode": "lazy",
+    "message": "Draw Curve, Lazy Stroke: closed loop of 17 points  ·  drag a point or its handles to correct  ·  W"
+   },
+   "touche": "Entree",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 17,
+   "points_de_ligne": 138,
+   "ancres": [
+    17,
+    137
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     138,
+     138
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 102.1,
+    "indice": 74,
+    "sur": 138,
+    "position": [
+     -3.663,
+     117.899,
+     26.058
+    ],
+    "aretes_voisines_cm": [
+     0.156,
+     0.416
+    ],
+    "clic_le_plus_proche": 8,
+    "distance_au_clic_cm": 1.492
+   },
+   "angles_de_plus_de_45_deg": 9,
+   "devant_min_mediane_max_cm": [
+    0.097,
+    0.285,
+    0.79
+   ],
+   "marges": {
+    "points": 138,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 9,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 0.79
+   },
+   "aretes_3d": {
+    "aretes": 138,
+    "min_cm": 0.0748,
+    "max_cm": 0.4157,
+    "mediane_cm": 0.1537,
+    "rapport_max_sur_min": 5.6,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "lazy",
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point (drag a stroke for an Auto Path curve)",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "3_lazy_intensity_0",
+   "purge": [],
+   "bouton": "Lazy",
+   "curve_mode": "lazy",
+   "intensity": 0,
+   "corde_px": 0.0,
+   "message_reglage": "Lazy Stroke: rope of 0 px",
+   "dessin": {
+    "points": 18,
+    "ferme": true,
+    "mode": "lazy",
+    "message": "Draw Curve, Lazy Stroke: closed loop of 18 points  ·  drag a point or its handles to correct  ·  W"
+   },
+   "touche": "W",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 18,
+   "points_de_ligne": 144,
+   "ancres": [
+    18,
+    144
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     144,
+     144
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 99.3,
+    "indice": 39,
+    "sur": 144,
+    "position": [
+     -6.945,
+     119.587,
+     25.084
+    ],
+    "aretes_voisines_cm": [
+     0.156,
+     0.294
+    ],
+    "clic_le_plus_proche": 2,
+    "distance_au_clic_cm": 0.269
+   },
+   "angles_de_plus_de_45_deg": 10,
+   "devant_min_mediane_max_cm": [
+    0.088,
+    0.281,
+    0.866
+   ],
+   "marges": {
+    "points": 144,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 15,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 0.866
+   },
+   "aretes_3d": {
+    "aretes": 144,
+    "min_cm": 0.0562,
+    "max_cm": 0.3856,
+    "mediane_cm": 0.1557,
+    "rapport_max_sur_min": 6.9,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "lazy",
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point (drag a stroke for an Auto Path curve)",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "3_lazy_intensity_33",
+   "purge": [],
+   "bouton": "Lazy",
+   "curve_mode": "lazy",
+   "intensity": 33,
+   "corde_px": 19.8,
+   "message_reglage": "Lazy Stroke: rope of 20 px",
+   "dessin": {
+    "points": 17,
+    "ferme": true,
+    "mode": "lazy",
+    "message": "Draw Curve, Lazy Stroke: closed loop of 17 points  ·  drag a point or its handles to correct  ·  W"
+   },
+   "touche": "W",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 17,
+   "points_de_ligne": 138,
+   "ancres": [
+    17,
+    137
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     138,
+     138
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 101.3,
+    "indice": 74,
+    "sur": 138,
+    "position": [
+     -3.661,
+     117.896,
+     26.054
+    ],
+    "aretes_voisines_cm": [
+     0.154,
+     0.413
+    ],
+    "clic_le_plus_proche": 8,
+    "distance_au_clic_cm": 1.492
+   },
+   "angles_de_plus_de_45_deg": 8,
+   "devant_min_mediane_max_cm": [
+    0.1,
+    0.285,
+    0.788
+   ],
+   "marges": {
+    "points": 138,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 9,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 0.788
+   },
+   "aretes_3d": {
+    "aretes": 138,
+    "min_cm": 0.0746,
+    "max_cm": 0.4134,
+    "mediane_cm": 0.1536,
+    "rapport_max_sur_min": 5.5,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "lazy",
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point (drag a stroke for an Auto Path curve)",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "3_lazy_intensity_100",
+   "purge": [],
+   "bouton": "Lazy",
+   "curve_mode": "lazy",
+   "intensity": 100,
+   "corde_px": 60.0,
+   "message_reglage": "Lazy Stroke: rope of 60 px",
+   "dessin": {
+    "points": 12,
+    "ferme": true,
+    "mode": "lazy",
+    "message": "Draw Curve, Lazy Stroke: closed loop of 12 points  ·  drag a point or its handles to correct  ·  W"
+   },
+   "touche": "W",
+   "evenement": {
+    "override": [
+     true,
+     true
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "cree": [
+    "|PLASMA_lines|plasma_curve_01"
+   ],
+   "apres_la_touche": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve validated  ·  ready for the next one (click a line to edit it)",
+    "actif": true
+   },
+   "enregistre": true,
+   "plus_d_edition": true,
+   "plus_de_dessin_en_cours": true,
+   "ferme_enregistre": true,
+   "points_de_courbe": 12,
+   "points_de_ligne": 98,
+   "ancres": [
+    12,
+    97
+   ],
+   "ecart_affiche_vs_enregistre": {
+    "points": [
+     98,
+     98
+    ],
+    "max_point_a_point_cm": 0.0,
+    "max_a_la_ligne_cm": 0.0
+   },
+   "angle_max_ou": {
+    "angle_deg": 77.1,
+    "indice": 96,
+    "sur": 98,
+    "position": [
+     -11.12,
+     117.447,
+     25.524
+    ],
+    "aretes_voisines_cm": [
+     0.19,
+     0.368
+    ],
+    "clic_le_plus_proche": 0,
+    "distance_au_clic_cm": 1.103
+   },
+   "angles_de_plus_de_45_deg": 3,
+   "devant_min_mediane_max_cm": [
+    0.085,
+    0.32,
+    0.826
+   ],
+   "marges": {
+    "points": 98,
+    "derriere_plus_de_0_5_cm": 0,
+    "devant_plus_de_0_5_cm": 15,
+    "pire_derriere_cm": -0.0,
+    "pire_devant_cm": 0.826
+   },
+   "aretes_3d": {
+    "aretes": 98,
+    "min_cm": 0.0869,
+    "max_cm": 0.5745,
+    "mediane_cm": 0.1989,
+    "rapport_max_sur_min": 6.6,
+    "moins_de_0_05_cm": 0
+   },
+   "courbe_enregistree": {
+    "mode": "lazy",
+    "segments": 8,
+    "straight": []
+   },
+   "clic_suivant": {
+    "outil": "curve",
+    "pending": "curve",
+    "points": 1,
+    "editing": null,
+    "message": "Draw Curve: 1 point (drag a stroke for an Auto Path curve)",
+    "actif": true
+   },
+   "clic_suivant_nouveau_dessin": true
+  },
+  {
+   "etape": "9_Q_sans_dessin",
+   "purge": [],
+   "bouton": "Points",
+   "curve_mode": "points",
+   "avant": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve, Points: the curve goes through each click (click-drag: its handles)",
+    "actif": true
+   },
+   "contexte_avant": "plasmaDessinCtx",
+   "evenement": {
+    "override": [
+     true,
+     false
+    ],
+    "press": [
+     true,
+     true
+    ],
+    "release": [
+     true,
+     true
+    ]
+   },
+   "apres": {
+    "outil": "curve",
+    "pending": null,
+    "points": null,
+    "editing": null,
+    "message": "Draw Curve, Points: the curve goes through each click (click-drag: its handles)",
+    "actif": true
+   },
+   "contexte_apres": "selectSuperContext"
+  }
+ ],
+ "erreurs": [],
+ "cibles_zone": [
+  [
+   -11.3,
+   117.4,
+   24.281
+  ],
+  [
+   -9.7,
+   120.7,
+   25.199
+  ],
+  [
+   -7.2,
+   119.9,
+   25.015
+  ],
+  [
+   -2.7,
+   119.6,
+   25.417
+  ],
+  [
+   -1.6,
+   117.3,
+   22.473
+  ]
+ ],
+ "espion_pose_sur": "lifter.drape_preview (instance, essai seulement)",
+ "plaque": {
+  "-11.1": [
+   117.51,
+   116.6,
+   24.70688247680664
+  ],
+  "-9.9": [
+   119.99,
+   117.0,
+   25.23375129699707
+  ],
+  "-7.2": [
+   119.6,
+   118.0,
+   26.07843017578125
+  ],
+  "-5.0": [
+   119.45,
+   117.9,
+   25.396690368652344
+  ],
+  "-2.6": [
+   119.09,
+   117.0,
+   25.104616165161133
+  ],
+  "-1.8": [
+   117.42,
+   116.7,
+   22.39943504333496
+  ]
+ },
+ "coins_boucle": [
+  [
+   -11.1,
+   117.512,
+   24.423
+  ],
+  [
+   -9.9,
+   119.988,
+   25.146
+  ],
+  [
+   -7.2,
+   119.6,
+   25.17
+  ],
+  [
+   -5.0,
+   119.453,
+   25.234
+  ],
+  [
+   -2.6,
+   119.091,
+   25.432
+  ],
+  [
+   -1.8,
+   117.418,
+   22.366
+  ],
+  [
+   -1.8,
+   116.7,
+   22.399
+  ],
+  [
+   -2.6,
+   117.0,
+   25.105
+  ],
+  [
+   -5.0,
+   117.9,
+   25.397
+  ],
+  [
+   -7.2,
+   118.0,
+   26.078
+  ],
+  [
+   -9.9,
+   117.0,
+   25.234
+  ],
+  [
+   -11.1,
+   116.6,
+   24.707
+  ]
+ ],
+ "clics_5": [
+  [
+   -9.9,
+   119.988,
+   25.146
+  ],
+  [
+   -2.6,
+   119.091,
+   25.432
+  ],
+  [
+   -2.6,
+   117.0,
+   25.105
+  ],
+  [
+   -7.2,
+   118.0,
+   26.078
+  ],
+  [
+   -9.9,
+   117.0,
+   25.234
+  ]
+ ],
+ "clics_10": [
+  [
+   -11.1,
+   117.512,
+   24.423
+  ],
+  [
+   -9.9,
+   119.988,
+   25.146
+  ],
+  [
+   -7.2,
+   119.6,
+   25.17
+  ],
+  [
+   -5.0,
+   119.453,
+   25.234
+  ],
+  [
+   -2.6,
+   119.091,
+   25.432
+  ],
+  [
+   -1.8,
+   117.418,
+   22.366
+  ],
+  [
+   -2.6,
+   117.0,
+   25.105
+  ],
+  [
+   -5.0,
+   117.9,
+   25.397
+  ],
+  [
+   -7.2,
+   118.0,
+   26.078
+  ],
+  [
+   -9.9,
+   117.0,
+   25.234
+  ]
+ ],
+ "modes_palette": [
+  "points",
+  "rounded",
+  "arcs",
+  "lazy"
+ ],
+ "termine": true
+}

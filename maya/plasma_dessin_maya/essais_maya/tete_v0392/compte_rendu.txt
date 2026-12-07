@@ -1,0 +1,37 @@
+Essai 0.39.2 sur la tete (HEAD_GPT_Origin), vue plaque, Snap coche. Un seul lancement du Maya de test, sortie propre (code 0), aucun crash, 0 erreur de script.
+Installe chez Romain : 0.39.2 (copie apres son "Install", version des fichiers verifiee).
+
+DEFAUTS ET POINTS A REGARDER
+1. Arcs : la ligne enregistree contient une arete de longueur 0 (deux points confondus) : 60 aretes, min 0.0000 cm, max 0.907 cm. Ligne aussi jusqu a 3.56 cm devant le scan (mediane 0.27 cm), 16 points sur 61 a plus de 0.5 cm devant.
+2. Round, angle fort toujours la : 136.8 deg au point 68/69 (a 1.72 cm du clic 0) sur le Round par defaut ; 125.4 deg au point 74/79 (a 1.88 cm du coin 4) apres les reglages par coin. 5 a 6 angles de plus de 45 deg.
+3. Round, coin presque plat (coin 3, bas milieu) : la poignee blanche et la poignee sable sont a 3.2 px l une de l autre au rayon par defaut (17 px au coin 1, 26.6 px au coin 2). J ai eu la sable en cliquant sur le coin ; a la souris elles se confondent.
+4. Round, sensibilite : tirer la sable du coin 1 de 30 px l amene deja a son max (0.624 -> 1.175 cm).
+5. Points : angle max 122.5 deg au point 49/85 (aretes voisines 0.101 et 0.153 cm, a 0.70 cm du clic 6), 4 angles de plus de 45 deg.
+6. Lazy : 0 % et 33 % donnent presque la meme ligne (18 / 17 points, 99.3 / 101.3 deg, 10 / 8 angles de plus de 45 deg) ; seul 100 % lisse nettement.
+7. Message d etat vide pendant qu on tire une poignee Round (sable ou blanche).
+(Mesure : pour Arcs valide par Q et Entree, mon espion du trace affiche a pris le trait fantome vers le curseur (93 et 82 points contre 61) ; l ecart 12.5 / 7.6 cm vient de ma mesure. Avec W : 61/61 points, ecart 0. La ligne enregistree est identique avec les trois touches.)
+
+1. ROUND (5 clics + fermeture)
+Poignees : mid 0..4 (sur la courbe) et rad 0..4 (le coin). Rayon par defaut 0.624 cm partout. Max par coin : 1.322 / 1.175 / 0.840 / 4.888 / 0.995 cm.
+a. Tirer la sable du coin 1 (30 px vers la courbe) : seul le coin 1 change (1.175 cm), les autres restent a 0.624. OK.
+b. Maj + tirer la sable du coin 2 : tous les coins passent a 0.840 cm, plus de rayon propre. OK.
+c. Tirer la sable du coin 3 de 400 px : rayon 4.888 = max 4.888 cm. Aucun rayon au dela de son max. OK.
+d. Tirer la blanche du coin 4 : le coin 4 bouge de 0.46 cm, les 4 autres de 0 ; rayons inchanges. OK.
+Enregistre (W) : 79 points, ancres 45/45, devant le scan min 0.07 / mediane 0.41 / max 1.18 cm, 0 point derriere, affiche = enregistre (0 cm). curve.radius 0.840, curve.corners {3: 4.888}.
+
+2. W, Q, ENTREE (Points, Round, Arcs, Lazy) : 12 cas sur 12
+Courbe enregistree, plus d edition, plus de dessin en cours, le clic suivant commence une nouvelle courbe (1 point). Message : "Draw Curve validated - ready for the next one (click a line to edit it)".
+Q sans dessin en cours : la touche n est pas prise par PLASMA, le contexte Maya passe de plasmaDessinCtx a selectSuperContext (Select). Normal.
+
+3. PALETTE
+Rangee Mode : Points / Round / Arcs / Lazy. Intensity cachee en Points, visible en Lazy, 33 % par defaut (corde 20 px).
+Lazy sur le meme trait tremble (zigzag 5 px) :
+  0 %   (corde 0 px)  : 18 points, ligne de 144, angle max 99.3 deg, 10 angles > 45 deg
+  33 %  (corde 20 px) : 17 points, ligne de 138, angle max 101.3 deg, 8 angles > 45 deg
+  100 % (corde 60 px) : 12 points, ligne de 98, angle max 77.1 deg, 3 angles > 45 deg
+
+4. ARETES DE LA LIGNE ENREGISTREE
+Points (10 clics, ferme) : 85 aretes, min 0.101 / mediane 0.283 / max 0.504 cm (rapport 5.0).
+Lazy 33 % : 138 aretes, min 0.075 / mediane 0.154 / max 0.416 cm (rapport 5.6).
+Lazy 0 % : min 0.056 / max 0.386 cm. Lazy 100 % : min 0.087 / max 0.575 cm.
+Round par defaut : 69 aretes, min 0.170 / max 0.532 cm (rapport 3.1). Aucune arete sous 0.05 cm sauf Arcs.
