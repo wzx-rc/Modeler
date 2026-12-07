@@ -55,6 +55,14 @@ def ray_plane_y0(origin, direction, max_distance=None, allow_behind=False):
     return (origin[0] + t * dx, origin[2] + t * dz)
 
 
+def dist_point_segment(p, a, b):
+    """Distance from p to the segment ab (2D)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    ll = dx * dx + dy * dy
+    t = 0.0 if ll <= 1e-30 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / ll))
+    return math.hypot(a[0] + dx * t - p[0], a[1] + dy * t - p[1])
+
+
 def circle_points(center, radius, phase, segments):
     """N points distincts d'un cercle, le premier à l'angle `phase`.
 

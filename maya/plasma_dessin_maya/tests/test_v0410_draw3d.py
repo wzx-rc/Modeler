@@ -204,3 +204,56 @@ class RoundedPointOnTheScan(unittest.TestCase):
         h = [math.dist(q, c) - r for q in line]
         self.assertLess(max(h), 1.5)
         self.assertGreater(min(h), 0.0)
+
+
+class FollowScan(unittest.TestCase):
+    """v0.41.3 (Romain, 7 déc 14 h 07-14 h 10: « Un Bevel point détruit le reste
+    de la courbe », « Le path ne suit pas du tout »): WZX Retopo lays the line
+    where the Fill puts its border. Replayed from the readings of his scene."""
+    DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "essais_maya", "tete_traits_live")
+
+    def replay(self, name, which):
+        import json
+        from plasma_dessin.core.session import Session, Settings, pending_from_data
+        from tests.test_core import FakeScene
+        path = os.path.join(self.DIR, name)
+        if not os.path.exists(path):
+            self.skipTest("reading not in the repository")
+        d = json.load(open(path, encoding="utf-8"))
+        data = list(d["dessins"].values())[which]
+        c, r = d["sphere"]["centre"], d["sphere"]["rayon"]
+        global R
+        old_r, R = R, r
+        try:
+            surf = sphere(64, 128)
+        finally:
+            R = old_r
+        surf.v = [tuple(p[i] + c[i] for i in range(3)) for p in surf.v]
+        surf.lo = [min(p[i] for p in surf.v) for i in range(3)]
+        surf.hi = [max(p[i] for p in surf.v) for i in range(3)]
+        lf = surface.Lifter(surf, offset=0.3, name="s", frame=Frame(data["surface"]["axis"]))
+        lf.follow_scan = True
+        force = [tuple(q) for q in data["curve"]["points"]]
+        for q, a in zip(data["points"], data["surface"]["anchors3d"]):
+            if a and any(abs(q[0] - f[0]) < 1e-6 and abs(q[1] - f[1]) < 1e-6 for f in force):
+                lf.remember(tuple(q), a[:3], a[3:6])
+        scene = FakeScene()
+        scene.lifter = lf
+        s = Session(scene, Settings(grid_snap=False, point_snap=False, edit_after_draw=True, own_plane=True))
+        s.access.lifter = lf
+        p = pending_from_data(data)[0]
+        s._anchor_derived(p)
+        pol = p.polyline()[0]
+        line = lf.drape(pol, True)
+        return [math.dist(q, c) - r for q in line], line, pol
+
+    def test_rounded_point_keeps_the_rest(self):
+        h, line, pol = self.replay("etat_maya_sphere_1408.json", 0)
+        self.assertGreater(min(h), 0.0)
+        self.assertLess(max(h), 1.0)
+
+    def test_straight_spans_follow(self):
+        h, line, pol = self.replay("etat_maya_sphere_1416.json", 1)
+        self.assertGreater(min(h), 0.0)
+        self.assertLess(max(h), 1.0)

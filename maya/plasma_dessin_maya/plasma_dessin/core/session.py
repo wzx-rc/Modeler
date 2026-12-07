@@ -3426,14 +3426,28 @@ class Session:
         if p.mode == "rounded":
             todo += [q for q in p.polyline()[0] if lf.anchor(q) is None]
         arcs = []
-        if p.mode == "pen" and p.fillets:
+        if p.mode == "pen" and p.fillets and not getattr(lf, "follow_scan", False):
+            # (v0.41.3: a line that follows the scan takes its arc there itself)
             # v0.41.1 (Romain, 7 déc 13 h 50, relevé : 3 ancres pour 4 points de
             # force, la ligne à 10,6 cm de la sphère des deux côtés du point arrondi) :
             # the arc of a rounded point replaces it on the line; its points take
             # their place on the scan beside the rounded point, along its normal.
-            rounded = [(p.points[i], r) for i, r in p.fillets.items() if r > 1e-9 and 0 <= i < len(p.points)]
-            for q in p.polyline()[0]:
-                if lf.anchor(q) is None and any(geo.dist(q, c) <= 2.5 * r for c, r in rounded):
+            # v0.41.3 (relevé 14 h 08: a 17 cm rounding anchored the whole line,
+            # every segmentation point became a key, kinks everywhere): only the
+            # points off the line as it was before the rounding are on its arc.
+            saved = p.fillets
+            p.fillets = {}
+            try:
+                before = p.polyline()[0]
+            finally:
+                p.fillets = saved
+            line = p.polyline()[0]
+            xs = [q[0] for q in line] or [0.0]
+            ys = [q[1] for q in line] or [0.0]
+            tol = 1e-4 * max(max(xs) - min(xs), max(ys) - min(ys), 1e-9)
+            segs = list(zip(before, before[1:] + before[:1]))
+            for q in line:
+                if lf.anchor(q) is None and min(geo.dist_point_segment(q, a, b) for a, b in segs) > tol:
                     arcs.append(q)
         place_along = getattr(lf, "place_along", None)
         for q in todo + arcs:

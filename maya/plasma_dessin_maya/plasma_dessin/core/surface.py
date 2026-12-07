@@ -835,6 +835,7 @@ class Lifter:
         self.view = None
         # v0.40.3: heights of the drawing in progress above its plane, without
         # a scan (core.hauteurs.Rise, or None); rise_key changes with it
+        self.follow_scan = False   # v0.41.3 WZX Retopo: the line laid where the Fill puts its border
         self.rise = None
         self.rise_key = 0
 
@@ -1299,6 +1300,13 @@ class Lifter:
                 if h:
                     A, n = keys[i]
                     keys[i] = ((A[0] + n[0] * h, A[1] + n[1] * h, A[2] + n[2] * h), n)
+        if getattr(self, "follow_scan", False) and hints is None and keys and self.scan is not None:
+            try:
+                laid = self._follow(points, keys, closed, coarse)
+            except Exception:  # noqa: BLE001 - the pure line then
+                laid = None
+            if laid is not None:
+                return laid
         if hints is None and len(keys) >= 2 and (closed or (0 in keys and len(points) - 1 in keys)):
             try:
                 pure = pose3d.pure_line(self.scan, base, keys, self.drape_step() * coarse,
@@ -1452,6 +1460,90 @@ class Lifter:
                 hit = self.drape(points, closed)
             self._drapes[key] = hit
         return hit
+
+    def _follow(self, points, keys, closed, coarse, passes=6):
+        """v0.41.3 (Romain, 7 déc 14 h 07-14 h 10, sphère : « Un Bevel point
+        détruit le reste de la courbe », « Le path ne suit pas du tout » ; le
+        Fill, lui, suivait) : WZX Retopo, the line is laid where the Fill puts
+        its border: each sample of the drawn curve on the scan along the axis of
+        the drawing's own plane, the force points exactly where they were
+        taken. Its depth is smoothed without ever going under the scan (it
+        steps over dips and noise, the scan only guides it), then offset along
+        the scan's normal. Returns Laid, or None (too little of it on the scan)."""
+        from . import pose3d
+        fr = self.frame
+        n = len(points)
+        if n < 2:
+            return None
+        pts = list(points) + ([points[0]] if closed else [])
+        step = max(self.drape_step() * coarse, 1e-9)
+        dense, at, key_at = [], [], {}
+        for i in range(len(pts) - 1):
+            at.append(len(dense))
+            if i in keys:
+                key_at[len(dense)] = keys[i]
+            a, b = pts[i], pts[i + 1]
+            k = min(200, max(1, int(math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / step))))
+            for j in range(k):
+                dense.append((a[0] + (b[0] - a[0]) * j / float(k), a[1] + (b[1] - a[1]) * j / float(k)))
+        if closed:
+            if 0 in keys:
+                key_at[len(dense)] = keys[0]
+        else:
+            at.append(len(dense))
+            if n - 1 in keys:
+                key_at[len(dense)] = keys[n - 1]
+        dense.append(pts[-1])
+        hits = []
+        for j, q in enumerate(dense):
+            if j in key_at:
+                hits.append(key_at[j])
+                continue
+            h = self.sample_near(q)
+            hits.append(None if h is None else (tuple(h[0]), tuple(h[1])))
+        if sum(1 for h in hits if h is not None) < max(2, len(hits) // 3):
+            return None
+        m = len(dense)
+        # fill the holes (off the scan) with the depth of the neighbours
+        raw = [None if h is None else fr.coord(h[0]) for h in hits]
+        known = [j for j in range(m) if raw[j] is not None]
+        nrm = [None if h is None else h[1] for h in hits]
+        for j in range(m):
+            if raw[j] is None:
+                a = max((k for k in known if k < j), default=None)
+                b = min((k for k in known if k > j), default=None)
+                if a is None or b is None:
+                    c = a if b is None else b
+                    raw[j], nrm[j] = raw[c], nrm[c]
+                else:
+                    t = (j - a) / float(b - a)
+                    raw[j] = raw[a] + (raw[b] - raw[a]) * t
+                    nrm[j] = pose3d._unit(pose3d._lerp(nrm[a], nrm[b], t), nrm[a])
+        sign = fr.sign
+        d = [r * sign for r in raw]          # larger = nearer the eye
+        floor = list(d)
+        fixed = set(key_at)
+        for _ in range(passes):
+            new = list(d)
+            for j in range(m):
+                if j in fixed or (not closed and j in (0, m - 1)):
+                    continue
+                a = d[j - 1] if j > 0 else d[-2]
+                b = d[j + 1] if j < m - 1 else d[1]
+                new[j] = max(floor[j], 0.25 * a + 0.5 * d[j] + 0.25 * b)
+            d = new
+        off = self.lift_offset
+        out = []
+        for j, q in enumerate(dense):
+            if j in key_at:
+                p3 = key_at[j][0]
+            else:
+                p3 = fr.to3d(q[0], q[1], d[j] * sign)
+            nv = nrm[j] or fr.w()
+            out.append(pose3d._add(p3, pose3d._mul(nv, off)))
+        if closed:
+            out.pop()
+        return pose3d.Laid(out, at[:n])
 
     def smooth_over(self, pts3, closed=False, passes=24):
         """Lisse la ligne relevée sans jamais passer sous le scan : elle enjambe
