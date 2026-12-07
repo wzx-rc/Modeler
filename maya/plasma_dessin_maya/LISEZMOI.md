@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.39.5)
+# PLASMA · Force Lines (v0.39.6)
+
+Fait en v0.39.6 (Romain, 8 h 42) : Draw Curve en **Pen** : Maj + glisser sur un point l'arrondit (arc tangent aux deux côtés, rayon borné à la moitié des côtés voisins, retour à 0 = coin vif, enregistré et relu) ; Ctrl + glisser règle les segments (un Ctrl + clic pose toujours un point sans accroche) ; Ctrl + glisser une poignée la casse toujours. 485 tests.
 
 Fait en v0.39.5 (Romain, 8 h 08 : rectangle sur une sphère « pas fluide [...] une ligne logique entre 2 points qui se sert du scan pour donner une curvature [...] un trait pur ») : rectangle et cercle posés sur un scan courbe : leurs coins sont pris sur le scan (vus de l'œil), et entre deux coins le trait est une courbe pure qui part et arrive dans le plan du scan à chaque coin (plus aucun échantillon collé au scan entre eux ; relevé en douceur seulement si le scan le cacherait). Même ligne pendant le dessin et après W, sommets sur la ligne. Sphère hors Maya : 0,100 à 0,106 cm du scan, aucune cassure au-delà de 0,5° hors des 4 coins. Les accroches autour du curseur ne sont plus dessinées (les petits points à côté des lignes). 480 tests.
 

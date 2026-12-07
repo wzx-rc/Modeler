@@ -542,8 +542,10 @@ class Pending:
             return {k: seg for k in lens}
         return {k: max(1, min(4 * seg, int(round(seg * L / mean)))) for k, L in lens.items()}
 
-    def _curve_polyline(self):
+    def _curve_polyline(self, marks=None):
         out = [self.points[0]]
+        if marks is not None:
+            marks.append(0)
         spans = self.span_count()
         segs = self._span_segments()
         for k in range(spans):
@@ -551,6 +553,8 @@ class Pending:
             if self.span_straight(k):
                 if not last:
                     out.append(self.points[(k + 1) % len(self.points)])
+                    if marks is not None:
+                        marks.append(len(out) - 1)
                 continue
             seg = segs[k]
             a, c1, c2, b = self.span_bezier(k)
@@ -559,6 +563,8 @@ class Pending:
                     break
                 if j == seg:
                     out.append(b)
+                    if marks is not None:
+                        marks.append(len(out) - 1)
                     continue
                 t = j / float(seg)
                 u = 1.0 - t
@@ -566,6 +572,86 @@ class Pending:
                 out.append((w[0] * a[0] + w[1] * c1[0] + w[2] * c2[0] + w[3] * b[0],
                             w[0] * a[1] + w[1] * c1[1] + w[2] * c2[1] + w[3] * b[1]))
         return out
+
+    def pen_fillet_max(self, i):
+        """v0.39.6: the largest radius point i of a Pen admits (its setback at
+        most half of each side next to it), or 0 (an end, a flat point)."""
+        n = len(self.points)
+        if n < 3 or (not self.closed and i in (0, n - 1)):
+            return 0.0
+        a, b, c = self.points[i - 1], self.points[i], self.points[(i + 1) % n]
+        u1, u2 = (a[0] - b[0], a[1] - b[1]), (c[0] - b[0], c[1] - b[1])
+        l1, l2 = math.hypot(*u1), math.hypot(*u2)
+        if l1 < 1e-12 or l2 < 1e-12:
+            return 0.0
+        cos_t = max(-1.0, min(1.0, (u1[0] * u2[0] + u1[1] * u2[1]) / (l1 * l2)))
+        theta = math.acos(cos_t)
+        if theta < 1e-3 or abs(theta - math.pi) < 1e-3:
+            return 0.0
+        return 0.5 * min(l1, l2) * math.tan(theta / 2.0)
+
+    def _pen_filleted(self):
+        """v0.39.6 (Romain, 7 déc 8 h 42: « Shift + Drag, ça arrondit un point »):
+        the Pen line, each rounded point cut back on both sides and joined by a
+        circular arc tangent to the line there."""
+        marks = []
+        line = self._curve_polyline(marks)
+        n = len(line)
+        cut = {}
+        for i, r in self.fillets.items():
+            if r <= 1e-9 or i >= len(marks):
+                continue
+            j = marks[i]
+            if not self.closed and j in (0, n - 1):
+                continue
+            prev, nxt = line[j - 1], line[(j + 1) % n]
+            b = line[j]
+            u1, u2 = (prev[0] - b[0], prev[1] - b[1]), (nxt[0] - b[0], nxt[1] - b[1])
+            l1, l2 = math.hypot(*u1), math.hypot(*u2)
+            if l1 < 1e-12 or l2 < 1e-12:
+                continue
+            u1, u2 = (u1[0] / l1, u1[1] / l1), (u2[0] / l2, u2[1] / l2)
+            theta = math.acos(max(-1.0, min(1.0, u1[0] * u2[0] + u1[1] * u2[1])))
+            if theta < 1e-3 or abs(theta - math.pi) < 1e-3:
+                continue
+            r = min(r, self.pen_fillet_max(i) or r)
+            d = r / math.tan(theta / 2.0)
+            far_a = (b[0] + u1[0] * 2 * d, b[1] + u1[1] * 2 * d)
+            far_c = (b[0] + u2[0] * 2 * d, b[1] + u2[1] * 2 * d)
+            arc = geo.fillet_corner(far_a, b, far_c, r, max(2, self.fillet_segments))
+            # the line's own points within the setback go: walk both ways
+            drop = {j}
+            for step in (-1, 1):
+                acc, k = 0.0, j
+                while True:
+                    k2 = k + step
+                    if not self.closed and not 0 <= k2 < n:
+                        break
+                    k2 %= n
+                    acc += geo.dist(line[k], line[k2])
+                    if acc >= d - 1e-9 or k2 in [marks[m] for m in self.fillets if m < len(marks)]:
+                        break
+                    drop.add(k2)
+                    k = k2
+            cut[j] = (arc, drop)
+        if not cut:
+            return line
+        dropped = set()
+        for _j, (_arc, drop) in cut.items():
+            dropped |= drop
+        out = []
+        for k in range(n):
+            if k in cut:
+                out += cut[k][0]
+            elif k not in dropped:
+                out.append(line[k])
+        clean = []
+        for q in out:
+            if not clean or geo.dist(q, clean[-1]) > 1e-9:
+                clean.append(q)
+        if self.closed and len(clean) > 1 and geo.dist(clean[0], clean[-1]) <= 1e-9:
+            clean.pop()
+        return clean
 
     def curve_handles(self):
         """(("t", i, side), position) of the handles: side +1 toward the next point,
@@ -663,6 +749,8 @@ class Pending:
                 return self._rounded_polyline(), self.closed
             if self.mode == "arcs":
                 return self._arcs_polyline(), self.closed
+            if self.mode == "pen" and any(r > 1e-9 for r in self.fillets.values()):
+                return self._pen_filleted(), self.closed
             return self._curve_polyline(), self.closed
         if self.kind == CIRCLE:
             if len(self.points) < 2:
@@ -967,6 +1055,7 @@ def pending_from_data(data):
         p.tin = {int(k): tuple(v) for k, v in (cv.get("tin") or {}).items()}
         p.bevel = float(cv.get("radius", 0.0) or 0.0)
         p.fillets = {int(k): float(v) for k, v in (cv.get("corners") or {}).items()}
+        p.fillet_segments = int(data.get("fillet_segments", p.fillet_segments))
     elif data.get("base_points"):
         p = Pending(TRACE, [tuple(q) for q in data["base_points"]], closed=bool(data.get("closed")),
                     fillets={int(k): float(v) for k, v in (data.get("fillets") or {}).items()},
@@ -982,7 +1071,7 @@ FIT_KINDS = (CIRCLE, ARC, BEVEL)
 CURVE_MODE_HINTS = {
     "points": "Draw Curve, Points: the curve goes through each click (click-drag: its handles)",
     "pen": "Draw Curve, Pen: click = a corner, click-drag = a smooth point and its handles, "
-           "Ctrl + drag a handle: break it",
+           "Shift + drag a point: round it, Ctrl + drag: segments, Ctrl + drag a handle: break it",
     "rounded": "Draw Curve, Rounded Polyline: click the corners  ·  handle on the curve: move a corner  ·  "
                "sand handle: its radius (Shift: all)",
     "arcs": "Draw Curve, Tangent Arcs (out of the palette since v0.39.3): each click adds an arc tangent to the piece before, "
@@ -1042,6 +1131,7 @@ class Session:
         self.gesture: Optional[dict] = None
         self.message = ""
         self.shift_held = False
+        self._replaying = False   # v0.39.6: a Ctrl click of the Pen replayed at its release
         self.unit = "cm"
         # Ligne guide : interne, elle oriente le remplissage sans en être un bord.
         self.guide = False
@@ -1914,7 +2004,7 @@ class Session:
         if held == self.shift_held:
             return
         self.shift_held = held
-        if not held and self.gesture and self.gesture["mode"] == "segments":
+        if not held and self.gesture and self.gesture["mode"] == "segments" and self.gesture.get("key") != "ctrl":
             self.gesture = None
         self._changed()
 
@@ -1984,6 +2074,17 @@ class Session:
             return
         if p is not None and p.kind == CURVE and ev.ctrl and not ev.shift and self._curve_ctrl_press(ev):
             return
+        if p is not None and p.kind == CURVE and p.mode == "pen" and not self._replaying:
+            # v0.39.6 (Romain, 7 déc 8 h 42): Pen, Shift + drag on a point rounds it;
+            # Ctrl + drag sets the segments (a Ctrl click still places a point
+            # without snapping)
+            if ev.shift and not ev.ctrl and self._pen_round_press(ev):
+                return
+            if ev.ctrl and not ev.shift and p.segmentable():
+                self.gesture = {"mode": "ctrl_seg", "x0": ev.screen[0], "press": ev.screen,
+                                "n0": p.segments, "key": "ctrl", "press_ev": ev}
+                self._changed()
+                return
         if self.tool == FILLET and p is None:
             self._press_fillet(ev)
             return
@@ -2165,6 +2266,33 @@ class Session:
         self.message = "Middle drag: move the point, release to save"
         self._changed()
 
+    def _pen_round_press(self, ev):
+        """v0.39.6: Shift + press on a point of a Pen (not an end of an open one):
+        the drag rounds it. False when no such point is under the cursor."""
+        p = self.pending
+        best = None
+        for ref, pos in p.grab_points():
+            if not isinstance(ref, int):
+                continue
+            sc = ev.project(pos)
+            if sc is None:
+                continue
+            d = geo.dist(sc, ev.screen)
+            if d <= self.settings.snap_px and (best is None or d < best[0] - 1e-6):
+                best = (d, ref)
+        if best is None:
+            return False
+        i = best[1]
+        if p.pen_fillet_max(i) <= 0:
+            self._warn("This point cannot be rounded (an end, or a flat point)")
+            return True
+        self.gesture = {"mode": "pen_round", "index": i, "r0": p.fillets.get(i, 0.0),
+                        "d0": geo.dist(ev.world, p.points[i]) if ev.world is not None else 0.0,
+                        "dragging": False, "press": ev.screen}
+        self.message = "Pen: drag to round this point"
+        self._changed()
+        return True
+
     def _curve_ctrl_press(self, ev):
         """Draw Curve, Ctrl + click: on a point, removes it; on a handle, gives the
         point its automatic handles back. False when nothing is under the cursor."""
@@ -2243,10 +2371,26 @@ class Session:
         self.cursor_world = ev.world      # v0.30.4: None off the scan (no snaps shown then)
         if ev.shift != self.shift_held:
             self.shift_held = ev.shift
+        if g is not None and g["mode"] == "ctrl_seg":
+            if abs(ev.screen[0] - g["press"][0]) + abs(ev.screen[1] - g["press"][1]) >= s.drag_px:
+                g["mode"] = "segments"      # v0.39.6: Ctrl + drag = segments (Pen)
+            else:
+                return
+        if g is not None and g["mode"] == "pen_round":
+            i = g["index"]
+            if ev.world is not None and p is not None and i < len(p.points):
+                g["dragging"] = True
+                r = max(0.0, g["r0"] + geo.dist(ev.world, p.points[i]) - g["d0"])
+                top = p.pen_fillet_max(i)
+                r = min(r, top)
+                p.fillets[i] = r
+                self.message = "Pen: point radius %s%s" % (self._fmt(r), "  (its maximum)" if r >= top - 1e-9 else "")
+            self._changed()
+            return
         if g is not None and g["mode"] == "segments":
             # Le compteur suit la souris (pas d'accroche pendant ce geste).
             self.hover = Target(ev.world, "free") if ev.world is not None else self.hover
-            if not ev.shift:
+            if not (ev.ctrl if g.get("key") == "ctrl" else ev.shift):
                 self.gesture = None  # relâcher Maj conserve la valeur
             else:
                 lo, hi = self._seg_range(p.kind)
@@ -2916,6 +3060,28 @@ class Session:
             self._changed()
             return
         s = self.settings
+        if g["mode"] == "ctrl_seg":
+            # v0.39.6: a Ctrl click (no drag): a point placed without snapping, as before
+            self._replaying = True
+            try:
+                self.on_press(g["press_ev"])
+                self.on_release(ev)
+            finally:
+                self._replaying = False
+            return
+        if g["mode"] == "pen_round":
+            i = g["index"]
+            if p.fillets.get(i, 0.0) <= 1e-9:
+                p.fillets.pop(i, None)
+            self.message = ("Pen: point radius %s" % self._fmt(p.fillets[i])) if i in p.fillets else \
+                "Pen: point sharp again"
+            self._push_undo()
+            self._changed()
+            return
+        if g["mode"] == "segments":
+            self.message = "Segments: %d" % p.segments
+            self._changed()
+            return
         if g["mode"] == "fillet":
             self._finish_fillet(g)
             return
@@ -3199,6 +3365,10 @@ class Session:
                 data["curve"]["radius"] = p.bevel_radius()
                 if p.fillets:
                     data["curve"]["corners"] = {str(k): p.corner_radius(k) for k in sorted(p.fillets)}
+            elif p.mode == "pen" and p.fillets:
+                # v0.39.6: the Pen's rounded points
+                data["curve"]["corners"] = {str(k): float(r) for k, r in sorted(p.fillets.items()) if r > 1e-9}
+                data["fillet_segments"] = p.fillet_segments
             data["segments"] = p.segments
         if self.guide:
             data["role"] = "guide"

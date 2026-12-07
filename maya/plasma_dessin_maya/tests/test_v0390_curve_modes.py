@@ -308,3 +308,59 @@ class Fixes0393(unittest.TestCase):
         line = s.pending.polyline()[0]
         n = len(line)
         self.assertGreater(min(math.dist(line[i], line[(i + 1) % n]) for i in range(n)), 1e-9)
+
+
+class PenShortcuts0396(unittest.TestCase):
+    """v0.39.6 (Romain, 7 déc 8 h 42): Pen, Shift + drag on a point rounds it;
+    Ctrl + drag sets the segments."""
+
+    def pen_l(self):
+        s, scene = curve("pen")
+        for x, y in ((40, 40), (240, 40), (240, 200)):
+            click(s, x, y)
+        return s, scene
+
+    def test_shift_drag_rounds_the_point(self):
+        s, _ = self.pen_l()
+        p = s.pending
+        drag(s, 240, 40, 260, 40, steps=4, shift=True)
+        self.assertIn(1, p.fillets)
+        self.assertAlmostEqual(p.fillets[1], 20 / SCALE, places=6)
+        self.assertEqual(p.points[1], w(240, 40))          # the point did not move
+        line, _ = p.polyline()
+        # the corner itself is cut away; the arc is tangent to both sides
+        self.assertNotIn(w(240, 40), line)
+        turns = [angle(line[i - 1], line[i], line[i + 1]) for i in range(1, len(line) - 1)]
+        self.assertLess(max(turns), 46.0)
+        self.assertGreaterEqual(len(line), 3 + p.fillet_segments)
+
+    def test_rounded_pen_saved_and_restored(self):
+        s, _ = self.pen_l()
+        drag(s, 240, 40, 260, 40, steps=4, shift=True)
+        data = s.export(s.pending)
+        self.assertIn("1", data["curve"]["corners"])
+        q, _guide = pending_from_data(data)
+        self.assertAlmostEqual(q.fillets[1], s.pending.fillets[1], places=9)
+        self.assertEqual(q.polyline()[0], s.pending.polyline()[0])
+
+    def test_end_cannot_be_rounded(self):
+        s, _ = self.pen_l()
+        drag(s, 40, 40, 60, 40, steps=4, shift=True)
+        self.assertNotIn(0, s.pending.fillets)
+
+    def test_ctrl_drag_sets_the_segments(self):
+        s, _ = curve("pen")
+        click(s, 40, 40)
+        drag(s, 240, 40, 240, 140, steps=4)            # a curved span (handles pulled)
+        p = s.pending
+        n0 = p.segments
+        drag(s, 400, 300, 400 + 12 * 5, 300, steps=5, ctrl=True)
+        self.assertEqual(p.segments, n0 + 5)
+        self.assertEqual(len(p.points), 2)            # no point placed
+
+    def test_ctrl_click_still_places_a_point(self):
+        s, _ = curve("pen")
+        click(s, 40, 40)
+        click(s, 240, 40)
+        click(s, 240, 200, ctrl=True)
+        self.assertEqual(len(s.pending.points), 3)
