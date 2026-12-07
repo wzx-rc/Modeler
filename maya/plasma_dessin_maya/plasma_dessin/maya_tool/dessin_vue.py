@@ -15,6 +15,7 @@ TEMPLATE = (0.45, 0.48, 0.52)
 STRAIGHT = (0.92, 0.24, 0.20)  # v0.30.0 Bevel Path : morceau droit (rouge)
 TURN = (0.98, 0.78, 0.16)      # v0.30.0 Bevel Path : virage (jaune)
 MAX_DOTS = 400                # au-delà, les points de segmentation ne sont pas dessinés
+SHOW_DOTS = True              # v0.41.6: WZX Retopo turns the segmentation points off (Romain 15 h 33)
 
 
 _PREPARED = {}   # texte du nœud -> géométrie prête (le JSON n'est lu qu'une fois)
@@ -234,7 +235,7 @@ def draw(dm, prepared, status, frameContext=None):
             finally:
                 if inx:
                     dm.endDrawInXray()
-    if darr is not None:
+    if darr is not None and SHOW_DOTS:
         dm.setColor(om.MColor(st["dot_color"] + (1.0,)))
         dm.setPointSize(st["dot"])
         dm.points(darr, False)

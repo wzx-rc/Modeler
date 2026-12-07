@@ -501,6 +501,17 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.ctrl.scene.lifter.follow_scan = True   # v0.41.3: the line on the scan, like the Fill
         if self.session.pending is None:
             self.session.set_draw_segments(self._seg_default)
+            self.session._seg_flash = 0.0
+        # v0.41.6 (Romain, 7 déc 15 h 33): no sky-blue offset arrow for now; the
+        # segmentation points only while Segments change; the Offset slider moves
+        # the selection live
+        s.offset_arrow = False
+        s.seg_dots_on_change = True
+        try:
+            from . import dessin_vue
+            dessin_vue.SHOW_DOTS = False
+        except Exception:  # noqa: BLE001
+            pass
         self.session.message = ""      # the hint line under the tools says what to do
 
     # ------------------------------------------------------------ actions
@@ -563,6 +574,11 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.refresh()
 
     def _offset_changed(self, v):
+        # v0.41.6: a selection (a point, or the drawing in progress / in edit) is
+        # offset live; nothing selected: the offset of the next drawings
+        if self.session.set_selection_offset(float(v)):
+            self.ctrl._on_change()
+            return
         self.ctrl.set_offset(float(v))
         try:
             self.ctrl.scene.invalidate()
@@ -573,6 +589,18 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
     def _segments_changed(self, n):
         self._seg_default = int(n)
         self.session.set_draw_segments(n)
+        # v0.41.6: the segmentation points go away by themselves after the change
+        try:
+            from .qt import QtCore
+            QtCore.QTimer.singleShot(int(self.session.SEG_FLASH * 1000) + 100, self._seg_flash_done)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _seg_flash_done(self):
+        try:
+            self.ctrl._on_change()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _mode_clicked(self, k):
         """PATCH turns drawing off; a drawing in progress is applied first (W).
@@ -697,7 +725,10 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             which.setChecked(True)
         self.sup_plane.setEnabled(lifter.scan is not None)
         off = float(lifter.offset)
-        if abs(self.offset.value() - off) > 1e-9 and not self.offset.hasFocus():
+        sel = self.session.selection_offset()
+        if sel is not None:
+            off = sel
+        if abs(self.offset.value() - off) > 1e-9 and not self.offset.hasFocus() and not self.offset_row.slider.isSliderDown():
             self.offset.blockSignals(True)
             self.offset.setValue(off)
             self.offset.blockSignals(False)
@@ -717,7 +748,7 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.seg_row._from_spin(n)
         line = p is not None and p.kind in s.DRAW_KINDS
         up = ("  Ground: the up arrow raises it." if s.heights_on()
-              else "  Its sky-blue arrow: its offset from the scan." if s.offset_on() else "")
+              else "  Offset: moves the selected point, or the whole line." if s.offset_on() else "")
         if line and s.editing is not None:
             hint = ("Edit mode: drag a point, or click it for its arrows.%s\n"
                     "W applies. Pen, Circle or Rectangle: a new one." % up)

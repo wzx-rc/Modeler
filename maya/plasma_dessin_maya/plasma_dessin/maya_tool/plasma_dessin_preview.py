@@ -252,6 +252,7 @@ class PreviewOverride(omr.MPxDrawOverride):
         def strip(points, closed, flat=False):
             if flat and prim_map is not None and len(points) >= 2:
                 pts3 = prim_map(points)
+                base3 = list(pts3)
                 prim_line = getattr(ov, "prim_line", None)
                 if prim_line is not None and len(pts3) >= 3:
                     try:
@@ -262,18 +263,20 @@ class PreviewOverride(omr.MPxDrawOverride):
                 if closed:
                     arr.append(om.MPoint(*pts3[0]))
                 dm.lineStrip(arr, False)
-                return
+                return base3
             if drape is not None and len(points) >= 2:  # la ligne épouse le scan
                 pts3 = drape(points, closed)
                 arr = om.MPointArray([om.MPoint(*q) for q in pts3])
                 if closed:
                     arr.append(om.MPoint(*pts3[0]))
                 dm.lineStrip(arr, False)
-                return
+                at = getattr(pts3, "at", None)
+                return [pts3[i] for i in at] if at else list(pts3)
             arr = om.MPointArray([w3(p) for p in points])
             if closed and points:
                 arr.append(w3(points[0]))
             dm.lineStrip(arr, False)
+            return [tuple(w3(p))[:3] for p in points]
 
         def begin():
             try:
@@ -461,8 +464,9 @@ class PreviewOverride(omr.MPxDrawOverride):
             return om.MPoint(vx + (q.x / q.w + 1.0) * 0.5 * vw,
                              vy + (q.y / q.w + 1.0) * 0.5 * vh)
 
-        # Poignées de tangente des courbes, en pointillés sable.
-        dm.setColor(HANDLE)
+        # Poignées de tangente des courbes. v0.41.6 (Romain, 7 déc 15 h 33: « remet
+        # les guides en violet »): violet like the guide lines.
+        dm.setColor(GUIDE)
         dm.setLineWidth(1.6)
         for a, b in ov.control_lines:
             dm.line(w3c(a), w3c(b))
@@ -484,8 +488,12 @@ class PreviewOverride(omr.MPxDrawOverride):
         if len(ov.pending_line) >= 2:
             if guide:  # ligne guide : violette et en tirets, pour ne pas la confondre avec un bord
                 dm.setLineStyle(omr.MUIDrawManager.kDashed)
-            strip(ov.pending_line, ov.pending_closed, flat=True)
+            marks = strip(ov.pending_line, ov.pending_closed, flat=True)
             dm.setLineStyle(omr.MUIDrawManager.kSolid)
+            if getattr(ov, "seg_marks", False) and marks:
+                # v0.41.6 WZX: the segmentation points, only while Segments change
+                dm.setPointSize(6.0)
+                dm.points(om.MPointArray([om.MPoint(*q) for q in marks]), False)
 
         # Centre du cercle.
         if ov.center is not None:
@@ -535,7 +543,7 @@ class PreviewOverride(omr.MPxDrawOverride):
             elif role == "tangent":
                 dm.setColor(DARK)
                 dm.circle2d(s, 6.5, True)
-                dm.setColor(HANDLE)
+                dm.setColor(GUIDE)
                 dm.circle2d(s, 5.0, True)
             elif role in ("move", "move_hot"):
                 # Centre handle that moves the whole shape: a cross with a ring.
@@ -803,7 +811,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.41.5", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.41.6", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

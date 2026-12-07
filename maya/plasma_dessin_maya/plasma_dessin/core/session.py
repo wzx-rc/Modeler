@@ -26,6 +26,7 @@ Mode édition des courbes, commun à Segment et Main levée (avant W) :
 import copy
 import json
 import math
+import time
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
 
@@ -121,6 +122,8 @@ class Settings:
     point_snap: bool = True
     snap_px: float = 12.0
     drag_px: float = 4.0
+    offset_arrow: bool = True              # v0.41.6: the sky-blue offset arrow on the scan (WZX: hidden)
+    seg_dots_on_change: bool = False       # v0.41.6 WZX: segmentation points shown only while Segments change
     pen_handle_px: float = 18.0            # v0.41.5 Pen: a shorter drag at the press = a corner (Linear)
     px_per_segment: float = 12.0
     circle_segments: int = 16
@@ -1115,6 +1118,8 @@ class Overlay:
     cursor: Optional[Target] = None
     cursor_label: str = ""
     segment_gesture: bool = False
+    seg_marks: bool = False  # v0.41.6 WZX: mark the vertices of the line in progress
+    seg_dots: bool = True   # v0.41.6: the segmentation points of the drawing in progress shown
     guide: bool = False   # les lignes dessinées sont des lignes guides (autre couleur)
     lift: Optional[Callable] = None  # mesh source : (x, z) -> (x, y, z) relevé sur le scan
     drape: Optional[Callable] = None  # mesh source : polyligne (x, z) -> ligne 3D qui épouse le scan
@@ -1374,6 +1379,56 @@ class Session:
                 raise ValueError("no anchor")
             return tuple(a[1])
         return tuple(lf.frame.w())
+
+    def offset_target(self):
+        """v0.41.6 (Romain, 7 déc 15 h 33: « le slider Offset dynamique, si une
+        sélection ça l'offset en interactif »): what the Offset slider moves on
+        the scan: ("point", i) a selected point of the drawing, ("drawing",) the
+        drawing in progress or in edit, None (the default for the next ones)."""
+        p = self.pending
+        if p is None or p.kind not in self.DRAW_KINDS or not self.offset_on() or not p.points:
+            return None
+        i = self.point_sel
+        if i is not None and 0 <= i < len(p.points):
+            return ("point", i)
+        return ("drawing",)
+
+    def selection_offset(self):
+        """Offset from the scan of the selection (global offset + its own)."""
+        t = self.offset_target()
+        if t is None:
+            return None
+        base = float(getattr(self._lifter(), "offset", 0.0) or 0.0)
+        p = self.pending
+        if t[0] == "point":
+            return base + float(p.heights.get(t[1], 0.0))
+        hs = [float(p.heights.get(i, 0.0)) for i in range(len(p.points))]
+        return base + sum(hs) / len(hs)
+
+    def set_selection_offset(self, value):
+        """The selection at `value` from the scan, live; the whole drawing keeps
+        the differences between its points."""
+        t = self.offset_target()
+        if t is None:
+            return False
+        base = float(getattr(self._lifter(), "offset", 0.0) or 0.0)
+        v = max(0.0, float(value))
+        p = self.pending
+        if t[0] == "point":
+            self.set_point_height(t[1], v - base)
+        else:
+            d = v - self.selection_offset()
+            for i in range(len(p.points)):
+                h = float(p.heights.get(i, 0.0)) + d
+                h = max(h, -base)
+                if abs(h) < 1e-12:
+                    p.heights.pop(i, None)
+                else:
+                    p.heights[i] = h
+        self._sync_rise()
+        self.message = "Offset %s" % self._fmt(v)
+        self._changed()
+        return True
 
     def point_height(self, i):
         p = self.pending
@@ -2364,7 +2419,23 @@ class Session:
         if p is not None and p.kind in self.DRAW_KINDS:
             lo, hi = self._seg_range(p.kind)
             p.segments = geo.clamp(n, lo, hi)
+        self._seg_flash = time.time()
         self._changed()
+
+    SEG_FLASH = 1.5    # seconds the segmentation points stay after a change of Segments
+
+    def seg_dots_shown(self):
+        """v0.41.6 (Romain, 7 déc 15 h 33: « n'affiche pas les points de segmentation
+        sur le Draw, ils apparaissent seulement quand on fait une modification de
+        Segment en shortcut ou UI »): with settings.seg_dots_on_change, the
+        segmentation points are shown during a segments gesture and SEG_FLASH
+        seconds after Segments changed in the palette."""
+        if not self.settings.seg_dots_on_change:
+            return True
+        g = self.gesture
+        if g is not None and g.get("mode") in ("segments", "ctrl_seg", "prad_seg"):
+            return True
+        return time.time() - getattr(self, "_seg_flash", 0.0) < self.SEG_FLASH
 
     def set_shift(self, held):
         if held == self.shift_held:
@@ -2415,7 +2486,8 @@ class Session:
             project3 = getattr(self, "_project3", None)
         on_scan = self.offset_on()
         dirs = [] if on_scan else [(0, (1.0, 0.0)), (1, (0.0, 1.0))]
-        if project3 is not None and (self.heights_on() or (on_scan and self.pending.kind == CURVE)):
+        arrow = not on_scan or self.settings.offset_arrow     # v0.41.6 (Romain 15 h 33: « cache les flèches bleues offset »)
+        if project3 is not None and arrow and (self.heights_on() or (on_scan and self.pending.kind == CURVE)):
             dirs.append((2, None))
         for a, d in dirs:
             if d is None:
@@ -5525,6 +5597,12 @@ class Session:
         if p is None and self.tool == FILLET and self.fillet_hover is not None:
             ov.handles.append((self.fillet_hover, "hot"))
             ov.cursor_label = "drag to round this corner"
+        ov.seg_dots = self.seg_dots_shown()
+        if not ov.seg_dots:
+            ov.handles = [hd for hd in ov.handles if hd[1] != "mobile"]
+        # WZX: while Segments change, every point of the line is marked (on the laid line)
+        ov.seg_marks = bool(self.settings.seg_dots_on_change and ov.seg_dots and p is not None
+                            and p.kind in self.DRAW_KINDS)
         if g is not None and g["mode"] == "segments":
             ov.segment_gesture = True
             ov.cursor_label = "%d segments" % p.segments
@@ -5538,6 +5616,7 @@ class Session:
                 self._gizmo_axes(self._project, getattr(self, "_project3", None))
             except Exception:  # noqa: BLE001
                 pass
+        on_scan = False
         if gi is not None:
             hot = g["axis"] if (g is not None and g["mode"] == "axis") else self._gizmo_hover
             up = None
@@ -5547,6 +5626,7 @@ class Session:
                 except Exception:  # noqa: BLE001
                     up = None
             on_scan = self.offset_on()
+        if gi is not None and not (on_scan and not self.settings.offset_arrow):
             ov.gizmo = {"at": p.points[gi], "axes": [] if on_scan else [(1.0, 0.0), (0.0, 1.0)], "hot": hot,
                         "px": self.GIZMO_PX, "up": up, "offset": on_scan}
         return ov
