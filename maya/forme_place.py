@@ -5904,6 +5904,174 @@ def selftest_retopo(out_dir, quit_after=False):
     return log
 
 
+def selftest_retopo_scan(out_dir, obj, quit_after=False):
+    """The Retopo tab on a real scan (an OBJ, imported as a plain mesh of a
+    new scene, then picked in the SCAN slot): a loop of four curves drawn
+    round the middle of the view, a free curve snapped onto it, the pointer
+    moved over the net and the camera turned, each timed (ms). Writes
+    selftest-retopo-scan.json and rs-*.png in `out_dir`."""
+    log = {"version": VERSION, "maya": cmds.about(version=True), "obj": obj, "steps": [], "ok": True}
+
+    def step(name, ok, **info):
+        log["steps"].append(dict(name=name, ok=bool(ok), **info))
+        log["ok"] = log["ok"] and bool(ok)
+
+    def shot(name):
+        cmds.refresh(force=True)
+        QtWidgets.QApplication.processEvents()
+        try:
+            win = _maya_window()
+            scr = win.screen() if hasattr(win, "screen") else QtGui.QGuiApplication.primaryScreen()
+            g = win.frameGeometry()
+            scr.grabWindow(0, g.x(), g.y(), g.width(), g.height()).save(os.path.join(out_dir, name + ".png"))
+        except Exception as e:
+            log.setdefault("shot_errors", []).append(str(e))
+
+    ms = lambda t0: round(1000.0 * (time.time() - t0), 1)
+    try:
+        if not os.path.isdir(out_dir):
+            os.makedirs(out_dir)
+        cmds.file(new=True, force=True)
+        cmds.loadPlugin("objExport", quiet=True)
+        before = set(cmds.ls(assemblies=True, long=True))
+        t0 = time.time()
+        cmds.file(obj, i=True, type="OBJ", ignoreVersion=True, options="mo=0")
+        top = [n for n in cmds.ls(assemblies=True, long=True) if n not in before]
+        meshes = [n for n in top if cmds.listRelatives(n, allDescendents=True, type="mesh")]
+        faces = sum(cmds.polyEvaluate(m, face=True) for m in meshes) if meshes else 0
+        step("scan: the OBJ imported", bool(meshes), meshes=meshes, faces=faces, import_ms=ms(t0))
+        cmds.select(meshes[0])
+        cmds.viewFit("persp", meshes[0], fitFactor=0.9)
+        cmds.select(clear=True)
+        cmds.refresh(force=True)
+        w = show("retopo")
+        w.move(_maya_window().mapToGlobal(QtCore.QPoint(60, 160)))
+        QtWidgets.QApplication.processEvents()
+        rt = w.retopo
+        cmds.select(meshes[0])
+        t0 = time.time()
+        w._pick_scan()
+        pick_ms = ms(t0)
+        cmds.select(clear=True)
+        step("scan: picked in the SCAN slot, the tool draws on it", rt.on and len(rt.targets) >= 1
+             and w.slot.text() == meshes[0].split("|")[-1], slot=w.slot.text(), targets=sorted(rt.targets),
+             pick_ms=pick_ms)
+        view = active_view()
+        rays = [0]
+        raycast = rt.pl._raycast
+
+        def counted(*a_, **k_):
+            rays[0] += 1
+            return raycast(*a_, **k_)
+        rt.pl._raycast = counted
+        W, H = view.view.portWidth(), view.view.portHeight()
+        cx, cy = W * 0.5, H * 0.5
+        # warm up (the first ray builds Maya's grid on the scan)
+        t0 = time.time()
+        first = rt._hit(view, cx, cy)
+        warm = ms(t0)
+
+        def on_scan(x, y):
+            # the nearest pixel round (x, y) that is on the scan, facing the eye
+            for r in (0, 8, 16, 32):
+                for dx, dy in ((0, 0), (r, 0), (-r, 0), (0, r), (0, -r)):
+                    h = rt._hit(view, x + dx, y + dy)
+                    if h is not None:
+                        return x + dx, y + dy
+            return None
+        d = min(W, H) * 0.12
+        corners = [on_scan(cx + sx * d, cy + sy * d) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        step("scan: four corners found on the scan round the view's middle", first is not None
+             and all(c is not None for c in corners), corners=corners, first_ray_ms=warm)
+        times = []
+        for c in corners + corners[:1]:
+            t0 = time.time()
+            rt.hover(view, *c)
+            rt.press(view, *c)
+            rt.release(view, *c)
+            times.append(ms(t0))
+        g, q, bad = rt.counts()
+        step("scan: a loop of four clicked curves fills with quads", len(rt.net.edges) == 4 and g == 1 and q > 0,
+             edges=len(rt.net.edges), grids=g, quads=q, bad=bad, click_ms=times)
+        shot("rs-1-grid")
+        # a free curve above the loop, its end dragged onto the loop's upper side: a T
+        a0 = on_scan(cx, cy + d * 1.9)
+        a1 = on_scan(cx, cy + d * 1.35)
+        n_e = len(rt.net.edges)
+        if a0 and a1:
+            for c in (a0, a1):
+                rt.hover(view, *c)
+                rt.press(view, *c)
+                rt.release(view, *c)
+            rt.key("enter", view)
+            # (the loop's upper side: corners 2 and 3, the port's y going up)
+            b = (cx + 6, (corners[2][1] + corners[3][1]) * 0.5)
+            t0 = time.time()
+            rt.hover(view, *a1)
+            rt.press(view, *a1)
+            for t in (0.25, 0.5, 0.75, 1.0):
+                rt.drag(view, a1[0] + (b[0] - a1[0]) * t, a1[1] + (b[1] - a1[1]) * t)
+            ring = len(rt.overlay.rings)
+            rt.release(view, *b)
+            tee = [i for i in rt.net.nodes if len(rt.net.edges_at(i)) == 3]
+            step("scan: a free end dragged onto a curve connects to it (T)", ring == 1 and len(tee) == 1
+                 and len(rt.net.edges) == n_e + 2, ring=ring, tee=len(tee), edges=len(rt.net.edges),
+                 drag_ms=ms(t0))
+        else:
+            step("scan: a free end dragged onto a curve connects to it (T)", False, a0=a0, a1=a1)
+        shot("rs-2-snap")
+        # the pointer moved over the view (each move: a ray, the net drawn, nothing of the scan asked again)
+        hov = []
+        rays[0] = 0
+        for k in range(30):
+            x = cx + d * 1.6 * math.cos(k * 0.21)
+            y = cy + d * 1.6 * math.sin(k * 0.21)
+            t0 = time.time()
+            rt.hover(view, x, y)
+            hov.append(ms(t0))
+        step("scan: the pointer moved over the net (30 moves)", max(hov) < 150.0 and rays[0] <= 60,
+             mean_ms=round(sum(hov) / len(hov), 1), max_ms=max(hov), rays=rays[0], nodes=len(rt.net.nodes))
+        # the camera turned round the scan
+        rt._draw(view)
+        rays[0] = 0
+        ry = cmds.getAttr("persp.rotateY")
+        frames, moved, light = [], 0, 0
+        for k in range(1, 25):
+            cmds.setAttr("persp.rotateY", ry + 1.5 * k)
+            t0 = time.time()
+            cmds.refresh(force=True)
+            frames.append(ms(t0))
+            moved += rt._moving > 0
+            light += not any(kind == "grid" for _, kind in rt.overlay.fills)
+        during = rays[0]
+        shot("rs-3-turning")
+        t0 = time.time()
+        while time.time() - t0 < 4 * RT_STILL:
+            QtWidgets.QApplication.processEvents()
+            time.sleep(0.01)
+        whole = rt._moving == 0.0
+        t0 = time.time()
+        rt._draw(view)
+        full = ms(t0)
+        step("scan: the camera turned (24 frames): the net follows light, then whole", moved >= 20 and light >= 20
+             and during == 0 and whole, frames_moving=moved, frames_light=light, rays_while_moving=during,
+             frame_ms_max=max(frames), frame_ms_mean=round(sum(frames) / len(frames), 1), full_draw_ms=full)
+        shot("rs-4-still")
+        rt.pl._raycast = raycast
+        rt.stop()
+    except Exception:
+        log["ok"] = False
+        log["error"] = traceback.format_exc()
+    try:
+        with open(os.path.join(out_dir, "selftest-retopo-scan.json"), "w") as f:
+            json.dump(log, f, indent=1, default=str)
+    except Exception:
+        traceback.print_exc()
+    if quit_after:
+        cmds.evalDeferred("import maya.cmds as c; c.quit(force=True)")
+    return log
+
+
 # The shelf icons (PNG, 32 / 48 / 64 pixels), written by write_install.
 ICONS = {
     'forme_place.png': (
