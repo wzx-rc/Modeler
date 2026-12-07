@@ -204,7 +204,7 @@ class MayaScene:
         self._cache = None
         self._pick = None
         # Mesh source (scan) : relève les points dessinés en (x, z) sur le mesh.
-        self.lifter = Lifter(offset=0.1)
+        self.lifter = Lifter(offset=0.3)    # v0.40.6: less stuck to the scan (Romain, 7 déc 10 h 58)
         # Appelé après la réécriture d'un dessin, dans le même pas d'annulation :
         # la couche outil y refait les remplissages liés à ce dessin.
         self.after_update = None
@@ -945,7 +945,7 @@ class MayaScene:
         """Données complétées : surface (scan, plan, axe, points 3D) et ligne
         affichée `draw3d` (qui épouse le scan si le dessin y est posé)."""
         data = {k: v for k, v in data.items() if k not in ("surface", "draw3d")}
-        rise = hauteurs.rise_from_data(data) if self.lifter.scan is None else None
+        rise = hauteurs.rise_from_data(data)      # v0.40.6: on the scan too (offsets of force points)
         if rise is not None:
             # v0.40.3: points raised above the ground: the saved line is raised
             # like the one drawn (the Lifter adds the heights)

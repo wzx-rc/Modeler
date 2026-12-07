@@ -105,6 +105,9 @@ AXIS_COLORS = (om.MColor((0.93, 0.27, 0.27, 1.0)), om.MColor((0.40, 0.85, 0.30, 
 AXIS_HOT = om.MColor((1.0, 0.92, 0.35, 1.0))
 
 
+AXIS_SKY = om.MColor((0.35, 0.80, 1.0, 1.0))   # v0.40.6: the offset arrow on the scan
+
+
 def _draw_gizmo(dm, gz, pxc, w3c, px3=None):
     """Two arrows from the point, gz["px"] pixels long, the colour of the
     world axis each one runs along (X red, Y green, Z blue), yellow when hot.
@@ -131,7 +134,8 @@ def _draw_gizmo(dm, gz, pxc, w3c, px3=None):
         vx_, vy_ = vx_ / L, vy_ / L
         d3 = q3 - a3
         comp = [abs(d3.x), abs(d3.y), abs(d3.z)]
-        col = AXIS_HOT if gz.get("hot") == k else AXIS_COLORS[comp.index(max(comp))]
+        col = AXIS_HOT if gz.get("hot") == k else (
+            AXIS_SKY if (k == 2 and gz.get("offset")) else AXIS_COLORS[comp.index(max(comp))])
         tip = om.MPoint(c.x + vx_ * length, c.y + vy_ * length)
         base = om.MPoint(c.x + vx_ * (length - 11.0), c.y + vy_ * (length - 11.0))
         nx, ny = -vy_, vx_
@@ -799,7 +803,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.40.5", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.40.6", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

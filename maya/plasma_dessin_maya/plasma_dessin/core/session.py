@@ -63,7 +63,7 @@ def rect_corners(a, b):
 CURVES = (SEGMENT, FREEHAND)
 
 VALIDATE = "validate"
-AXIS_NAMES = ("U", "V", "height")   # v0.40.3: the manipulator's arrows
+AXIS_NAMES = ("U", "V", "height / offset")   # v0.40.3: the manipulator's arrows
 CANCEL = "cancel"
 BACK = "back"
 GUIDE = "guide"   # bascule ligne de bord / ligne guide
@@ -1274,6 +1274,13 @@ class Session:
         lf = self._lifter()
         return lf is not None and getattr(lf, "scan", 1) is None and hasattr(lf, "set_rise")
 
+    def offset_on(self):
+        """v0.40.6 (Romain, 7 déc 10 h 58): on the scan, a force point has its own
+        offset from the mesh (one sky-blue arrow, pulled or pushed)."""
+        lf = self._lifter()
+        return (lf is not None and getattr(lf, "scan", None) is not None and getattr(lf, "plane", 1) is None
+                and hasattr(lf, "set_rise"))
+
     def _sync_rise(self):
         """The Lifter raises the drawing in progress by its points' heights."""
         lf = self._lifter()
@@ -1281,7 +1288,8 @@ class Session:
             return
         p = self.pending
         rise, sig = None, None
-        if p is not None and p.heights and self.heights_on() and p.kind in self.DRAW_KINDS + (TRACE,):
+        if p is not None and p.heights and ((self.heights_on() and p.kind in self.DRAW_KINDS + (TRACE,))
+                                           or (self.offset_on() and p.kind == CURVE)):
             try:
                 line, closed = p.polyline()
                 sig = (p.kind, tuple(map(tuple, line)), tuple(sorted(p.heights.items())), bool(closed))
@@ -1294,6 +1302,17 @@ class Session:
             return
         self._rise_sig = sig
         lf.set_rise(rise)
+
+    def _up_at(self, c):
+        """Direction of the third arrow at point c: the plane's normal, or on the
+        scan the normal where the point was taken (v0.40.6)."""
+        lf = self._lifter()
+        if self.offset_on():
+            a = lf.anchor(c)
+            if a is None:
+                raise ValueError("no anchor")
+            return tuple(a[1])
+        return tuple(lf.frame.w())
 
     def point_height(self, i):
         p = self.pending
@@ -1655,7 +1674,8 @@ class Session:
             items = lines()
         except Exception:  # noqa: BLE001
             return None
-        line_tool = self.tool not in (BEVEL_PATH, TUBE_PATH)
+        line_tool = self.tool not in (BEVEL_PATH, TUBE_PATH) and not (
+            self.settings.edit_after_draw and not self.drawing)     # v0.40.6: edit mode, its points pick it
         best = None
         for cid, line, pts in items:
             sc = [f(q) for q in line]
@@ -2274,17 +2294,18 @@ class Session:
                    max(q[1] for q in pts) - min(q[1] for q in pts), 1e-6)
         eps = 1e-3 * span
         out = []
-        dirs = [(0, (1.0, 0.0)), (1, (0.0, 1.0))]
         if project3 is None:
             project3 = getattr(self, "_project3", None)
-        if project3 is not None and self.heights_on():
+        on_scan = self.offset_on()
+        dirs = [] if on_scan else [(0, (1.0, 0.0)), (1, (0.0, 1.0))]
+        if project3 is not None and (self.heights_on() or (on_scan and self.pending.kind == CURVE)):
             dirs.append((2, None))
         for a, d in dirs:
             if d is None:
                 lf = self._lifter()
                 try:
                     c3 = lf.to3d(c)
-                    w = lf.frame.w()
+                    w = self._up_at(c)
                     q = project3((c3[0] + w[0] * eps, c3[1] + w[1] * eps, c3[2] + w[2] * eps))
                 except Exception:  # noqa: BLE001
                     q = None
@@ -2355,7 +2376,12 @@ class Session:
                     and (self.tool != CLASSIC or self.classic.empty())):
                 cid = self._pick_saved(ev)
                 if cid is not None and self.begin_edit(cid):
-                    return
+                    if not (self.settings.edit_after_draw and not self.drawing and self.pending is not None
+                            and self.resolve_pending_near(ev)):
+                        return
+                    # v0.40.6 (Romain, 7 déc 10 h 58: « dès que je vais sur une Draw ou un
+                    # de ses points, possibilité de le prendre et direct edit »): the
+                    # press that opened it grabs the point under it, in one go
         if (self.settings.edit_after_draw and not self.drawing and self.pending is None
                 and self.tool in self.DRAW_KINDS):
             # v0.40.3: edit mode, nothing under the click: nothing is drawn
@@ -2741,9 +2767,16 @@ class Session:
                     g["dragging"] = True
                 o = g["origin"]
                 if g["axis"] == 2:
-                    # v0.40.3: up / down, off the ground
-                    self.set_point_height(g["index"], g.get("h0", 0.0) + t)
-                    self.message = "Height %s" % self._fmt(self.point_height(g["index"]))
+                    # v0.40.3: up / down, off the ground; v0.40.6 on the scan: its offset
+                    h = g.get("h0", 0.0) + t
+                    if self.offset_on():
+                        lf = self._lifter()
+                        h = max(h, -float(getattr(lf, "offset", 0.0) or 0.0))     # never into the scan
+                    self.set_point_height(g["index"], h)
+                    self.message = "%s %s" % ("Offset" if self.offset_on() else "Height",
+                                              self._fmt(self.point_height(g["index"])
+                                                        + (float(getattr(self._lifter(), "offset", 0.0) or 0.0)
+                                                           if self.offset_on() else 0.0)))
                 else:
                     pos = (o[0] + t, o[1]) if g["axis"] == 0 else (o[0], o[1] + t)
                     if p.kind == CIRCLE and g["index"] == 0 and len(p.points) == 2:
@@ -5336,7 +5369,13 @@ class Session:
         gi = self._gizmo_point()
         if gi is not None:
             hot = g["axis"] if (g is not None and g["mode"] == "axis") else self._gizmo_hover
-            ov.gizmo = {"at": p.points[gi], "axes": [(1.0, 0.0), (0.0, 1.0)], "hot": hot,
-                        "px": self.GIZMO_PX,
-                        "up": tuple(self._lifter().frame.w()) if self.heights_on() else None}
+            up = None
+            if self.heights_on() or self.offset_on():
+                try:
+                    up = self._up_at(p.points[gi])
+                except Exception:  # noqa: BLE001
+                    up = None
+            on_scan = self.offset_on()
+            ov.gizmo = {"at": p.points[gi], "axes": [] if on_scan else [(1.0, 0.0), (0.0, 1.0)], "hot": hot,
+                        "px": self.GIZMO_PX, "up": up, "offset": on_scan}
         return ov

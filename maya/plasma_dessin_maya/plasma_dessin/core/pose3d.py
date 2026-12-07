@@ -388,16 +388,25 @@ def pure_line(surface, pts3, keys, step, offset=0.0, closed=False, view=None):
             if 0 < j - ia < ib - ia:
                 h = height(surface, q, nv, reach)
                 if h is not None and h > 0:
-                    bumps.append((t, h))
-        # the scan would hide the line: one smooth lift over the span
-        amp = 0.0
-        for t, h in bumps:
-            amp = max(amp, h / max(math.sin(math.pi * t), 0.15))
-        amp = min(amp, 0.3 * L)
-        if amp > 1e-9:
+                    bumps.append((j - ia, h))
+        # the scan would hide the line: lifted by a smooth envelope just over
+        # what hides it. v0.40.6 (PC reading of Romain's sphere, 7 déc 10 h 58: a
+        # sine bump divided by sin(pi t) near the ends lifted the line 7 cm):
+        # the envelope follows the need, smoothed, never under it
+        if bumps:
+            need = [0.0] * (ib - ia + 1)
+            for j, h in bumps:
+                need[j] = h
+            sig = max(2.0, 0.12 * (ib - ia))
+            env = _gauss(need, sig)
+            for _ in range(4):
+                env = [max(e, d) for e, d in zip(env, need)]
+                env = _gauss(env, sig)
+            env = [max(e, d, 0.0) for e, d in zip(env, need)]
+            env[0] = env[-1] = 0.0
+            cap = 0.3 * L
             for j in range(ia + 1, ib):
-                t = acc[j - ia] / total
-                out[j] = _add(out[j], _mul(nrm[j], amp * math.sin(math.pi * t)))
+                out[j] = _add(out[j], _mul(nrm[j], min(env[j - ia], cap)))
     if view is not None:
         eye, look, ortho = view
     res = []

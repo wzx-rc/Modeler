@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.40.5)
+# PLASMA · Force Lines (v0.40.6)
+
+Fait en v0.40.6 (Romain, 7 déc 10 h 58, sphère) : **sur le scan, une seule flèche bleu ciel** sur le point de force sélectionné = son offset propre (tirer / pousser le long de la normale du scan, jamais dans le scan ; `session.offset_on`, `Lifter.raised` sur ancre, clés de `pure_line` décalées) ; plus de flèches U / V sur le scan (un point déplacé par elles perdait son ancre : piste du pli à la fermeture). **Slider Offset global** dans WZX Retopo (Support), défaut 0,3 au lieu de 0,1. **Ligne levée** : enveloppe lissée juste au-dessus de ce qui la cache, au lieu de la bosse sinus divisée par sin(πt) (7 cm au-dessus de la sphère). **Édition directe** : en mode édition, presser sur un point d'un dessin enregistré l'ouvre et le saisit d'un seul geste. WZX_Retopo_0.1.6. 517 tests.
 
 Fait en v0.40.5 (Romain, 7 déc 10 h 35, scène lue : 256 points de segmentation sur 404 collés au scan, 205° de zigzag sur un tronçon) : **sur le scan, ligne pure entre les points de force** : les points posés (ancres) restent sur le scan ; entre deux, la ligne est interpolée, courbée par la courbure du scan aux deux bouts (`pose3d.pure_line`, déjà utilisée par cercle / rectangle), levée d'une seule bosse douce là où le scan la cacherait ; plus aucun point de segmentation pressé sur le scan (`Lifter._lay`). Même ligne à l'aperçu et à l'enregistrement. Rejeu des ancres de sa courbe hors Maya (sans le scan) : les angles restants hors points de force sont ceux de la Bézier à 6 segments. WZX_Retopo_0.1.5. 515 tests.
 

@@ -787,14 +787,26 @@ class Lifter:
 
     def _rising(self):
         """A Rise to add (no scan, not already inside a raised call)."""
-        return self.rise is not None and self.scan is None and not getattr(self, "_in_rise", False)
+        return self.rise is not None and not getattr(self, "_in_rise", False)
 
     def raised(self, q, p=None):
         """3D point q raised by the Rise at (u, v) p (its own (u, v) when None),
         along the plane's normal. Unchanged on a scan or without a Rise."""
         r = self.rise
-        if r is None or self.scan is not None or q is None:
+        if r is None or q is None:
             return q
+        if self.scan is not None:
+            # v0.40.6 (Romain, 7 déc 10 h 58): on the scan, a force point's own
+            # offset, along the scan's normal where it was taken
+            a = self.anchor(p) if p is not None else None
+            if a is None:
+                return q
+            try:
+                h = float(r(p))
+            except Exception:  # noqa: BLE001
+                return q
+            n = a[1]
+            return (q[0] + n[0] * h, q[1] + n[1] * h, q[2] + n[2] * h) if h else q
         if p is None:
             p = self.frame.to2d(q)
         try:
@@ -1215,6 +1227,16 @@ class Lifter:
         # curvature at both ends, lifted in one smooth bump only where the scan
         # would hide it. No point between is pressed onto the scan.
         keys = {i: (tuple(a[0]), tuple(a[1])) for i, a in enumerate(anchors) if a is not None}
+        if self.rise is not None:
+            # v0.40.6: each force point at its own offset from the scan
+            for i in list(keys):
+                try:
+                    h = float(self.rise(points[i]))
+                except Exception:  # noqa: BLE001
+                    h = 0.0
+                if h:
+                    A, n = keys[i]
+                    keys[i] = ((A[0] + n[0] * h, A[1] + n[1] * h, A[2] + n[2] * h), n)
         if hints is None and len(keys) >= 2 and (closed or (0 in keys and len(points) - 1 in keys)):
             try:
                 pure = pose3d.pure_line(self.scan, base, keys, self.drape_step() * coarse,
@@ -1317,8 +1339,8 @@ class Lifter:
         return p3, pose3d._unit(n, sv)
 
     def drape_preview(self, points, closed=False, moving=False):
-        if not self._rising():
-            return self._drape_preview(points, closed, moving)
+        if not self._rising() or self.scan is not None:
+            return self._drape_preview(points, closed, moving)    # on the scan: _lay offsets the keys
         self._in_rise = True
         try:
             out = self._drape_preview(points, closed, moving)
@@ -1340,7 +1362,7 @@ class Lifter:
         scan, lissage court. La ligne exacte revient dès que le geste s'arrête."""
         if self.surface is None or len(points) < 2:
             return self.lift_all(points, near=False)
-        key = (bool(closed), bool(moving), tuple(points))
+        key = (bool(closed), bool(moving), tuple(points), self.rise_key if self.rise is not None else 0)
         hit = self._drapes.get(key)
         if hit is None:
             if len(self._drapes) > 256:

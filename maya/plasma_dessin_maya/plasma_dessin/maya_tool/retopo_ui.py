@@ -295,6 +295,19 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.source = _label("", "muted")
         self.source.setWordWrap(True)
         bo.addWidget(self.source)
+        # v0.40.6 (Romain, 7 déc 10 h 58: « ajouter un slider offset global [...]
+        # par défaut moins collé au mesh »): the lines' distance from the scan
+        self.offset = DoubleSpin()
+        self.offset.setRange(0.0, 1000.0)
+        self.offset.setDecimals(2)
+        self.offset.setSingleStep(0.05)
+        self.offset.setValue(float(self.ctrl.scene.lifter.offset))
+        self.offset.setToolTip("Distance of the lines from the scan (each force point can add its own:\n"
+                               "click it, drag its sky-blue arrow).")
+        self.offset.valueChanged.connect(self._offset_changed)
+        self.offset_row = ValueRow("Offset", self.offset, slider_max=2, field_w=46, scale=50.0)
+        self.offset_row.setToolTip(self.offset.toolTip())
+        bo.addWidget(self.offset_row)
         bo.addSpacing(2)
         bo.addWidget(_rule())
         bo.addSpacing(2)
@@ -542,6 +555,14 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             s.message = ""             # the hint line under the tools says it
         self.refresh()
 
+    def _offset_changed(self, v):
+        self.ctrl.set_offset(float(v))
+        try:
+            self.ctrl.scene.invalidate()
+        except Exception:  # noqa: BLE001
+            pass
+        self.session._changed()
+
     def _segments_changed(self, n):
         self._seg_default = int(n)
         self.session.set_draw_segments(n)
@@ -668,6 +689,13 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         if not which.isChecked():
             which.setChecked(True)
         self.sup_plane.setEnabled(lifter.scan is not None)
+        off = float(lifter.offset)
+        if abs(self.offset.value() - off) > 1e-9 and not self.offset.hasFocus():
+            self.offset.blockSignals(True)
+            self.offset.setValue(off)
+            self.offset.blockSignals(False)
+            self.offset_row._from_spin(off)
+        self.offset_row.setEnabled(lifter.scan is not None)
 
         # DRAW
         self.tool_group.setExclusive(False)
@@ -681,7 +709,8 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.segments.blockSignals(False)
             self.seg_row._from_spin(n)
         line = p is not None and p.kind in s.DRAW_KINDS
-        up = "  Ground: the up arrow raises it." if s.heights_on() else ""
+        up = ("  Ground: the up arrow raises it." if s.heights_on()
+              else "  Its sky-blue arrow: its offset from the scan." if s.offset_on() else "")
         if line and s.editing is not None:
             hint = ("Edit mode: drag a point, or click it for its arrows.%s\n"
                     "W applies. Pen, Circle or Rectangle: a new one." % up)
