@@ -5751,6 +5751,7 @@ def _selftest_retopo(step, shot):
     step("retopo: and its undo", len(rt.net.edges) == 4 and rt.counts()[1] == quads, edges=len(rt.net.edges))
 
     # 3c. a point dragged onto a curve: caught (a ring), connected there (a T); onto a point: merged
+    depth = len(rt._undo)
     for c in ((2, 20, 11), (2, 20, 9.4)):
         click(*c)
     rt.key("enter", view)
@@ -5767,9 +5768,14 @@ def _selftest_retopo(step, shot):
          and abs(on[2] - 7.0) < 0.05 and len(rt.net.edges) == 6 and rt.counts()[0] == 1, ring=ring, tee=on,
          edges=len(rt.net.edges))
     shot("rt-3c-snap")
+    connected = len(rt._undo)
     rt.undo()
-    rt.undo()
-    step("retopo: and undone", len(rt.net.edges) == 4 and len(rt.net.nodes) == 4 and rt.counts()[1] == quads,
+    joined_back = len(rt.net.edges) == 5 and not [i for i in rt.net.nodes if len(rt.net.edges_at(i)) == 3]
+    while len(rt._undo) > depth:
+        rt.undo()                                 # (and the free curve's own steps)
+    step("retopo: the connection undone in one step, then the free curve",
+         joined_back and connected - depth >= 3 and len(rt.net.edges) == 4 and len(rt.net.nodes) == 4
+         and rt.counts()[1] == quads, steps=connected - depth,
          edges=len(rt.net.edges), nodes=len(rt.net.nodes))
 
     # 3d. the camera turned (as Alt + drag does): the net follows at each frame, drawn light while it
