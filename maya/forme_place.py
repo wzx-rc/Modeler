@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.11.0"
+VERSION = "0.11.1"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -3558,6 +3558,7 @@ class Retopo(QtCore.QObject):
         self._swallow = False
         self._cam = None
         self._moving = 0.0        # when the camera last moved (0: still)
+        self._drawn_light = False
         self._vis = None          # which points were seen, for which camera and net
         self._snap = None         # the point or curve the pointer is caught by: (kind, id, point mm)
         self._render_cbs = []
@@ -4197,8 +4198,10 @@ class Retopo(QtCore.QObject):
 
     def _follow_camera(self):
         """While the camera moves (Alt + drag, the wheel, a view change),
-        the net is drawn light (no test of what the scan hides, no fill: the
-        mesh shows the grids) at each frame; still again, it is drawn whole."""
+        the net is drawn light (no test of what the scan hides) at each
+        frame; still again, it is drawn whole. The grids stay filled while it
+        moves: the mesh alone, 0.1 mm off a dense scan, lets the scan's bumps
+        show through."""
         view = self._view
         if view is None or self.overlay is None or not self.overlay.isVisible() or self._press is not None:
             return
@@ -4262,6 +4265,7 @@ class Retopo(QtCore.QObject):
             self._view, self._cam = view, None
         if not light and self._moving:
             light = time.time() - self._moving <= RT_STILL
+        self._drawn_light = light
         net = self.net
         ov.cover(view.widget)
         ov.net_clear()
@@ -4329,8 +4333,6 @@ class Retopo(QtCore.QObject):
                 bad = "%d ≠ %d" % ((sp[0], sp[2]) if sp[0] != sp[2] else (sp[1], sp[3]))
                 ov.tags.append((float(c[0]), float(c[1]), bad, "bad"))
                 continue
-            if light and not is_hot:
-                continue                           # (moving: Maya's own mesh shows the grid)
             ov.fills.append((S, "hot" if is_hot else "grid"))
             X = p["grid"]
             rows = [X[j] for j in range(1, X.shape[0] - 1)] + [X[:, i] for i in range(1, X.shape[1] - 1)]
@@ -5801,13 +5803,13 @@ def _selftest_retopo(step, shot):
         cmds.refresh(force=True)
         slow = max(slow, time.time() - t0)
         moved += rt._moving > 0
-        light += not any(kind == "grid" for _, kind in rt.overlay.fills)
+        light += bool(getattr(rt, "_drawn_light", False))
     during = rays[0]
     t0 = time.time()
     while time.time() - t0 < 4 * RT_STILL:
         QtWidgets.QApplication.processEvents()
         time.sleep(0.01)
-    whole = rt._moving == 0.0 and any(kind == "grid" for _, kind in rt.overlay.fills)
+    whole = rt._moving == 0.0 and not rt._drawn_light and any(kind == "grid" for _, kind in rt.overlay.fills)
     rt.pl._raycast = raycast
     cmds.setAttr("persp.rotateY", rx)
     cmds.refresh(force=True)
@@ -6055,7 +6057,7 @@ def selftest_retopo_scan(out_dir, obj, quit_after=False):
             cmds.refresh(force=True)
             frames.append(ms(t0))
             moved += rt._moving > 0
-            light += not any(kind == "grid" for _, kind in rt.overlay.fills)
+            light += bool(getattr(rt, "_drawn_light", False))
         during = rays[0]
         shot("rs-3-turning")
         t0 = time.time()
