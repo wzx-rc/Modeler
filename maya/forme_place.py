@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.15.1"
+VERSION = "0.15.2"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2893,6 +2893,7 @@ class RtNet(object):
         self.patches = []     # the loops with four corners
         self.loops = []       # the other loops: (curves, line, why, the loop's curves in order)
         self._kept = {}
+        self.fillet_dots = {}  # fillet point: its arc's points (the mesh's), drawn as small dots
 
     # ---- kept in the scene
     def dump(self):
@@ -2901,7 +2902,8 @@ class RtNet(object):
             "size": self.size, "id": self._id,
             "nodes": {str(i): dict({"p": r(N["p"]), "n": r(N["n"])},
                                    **({"lin": 1} if N.get("lin") else {}),
-                                   **({"r": round(float(N["r"]), 5)} if N.get("r") else {}))
+                                   **({"r": round(float(N["r"]), 5)} if N.get("r") else {}),
+                                   **({"fs": int(N["fs"])} if N.get("fs") else {}))
                       for i, N in self.nodes.items()},
             "edges": {str(e): {"a": E["a"], "b": E["b"], "mid": [r(m) for m in E["mid"]], "n": E["n"],
                                "planes": list(E["planes"])} for e, E in self.edges.items()},
@@ -2915,7 +2917,8 @@ class RtNet(object):
         net = cls(d.get("size", RT_SIZE))
         net._id = int(d.get("id", 0))
         a = lambda v: np.array(v, float)
-        net.nodes = {int(i): {"p": a(N["p"]), "n": a(N["n"]), "lin": bool(N.get("lin")), "r": float(N.get("r", 0.0))}
+        net.nodes = {int(i): {"p": a(N["p"]), "n": a(N["n"]), "lin": bool(N.get("lin")), "r": float(N.get("r", 0.0)),
+                         "fs": int(N.get("fs", 0))}
                      for i, N in d.get("nodes", {}).items()}
         net.edges = {int(e): {"a": int(E["a"]), "b": int(E["b"]), "mid": [a(m) for m in E["mid"]],
                               "n": int(E["n"]), "planes": [int(k) for k in E.get("planes", [])]}
@@ -3247,8 +3250,11 @@ class RtNet(object):
 
     def _fillets(self, surf):
         """Fillet points (a radius): the corner between their two curves is
-        rounded (the arc from one curve to the other, its middle where the
-        mesh's point is); the handle stays on the corner."""
+        rounded (the arc from one curve to the other, the mesh's point on
+        it); the handle stays on the corner. The arc is cut in the point's
+        segments ("fs"): its points are points of the mesh, each curve
+        taking its half (and the rest of its spans after the arc)."""
+        self.fillet_dots = {}
         for i, N in self.nodes.items():
             r = float(N.get("r") or 0.0)
             es = self.edges_at(i)
@@ -3262,6 +3268,11 @@ class RtNet(object):
             rr = min([r] + [0.45 * _rt_along(L)[-1] for _, L in runs])
             if rr <= 1e-6:
                 continue
+            fs = max(2, int(N.get("fs") or RT_FILLET_SEGS))
+            half = [fs // 2, fs - fs // 2]
+            # each curve keeps one span after its part of the arc at least
+            half = [min(h, max(0, self.edges[e]["n"] - 1)) for h, (e, _) in zip(half, runs)]
+            fs = half[0] + half[1]
             C = runs[0][1][0]
             T = []
             for _, L in runs:
@@ -3270,32 +3281,59 @@ class RtNet(object):
                 j = max(j, 1)
                 f = (rr - sL[j - 1]) / max(sL[j] - sL[j - 1], 1e-12)
                 T.append((L[j - 1] + (L[j] - L[j - 1]) * min(max(f, 0.0), 1.0), j))
-            (T1, j1), (T2, j2) = T
-            for (e, L), (Tk, jk), To in ((runs[0], T[0], T2), (runs[1], T[1], T1)):
-                # the half of the arc from the middle to this curve: t from 0.5 down to 0 of
-                # B(t) = (1-t)^2 Tk + 2t(1-t) C + t^2 To
-                tt = np.linspace(0.5, 0.0, 9)[:, None]
-                head = (1 - tt) ** 2 * Tk + 2 * tt * (1 - tt) * C + tt ** 2 * To
+            (T1, _), (T2, _) = T
+            bez = lambda t: (1 - t) ** 2 * T1 + 2 * t * (1 - t) * C + t ** 2 * T2
+            tm = half[0] / float(fs) if fs else 0.5
+            dots = []
+            for side, ((e, L), (Tk, jk)) in enumerate(zip(runs, T)):
+                # from the mesh's point on the arc (tm) to this curve: t down to 0 (the first), up to 1
+                end = 0.0 if side == 0 else 1.0
+                dense = np.linspace(tm, end, 9)[:, None]
+                cut = np.linspace(tm, end, half[side] + 1)[:, None] if half[side] else np.array([[tm]])
+                head, arc = bez(dense), bez(cut)
                 E, c = self.edges[e], self.curves[e]
-                lin = c.get("lin")
-                if not lin and not c["planes"]:
-                    Q, Nq = surf.closest(head)
+                if not c.get("lin") and not c["planes"]:
+                    both = np.vstack([head, arc])
+                    Q, _ = surf.closest(both)
                     M = getattr(surf, "last_mask", None)
                     Q = np.array(Q, float)
                     if M is not None and len(M) == len(Q) and M.any():
-                        Q = np.where(M[:, None], head, Q)
-                    head = Q
+                        Q = np.where(M[:, None], both, Q)
+                    head, arc = Q[:len(head)], Q[len(head):]
                 elif c["planes"]:
                     head = rt_on_planes(head, self._pl(c["planes"]))
+                    arc = rt_on_planes(arc, self._pl(c["planes"]))
+                rest = np.vstack([head[-1:], L[jk:]])
                 newL = np.vstack([head, L[jk:]])
+                n_rest = E["n"] - half[side]
+                pts = np.vstack([arc, _rt_resample(rest, max(1, n_rest))[1:]]) if half[side] else \
+                    np.vstack([arc[:1], _rt_resample(rest, E["n"])[1:]])
+                dots += list(arc) if side == 0 else list(arc[1:])
                 if E["a"] != i:
-                    newL = newL[::-1]
+                    newL, pts = newL[::-1], pts[::-1]
                 dn = c["dn"]
                 pick = np.minimum((np.linspace(0, len(dn) - 1, len(newL))).astype(int), len(dn) - 1)
-                pts = _rt_resample(newL, E["n"])
                 nrm = c["nrm"]
                 pk = np.minimum((np.linspace(0, len(nrm) - 1, len(pts))).astype(int), len(nrm) - 1)
                 self.curves[e] = dict(c, line=newL, dn=dn[pick], pts=pts, nrm=nrm[pk])
+            self.fillet_dots[i] = np.array(dots, float).reshape(-1, 3)
+
+    def fillet_spans(self, i):
+        """Room on a fillet point's curves for its segments: a curve with too
+        few spans for its half of the arc gets more (with its ring). False
+        when one cannot."""
+        N = self.nodes.get(i)
+        es = self.edges_at(i)
+        if N is None or len(es) != 2:
+            return False
+        fs = max(2, int(N.get("fs") or RT_FILLET_SEGS))
+        ok = True
+        for e, h in zip(es, (fs // 2, fs - fs // 2)):
+            while e in self.edges and self.edges[e]["n"] < h + 1:
+                if not self.spans(e, 1):
+                    ok = False
+                    break
+        return ok
 
     def _faces(self):
         """The net's loops: for every curve taken one way, the curves that
@@ -3756,6 +3794,7 @@ RT_LIFT = 0.1                # mm: the net's mesh is shown this far off the scan
 RT_SEE = 1.5                 # mm: a point this far under the scan still shows
 RT_SNAP_PX = 16.0            # a point or a curve this near the pointer (pixels) catches it
 RT_FILL_VAR = "formePlaceRtFill"   # optionVar: the fill chosen (grid / plasma)
+RT_FILLET_SEGS = 4                 # a fillet point's arc: its segments at first
 RT_MASK_SG = "Forme_Mask_SG"       # the scan's faces painted black (masked): ignored by the net
 RT_MASK_MAT = "Forme_Mask_Mat"
 RT_CLOSE_PX = 26.0           # the first point of the line being drawn catches from this far (closing it)
@@ -4145,6 +4184,11 @@ class NetOverlay(Overlay):
         for knot in self.knots:
             x, y, kind = knot[:3]
             form = knot[3] if len(knot) > 3 else "dot"
+            if kind == "seg":
+                p.setPen(QtGui.QPen(ink, 1.0))
+                p.setBrush(QtGui.QColor(0xFF, 0xF1, 0xB8))
+                p.drawEllipse(QtCore.QPointF(x, y), 2.2, 2.2)
+                continue
             if kind == "mid":
                 p.setPen(QtGui.QPen(ink, 1.0))
                 p.setBrush(QtGui.QColor(0xFF, 0x9A, 0x2E))
@@ -4824,6 +4868,21 @@ class Retopo(QtCore.QObject):
             self.hot = self._pick(view, x, y)
             self._draw(view)
             return
+        if pr["mode"] is None and pr["shift"] and not pr.get("ctrl") and pr["hot"] is not None \
+                and pr["hot"][0] in ("edge", "mid") and pr["hot"][1] in self.net.edges:
+            # Shift + click on a curve: a point added there (the curve becomes two)
+            e = pr["hot"][1]
+            got = self._catch(view, x, y)
+            at_ = got[2] if got is not None and got[0] == "edge" and got[1] == e else \
+                (pr["hit"][0] if pr["hit"] is not None else None)
+            if at_ is not None:
+                self._push()
+                self.net.split_edge(e, at_)
+                self.net.settle(self.surf, split=False)
+                self._commit(view)
+            self.hot = self._pick(view, x, y)
+            self._draw(view)
+            return
         if pr["mode"] is None:
             if self.shape:
                 self._say("Drag to draw the %s (a click alone does nothing)" % {"circle": "circle", "rect": "rectangle",
@@ -4850,11 +4909,26 @@ class Retopo(QtCore.QObject):
         self._draw(view)
 
     # ---- the middle button on a point: a fillet point
-    def mmb_press(self, view, x, y):
+    def mmb_press(self, view, x, y, shift=False):
         hot = self._pick(view, x, y)
         if hot is None or hot[0] != "node" or hot[1] not in self.net.nodes:
             return False
-        self._mmb = {"node": hot[1], "x": x, "y": y, "moved": False, "before": self.net.dump()}
+        N = self.net.nodes[hot[1]]
+        self._mmb = {"node": hot[1], "x": x, "y": y, "moved": False, "before": self.net.dump(), "shift": bool(shift),
+                     "fs": max(2, int(N.get("fs") or RT_FILLET_SEGS))}
+        return True
+
+    def _set_fillet_segs(self, i, fs):
+        N = self.net.nodes[i]
+        if len(self.net.edges_at(i)) != 2:
+            return False
+        if not N.get("r"):
+            self.net.solve(self.surf)
+            N["r"] = self.net.fillet_default(i)
+        N["fs"] = int(min(max(fs, 2), 24))
+        self.net.solve(self.surf)
+        self.net.fillet_spans(i)
+        self.net.solve(self.surf)
         return True
 
     def mmb_drag(self, view, x, y):
@@ -4866,10 +4940,17 @@ class Retopo(QtCore.QObject):
         if not m["moved"] and math.hypot(x - m["x"], y - m["y"]) / view.scale < RT_DRAG_PX:
             return
         m["moved"] = True
+        i = m["node"]
+        if m["shift"]:
+            # Shift + middle drag: the fillet's segments (a step every 25 px to the right, fewer to the left)
+            fs = m["fs"] + int(round((x - m["x"]) / view.scale / 25.0))
+            if self._set_fillet_segs(i, fs):
+                self._say("Fillet: %d segments" % self.net.nodes[i]["fs"])
+            self._draw(view)
+            return
         hit = self._hit(view, x, y)
         if hit is None:
             return
-        i = m["node"]
         self.net.nodes[i]["r"] = float(np.linalg.norm(hit[0] - self.net.pos.get(i, self.net.where(i))))
         self.net.solve(self.surf)
         self._say("Fillet: %.1f mm" % self.net.nodes[i]["r"])
@@ -4881,12 +4962,17 @@ class Retopo(QtCore.QObject):
         if m is None or m["node"] not in self.net.nodes:
             return
         i = m["node"]
-        if not m["moved"]:
-            if len(self.net.edges_at(i)) != 2:
-                self._say("A fillet point needs two curves (not an end, not a T)")
-                self._draw(view)
-                return
+        if len(self.net.edges_at(i)) != 2 and (m["shift"] or not m["moved"]):
+            self._say("A fillet point needs two curves (not an end, not a T)")
+            self._draw(view)
+            return
+        if m["shift"] and not m["moved"]:
+            # Shift + middle click: one segment more (back to 2 after 12)
+            self._set_fillet_segs(i, m["fs"] + 1 if m["fs"] < 12 else 2)
+        elif not m["moved"]:
             self.net.nodes[i]["r"] = 0.0 if self.net.nodes[i].get("r") else self.net.fillet_default(i)
+            if self.net.nodes[i]["r"]:
+                self.net.fillet_spans(i)
         self._undo.append(m["before"])
         del self._redo[:]
         self.net.settle(self.surf, split=False)
@@ -5465,6 +5551,12 @@ class Retopo(QtCore.QObject):
                 kind = "last" if i == self.chain else ("hot" if hot == ("node", i) else "node")
                 N = net.nodes.get(i, {})
                 ov.knots.append((sx, sy, kind, "sq" if N.get("lin") else ("fil" if N.get("r") else "dot")))
+                D = getattr(net, "fillet_dots", {}).get(i)
+                if D is not None and len(D):
+                    S, _ = rt_screen(view, D)
+                    for q in S:                   # the fillet's segments: its arc's points
+                        if np.isfinite(q).all():
+                            ov.knots.append((float(q[0]), float(q[1]), "seg"))
         pr = self._press
         if pr is not None and pr.get("mode") == "shape" and pr.get("end") is not None:
             pieces = rt_shape_outline(self.shape, pr["x"], pr["y"], pr["end"][0], pr["end"][1])
@@ -5596,7 +5688,7 @@ class Retopo(QtCore.QObject):
                 self.mmb_release(view, x, y)
             return True
         if t == E.MouseButtonPress and middle and self._press is None and self.chain is None:
-            if self.mmb_press(view, x, y):
+            if self.mmb_press(view, x, y, bool(mods & QtCore.Qt.ShiftModifier)):
                 return True                       # (middle button on a point: its fillet)
             return False                          # (elsewhere: Maya's)
         if t == E.MouseMove:
@@ -6031,8 +6123,9 @@ class Window(QtWidgets.QWidget):
                                 "Drag back to where a curve started: Close (a loop).\n"
                                 "Circle / Rect / Slot: one drag draws the whole shape.\n"
                                 "Linear: square points, straight curves (the scan not followed).\n"
-                                "Shift+click a point: linear / curve point.\n"
+                                "Shift+click a point: linear / curve point; on a curve: add a point.\n"
                                 "Middle click a point: fillet point; middle drag: its radius.\n"
+                                "Shift+middle click / drag on it: its segments (dots).\n"
                                 "Mask Paint: faces painted black are ignored (as if smooth).\n"
                                 "A closed loop fills with quads (its four sharpest corners).\n"
                                 "Wheel over a curve: its spans (the whole ring follows).\n"
@@ -7214,6 +7307,22 @@ def _selftest_retopo(step, shot):
               for e in rt.net.edges_at(j0))
     step("retopo: middle click a point: fillet point, the corner rounded", took and r > 0.5 and gap > 0.2 * r
          and rt.counts()[0] == 1 and rt.counts()[2] == 0, r=r, gap=gap, q=rt.counts())
+    rt.mmb_press(view, *pj, True)
+    rt.mmb_release(view, *pj)
+    D = rt.net.fillet_dots.get(j0)
+    V_, _q = rt.net.mesh()
+    in_mesh = D is not None and all(float(np.min(np.linalg.norm(V_ - d, axis=1))) < 1e-6 for d in D)
+    step("retopo: Shift + middle click: one fillet segment more, its points in the mesh",
+         rt.net.nodes[j0].get("fs") == RT_FILLET_SEGS + 1 and D is not None and len(D) == RT_FILLET_SEGS + 2
+         and in_mesh and rt.counts()[0] == 1 and rt.counts()[2] == 0, fs=rt.net.nodes[j0].get("fs"),
+         dots=None if D is None else len(D), q=rt.counts())
+    ne = len(rt.net.edges)
+    pa = at(0.0, 20.0, 7.0)
+    rt.hover(view, *pa)
+    rt.press(view, *pa, True, False)
+    rt.release(view, *pa, True)
+    step("retopo: Shift + click on a curve: a point added", len(rt.net.edges) == ne + 1 and rt.chain is None
+         and rt.counts()[0] == 1, edges=len(rt.net.edges), q=rt.counts())
     shot("rt-7-fillet")
     # the mask: faces under the middle of the loop painted (as the Paint Selection tool would select them)
     fn = rt.surf.items[0][2]
