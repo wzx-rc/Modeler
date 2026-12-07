@@ -224,30 +224,59 @@ def _seg3(p, a, b):
     return math.sqrt(sum((a[i] + d[i] * t - p[i]) ** 2 for i in range(3)))
 
 
-def hosts_of(lines, shapes, snap=SNAP):
-    """The closed shapes (not selected) on which a selected open line has both
-    its ends: its neighbours, to give to the fill as context. The points are
-    read in 3D ("points3") when every drawing has them, else in 2D."""
+def hosts_of(lines, others, snap=SNAP):
+    """The drawings (not selected) a selected open line closes on: closed shapes
+    with both its ends on their outline, and open lines that are themselves
+    neighbours of a shape (v0.41.10: a neighbour of a neighbour filled alone),
+    with what they close on in turn. To give to the fill as context. The points
+    are read in 3D ("points3") when every drawing has them, else in 2D."""
     def pts(c):
         return [tuple(p) for p in (c.get("points3") or ())]
-    three = all(len(pts(c)) >= 2 for c in list(lines) + list(shapes))
+    every = list(lines) + list(others)
+    three = all(len(pts(c)) >= 2 for c in every)
 
     def get(c):
         return pts(c) if three else [tuple(p) + (0.0,) for p in (c.get("points") or ())]
+
+    def on(e, hp, closed):
+        n = len(hp)
+        return min(_seg3(e, hp[k], hp[(k + 1) % n]) for k in range(n if closed else n - 1))
     out = []
-    for h in shapes:
-        hp = get(h)
-        if not h.get("closed") or is_guide(h) or len(hp) < 3:
-            continue
-        for ln in lines:
-            lp = get(ln)
-            if ln.get("closed") or is_guide(ln) or len(lp) < 2:
+    todo = [ln for ln in lines if not ln.get("closed") and not is_guide(ln) and len(get(ln)) >= 2]
+    seen = set()
+    while todo:
+        ln = todo.pop(0)
+        lp = get(ln)
+        for h in others:
+            if any(h is o for o in out) or is_guide(h):
+                continue
+            hp = get(h)
+            closed = bool(h.get("closed"))
+            if len(hp) < (3 if closed else 2):
                 continue
             both = lp + hp
-            size = max(math.sqrt(sum((max(p[i] for p in both) - min(p[i] for p in both)) ** 2 for i in range(3))), 1e-9)
+            size = max(math.sqrt(sum((max(p[i] for p in both) - min(p[i] for p in both)) ** 2
+                                     for i in range(3))), 1e-9)
             tol = snap * size
-            if all(min(_seg3(e, hp[k], hp[(k + 1) % len(hp)]) for k in range(len(hp))) <= tol
-                   for e in (lp[0], lp[-1])):
+            if all(on(e, hp, closed) <= tol for e in (lp[0], lp[-1])):
                 out.append(h)
-                break
+                if not closed and id(h) not in seen:
+                    seen.add(id(h))
+                    todo.append(h)        # an open neighbour: what it closes on comes too
+    return out
+
+
+def onto_points(line, host):
+    """A copy of the line whose two ends are put on the nearest points of the
+    host's outline (v0.41.10: the host is already meshed on its own points)."""
+    hp = [tuple(p) for p in host["points"]]
+    pts = [tuple(p) for p in line["points"]]
+    for k in (0, len(pts) - 1):
+        pts[k] = min(hp, key=lambda q: _d(q, pts[k]))
+    if len(pts) > 2 and _d(pts[0], pts[1]) <= 1e-9:
+        pts.pop(1)
+    if len(pts) > 2 and _d(pts[-1], pts[-2]) <= 1e-9:
+        pts.pop(-2)
+    out = dict(line)
+    out["points"] = pts
     return out

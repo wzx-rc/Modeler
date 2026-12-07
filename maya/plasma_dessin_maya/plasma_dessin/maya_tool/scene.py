@@ -309,7 +309,12 @@ class MayaScene:
                 data = self._data(holder)
                 self.lifter.remember_data(data)     # v0.38.0: snaps keep their place on the scan
                 keep = self._seen_here(data)
-                for i, q in enumerate(self._drawn(node, data)[0]):
+                drawn = self._drawn(node, data)[0]
+                try:
+                    drawn = self.lifter.anchored(data, drawn)   # v0.41.10: their place on the scan
+                except Exception:  # noqa: BLE001 - plain points, as before
+                    pass
+                for i, q in enumerate(drawn):
                     if keep is None or keep(q):
                         pts.append(SnapPoint(uuid, i, q))
             except Exception:  # courbe modifiée à la main, supprimée, etc.

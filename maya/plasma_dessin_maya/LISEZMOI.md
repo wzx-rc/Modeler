@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.41.9)
+# PLASMA · Force Lines (v0.41.10)
+
+Fait en v0.41.10 (essai PC 0.41.9 sur la tête, `essais_maya/mitoyen_v0419/`) : **un point accroché sur le point d'un dessin fait dans une autre vue garde sa place sur le scan** (`Lifter.anchored`, appelé par `scene._read_points`) : il n'avait pas d'ancre, le recalage sur le plan propre (`_refit_frame`) le posait sur l'ancre voisine (crochet, 3D faux, Fill refusé ou vrillé). **Voisine remplie seule** : ses bouts posés entre deux points de la forme déjà maillée vont au point le plus proche (aucun sommet en T sur son maillage) ; une voisine d'une voisine prend les deux en contexte (`mitoyen.hosts_of` suit les traits ouverts). Rejeu des données de l'essai (A + V2) : ensemble 272 quads soudés ; V2 seule 65 quads, 3 sommets communs exacts avec A, 0 sommet en T. WZX_Retopo_0.2.10.
 
 Fait en v0.41.9 (essai PC, 7 déc 16 h 20) : **la palette WZX ne s'ouvrait plus depuis la 0.41.6** (`refresh` réutilisait `sel`, la sélection, pour l'offset de la sélection, puis `sel.get(...)` plantait). Nom propre `sel_off`, test `test_v0419_palette_opens`. Texte d'aide du Pen mis à jour (Maj + clic = ajout de point, poignée d'arrondi, départ sur le point d'une autre ligne). WZX_Retopo_0.2.9.
 

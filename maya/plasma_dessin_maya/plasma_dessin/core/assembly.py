@@ -163,7 +163,7 @@ def fill_regions(components, rings=0, respect_segments=True, density=None, lines
     pairs = mitoyen.chain(components) if shared else []
     if context and shared:
         # Shapes given only as neighbours (not selected): kept when a line closes on them.
-        used = [h for _ln, h in pairs]
+        used = [h for _ln, h in pairs] + [ln for ln, _h in pairs]
         components = [c for c in components if not any(c is k for k in context) or any(c is h for h in used)]
     if pairs:
         # v0.41.8: lines that close on a neighbour shape, one welded mesh.
@@ -209,42 +209,58 @@ def _fill_shared(components, pairs, rings, respect_segments, density, lines, sup
     """v0.41.8 (Romain, 7 déc 15 h 45: « gérer les edge draw partagés […] que les
     paths créent un maillage cohérent »): the shapes first, then each line that
     closes on one of them (core/mitoyen), filled with the vertices of the mesh
-    already made along the shared edge, and welded to it."""
+    already made along the shared edge, and welded to it.
+    v0.41.10: drawings given as context (not selected, data.context) are meshed
+    too, for the vertices of the shared edges, and their faces left out."""
     from . import mitoyen
     from .fill import face_area
+
+    def ctx(c):
+        return bool((c.get("data") or {}).get("context"))
     whole = mitoyen._size(components)
     todo = [ln for ln, _h in pairs]
-    real = [(ln, h) for ln, h in pairs
-            if not (h.get("data") or {}).get("provisional") and not (h.get("data") or {}).get("context")]
+    real = [(ln, h) for ln, h in pairs if not (h.get("data") or {}).get("provisional") and not ctx(h)]
+    # A shape already meshed (context) keeps its vertices: a line's end that lands
+    # between two of its points goes to the nearest one (no T on its mesh).
+    moved = {}
+    for ln, h in pairs:
+        if ctx(h) and h.get("closed"):
+            moved[id(ln)] = mitoyen.onto_points(ln, h)
+    if moved:
+        swap = {id(ln): moved[id(ln)] for ln, _h in pairs if id(ln) in moved}
+        components = [swap.get(id(c), c) for c in components]
+        pairs = [(swap.get(id(ln), ln), h) for ln, h in pairs]
+    todo = [ln for ln, _h in pairs]
     components = mitoyen.with_ends(components, real)
     base = [c for c in components if not any(c is ln for ln in todo)]
-    # Neighbours that are not filled here (not selected): meshed all the same, for
-    # the vertices of the shared edge; their faces are left out at the end.
-    ghosts = [c for c in base if (c.get("data") or {}).get("context")]
-    base = [c for c in base if not any(c is g for g in ghosts)]
+    ghosts = [c for c in base if ctx(c) and c.get("closed")]
+    rest = [c for c in base if not ctx(c)]
     welder = _Welder()
-    faces, infos, res, hidden = [], [], None, 0
-    for group in ([[g] for g in ghosts] + ([base] if any(c.get("closed") for c in base) else [])):
+    parts = []                # (faces, kept)
+    infos = []
+    res = None
+    groups = [([g], False) for g in ghosts] + ([(rest, True)] if any(c.get("closed") for c in rest) else [])
+    for group, kept in groups:
         res = fill_regions(group, rings=rings, respect_segments=respect_segments, density=density, lines=lines,
                            support=support, size=size, relax=False, shared=False)
         remap = [welder.add(v) for v in res.vertices]
-        faces += [tuple(remap[i] for i in f) for f in res.faces]
-        if group is not base:
-            hidden = len(faces)
-        else:
+        parts.append(([tuple(remap[i] for i in f) for f in res.faces], kept))
+        if kept:
             infos.append(res.info)
-    base = ghosts + base
-    ref = face_area(welder.verts, faces[0]) > 0
+    if not parts:
+        raise FillError("Nothing to fill")
+    ref = face_area(welder.verts, parts[0][0][0]) > 0
     made, loops = 0, []
-    done = {}                 # line -> the outline it closed, host of the next ones
+    done = {}                 # line id -> the outline it closed, host of the next ones
     for ln, host in pairs:
         if (host.get("data") or {}).get("provisional"):
-            host = next((v for k, v in done.items() if k == host.get("id")), None)
+            host = done.get(host.get("id"))
         else:
             # the same shape, with the points added where the ends land
             host = next((c for c in base if c.get("id") == host.get("id") and c.get("closed")), host)
         if host is None:
             continue
+        faces = [f for fs, _k in parts for f in fs]
         loop, _n = mitoyen.neighbour_loop(ln, host, welder.verts, faces, size=whole)
         comp = {"id": ln.get("id"), "type": "curve", "closed": True, "points": loop,
                 "data": {"shared": host.get("id")}}
@@ -254,29 +270,30 @@ def _fill_shared(components, pairs, rings, respect_segments, density, lines, sup
             raise FillError("Shape closed on its neighbour: %s" % exc)
         remap = [welder.add(v) for v in part.vertices]
         new = [tuple(remap[i] for i in f) for f in part.faces]
-        faces += [f if (face_area(welder.verts, f) > 0) == ref else tuple(reversed(f)) for f in new]
-        infos.append(part.info)
-        loops.append(comp)
+        new = [f if (face_area(welder.verts, f) > 0) == ref else tuple(reversed(f)) for f in new]
+        parts.append((new, not ctx(ln)))
         done[ln.get("id")] = comp
-        made += 1
-    if hidden:
-        faces = faces[hidden:]
-        if not faces:
-            raise FillError("Nothing to fill")
-        used = sorted({i for f in faces for i in f})
-        back = {i: k for k, i in enumerate(used)}
-        welder.verts = [welder.verts[i] for i in used]
-        faces = [tuple(back[i] for i in f) for f in faces]
+        if not ctx(ln):
+            infos.append(part.info)
+            loops.append(comp)
+            made += 1
+    faces = [f for fs, kept in parts if kept for f in fs]
+    if not faces or not infos:
+        raise FillError("Nothing to fill: the selected lines close on nothing")
+    used = sorted({i for f in faces for i in f})
+    back = {i: k for k, i in enumerate(used)}
+    verts = [welder.verts[i] for i in used]
+    faces = [tuple(back[i] for i in f) for f in faces]
     info = dict(infos[0])
     info.update({"regions": len(infos), "quads": len(faces),
                  "min_angle": min(i.get("min_angle", 90.0) for i in infos),
                  "flipped": sum(i.get("flipped", 0) for i in infos),
                  "outside": sum(i.get("outside", 0) for i in infos),
                  "shared": made, "parts": infos})
-    out = FillResult(welder.verts, faces, res.loop_points, res.rings, info)
+    out = FillResult(verts, faces, res.loop_points, res.rings, info)
     if relax:
         from .relax import relax as _relax_even
-        out.vertices = _relax_even(out.vertices, out.faces, base + loops, support)
+        out.vertices = _relax_even(out.vertices, out.faces, [c for c in base if not ctx(c)] + loops, support)
         out.info["relaxed"] = True
     return out
 

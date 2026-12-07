@@ -184,11 +184,38 @@ class NeighbourNotSelected(unittest.TestCase):
         self.assertEqual(xs, sorted(round(10.0 * k / 6, 6) for k in range(7)))
         self.assertEqual(len({i for f in res.faces for i in f}), len(res.vertices))
 
+    def test_ends_between_two_points_go_to_its_points(self):
+        # the square already meshed on its own points: the line's ends that land
+        # between two of them move to the nearest, no vertex added on its edge
+        ghost = dict(square(), data={"context": True})
+        ln = opened("b", [(2.3, 0.0), (5.0, -6.0), (7.4, 0.0)])
+        res = assembly.fill_regions([ln, ghost])
+        xs = sorted(round(v[0], 6) for v in res.vertices if abs(v[1]) < 1e-9)
+        self.assertEqual(xs, [round(10.0 * k / 6, 6) for k in (1, 2, 3, 4)])
+        self.assertEqual(report(res)["t"], 0)
+
     def test_context_far_away_is_ignored(self):
         far = dict(square(), id="far", data={"context": True})
         far["points"] = [(p[0] + 50.0, p[1]) for p in far["points"]]
         res = assembly.fill_regions([square(), far])
         self.assertTrue(all(v[0] <= 10.0 + 1e-9 for v in res.vertices))
+
+    def test_neighbour_of_a_neighbour_alone(self):
+        # the square and its triangle filled before: the third line alone takes
+        # both as context, only its own faces come out, on the triangle's points
+        sq = dict(square(), data={"context": True})
+        b = dict(opened("b", [(0.0, 0.0), (5.0, -6.0), (10.0, 0.0)]), data={"context": True})
+        c = opened("c", [(5.0, -6.0), (14.0, -6.0), (10.0, 0.0)])
+        self.assertEqual([h["id"] for h in mitoyen.hosts_of([c], [square(), opened("b", [(0.0, 0.0), (5.0, -6.0), (10.0, 0.0)])])],
+                         ["b", "a"])
+        res = assembly.fill_regions([c, sq, b])
+        self.assertEqual(res.info.get("shared"), 1)
+        both = assembly.fill_regions([square(), opened("b", [(0.0, 0.0), (5.0, -6.0), (10.0, 0.0)]), c])
+        keys = {(round(v[0], 6), round(v[1], 6)) for v in both.vertices}
+        mine = {(round(v[0], 6), round(v[1], 6)) for v in res.vertices}
+        self.assertTrue(mine <= keys)                          # same vertices as the whole
+        self.assertTrue(all(v[1] <= 1e-9 for v in res.vertices))
+        self.assertLess(len(res.faces), len(both.faces) - 150)
 
     def test_hosts_found_in_3d(self):
         host = dict(square(), points3=[(p[0], 1.0, p[1]) for p in square()["points"]])
@@ -196,6 +223,23 @@ class NeighbourNotSelected(unittest.TestCase):
         ln = opened("b", [(0.0, 0.0), (5.0, -6.0), (10.0, 0.0)])
         ln["points3"] = [(p[0], 1.05, p[1]) for p in ln["points"]]
         self.assertEqual([h["id"] for h in mitoyen.hosts_of([ln], [other, host])], ["a"])
+
+
+class SnapKeepsItsPlace(unittest.TestCase):
+    def test_point_of_a_drawing_seen_from_another_frame(self):
+        from plasma_dessin.core import surface
+        from tests.test_v0408_even_scan_fill import sphere_hit as _h  # noqa: F401
+        lf = surface.Lifter()
+        lf.scan = object()          # on a scan, any
+        lf.plane = None
+        data = {"surface": {"offset": 0.3, "points3d": [(0.0, 1.3, 0.0), (1.0, 1.3, 0.0), (2.0, 1.3, 0.0)],
+                            "anchors3d": [[0.0, 1.0, 0.0, 0.0, 1.0, 0.0], None, [2.0, 1.0, 0.0, 0.0, 1.0, 0.0]]}}
+        pts = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)]
+        out = lf.anchored(data, pts)
+        self.assertEqual(out[0].p3, (0.0, 1.0, 0.0))
+        self.assertEqual(out[2].n, (0.0, 1.0, 0.0))
+        self.assertAlmostEqual(out[1].p3[1], 1.0)          # line point brought down by the offset
+        self.assertEqual(tuple(out[1]), (1.0, 0.0))
 
 
 class SharedEdgeOnTheScan(unittest.TestCase):

@@ -1067,6 +1067,47 @@ class Lifter:
             if a and len(a) >= 6:
                 self.remember(q, a[:3], a[3:6])
 
+    def anchored(self, data, pts):
+        """v0.41.10 (essai PC 0.41.9 : un trait commencé sur le point d'une forme
+        dessinée dans un autre repère partait du mauvais endroit, « crochet ») :
+        the points of a saved drawing seen in the current frame, each given the
+        place it has on the scan (a UV with its anchor), so that a point snapped
+        on it keeps that place. Its own anchors when it has some there (force
+        points), else its line point brought back down by the offset along the
+        normal of its nearest anchor."""
+        surf = (data or {}).get("surface") or {}
+        p3 = [tuple(q) for q in surf.get("points3d") or ()]
+        if self.scan is None or self.plane is not None or not p3 or not pts:
+            return list(pts)
+        an = list(surf.get("anchors3d") or ())
+        an += [None] * (len(p3) - len(an))
+        known = [(i, tuple(a[:3]), tuple(a[3:6])) for i, a in enumerate(an) if a and len(a) >= 6]
+        off = float(surf.get("offset", self.offset) or 0.0)
+        flat = [self.to2d(q) for q in p3]
+        same = len(pts) == len(p3)          # one point each, in order
+        out = []
+        for idx, q in enumerate(pts):
+            if getattr(q, "p3", None) is not None:
+                out.append(q)
+                continue
+            if same:
+                i = idx
+            else:
+                i = min(range(len(flat)), key=lambda k: (flat[k][0] - q[0]) ** 2 + (flat[k][1] - q[1]) ** 2)
+                if (flat[i][0] - q[0]) ** 2 + (flat[i][1] - q[1]) ** 2 > 1e-8:
+                    out.append(q)
+                    continue
+            a = an[i]
+            if a and len(a) >= 6:
+                out.append(UV(q, tuple(a[:3]), tuple(a[3:6])))
+                continue
+            if not known:
+                out.append(q)
+                continue
+            _k, _a3, n = min(known, key=lambda t: sum((t[1][j] - p3[i][j]) ** 2 for j in range(3)))
+            out.append(UV(q, tuple(p3[i][j] - n[j] * off for j in range(3)), n))
+        return out
+
     @property
     def active(self):
         return self.surface is not None
