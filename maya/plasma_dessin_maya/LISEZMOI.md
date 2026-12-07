@@ -1,4 +1,13 @@
-# PLASMA · Force Lines (v0.38.3)
+# PLASMA · Force Lines (v0.38.4)
+
+Fait en v0.38.4 (Romain, 7 déc 2026 5 h 01 : « Il faut bien garder le tracé qu'on voit en edit mode / Quand je sors de la curve elle change totalement ») :
+- La ligne enregistrée est celle affichée pendant le tracé / l'édition (même calcul gardé en mémoire), plus reposée autrement à la sortie.
+- Les points d'une courbe devinée (Auto Path, Freehand) prennent l'endroit du scan du passage du curseur le plus proche : une courbe fermée n'est plus reposée depuis son seul point de départ (tronçons vers les rivets et la fente).
+- La recherche du scan devant le trait est limitée à 8 % de la taille du scan.
+- 444 tests.
+
+
+# Avant : v0.38.3
 
 Fait en v0.38.3 (essai de la 0.38.2) : Draw Curve et Auto Path reviennent à la pose de la 0.38.0 (les points entre les points cliqués prennent la profondeur interpolée entre eux, pas celle des passages du curseur : en 0.38.1 / 0.38.2 la courbe ondulait jusqu'à 135° et Auto Path flottait). Snap Grid reste ignoré sur un scan (0.38.2), donc les points cliqués gardent leur ancre. 443 tests.
 

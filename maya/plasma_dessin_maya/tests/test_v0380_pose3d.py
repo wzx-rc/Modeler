@@ -256,3 +256,21 @@ class GridOffOnScan(unittest.TestCase):
         t = s.resolve(ev(2.3, 1.6))
         self.assertEqual(t.kind, "free")
         self.assertEqual(tuple(t.pos), (2.3, 1.6))
+
+
+class StrokeAnchors(unittest.TestCase):
+    def test_auto_path_points_take_the_stroke_place(self):
+        """v0.38.4: the points of an Auto Path curve take the place on the scan
+        of the nearest stroke sample (the closed curve was laid from one point)."""
+        from test_v017_circle_edge import session
+        s, sc = session("center")
+        lf = Lifter()
+        lf.set_surface(Field(lambda x, y: 0.0), "field")
+        lf.set_frame("+Z")
+        sc.lifter = lf
+        raw = [UV((x * 0.5, 1.0), (x * 0.5, 1.0, 3.0), (0.0, 0.0, 1.0)) for x in range(10)]
+        s._anchor_from_stroke([(0.7, 1.1), (3.9, 0.9)], raw)
+        a = lf.anchor((0.7, 1.1))
+        self.assertIsNotNone(a)
+        self.assertEqual(a[0], (0.5, 1.0, 3.0))
+        self.assertEqual(lf.anchor((3.9, 0.9))[0], (4.0, 1.0, 3.0))

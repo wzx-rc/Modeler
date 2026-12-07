@@ -822,6 +822,8 @@ class Lifter:
             return None
         p3 = getattr(p, "p3", None)
         if p3 is not None:
+            if _akey(p) not in self._anchors:
+                self.remember(p, p3, p.n)    # v0.38.4: kept for the save (plain lists there)
             return (p3, p.n)
         return self._anchors.get(_akey(p))
 

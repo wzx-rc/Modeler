@@ -2206,6 +2206,7 @@ class Session:
             ctrl = list(keep[:-1]) + list(ctrl)     # the new part starts on the point taken
         p.ctrl = ctrl
         p._points_from_ctrl()
+        self._anchor_from_stroke(list(p.points) + list(ctrl), raw)
         if s.freehand_auto:
             p.segments = self.curve_segments()
             n = len(ctrl) - 2
@@ -2240,8 +2241,31 @@ class Session:
         if "end" in refs:
             q.refs[len(pts) - 1] = refs["end"]
         q.sync()
+        self._anchor_from_stroke(q.points, g["raw"])
         self.message = ("Draw Curve, Auto Path: %d points  ·  click: next point  ·  drag a point or its "
                         "handles to correct  ·  W" % len(pts))
+
+    def _anchor_from_stroke(self, points, raw):
+        """v0.38.4 (Romain, 7 déc 5 h 01: « Il faut bien garder le tracé qu'on voit
+        en edit mode / Quand je sors de la curve elle change totalement »): the
+        points of a vectorized stroke (Auto Path, Freehand) were not clicked, so
+        they had no place on the scan: a closed curve had one anchor and was
+        laid again from it, through the rivets. Each takes the place on the scan
+        of the nearest sample of the stroke (where the cursor went)."""
+        lf = getattr(self.scene, "lifter", None)
+        if lf is None or not hasattr(lf, "remember") or lf.anchor is None:
+            return
+        samples = [r for r in raw if getattr(r, "p3", None) is not None]
+        if not samples:
+            return
+        for q in points:
+            try:
+                if lf.anchor(q) is not None:
+                    continue
+            except Exception:  # noqa: BLE001
+                return
+            best = min(samples, key=lambda r: (r[0] - q[0]) ** 2 + (r[1] - q[1]) ** 2)
+            lf.remember(tuple(q), best.p3, best.n)
 
     def _stroke_ctrl(self, raw, world_per_px, auto=None):
         """Control polygon of a stroke: the vectorization (Auto Path) or the

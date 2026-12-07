@@ -159,6 +159,11 @@ def press_span(surface, base, normals, smooth=0.15, sink=0.05, reach=None, front
     # a rounded edge between two clicks bulges up to ~0.6 x the span toward
     # the eye; farther is something else (a tooth in front)
     reach = reach or max(4.0 * step, (0.75 if front else 0.35) * length)
+    size = getattr(surface, "size", None)
+    if size:
+        # v0.38.4: a long span (a closed curve laid from one point) never looks
+        # farther than 8 % of the scan: it found the rivets and the slit in front
+        reach = min(reach, max(4.0 * step, 0.08 * size))
     raw = [0.0] + [height(surface, base[i], normals[i], reach, front) for i in range(1, n - 1)] + [0.0]
     if front:
         # v0.38.1 (PC test of 0.38.0, view grazing the face: 15 points of 109

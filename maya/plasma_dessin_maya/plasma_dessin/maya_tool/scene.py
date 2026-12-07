@@ -968,7 +968,10 @@ class MayaScene:
                 surf = {"mesh": self.lifter.name, "offset": self.lifter.offset, "axis": self.lifter.frame.name,
                         "points3d": [list(q) for q in pts3], "primitive": prim.to_dict()}
             else:
-                draw = self.lifter.drape(pts2, closed=data["closed"])
+                # v0.38.4 (Romain, 7 déc 5 h 01: « Il faut bien garder le tracé qu'on
+                # voit en edit mode »): the line shown while drawing / editing is the
+                # one saved (same cache), not laid again
+                draw = self.lifter.drape_preview(pts2, closed=data["closed"])
                 surf = {"mesh": self.lifter.name, "offset": self.lifter.offset, "axis": self.lifter.frame.name,
                         "points3d": [list(q) for q in self.lifter.lift_all(pts2)]}
                 # v0.38.0: where each point was taken on the scan (front or back)
