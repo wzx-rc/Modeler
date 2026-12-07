@@ -3425,9 +3425,23 @@ class Session:
         todo = [q for q in p.points if lf.anchor(q) is None]
         if p.mode == "rounded":
             todo += [q for q in p.polyline()[0] if lf.anchor(q) is None]
-        for q in todo:
+        arcs = []
+        if p.mode == "pen" and p.fillets:
+            # v0.41.1 (Romain, 7 déc 13 h 50, relevé : 3 ancres pour 4 points de
+            # force, la ligne à 10,6 cm de la sphère des deux côtés du point arrondi) :
+            # the arc of a rounded point replaces it on the line; its points take
+            # their place on the scan beside the rounded point, along its normal.
+            rounded = [(p.points[i], r) for i, r in p.fillets.items() if r > 1e-9 and 0 <= i < len(p.points)]
+            for q in p.polyline()[0]:
+                if lf.anchor(q) is None and any(geo.dist(q, c) <= 2.5 * r for c, r in rounded):
+                    arcs.append(q)
+        place_along = getattr(lf, "place_along", None)
+        for q in todo + arcs:
             c, a = min(known, key=lambda k: (k[0][0] - q[0]) ** 2 + (k[0][1] - q[1]) ** 2)
-            p3 = lf.place_near(q, a[0])
+            p3 = None
+            if q in arcs and place_along is not None:
+                p3 = place_along(q, a[0], a[1])
+            p3 = p3 or lf.place_near(q, a[0])
             lf.remember(tuple(q), p3 or a[0], a[1])
 
     def _handle_depth(self, p, ref):

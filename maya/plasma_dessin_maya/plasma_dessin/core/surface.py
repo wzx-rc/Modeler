@@ -1330,6 +1330,23 @@ class Lifter:
             return None
         return pose3d._add(est, pose3d._mul(sv, h))
 
+    def place_along(self, p, near3, n):
+        """v0.41.1: the point of the scan at (u, v) = p, near the depth of near3
+        (a clicked point beside it, whose scan normal is n), pressed along n,
+        not the line of sight: the points of a rounded corner of a Pen on a
+        sphere's flank (Romain, 7 déc 13 h 50: the line went 10 cm off the
+        sphere on both sides of the rounded point, which had no anchor)."""
+        if self.scan is None or self.plane is not None:
+            return None
+        from . import pose3d
+        est = self.frame.to3d(p[0], p[1], self.frame.coord(near3))
+        n = pose3d._unit(tuple(n))
+        reach = max(4.0 * self.drape_step(), 1.0, 2.0 * math.dist(est, tuple(near3)))
+        h = pose3d.height(self.scan, est, n, reach)
+        if h is None:
+            return None
+        return pose3d._add(est, pose3d._mul(n, h))
+
     def press_line(self, pts3, closed=False):
         """v0.38.1: a flat 3D line (circle, rectangle on the scan) pressed onto
         the scan along the line of sight, smooth (PC test of 0.38.0: a circle

@@ -162,3 +162,45 @@ class FarSide(unittest.TestCase):
         for q in line:
             self.assertGreater(math.dist(q, (0, 0, 0)), R - 0.05)    # never inside
             self.assertLess(math.dist(q, (0, 0, 0)), R + 3.0)
+
+
+class RoundedPointOnTheScan(unittest.TestCase):
+    """v0.41.1 (Romain, 7 déc 13 h 50, sphère lue) : the line of a Pen went
+    10.6 cm off the sphere on both sides of a rounded point (its arc had no
+    place on the scan). Replayed from the reading of his scene."""
+    PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "essais_maya", "tete_traits_live", "etat_maya_sphere_1350.json")
+
+    def test_line_stays_on_the_sphere(self):
+        import json
+        from plasma_dessin.core.session import Session, Settings, pending_from_data
+        from tests.test_core import FakeScene
+        if not os.path.exists(self.PATH):
+            self.skipTest("reading not in the repository")
+        d = json.load(open(self.PATH, encoding="utf-8"))
+        data = list(d["donnees"].values())[0]
+        c, r = d["sphere"]["centre"], d["sphere"]["rayon"]
+        global R
+        old_r, R = R, r
+        try:
+            surf = sphere(64, 128)
+        finally:
+            R = old_r
+        surf.v = [tuple(p[i] + c[i] for i in range(3)) for p in surf.v]
+        surf.lo = [min(p[i] for p in surf.v) for i in range(3)]
+        surf.hi = [max(p[i] for p in surf.v) for i in range(3)]
+        lf = surface.Lifter(surf, offset=0.3, name="s", frame=Frame(data["surface"]["axis"]))
+        cam = d["camera"]
+        lf.view = (tuple(cam["eye"]), tuple(cam["viewDirection"]), False)
+        lf.remember_data(data)
+        scene = FakeScene()
+        scene.lifter = lf
+        s = Session(scene, Settings(grid_snap=False, point_snap=False, edit_after_draw=True, own_plane=True))
+        s.access.lifter = lf
+        p = pending_from_data(data)[0]
+        self.assertTrue(p.fillets)
+        s._anchor_derived(p)
+        line = lf.drape(p.polyline()[0], True)
+        h = [math.dist(q, c) - r for q in line]
+        self.assertLess(max(h), 1.5)
+        self.assertGreater(min(h), 0.0)
