@@ -701,7 +701,9 @@ class Pending:
         r = min(r, self.pen_fillet_max(i) or r)
         m = len(self.points)
         side = min(geo.dist(self.points[i - 1], b), geo.dist(self.points[(i + 1) % m], b))
-        d = max(r * per, 0.2 * side)
+        # v0.41.7 (Romain, 7 déc 15 h 42: « mettre le point de radius sur la curve »):
+        # on the arc, its middle, even when the arc is small
+        d = r * per
         return (b[0] + w[0] * d, b[1] + w[1] * d), w, per
 
     def _pen_filleted(self):
@@ -841,6 +843,38 @@ class Pending:
     def _rounded_polyline(self):
         radii = {i: self.corner_radius(i) for i in range(len(self.points))}
         return geo.fillet_polyline(self.points, radii, max(1, int(self.segments)), self.closed)
+
+    def curve_insert(self, k, q, tangent=(0.0, 0.0)):
+        """v0.41.7: a point inserted at index k of a Draw Curve (between k - 1
+        and k; k = len(points) on a closed one: on the closing span). Its
+        neighbours keep their settings; a straight span stays straight on both
+        sides."""
+        n = len(self.points)
+        k = max(1, min(n, int(k)))
+        span_straight = (k % n) in self.straight if self.closed else k in self.straight
+        if k == n:
+            self.points.append(q)
+        else:
+            self.points.insert(k, q)
+        shift = lambda d: {(j + 1 if j >= k else j): v for j, v in d.items()}  # noqa: E731
+        self.tangents = shift(self.tangents)
+        self.tin = shift(self.tin)
+        self.fillets = shift(self.fillets)
+        self.fillet_segs = shift(self.fillet_segs)
+        self.heights = shift(self.heights)
+        self.refs = {(j + 1 if isinstance(j, int) and j >= k else j): v for j, v in self.refs.items()}
+        st = set()
+        for j in self.straight:
+            if self.closed and j == 0 and k == n:
+                st.add(0)               # the closing span, now from the new point
+            else:
+                st.add(j + 1 if j >= k else j)
+        if span_straight:
+            st.add(k)
+            if k == n and self.closed:
+                st.add(0)
+        self.straight = st
+        self.tangents[k] = tuple(tangent)
 
     def curve_remove(self, i):
         """Point i of a Draw Curve removed; its neighbours keep their settings."""
@@ -1268,6 +1302,7 @@ class Session:
         self.shift_held = False
         self._replaying = False   # v0.39.6: a Ctrl click of the Pen replayed at its release
         self.point_sel = None        # v0.40.2: the Curve point that has the move manipulator
+        self._insert_hover = None    # v0.41.7: (index, place, handle) Shift + click would add
         self._project = None         # projection of the last mouse event (manipulator size)
         self._gizmo_hover = None
         self._gizmo_last = None     # v0.40.7: the arrows as last drawn (screen), grabbed from there
@@ -2626,7 +2661,13 @@ class Session:
             # v0.39.6 (Romain, 7 déc 8 h 42): Pen, Shift + drag on a point rounds it;
             # Ctrl + drag sets the segments (a Ctrl click still places a point
             # without snapping)
+            # v0.41.7 (Romain, 7 déc 15 h 42): Shift + drag on the radius point of a
+            # rounded point = its segments; Shift + click on the line = a new point
+            if ev.shift and not ev.ctrl and self._pen_round_seg_press(ev):
+                return
             if ev.shift and not ev.ctrl and self._pen_round_press(ev):
+                return
+            if ev.shift and not ev.ctrl and self._pen_insert_press(ev):
                 return
             if ev.ctrl and not ev.shift and p.segmentable():
                 self.gesture = {"mode": "ctrl_seg", "x0": ev.screen[0], "press": ev.screen,
@@ -2821,9 +2862,89 @@ class Session:
         self.message = "Middle drag: move the point, release to save"
         self._changed()
 
+    def _pen_insert_hit(self, ev):
+        """v0.41.7 (Romain, 7 déc 15 h 42: « Shift + clic sur une curve ajoute un
+        point, un + sur le curseur et un aperçu avant le clic »): where Shift +
+        click adds a point to the Pen in progress or in edit: (index of the new
+        point, its place, its handle) on the line under the cursor, not on one of
+        its points; or None."""
+        p = self.pending
+        if (p is None or p.kind != CURVE or p.mode != "pen" or len(p.points) < 2
+                or ev is None or ev.project is None):
+            return None
+        snap = self.settings.snap_px
+        for _ref, pos in p.grab_points():
+            sc = ev.project(pos)
+            if sc is not None and geo.dist(sc, ev.screen) <= snap:
+                return None          # on a point or a handle: not on the line
+        marks = []
+        saved = p.fillets
+        p.fillets = {}
+        try:
+            line = p._curve_polyline(marks)
+        finally:
+            p.fillets = saved
+        if p.closed:
+            line = line + [line[0]]
+            marks = marks + [len(line) - 1]
+        best = None
+        scr = [ev.project(q) for q in line]
+        for j in range(len(line) - 1):
+            a, b = scr[j], scr[j + 1]
+            if a is None or b is None:
+                continue
+            ab = (b[0] - a[0], b[1] - a[1])
+            L2 = ab[0] ** 2 + ab[1] ** 2
+            t = 0.0 if L2 < 1e-12 else max(0.0, min(1.0, ((ev.screen[0] - a[0]) * ab[0]
+                                                           + (ev.screen[1] - a[1]) * ab[1]) / L2))
+            d = geo.dist(ev.screen, (a[0] + ab[0] * t, a[1] + ab[1] * t))
+            if d <= snap and (best is None or d < best[0]):
+                best = (d, j, t)
+        if best is None:
+            return None
+        _, j, t = best
+        q0, q1 = line[j], line[j + 1]
+        q = (q0[0] + (q1[0] - q0[0]) * t, q0[1] + (q1[1] - q0[1]) * t)
+        k = next(m for m in range(len(marks)) if marks[m] > j)       # the point after it
+        tan = (0.0, 0.0)
+        ka, kb = marks[k - 1], marks[k]
+        from .surface import _straight2d
+        if not _straight2d(line[ka:kb + 1]):
+            # a point on a curved span keeps the curve: its handle along the line
+            lead = sum(geo.dist(line[i], line[i + 1]) for i in range(ka, j)) + geo.dist(q0, q)
+            rest = sum(geo.dist(line[i], line[i + 1]) for i in range(j + 1, kb)) + geo.dist(q, q1)
+            dx, dy = q1[0] - q0[0], q1[1] - q0[1]
+            ln = math.hypot(dx, dy)
+            if ln > 1e-12:
+                h = min(lead, rest) / 3.0
+                tan = (dx / ln * h, dy / ln * h)
+        return k, q, tan
+
+    def _pen_insert_press(self, ev):
+        hit = self._pen_insert_hit(ev)
+        if hit is None:
+            return False
+        k, q, tan = hit
+        p = self.pending
+        p.curve_insert(k, q, tan)
+        lf = self._lifter()
+        try:
+            self._anchor_derived(p)
+        except Exception:  # noqa: BLE001
+            pass
+        if lf is not None and getattr(ev.world, "p3", None) is not None and lf.anchor(q) is None:
+            lf.remember(q, ev.world.p3, ev.world.n)
+        self.point_sel = k if k < len(p.points) else None
+        self.gesture = None
+        self.message = "Point added: %d points" % len(p.points)
+        self._push_undo()
+        self._changed()
+        return True
+
     def _pen_round_seg_press(self, ev):
         """v0.40.1: Ctrl + drag on the handle of a rounded Pen point sets the
-        segments of its arc. False when no such handle is under the cursor."""
+        segments of its arc (v0.41.7: Shift + drag too). False when no such
+        handle is under the cursor."""
         p = self.pending
         best = None
         for ref, pos in p.grab_points():
@@ -2988,6 +3109,12 @@ class Session:
         self.cursor_world = ev.world      # v0.30.4: None off the scan (no snaps shown then)
         if ev.shift != self.shift_held:
             self.shift_held = ev.shift
+        self._insert_hover = None
+        if ev.shift and not ev.ctrl and g is None and p is not None and p.kind == CURVE:
+            try:
+                self._insert_hover = self._pen_insert_hit(ev)
+            except Exception:  # noqa: BLE001 - no preview then
+                self._insert_hover = None
         if g is not None and g["mode"] == "ctrl_seg":
             if abs(ev.screen[0] - g["press"][0]) + abs(ev.screen[1] - g["press"][1]) >= s.drag_px:
                 g["mode"] = "segments"      # v0.39.6: Ctrl + drag = segments (Pen)
@@ -5512,7 +5639,6 @@ class Session:
                             if gr is None:
                                 continue
                             ref = ("prad", i)
-                            ov.control_lines.append((p.points[i], gr[0]))
                             ov.handles.append((gr[0], "hot" if hot == ref else "tangent"))
                             ov.badges.append((gr[0], str(p.pen_round_segments(i))))
                         if g is not None and g["mode"] == "grab" and g["dragging"] and isinstance(
@@ -5598,6 +5724,10 @@ class Session:
             ov.handles.append((self.fillet_hover, "hot"))
             ov.cursor_label = "drag to round this corner"
         ov.seg_dots = self.seg_dots_shown()
+        ins = getattr(self, "_insert_hover", None)
+        if ins is not None and g is None and self.shift_held and p is not None:
+            ov.handles.append((ins[1], "insert"))
+            ov.cursor_label = "+"
         if not ov.seg_dots:
             ov.handles = [hd for hd in ov.handles if hd[1] != "mobile"]
         # WZX: while Segments change, every point of the line is marked (on the laid line)
@@ -5606,7 +5736,7 @@ class Session:
         if g is not None and g["mode"] == "segments":
             ov.segment_gesture = True
             ov.cursor_label = "%d segments" % p.segments
-        elif p is not None and p.segmentable() and g is None and self.shift_held:
+        elif p is not None and p.segmentable() and g is None and self.shift_held and self._insert_hover is None:
             ov.cursor_label = "Shift + middle drag: %d segments" % p.segments
         gi = self._gizmo_point()
         if gi is None:

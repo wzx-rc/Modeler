@@ -540,6 +540,14 @@ class PreviewOverride(omr.MPxDrawOverride):
                 dm.circle2d(s, 7.0, True)
                 dm.setColor(WHITE)
                 dm.circle2d(s, 5.0, True)
+            elif role == "insert":
+                # v0.41.7: Shift over the line, the point a click adds (a + on it)
+                dm.setColor(DARK)
+                dm.circle2d(s, 6.5, True)
+                dm.setColor(WHITE)
+                dm.circle2d(s, 5.0, False)
+                dm.line2d(om.MPoint(s.x - 4, s.y), om.MPoint(s.x + 4, s.y))
+                dm.line2d(om.MPoint(s.x, s.y - 4), om.MPoint(s.x, s.y + 4))
             elif role == "tangent":
                 dm.setColor(DARK)
                 dm.circle2d(s, 6.5, True)
@@ -811,7 +819,7 @@ class SetPointsCmd(om.MPxCommand):
 
 
 def initializePlugin(obj):
-    plugin = om.MFnPlugin(obj, "PLASMA", "0.41.6", "Any")
+    plugin = om.MFnPlugin(obj, "PLASMA", "0.41.7", "Any")
     plugin.registerCommand(QuadFillCmd.NAME, QuadFillCmd.creator, QuadFillCmd.new_syntax)
     plugin.registerCommand(SetPointsCmd.NAME, SetPointsCmd.creator, SetPointsCmd.new_syntax)
     plugin.registerNode(NODE_NAME, NODE_ID, PreviewNode.creator, PreviewNode.initialize,

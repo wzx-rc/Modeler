@@ -151,6 +151,16 @@ def side_facing(normal):
     return ("+" if normal[k] >= 0 else "-") + "XYZ"[k]
 
 
+def _straight2d(line, tol=1e-6):
+    """The drawn span is a straight segment (its points on its chord)."""
+    a, b = line[0], line[-1]
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L = math.hypot(dx, dy)
+    if L < 1e-12:
+        return False
+    return all(abs((q[0] - a[0]) * dy - (q[1] - a[1]) * dx) / L <= tol * max(L, 1.0) for q in line[1:-1])
+
+
 def _bow_at(bow, t):
     """The bow at t (0..1 along the span): its values joined by a smooth curve."""
     n = len(bow) - 1
@@ -1591,6 +1601,12 @@ class Lifter:
             if ia is not None and ib is not None:
                 line = [points[i] for i in idx] + [points[(idx[-1] + 1) % n]]
                 bow = self._span_bow(line, da, db)
+                if _straight2d(line):
+                    # v0.41.7 (Romain, 7 déc 15 h 42: « montre vraiment la draw line en
+                    # linéaire entre deux points linéaires ») : a span drawn straight
+                    # is the straight line from one force point to the other; it only
+                    # rises where the scan would hide it (a round part: a sphere)
+                    bow = tuple(max(0.0, v) for v in bow)
             prof = (da, db, bow, tuple(ka[1]), tuple(kb[1]),
                     float(heights.get(ia, 0.0) if ia is not None else heights.get(ib, 0.0)),
                     float(heights.get(ib, 0.0) if ib is not None else heights.get(ia, 0.0)))
