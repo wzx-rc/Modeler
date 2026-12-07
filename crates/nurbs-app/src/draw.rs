@@ -35,6 +35,8 @@ pub struct Drawer {
     face_m: Vec<Option<glam::Mat4>>,
     /// Forme Poly's face slots in the Poly tab (object, face).
     fpoly_slots: Vec<(u32, usize)>,
+    /// SDF objects were raymarched in the last upload (not their meshes).
+    sdf_ray: bool,
 }
 
 fn rgb(c: egui::Color32) -> [f32; 3] {
@@ -43,7 +45,7 @@ fn rgb(c: egui::Color32) -> [f32; 3] {
 
 impl Drawer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Drawer {
-        Drawer { r: Renderer::new(device, format), model_gen: u64::MAX, ref_gen: u64::MAX, quads_shown: false, flags: vec![], overlay: vec![], previewed: false, meshes_key: u64::MAX, mesh_slots: vec![], preview_key: None, face_m: vec![], fpoly_slots: vec![] }
+        Drawer { r: Renderer::new(device, format), model_gen: u64::MAX, ref_gen: u64::MAX, quads_shown: false, flags: vec![], overlay: vec![], previewed: false, meshes_key: u64::MAX, mesh_slots: vec![], preview_key: None, face_m: vec![], fpoly_slots: vec![], sdf_ray: false }
     }
 
     fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, st: &AppState) {
@@ -67,7 +69,11 @@ impl Drawer {
             (k, Some(pp)) => Some(push_key(k.unwrap_or(0), pp)),
         };
         let mkey = st.meshes_key();
-        if self.model_gen != st.model_gen || self.quads_shown != quads.is_some() || pkey != self.preview_key || form.is_some() || self.previewed || self.meshes_key != mkey {
+        // SDF objects raymarched (their exact surface), unless asked to show
+        // their mesh or seen in X-ray (drawn see-through from the mesh)
+        let ray = !st.settings.sdf_mesh && !st.xray;
+        if self.model_gen != st.model_gen || self.quads_shown != quads.is_some() || pkey != self.preview_key || form.is_some() || self.previewed || self.meshes_key != mkey || self.sdf_ray != ray {
+            self.sdf_ray = ray;
             self.model_gen = st.model_gen;
             self.meshes_key = mkey;
             self.previewed = form.is_some();
@@ -166,7 +172,19 @@ impl Drawer {
             self.mesh_slots.clear();
             let poly_tab = st.workspace == crate::workspace::Workspace::Poly;
             let target = st.poly_target();
+            let mut sdf_draws = vec![];
             for f in st.shown_meshes() {
+                if ray && crate::sdf::is_sdf(f) {
+                    // raymarched: its face slots kept for its materials and
+                    // state, its mesh only picked
+                    let n = crate::meshes::SDF_SLOTS;
+                    if let Some(d) = crate::sdf::ray_draw(f, slot, n as u32) {
+                        sdf_draws.push(d);
+                    }
+                    self.mesh_slots.push((f.id, slot, n));
+                    slot += n as u32;
+                    continue;
+                }
                 // a linked surface: the Carves after it cut it
                 let solids = if crate::linked::patch_of(f).is_some() { st.patch_solids(f.id) } else { vec![] };
                 let n = crate::meshes::mesh_vertices(f, slot, &solids, st.sdf_mats.get(&f.id).map(|v| v.as_slice()), &mut verts);
@@ -189,6 +207,7 @@ impl Drawer {
                 crate::fpoly::draw::part(p, slot, &mut verts, &mut edges, &mut self.fpoly_slots);
             }
             self.r.upload_part(device, queue, &verts, &edges);
+            self.r.upload_sdf(device, &sdf_draws);
             self.flags.clear();
         }
         // the faces' material and state: in Face mode (and with the Inset /

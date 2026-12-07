@@ -476,6 +476,36 @@ pub fn linear(c: [f32; 3]) -> [f32; 3] {
     c.map(lin)
 }
 
+/// An SDF object raymarched: its scene's program, the box it fills in its
+/// own space, its frame to the world, its first face slot and how many.
+pub struct SdfDraw {
+    pub world: glam::Mat4,
+    pub code: Vec<[f32; 4]>,
+    pub aux: Vec<[f32; 4]>,
+    pub lo: [f32; 3],
+    pub hi: [f32; 3],
+    pub slot: u32,
+    pub slots: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ObjUniforms {
+    m: [[f32; 4]; 4],
+    inv: [[f32; 4]; 4],
+    lo: [f32; 4],
+    hi: [f32; 4],
+    info: [f32; 4],
+}
+
+/// One SDF object on the GPU: its bind group (uniforms, code, aux).
+struct SdfGpu {
+    bind: wgpu::BindGroup,
+}
+
+/// The raymarcher's march length, in steps.
+const SDF_STEPS: f32 = 160.0;
+
 /// Edge line width in points (`Frame::points_to_px` makes pixels of it).
 const LINE_PT: f32 = 1.1;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -563,6 +593,11 @@ pub struct Renderer {
     /// Transparent materials: their back faces, then their front faces.
     glass_back: wgpu::RenderPipeline,
     glass_front: wgpu::RenderPipeline,
+    /// SDF objects raymarched: the pipeline, its object layout, the objects.
+    sdf: wgpu::RenderPipeline,
+    sdf_layout: wgpu::BindGroupLayout,
+    sdf_objs: Vec<SdfGpu>,
+    sdf_bounds: Option<([f32; 3], [f32; 3])>,
     /// Some face has a transparent material.
     glass: bool,
     uniforms: wgpu::Buffer,
@@ -623,6 +658,25 @@ impl Renderer {
         let faces_cap = 1024u64;
         let faces = device.create_buffer(&wgpu::BufferDescriptor { label: Some("faces"), size: faces_cap * std::mem::size_of::<FaceGpu>() as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let bind = Self::bind_group(device, &layout, &uniforms, &faces);
+        let storage = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let sdf_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sdf-object-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                storage(1),
+                storage(2),
+            ],
+        });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("view-pl"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let ms = wgpu::MultisampleState { count: MSAA, mask: !0, alpha_to_coverage_enabled: false };
         let depth = |write: bool, cmp: wgpu::CompareFunction| {
@@ -673,6 +727,20 @@ impl Renderer {
         let pre = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let glass_back = pipeline("glass-back", "vs_mesh", "fs_glass_back", Some((&mesh_attrs, mstride)), pre, depth(false, wgpu::CompareFunction::LessEqual));
         let glass_front = pipeline("glass-front", "vs_mesh", "fs_glass_front", Some((&mesh_attrs, mstride)), pre, depth(false, wgpu::CompareFunction::LessEqual));
+        // the raymarcher: the view's shader with the SDF interpreter after it
+        let sdf_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sdf-ray"), source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{}", include_str!("sdf_ray.wgsl")).into()) });
+        let sdf_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sdf-pl"), bind_group_layouts: &[Some(&layout), Some(&sdf_layout)], immediate_size: 0 });
+        let sdf = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sdf"),
+            layout: Some(&sdf_pl),
+            vertex: wgpu::VertexState { module: &sdf_module, entry_point: Some("vs_sdf"), buffers: &[], compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState { module: &sdf_module, entry_point: Some("fs_sdf"), targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: depth(true, wgpu::CompareFunction::Less),
+            multisample: ms,
+            multiview_mask: None,
+            cache: None,
+        });
         Renderer {
             format,
             layout,
@@ -689,6 +757,10 @@ impl Renderer {
             glass_back,
             glass_front,
             glass: false,
+            sdf,
+            sdf_layout,
+            sdf_objs: vec![],
+            sdf_bounds: None,
             uniforms,
             faces,
             faces_cap,
@@ -741,6 +813,48 @@ impl Renderer {
         self.glass = flags.iter().any(|f| f.alpha < 0.995);
     }
 
+    /// The SDF objects raymarched (empty: none).
+    pub fn upload_sdf(&mut self, device: &wgpu::Device, objs: &[SdfDraw]) {
+        use wgpu::util::DeviceExt;
+        self.sdf_objs.clear();
+        let mut lo = [f32::MAX; 3];
+        let mut hi = [f32::MIN; 3];
+        for d in objs {
+            let m = d.world;
+            // the frame's smallest scale: a step in the scene's space is at
+            // least that much in the world
+            let smin = m.x_axis.truncate().length().min(m.y_axis.truncate().length()).min(m.z_axis.truncate().length());
+            let u = ObjUniforms {
+                m: m.to_cols_array_2d(),
+                inv: m.inverse().to_cols_array_2d(),
+                lo: [d.lo[0], d.lo[1], d.lo[2], smin],
+                hi: [d.hi[0], d.hi[1], d.hi[2], 0.0],
+                info: [d.slot as f32, d.slots.max(1) as f32, SDF_STEPS, 0.0],
+            };
+            let buf = |label: &str, bytes: &[u8], usage: wgpu::BufferUsages| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage });
+            let ub = buf("sdf-object", bytemuck::bytes_of(&u), wgpu::BufferUsages::UNIFORM);
+            // a storage buffer may not be empty
+            let pad = |v: &[[f32; 4]]| if v.is_empty() { vec![[0.0f32; 4]] } else { v.to_vec() };
+            let cb = buf("sdf-code", bytemuck::cast_slice(&pad(&d.code)), wgpu::BufferUsages::STORAGE);
+            let ab = buf("sdf-aux", bytemuck::cast_slice(&pad(&d.aux)), wgpu::BufferUsages::STORAGE);
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("sdf-object-bg"),
+                layout: &self.sdf_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: cb.as_entire_binding() }, wgpu::BindGroupEntry { binding: 2, resource: ab.as_entire_binding() }],
+            });
+            self.sdf_objs.push(SdfGpu { bind });
+            for i in 0..8 {
+                let c = glam::Vec3::new(if i & 1 == 0 { d.lo[0] } else { d.hi[0] }, if i & 2 == 0 { d.lo[1] } else { d.hi[1] }, if i & 4 == 0 { d.lo[2] } else { d.hi[2] });
+                let w = m.transform_point3(c);
+                for k in 0..3 {
+                    lo[k] = lo[k].min(w[k]);
+                    hi[k] = hi[k].max(w[k]);
+                }
+            }
+        }
+        self.sdf_bounds = (!objs.is_empty()).then_some((lo, hi));
+    }
+
     /// Outlines drawn over the part (empty: none).
     pub fn upload_overlay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, lines: &[LineVertex]) {
         self.over_buf.upload(device, queue, bytemuck::cast_slice(lines), lines.len() as u32, "overlay");
@@ -777,7 +891,7 @@ impl Renderer {
         let mut zmin = f32::MAX;
         let mut zmax = f32::MIN;
         let refb = if f.reference == RefDraw::Hidden { None } else { self.ref_bounds };
-        for (lo, hi) in [self.mesh_bounds, self.over_bounds, refb].into_iter().flatten() {
+        for (lo, hi) in [self.mesh_bounds, self.over_bounds, refb, self.sdf_bounds].into_iter().flatten() {
             for i in 0..8 {
                 let c = glam::Vec3::new(if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] });
                 let z = (c - view.eye).dot(fwd);
@@ -864,6 +978,14 @@ impl Renderer {
                         pass.set_pipeline(&self.glass_front);
                         pass.draw(0..n, 0..1);
                     }
+                }
+            }
+            // the SDF objects, raymarched into the same depth
+            if !self.sdf_objs.is_empty() {
+                pass.set_pipeline(&self.sdf);
+                for o in &self.sdf_objs {
+                    pass.set_bind_group(1, &o.bind, &[]);
+                    pass.draw(0..36, 0..1);
                 }
             }
             if let (Some(buf), n) = (&self.edge_buf.buf, self.edge_buf.count) {

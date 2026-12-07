@@ -194,6 +194,24 @@ pub fn frame_matrix(f: &Feature) -> Mat4 {
     Mat4::from_scale_rotation_translation(stretch, f.rot.as_quat(), f.origin.as_vec3()) * Mat4::from_translation(Vec3::from(md.offset))
 }
 
+/// An SDF object as the raymarcher draws it: its built scene compiled, the
+/// scene's box (a little grown) and its frame to the world; None when
+/// nothing is built.
+pub fn ray_draw(f: &Feature, slot: u32, slots: u32) -> Option<crate::render::SdfDraw> {
+    let md = model_of(f)?;
+    let built = md.built_scene();
+    let (lo, hi) = built.bounds();
+    if !(lo.x <= hi.x) {
+        return None;
+    }
+    let prog = forme_core::compile(&built);
+    if prog.is_empty() {
+        return None;
+    }
+    let pad = Vec3::splat(0.5 + (hi - lo).length() * 0.02);
+    Some(crate::render::SdfDraw { world: frame_matrix(f), code: prog.code, aux: prog.aux, lo: (lo - pad).to_array(), hi: (hi + pad).to_array(), slot, slots })
+}
+
 /// A shape's frame in the world (its centre, its turn).
 pub fn node_world(f: &Feature, scene: &Scene, id: NodeId) -> Mat4 {
     frame_matrix(f) * scene.world_matrix(id)

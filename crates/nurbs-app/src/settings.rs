@@ -71,11 +71,16 @@ pub struct Settings {
     /// l'identification").
     #[serde(default)]
     pub show_scopes: bool,
+    /// SDF objects drawn from their dual-contouring mesh instead of
+    /// raymarched (Romain 7 Dec.: "implémente juste ça", the old Forme
+    /// SDF's raymarcher; the mesh stays for picking either way).
+    #[serde(default)]
+    pub sdf_mesh: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { light: false, grid: true, origin: true, snap: true, step: 1.0, points: true, show_tree: true, help: true, sub_fixed: false, tab_anim: true, nav: cfg!(target_os = "ios"), mirror_bar: false, mirror_plane: true, select_through: true, ui_scale: 1.0, move_normal: false, history_off: cfg!(target_os = "ios"), scale_legacy: false, show_scopes: false }
+        Settings { light: false, grid: true, origin: true, snap: true, step: 1.0, points: true, show_tree: true, help: true, sub_fixed: false, tab_anim: true, nav: cfg!(target_os = "ios"), mirror_bar: false, mirror_plane: true, select_through: true, ui_scale: 1.0, move_normal: false, history_off: cfg!(target_os = "ios"), scale_legacy: false, show_scopes: false, sdf_mesh: false }
     }
 }
 

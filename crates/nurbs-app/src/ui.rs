@@ -5361,6 +5361,11 @@ fn settings_window(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 st.settings.show_scopes = !st.settings.show_scopes;
                 st.save_settings();
             }
+            // SDF objects raymarched (exact surface) or drawn from their mesh
+            if toggle_row(ui, "Raymarched SDF", !st.settings.sdf_mesh) {
+                st.settings.sdf_mesh = !st.settings.sdf_mesh;
+                st.save_settings();
+            }
             section(ui, "History");
             if toggle_row(ui, "Keep the history", !st.settings.history_off) {
                 st.settings.history_off = !st.settings.history_off;
