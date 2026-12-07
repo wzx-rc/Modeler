@@ -59,10 +59,12 @@ class RoundedPolyline(unittest.TestCase):
         refs = dict(p.grab_points())
         self.assertIn(("rad", 1), refs)
         self.assertIn(("mid", 1), refs)
-        self.assertEqual(refs[("rad", 1)], p.points[1])
+        # the radius handle away from the curve, the other on it
+        self.assertGreater(math.dist(refs[("rad", 1)], refs[("mid", 1)]), 1.0)
         r1, r2 = p.corner_radius(1), p.corner_radius(2)
-        # the corner itself pulled toward the curve: rounder, that corner only
-        sx, sy = p.points[1][0] * SCALE, p.points[1][1] * SCALE
+        # the radius handle pulled toward the curve: rounder, that corner only
+        q = refs[("rad", 1)]
+        sx, sy = q[0] * SCALE, q[1] * SCALE
         drag(s, sx, sy, sx - 15, sy + 15, steps=4)
         self.assertGreater(p.corner_radius(1), r1)
         self.assertAlmostEqual(p.corner_radius(2), r2)
@@ -81,7 +83,8 @@ class RoundedPolyline(unittest.TestCase):
         for x, y in ((40, 40), (240, 40), (240, 200)):
             click(s, x, y)
         p = s.pending
-        sx, sy = p.points[1][0] * SCALE, p.points[1][1] * SCALE
+        q = dict(p.grab_points())[("rad", 1)]
+        sx, sy = q[0] * SCALE, q[1] * SCALE
         drag(s, sx, sy, sx - 400, sy + 400, steps=4)
         self.assertLessEqual(p.corner_radius(1), p._round_frame(1)[3] + 1e-12)
 
@@ -259,3 +262,49 @@ class Fixes0391(unittest.TestCase):
         n = len(line)
         worst = max(angle(line[i - 1], line[i], line[(i + 1) % n]) for i in range(n))
         self.assertLess(worst, 25.0)
+
+
+class Fixes0393(unittest.TestCase):
+    def test_flat_corner_handles_apart(self):
+        s, _ = curve("rounded")
+        for x, y in ((40, 40), (240, 40), (440, 50)):      # nearly flat corner
+            click(s, x, y)
+        p = s.pending
+        refs = dict(p.grab_points())
+        self.assertGreaterEqual(math.dist(refs[("rad", 1)], refs[("mid", 1)]), 0.2 * 10.0 - 1e-9)
+
+    def test_radius_one_for_one(self):
+        s, _ = curve("rounded")
+        for x, y in ((40, 40), (240, 40), (240, 240)):
+            click(s, x, y)
+        p = s.pending
+        p.fillets[1] = 1.0
+        q = dict(p.grab_points())[("rad", 1)]
+        u = p._round_frame(1)[1]
+        sx, sy = q[0] * SCALE, q[1] * SCALE
+        drag(s, sx, sy, sx + u[0] * 20, sy + u[1] * 20, steps=4)     # 1 world unit along the bisector
+        self.assertAlmostEqual(p.corner_radius(1), 2.0, places=6)
+        self.assertIn("radius", s.message)
+
+    def test_lazy_intensity_smooths(self):
+        counts = []
+        for rope in (0.0, 60.0):
+            s, _ = curve("lazy")
+            s.set_lazy_rope(rope)
+            pts = [(40 + 4 * k, 120 + 50 * math.sin(k / 15.0) + (5 if k % 2 else -5)) for k in range(90)]
+            s.on_move(ev(*pts[0]))
+            s.on_press(ev(*pts[0]))
+            for q in pts[1:]:
+                s.on_move(ev(*q))
+            s.on_release(ev(*pts[-1]))
+            counts.append(len(s.pending.points))
+        self.assertLess(counts[1], counts[0])
+
+    def test_arcs_no_zero_edge(self):
+        s, _ = curve("arcs")
+        for x, y in ((40, 220), (120, 220), (190, 150), (260, 220)):
+            click(s, x, y)
+        click(s, 40, 220)
+        line = s.pending.polyline()[0]
+        n = len(line)
+        self.assertGreater(min(math.dist(line[i], line[(i + 1) % n]) for i in range(n)), 1e-9)

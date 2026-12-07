@@ -375,6 +375,20 @@ class Pending:
             return 0.0
         return max(0.0, min(self.fillets.get(k, self.bevel), fr[3]))
 
+    def round_grip(self, k):
+        """v0.39.3 (PC test of 0.39.2: on a nearly flat corner the two handles
+        were 3 px apart): the radius handle, the corner pushed out along its
+        bisector, at least a fifth of its shorter side from the curve."""
+        fr = self._round_frame(k)
+        mid = self.round_mid(k)
+        if fr is None or mid is None:
+            return self.points[k]
+        c, u, theta, _ = fr
+        n = len(self.points)
+        side = min(geo.dist(self.points[k - 1], c), geo.dist(self.points[(k + 1) % n], c))
+        d = max(geo.dist(mid, c), 0.2 * side)
+        return (mid[0] - u[0] * d, mid[1] - u[1] * d)
+
     def round_mid(self, k):
         """Middle of the arc of corner k (on the curve), or None."""
         fr = self._round_frame(k)
@@ -617,7 +631,9 @@ class Pending:
     def _arcs_polyline(self):
         out = [self.points[0]]
         for pts, _d in self._arcs():
-            out.extend(pts)
+            for q in pts:
+                if geo.dist(q, out[-1]) > 1e-9:     # v0.39.3: no edge of length 0
+                    out.append(q)
         if self.closed and len(out) > 1 and geo.dist(out[0], out[-1]) <= 1e-9:
             out.pop()
         return out
@@ -755,7 +771,7 @@ class Pending:
                         out.append((i, q))
                     else:
                         out.append((("mid", i), mid))
-                        out.append((("rad", i), q))
+                        out.append((("rad", i), self.round_grip(i)))
                 return out
             return list(enumerate(self.points)) + self.curve_handles()
         if not self.editable_curve():
@@ -965,11 +981,11 @@ FIT_KINDS = (CIRCLE, ARC, BEVEL)
 
 CURVE_MODE_HINTS = {
     "points": "Draw Curve, Points: the curve goes through each click (click-drag: its handles)",
-    "pen": "Draw Curve, Pen (out of the palette since v0.39.2): click = a corner, click-drag = a smooth point and its handles, "
+    "pen": "Draw Curve, Pen: click = a corner, click-drag = a smooth point and its handles, "
            "Ctrl + drag a handle: break it",
     "rounded": "Draw Curve, Rounded Polyline: click the corners  ·  handle on the curve: move a corner  ·  "
                "sand handle: its radius (Shift: all)",
-    "arcs": "Draw Curve, Tangent Arcs: each click adds an arc tangent to the piece before, "
+    "arcs": "Draw Curve, Tangent Arcs (out of the palette since v0.39.3): each click adds an arc tangent to the piece before, "
             "Shift + click: straight and tangent",
     "lazy": "Draw Curve, Lazy Stroke: drag, the pen follows the mouse on a rope (the shakes stay on it)",
 }
@@ -2345,12 +2361,17 @@ class Session:
                         r0 = g.setdefault("r0", p.corner_radius(k))
                         a = g["anchor"]
                         dd = (ev.world[0] - a[0]) * u[0] + (ev.world[1] - a[1]) * u[1]
-                        r = max(0.0, min(fr[3], r0 + dd / (1.0 / math.sin(theta / 2.0) - 1.0)))
+                        # v0.39.3 (PC test: 30 px took a corner to its maximum):
+                        # the radius follows the hand one for one
+                        r = max(0.0, min(fr[3], r0 + dd))
                         if ev.shift:
                             p.bevel, p.fillets = r, {}
                         else:
                             p.fillets[k] = r
                         s.round_radius = r
+                        self.message = "%s radius %s%s" % (
+                            "Every corner:" if ev.shift else "Corner", self._fmt(r),
+                            "  (its maximum)" if r >= fr[3] - 1e-9 else "")
                 elif isinstance(ref, tuple) and ref[0] == "bevel":
                     p.set_bevel_from(ev.world)
                     if p.kind == CURVE:
@@ -2540,7 +2561,7 @@ class Session:
         ctrl = None
         if screen_len >= 3 * s.drag_px and world_len >= s.min_length:
             ctrl = self._stroke_ctrl(raw, world_len / screen_len, auto=True if g.get("to_curve") else None,
-                                     scale=s.lazy_tolerance if g.get("lazy") else 1.0)
+                                     scale=self._lazy_scale() if g.get("lazy") else 1.0)
         if g.get("to_curve"):
             return self._stroke_to_curve(g, ctrl)
         if not ctrl:
@@ -2641,6 +2662,11 @@ class Session:
                         "handles to correct  ·  W" % (how, len(pts))) if not loop else (
             "Draw Curve, %s: closed loop of %d points  ·  drag a point or its handles to correct  ·  W"
             % (how, len(pts)))
+
+    def _lazy_scale(self):
+        """v0.39.3 (PC test of 0.39.2: 0 % and 33 % gave the same line): the
+        intensity also smooths the fit, x1 at 0 % up to x7 at 100 %."""
+        return 1.0 + self.settings.lazy_rope_px / 10.0
 
     def _lazy_move(self, g, ev):
         """v0.39.0 Lazy Stroke: the pen stays still until the mouse is a rope

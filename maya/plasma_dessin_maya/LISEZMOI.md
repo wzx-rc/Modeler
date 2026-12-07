@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.39.2)
+# PLASMA · Force Lines (v0.39.3)
+
+Fait en v0.39.3 (Romain, 6 h 24 : « il fallait supprimer Arcs mais garder Pen » ; essai de la 0.39.2) : palette Points / Round / Pen / Lazy (Arcs retiré, Pen revenu) ; Round : la poignée de rayon est poussée hors du coin le long de la bissectrice (au moins 1/5 du côté le plus court de la courbe : sur un coin presque plat, les deux poignées étaient à 3 px), le rayon suit la main un pour un (30 px menaient au maximum), message du rayon pendant le glissé ; Lazy : l'intensité lisse aussi l'ajustement (×1 à 0 %, ×7 à 100 %) ; Arcs : plus d'arête de longueur 0. 472 tests.
 
 Fait en v0.39.2 (Romain, 7 déc 6 h 03) :
 - **Round** : chaque coin a son rayon ; la poignée blanche sur la courbe (milieu de l'arrondi) déplace le coin, la poignée sable (le coin lui-même, à l'écart) règle son rayon (vers la courbe : plus rond ; Maj : tous les coins) ; le glissé du milieu règle tous les coins ; un rayon ne dépasse jamais ce que son coin admet ;

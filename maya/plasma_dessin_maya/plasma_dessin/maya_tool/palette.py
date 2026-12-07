@@ -274,7 +274,7 @@ class Check(QtWidgets.QCheckBox):
         g.end()
 
 
-CURVE_MODE_KEYS = ("points", "rounded", "arcs", "lazy")   # v0.39.2: Pen out of the palette
+CURVE_MODE_KEYS = ("points", "rounded", "pen", "lazy")    # v0.39.3 (Romain, 6 h 24): Arcs out, Pen kept
 LAZY_PX_PER_PERCENT = 0.6                                 # Lazy intensity 100 % = a 60 px rope
 
 
@@ -795,8 +795,8 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             ("Round", "green", "Rounded Polyline: click the corners like a Polyline, each corner is rounded.\n"
                                "Handle on the curve: move the corner. Sand handle (the corner): its radius,\n"
                                "Shift: every corner. Middle drag in the view: every corner"),
-            ("Arcs", "green", "Tangent Arcs, like in CAD: each click adds an arc tangent to the piece before.\n"
-                              "Shift + click: a straight piece, tangent. Click-drag the 1st point: its direction"),
+            ("Pen", "green", "Pen, like Illustrator: click = a corner, click-drag = a smooth point and its\n"
+                             "two handles at once, Ctrl + drag a handle: break it (that side alone)"),
             ("Lazy", "green", "Lazy Stroke: drag, the pen follows the mouse on a 20 px rope, the shakes stay\n"
                               "on the rope; at the release, a clean curve with few points"),
         ), self)
