@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.15.4"
+VERSION = "0.15.5"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2728,7 +2728,7 @@ def rt_unmask_line(L0, L, M):
     return L0 + D
 
 
-def rt_harmonic(D, fixed, pairs, iters=400):
+def rt_harmonic(D, fixed, pairs, iters=400, start=True):
     """The values D (n, 3) of the free points (not `fixed`) made smooth
     between the fixed ones: each the mean of its neighbours (`pairs`: the
     edges (i, j)), as a membrane."""
@@ -2740,7 +2740,7 @@ def rt_harmonic(D, fixed, pairs, iters=400):
     i = np.concatenate([pairs[:, 0], pairs[:, 1]])
     j = np.concatenate([pairs[:, 1], pairs[:, 0]])
     cnt = np.bincount(i, minlength=len(D)).astype(float)
-    if (~free).any():
+    if start and (~free).any():
         D[free] = D[~free].mean(axis=0)
     for _ in range(iters):
         S = np.zeros_like(D)
@@ -3176,7 +3176,8 @@ class RtNet(object):
             if x != y:
                 mid = []  # linear: the two points left are joined straight
                 both = [k for k in E1["planes"] if k in E2["planes"]]
-                n = E1["n"] + E2["n"]
+                # (straight now: its spans from its own length)
+                n = max(1, int(round(np.linalg.norm(self.where(y) - self.where(x)) / max(self.size, 1e-6))))
                 del self.edges[es[0]], self.edges[es[1]]
                 e = self._new()
                 self.edges[e] = {"a": x, "b": y, "mid": mid, "n": n, "planes": both}
@@ -3504,8 +3505,16 @@ class RtNet(object):
                 if turn[by[2]] >= RT_TRI_TURN and turn[by[3]] < RT_TRI_FLAT:
                     tri = sorted(by[:3])
             if tri is not None:
-                self.patches.append(self._tri_patch(face, tri, key, line, surf))
-                continue
+                tp = self._tri_patch(face, tri, key, line, surf)
+                # (four sides or more with a flat corner: a triangle only when it fills as it is, else the
+                # four-corner grid as before)
+                if tp["ok"] or tp.get("odd"):
+                    self.patches.append(tp)
+                    continue
+                if k == 3:
+                    # one side as long as the two others: a point on it (as before), four corners
+                    self.loops.append((key, line, "3 sides", face))
+                    continue
             if k == 4:
                 corners = [0, 1, 2, 3]
             else:
@@ -3550,7 +3559,7 @@ class RtNet(object):
         plane all its curves are on."""
         B, R = self._side(p["sides"][0]), self._side(p["sides"][1])
         T, L = self._side(p["sides"][2])[::-1], self._side(p["sides"][3])[::-1]
-        flat = all(self.is_lin(e) for e in p["key"])     # (every curve linear: the grid stays as it is)
+        flat = False   # (linear curves stay straight; the grid inside them still lies on the scan)
         key = (B.tobytes(), R.tobytes(), T.tobytes(), L.tobytes(), tuple(p["planes"]), flat,
                getattr(surf, "mask_version", 0))
         got = self._kept.get(("g", p["key"]))
@@ -3611,6 +3620,7 @@ class RtNet(object):
              "ok": False, "grid": None, "plasma": None, "plasma_why": None, "planes": [], "why": None}
         if N % 2:
             p["why"] = "triangle: %d spans round it (odd): wheel over a curve" % N
+            p["odd"] = True
             return p
         S = N // 2
         sp = [S - nk for nk in n]               # the middle curve to side k
@@ -3621,7 +3631,7 @@ class RtNet(object):
         if p["hole"]:
             return p
         keys, B = self._border(face)
-        flat = all(self.is_lin(e) for e, _ in face)
+        flat = False
         ck = (B.tobytes(), tuple(keys), flat, getattr(surf, "mask_version", 0))
         got = self._kept.get(("t", key))
         if got is not None and got[0] == ck:
@@ -3720,7 +3730,7 @@ class RtNet(object):
         keys, B = self._border(face)
         if len(B) % 2:
             return None, "PLASMA Fill: %d border points (odd): wheel over a curve" % len(B)
-        flat = all(self.is_lin(e) for e, _ in face)
+        flat = False   # (linear curves stay straight; the fill inside them still lies on the scan)
         key = (B.tobytes(), tuple(keys), flat, getattr(surf, "mask_version", 0))
         got = self._kept.get(("p", frozenset(e for e, _ in face)))
         if got is not None and got[0] == key:
@@ -3755,6 +3765,13 @@ class RtNet(object):
             which[j] = i
         inner = [j for j in range(len(V2)) if j not in which]
         X = c + V2[:, :1] * e1 + V2[:, 1:2] * e2
+        if inner and flat:
+            # every curve linear: no scan, but not the mean plane either (a border that turns round the
+            # scan would be left far from it): a membrane stretched on the border
+            fixed = np.ones(len(X), bool)
+            fixed[inner] = False
+            pairs = [(f[k2], f[(k2 + 1) % len(f)]) for f in res.faces for k2 in range(len(f))]
+            X = rt_harmonic(X, fixed, pairs, iters=600, start=False)
         if inner and not flat:
             Q = X[inner]
             got3 = None
