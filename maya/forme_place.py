@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2159,26 +2159,57 @@ def clear_scan_slot():
         pass
 
 
+def scan_target():
+    """The scan the PLACE options act on: the mesh picked in the SCAN slot,
+    else the imported Forme_Scan; None."""
+    got = scan_slot()
+    if got:
+        return got
+    return "|" + SCAN_GROUP if scan_exists() else None
+
+
+def _in_scan_layer(node):
+    if not cmds.objExists(SCAN_LAYER):
+        return False
+    members = cmds.editDisplayLayerMembers(SCAN_LAYER, query=True, fullNames=True) or []
+    return any(cmds.ls(m, long=True) == cmds.ls(node, long=True) for m in members)
+
+
 def scan_state():
-    """(shown, ghost, locked), or None without a scan."""
-    if not scan_exists():
+    """(shown, ghost, locked) of the scan (scan_target), or None without one."""
+    node = scan_target()
+    if node is None:
         return None
-    shown = bool(cmds.getAttr(SCAN_LAYER + ".visibility")) if cmds.objExists(SCAN_LAYER) else True
-    ghost = cmds.objExists(SCAN_MAT) and cmds.getAttr(SCAN_MAT + ".transparencyR") > 0.01
-    locked = cmds.objExists(SCAN_LAYER) and cmds.getAttr(SCAN_LAYER + ".displayType") == 2
+    if _in_scan_layer(node):
+        shown = bool(cmds.getAttr(SCAN_LAYER + ".visibility"))
+        locked = cmds.getAttr(SCAN_LAYER + ".displayType") == 2
+    else:
+        shown, locked = bool(cmds.getAttr(node + ".visibility")), False
+    shapes = cmds.listRelatives(node, allDescendents=True, type="mesh", fullPath=True) or []
+    sgs = set(cmds.listConnections(shapes, type="shadingEngine") or []) if shapes else set()
+    ghost = (cmds.objExists(SCAN_MAT) and (SCAN_MAT + "SG") in sgs
+             and cmds.getAttr(SCAN_MAT + ".transparencyR") > 0.01)
     return shown, bool(ghost), bool(locked)
 
 
 def scan_set(shown=None, ghost=None, locked=None):
-    if not scan_exists():
+    """The scan (scan_target) shown, see-through (its grey material) or
+    locked (Reference): an imported scan or any mesh picked in the slot."""
+    node = scan_target()
+    if node is None:
         return None
     if not cmds.objExists(SCAN_LAYER):
         cmds.createDisplayLayer(name=SCAN_LAYER, empty=True, noRecurse=True)
-        cmds.editDisplayLayerMembers(SCAN_LAYER, SCAN_GROUP, noRecurse=True)
+    if (shown is not None or locked is not None) and not _in_scan_layer(node):
+        cmds.editDisplayLayerMembers(SCAN_LAYER, node, noRecurse=True)
+        cmds.setAttr(node + ".visibility", 1)
     if shown is not None:
         cmds.setAttr(SCAN_LAYER + ".visibility", int(bool(shown)))
     if ghost is not None:
-        _material(SCAN_MAT, SCAN_GREY, GHOST if ghost else 0.0)
+        sg = _material(SCAN_MAT, SCAN_GREY, GHOST if ghost else 0.0)
+        shapes = cmds.listRelatives(node, allDescendents=True, type="mesh", fullPath=True) or []
+        if shapes and sg:
+            cmds.sets(shapes, edit=True, forceElement=sg)
     if locked is not None:
         cmds.setAttr(SCAN_LAYER + ".displayType", 2 if locked else 0)
     return scan_state()
@@ -2546,7 +2577,8 @@ def test_box(size=(40.0, 20.0, 24.0), r_side=6.0, r_cap=1.0, step=0.5):
 # This part reads with numpy alone (no Maya): the surface is anything with
 # closest(points) -> points, normals. Lengths in mm, as the scan's reading.
 # --------------------------------------------------------------------------
-RT_SIZE = 4.0                # mm: a quad's wanted side (a new curve's spans: its length / this)
+RT_SIZE = 4.0                # mm: a quad's wanted side (a new curve's spans: its length / this), without a scan
+RT_DENSITY_SPANS = 25.0      # at density 1, a quad's side is the scan's diagonal / this (low, whatever the scene's scale)
 RT_CORNER = 35.0             # degrees: a loop of more than four points turns at least this much at a corner
 RT_STROKE_CORNER = 55.0      # degrees: a freehand stroke turning this much (over 5 % of its length) gets a point there
 RT_JOIN = 2.0                # mm: a curve's end this near its plane is put on it
@@ -3360,7 +3392,7 @@ class RtNet(object):
         """What keeps closed loops from filling, said simply: [(line, why)]."""
         out = []
         for item in self.loops:
-            out.append((item[1], "%s: cannot fill" % item[2]))
+            out.append((item[1], "%s: add a point on a curve to fill it" % item[2]))
         for p in self.patches:
             if self.fill == "plasma" and not p["hole"]:
                 if p["plasma"] is None and p["grid"] is None:
@@ -3412,14 +3444,14 @@ class RtNet(object):
             self.edges[k]["n"] = n
         return True
 
-    def settle(self, surf, prefer=()):
+    def settle(self, surf, prefer=(), split=True):
         """solve(), then the loops whose facing sides do not have as many
         spans are made grids when they can be: the curves just drawn
         (`prefer`) follow the ones that were there."""
         prefer = set(prefer)
         for _ in range(40):
             self.solve(surf)
-            if self._four_sides():
+            if split and self._four_sides():
                 continue
             moved = False
             for p in self.patches:
@@ -3850,6 +3882,8 @@ class Retopo(QtCore.QObject):
         self.on = False
         self.net = RtNet()
         self.size = RT_SIZE
+        self.density = 1.0        # quads per scan size: 1 = low; the quad's side follows the scan's size
+        self._extent = None       # the scan's diagonal (mm)
         self.plane_on = False
         self.reach = RT_PLANE_REACH
         self.world = RT_PLANE_WORLD
@@ -3927,6 +3961,15 @@ class Retopo(QtCore.QObject):
             except Exception:
                 pass
         self._press = None
+        self._extent = None
+        try:
+            bb = cmds.exactWorldBoundingBox(sorted(self.targets)) if self.targets else None
+            if isinstance(bb, (list, tuple)) and len(bb) == 6:
+                d = math.sqrt(sum((float(bb[k + 3]) - float(bb[k])) ** 2 for k in range(3))) * MM
+                self._extent = d if d > 1e-6 else None
+        except Exception:
+            self._extent = None
+        self.set_density(self.density)
         if net:
             got = rt_saved_net()
             self.net = got if got is not None else RtNet(self.size)
@@ -4188,7 +4231,7 @@ class Retopo(QtCore.QObject):
         """Shift held: the drag draws a straight curve; Shift or Ctrl at the
         press: a curve drawn from the point or curve under it (instead of
         moving or bending it)."""
-        self._press = {"x": x, "y": y, "shift": shift, "free": bool(shift or ctrl),
+        self._press = {"x": x, "y": y, "shift": shift, "ctrl": bool(ctrl), "free": bool(shift or ctrl),
                        "hot": self._pick(view, x, y), "hit": self._hit(view, x, y), "mode": None,
                        "catch": self._catch(view, x, y)}
         return True
@@ -4266,6 +4309,14 @@ class Retopo(QtCore.QObject):
             return
         if shift is not None:
             pr["shift"] = bool(shift)
+        if pr["mode"] is None and pr.get("ctrl") and not pr["shift"] and pr["hot"] is not None \
+                and pr["hot"][0] in ("node", "mid", "edge"):
+            # Ctrl + click on a point or a curve: it goes (as Delete over it); Ctrl + drag still draws from it
+            self.hot = pr["hot"]
+            self.delete(view)
+            self.hot = self._pick(view, x, y)
+            self._draw(view)
+            return
         if pr["mode"] is None:
             if self.shape:
                 self._say("Drag to draw the %s (a click alone does nothing)" % {"circle": "circle", "rect": "rectangle",
@@ -4584,7 +4635,7 @@ class Retopo(QtCore.QObject):
         elif hot[0] == "patch":
             self.net.holes ^= {hot[1]}
         self.hot = None
-        self.net.settle(self.surf)
+        self.net.settle(self.surf, split=False)   # (a point deleted is not put back elsewhere)
         self._commit(view)
 
     def clear(self):
@@ -4596,6 +4647,30 @@ class Retopo(QtCore.QObject):
 
     def set_size(self, size):
         self.size = self.net.size = float(size)
+
+    def respan(self):
+        """Every curve's spans from its length and the quad size (the density
+        changed), then the grids made whole again."""
+        if not self.net.edges or self.surf is None:
+            return
+        self._push()
+        self.net.solve(self.surf)
+        for e, E in self.net.edges.items():
+            L = self.net.curves.get(e, {}).get("line")
+            if L is not None:
+                E["n"] = max(1, int(round(_rt_along(L)[-1] / max(self.size, 1e-6))))
+        self.net.settle(self.surf)
+        self._commit()
+
+    def set_density(self, density):
+        """Density 1: a low count of quads whatever the scene's scale (a
+        quad's side = the scan's diagonal / RT_DENSITY_SPANS); 2: twice as
+        many along a curve..."""
+        self.density = max(0.05, float(density))
+        if self._extent:
+            self.set_size(self._extent / (RT_DENSITY_SPANS * self.density))
+        else:
+            self.set_size(RT_SIZE / self.density)
 
     # ---- its own undo
     def _push(self):
@@ -5294,10 +5369,13 @@ class Window(QtWidgets.QWidget):
         lay.addWidget(self.rt_plane)
         form = QtWidgets.QGridLayout()
         form.setVerticalSpacing(6)
-        self.rt_size = self._spin(RT_SIZE, 0.1, 1000.0, 0.5)
+        self.rt_size = self._spin(1.0, 0.1, 20.0, 0.25)
+        self.rt_size.setToolTip("Density of the quads: 1 = low, whatever the scene's scale (a quad's side is the "
+                                "scan's size / %d); 2 = twice as many along a curve. New curves follow it" %
+                                int(RT_DENSITY_SPANS))
         self.rt_reach = self._spin(RT_PLANE_REACH, 0.5, 100.0, 0.5)
         self.rt_world = self._spin(RT_PLANE_WORLD, 0.0, 45.0, 0.5)
-        for r, (text, wd) in enumerate((("Quad size (mm)", self.rt_size),
+        for r, (text, wd) in enumerate((("Density", self.rt_size),
                                         ("Plane: read round the click (mm)", self.rt_reach),
                                         ("Plane: square to the world under (\u00b0)", self.rt_world))):
             form.addWidget(QtWidgets.QLabel(text), r, 0)
@@ -5305,6 +5383,7 @@ class Window(QtWidgets.QWidget):
         lay.addLayout(form)
         for wd in (self.rt_size, self.rt_reach, self.rt_world):
             wd.valueChanged.connect(self._retopo_settings)
+        self.rt_size.valueChanged.connect(self._retopo_density)
         # how the loops fill: Forme's grid, or PLASMA's Fill (WZX Retopo's, when it is installed)
         fill_row = QtWidgets.QHBoxLayout()
         fill_row.addWidget(QtWidgets.QLabel("Fill"))
@@ -5347,6 +5426,7 @@ class Window(QtWidgets.QWidget):
                                 "Drag: a curve drawn freehand; Shift held: a straight one.\n"
                                 "From a point or a curve: Shift+drag (straight), Ctrl+drag (freehand).\n"
                                 "Click a point or a curve of the net: join it, end the line.\n"
+                                "Ctrl+click a point or a curve: delete it.\n"
                                 "Drag a point onto a point or a curve: it snaps (ring), connects.\n"
                                 "Enter, right click or a double click: end the line.\n"
                                 "Drag back to where a curve started: Close (a loop).\n"
@@ -5364,6 +5444,12 @@ class Window(QtWidgets.QWidget):
         self.retopo.changed.connect(self._retopo_count)
         return page
 
+    def _retopo_density(self, *_):
+        """The net's curves take the new density at once (one undo step)."""
+        t = self.retopo
+        if t.on:
+            t.respan()
+
     def _retopo_fill(self, *_):
         RtNet.fill = self.rt_fill.currentData() or "grid"
         try:
@@ -5377,7 +5463,7 @@ class Window(QtWidgets.QWidget):
 
     def _retopo_settings(self, *_):
         t = self.retopo
-        t.set_size(self.rt_size.value())
+        t.set_density(self.rt_size.value())
         t.plane_on, t.reach, t.world = self.rt_plane.isChecked(), self.rt_reach.value(), self.rt_world.value()
         if not t.plane_on:
             t.chain_plane = None
@@ -5532,6 +5618,8 @@ class Window(QtWidgets.QWidget):
         """The tools read the scan again (the Retopo's net stays)."""
         self.tool.refresh_meshes()
         self._slot_ui()
+        if hasattr(self, "scan_chips"):
+            self._scan_ui()                       # (the PLACE scan options act on the picked scan)
         if self.retopo.on:
             self.retopo._read_scene(net=False)
             self.retopo._commit(save=False)
@@ -5555,6 +5643,7 @@ class Window(QtWidgets.QWidget):
         st = scan_state()
         for k, b in self.scan_chips.items():
             b.setEnabled(st is not None)
+        self.scan_chips["remove"].setEnabled(scan_exists())   # (a mesh picked in the slot is never deleted)
         if st is not None:
             for k, on in zip(("shown", "ghost", "locked"), st):
                 self.scan_chips[k].setChecked(on)
@@ -6239,6 +6328,17 @@ def _selftest_retopo(step, shot):
          and list(rt.targets)[0].startswith("|RtBox|") and w.slot.text() == "RtBox"
          and scan_slot() == "|RtBox" and rt.surf is not None, before=both, targets=sorted(rt.targets),
          slot=w.slot.text())
+    # the PLACE scan options act on the mesh picked in the slot
+    w._scan_chip("ghost", True)
+    g_on = scan_state()
+    w._scan_chip("locked", True)
+    l_on = scan_state()
+    w._scan_chip("ghost", False)
+    w._scan_chip("locked", False)
+    step("retopo: the PLACE scan options (ghost, locked) act on the picked scan", g_on is not None and g_on[1]
+         and l_on is not None and l_on[2] and scan_state() == (True, False, False)
+         and w.scan_chips["ghost"].isEnabled() and not w.scan_chips["remove"].isEnabled(),
+         ghost=g_on, locked=l_on, after=scan_state())
 
     def click(x, y, z):
         px = at(x, y, z)
@@ -6277,6 +6377,17 @@ def _selftest_retopo(step, shot):
     step("retopo: the overlay draws the net", rt.overlay is not None and len(rt.overlay.lines) == 4
          and rt._scr is not None and all(v[2] for v in rt._scr["nodes"].values()),
          lines=len(rt.overlay.lines) if rt.overlay is not None else None)
+
+    # 1b. Ctrl + click on a corner: it goes (the loop open, said in the status), undone
+    px = at(12, 20, 7)
+    rt.hover(view, *px)
+    rt.press(view, *px, False, True)
+    rt.release(view, *px)
+    gone = len(rt.net.nodes)
+    said = w.rt_status.text()
+    rt.undo()
+    step("retopo: Ctrl + click on a point deletes it (undo brings it back)", gone == 3 and "add a point" in said
+         and len(rt.net.nodes) == 4 and rt.counts()[1] == quads, nodes=gone, status=said)
 
     # 2. the wheel over a curve: one more span, on the facing curve too
     px = at(0, 20, -7)
