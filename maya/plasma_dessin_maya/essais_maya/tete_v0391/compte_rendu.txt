@@ -1,0 +1,28 @@
+﻿Essai 0.39.1 sur la tete, meme vue que tete_v0390, Snap coche. Un lancement, code 0, 0 erreur. Chiffres 0.39.0 -> 0.39.1.
+Clics de Round et Arcs (C5) : 0 (-9,9 119,99) haut gauche, 1 (-2,6 119,09) haut droit, 2 (-2,6 117,0) bas droit, 3 (-7,2 118,0) bas milieu, 4 (-9,9 117,0) bas gauche.
+Coins du trajet Lazy / Freehand : 0 a 5 en haut de gauche a droite (x -11,1 -9,9 -7,2 -5,0 -2,6 -1,8), 6 a 11 en bas de droite a gauche (x -1,8 -2,6 -5,0 -7,2 -9,9 -11,1).
+
+1. Round (5 clics + clic sur le 1er point, poignee sable tiree de 220 px)
+  rayon lu : 0,62 par defaut -> 4,89 cm apres la poignee ; rayon max du coin qui porte la poignee : 1,32 cm ; enregistre radius 4,888
+  la forme dessinee ne grossit pas au-dela de celle de 0.39.0 (capture), mais la valeur du rayon n'est pas bornee
+  ancres : 0 -> 43 sur 43 points
+  devant le scan : mediane 0,82 -> 0,45 cm ; pire 1,37 -> 1,06 cm ; plus de 0,5 cm : 69/70 -> 26/69 ; 0 derriere
+  angle max 3D : 85,4 -> 136,8 deg, au point 68 sur 69 (-10,15 118,52 26,00), a 1,72 cm du clic 0, aretes voisines 0,26 et 0,17 cm : la jonction fin / debut de la ligne ; angles > 45 deg : 5 -> 6
+  ecart edition / enregistre 0 cm ; sortie par le clic ailleurs : oui
+
+2. Arcs (5 clics, le 4e en Maj + clic)
+  ancres : 4 -> 5 sur 5
+  angle max 3D : 39,2 -> 43,4 deg, au point 41 sur 61 (-5,28 117,15 27,14), a 2,35 cm du clic 3 (sur le morceau droit Maj, au-dessus de la bague) ; 0 angle > 45 deg
+  ligne 2D : angle max 11,07 deg, aux clics 5,54 / 5,54 / 4,32 deg (inchange) ; ecart edition / enregistre 0 cm
+  devant > 0,5 cm : 16 sur 61, pire 3,56 cm (inchange)
+
+3. Lazy (trait tremble +/- 5 px)
+  message : "Draw Curve, Lazy Stroke: closed loop of 19 points" ; 17 -> 19 points, 19 ancres
+  angle max 3D : 104,3 -> 127,0 deg, au point 80 sur 153 (-4,43 118,95 25,57), a 0,83 cm du coin 3 du trajet (haut, x -5,0), aretes voisines 0,082 et 0,019 cm ; angles > 45 deg : 8 -> 8
+  ecart edition / enregistre 0 cm ; devant pire 0,80 -> 0,68 cm
+
+4. Freehand boucle
+  a W : angle max 3D 147,7 -> 130,9 deg, au point 95 sur 166 (-2,97 117,11 25,57), a 0,60 cm du coin 7 du trajet (bas droit, x -2,6), aretes voisines 0,03 et 0,14 cm ; angles > 45 deg : 8 -> 8 ; ancres 43/166 ; ecart 0 cm ; au trait 8,5 px
+  apres Segments 166 -> 156 : angle max 145,5 -> 164,3 deg, au point 89 sur 156, meme endroit (0,57 cm du coin 7) ; angles > 45 deg : 6 -> 9 ; ancres 40/156 ; au trait 8,1 px
+
+Angle max : calcule sur la ligne enregistree fermee, jonction comprise. Devant / derriere : sur le rayon de la camera de l'essai.
