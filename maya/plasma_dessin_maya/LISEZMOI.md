@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.38.5)
+# PLASMA · Force Lines (v0.38.6)
+
+Fait en v0.38.6 (essai de la 0.38.5) : les points d'une Draw Curve sont dessinés sur leur clic (décalés vers l'œil, plus le long de la normale : le 1er point était à 15 px du clic et le clic pour fermer la courbe le ratait) ; un trait Freehand ou Auto Path qui revient sur son départ se ferme ; la ligne Freehand enregistrée prend deux segments par portion du trait (elle s'écartait de 0,4 cm du trait vu). 452 tests.
 
 Fait en v0.38.5 (essai de la 0.38.4) : les points d'Auto Path sont posés sur le scan là où ils sont (à la profondeur du passage du curseur à côté), plus à l'endroit exact du passage, à quelques pixels : le tour de la plaque du viseur faisait 28 angles de plus de 45°. 445 tests.
 

@@ -827,6 +827,22 @@ class Lifter:
             return (p3, p.n)
         return self._anchors.get(_akey(p))
 
+    def off_anchor(self, p3, n):
+        """v0.38.6: the place on the scan where a point was taken, offset like
+        the laid line (pose3d.lay): along the line of sight, so its handle is
+        drawn where it was clicked (the PC test of 0.38.4 found the first point
+        of a Draw Curve 15 px off its click: offset along the normal, and the
+        click to close the curve on it missed). Without a view, along the normal."""
+        d = self.lift_offset
+        if self.view is not None and d:
+            from . import pose3d
+            eye, look, ortho = self.view
+            sv = pose3d._unit(pose3d._mul(look, -1.0)) if ortho else pose3d._unit(pose3d._sub(eye, p3))
+            if sv is not None:
+                c = max(abs(pose3d._dot(sv, n)), 0.35)
+                return pose3d._add(p3, pose3d._mul(sv, d / c))
+        return (p3[0] + n[0] * d, p3[1] + n[1] * d, p3[2] + n[2] * d)
+
     def remember_data(self, data):
         """Anchors of a saved drawing (surface.anchors3d), for its edit and its
         snaps."""
@@ -933,6 +949,9 @@ class Lifter:
         """Point 3D décalé. Hors du mesh : profondeur `fallback` (ou 0), sans décalage."""
         if self.surface is None:
             return (p[0], 0.0, p[1])
+        a = self.anchor(p)
+        if a is not None:
+            return self.off_anchor(a[0], a[1])
         hit = self.sample(p)
         if hit is None:
             return self.frame.to3d(p[0], p[1], self.mid_depth() if fallback is None else fallback)
@@ -978,8 +997,11 @@ class Lifter:
                 known.append(i)
                 continue
             hit = self.anchor(p)
-            if hit is None:
-                hit = self.sample_near(p) if near else self.sample(p)
+            if hit is not None:
+                out[i] = self.off_anchor(hit[0], hit[1])
+                known.append(i)
+                continue
+            hit = self.sample_near(p) if near else self.sample(p)
             if hit is not None:
                 q, n = hit
                 d = self.lift_offset

@@ -448,7 +448,13 @@ class Pending:
             pts[0] = self.points[1]  # le point de phase reste exactement fixe
             return pts, True
         if self.editable_curve():
-            return sp.resample(self.ctrl, self.segments), False
+            pts = sp.resample(self.ctrl, self.segments)
+            if self.closed and self.kind == FREEHAND and len(pts) >= 4:
+                # v0.38.6: a stroke that came back on its start is a loop
+                if geo.dist(pts[0], pts[-1]) <= 1e-9:
+                    pts = pts[:-1]
+                return pts, True
+            return pts, False
         if self.kind == RECT:
             if len(self.points) < 2:
                 return [], False
@@ -574,6 +580,8 @@ class Pending:
                 ctrl = sp.straight(ends[0], ends[1])
             else:
                 ctrl[k] = pos
+                if self.closed and self.kind == FREEHAND:
+                    ctrl[len(ctrl) - 1 - k] = pos      # v0.38.6: a loop's two ends are one point
         elif ref[0] == "q":
             ctrl[ref[1]] = pos
             self.bent = True
@@ -700,7 +708,7 @@ def pending_from_data(data):
     elif kind in CURVES and data.get("control_polygon"):
         ctrl = [tuple(q) for q in data["control_polygon"]]
         p = Pending(kind, [ctrl[0], ctrl[-1]], segments=int(data.get("segments", max(1, len(pts) - 1))),
-                    ctrl=ctrl)
+                    ctrl=ctrl, closed=kind == FREEHAND and bool(data.get("closed")))
         if kind == SEGMENT:
             p.bent = len(ctrl) != 3 or geo.dist(ctrl[1], sp.straight(ctrl[0], ctrl[-1])[1]) > 1e-9
     elif kind == ARC and data.get("arc"):
@@ -1254,6 +1262,8 @@ class Session:
             return s.circle_min, s.circle_max
         if kind in (RECT, BEVEL):
             return 1, 24
+        if kind == FREEHAND:
+            return s.curve_min, 4 * s.curve_max     # v0.38.6: two per span of a long stroke
         return s.curve_min, s.curve_max
 
     def _snap_existing(self, ev):
@@ -2204,19 +2214,45 @@ class Session:
             return
         if keep is not None:
             ctrl = list(keep[:-1]) + list(ctrl)     # the new part starts on the point taken
+        p.closed = False
+        if end is None and self._stroke_loops(screen, ctrl):
+            # v0.38.6 (PC test of 0.38.4: a Freehand stroke back on its start
+            # stayed open): the stroke is a loop, its two ends one point.
+            ctrl = list(ctrl)
+            ctrl[-1] = ctrl[0]
+            p.closed = True
+            p.refs.pop("end", None)
         p.ctrl = ctrl
         p._points_from_ctrl()
         self._anchor_from_stroke(list(p.points) + list(ctrl), raw)
         if s.freehand_auto:
             p.segments = self.curve_segments()
             n = len(ctrl) - 2
-            self.message = "Stroke vectorized: %d points, %d control point%s between the two ends" % (
-                len(ctrl), n, "s" if n > 1 else "")
+            self.message = "Stroke vectorized: %d points, %d control point%s between the two ends%s" % (
+                len(ctrl), n, "s" if n > 1 else "", " (closed loop)" if p.closed else "")
         else:
-            p.segments = geo.clamp(len(ctrl) - 1, self.curve_segments(), s.curve_max)
+            p.segments = self._kept_segments(ctrl)
             self.message = ("Stroke %s: %d points  ·  Ctrl+click a point: remove it  ·  "
                             "Shift + drag from a point: continue the stroke"
-                            % ("continued" if keep is not None else "kept as drawn", len(ctrl)))
+                            % ("closed" if p.closed else "continued" if keep is not None else "kept as drawn",
+                               len(ctrl)))
+
+    def _kept_segments(self, ctrl):
+        """v0.38.6 (PC test of 0.38.4: the saved Freehand line, 64 segments,
+        strayed 0.4 cm from the stroke drawn over it): two segments per span of
+        the stroke, so the line saved is the one seen."""
+        s = self.settings
+        return geo.clamp(2 * (len(ctrl) - 1), self.curve_segments(), 4 * s.curve_max)
+
+    def _stroke_loops(self, screen, ctrl):
+        """v0.38.6: the stroke ended back on its start (within 1.5 x snap_px on
+        the screen) after going round: a loop."""
+        if len(screen) < 4 or len(ctrl) < 4:
+            return False
+        s = self.settings
+        gap = geo.dist(screen[0], screen[-1])
+        far = max(geo.dist(screen[0], q) for q in screen)
+        return gap <= 1.5 * s.snap_px and far >= 4.0 * s.snap_px
 
     def _stroke_to_curve(self, g, ctrl):
         """v0.37.0: the stroke of Draw Curve + Auto Path made a Draw Curve (its
@@ -2235,7 +2271,10 @@ class Session:
         n = sp.spans(ctrl)
         pts = ([tuple(ctrl[0])] + [tuple(sp.point(ctrl, j, 0.5)) for j in range(n)] + [tuple(ctrl[-1])]
                if n >= 1 else [tuple(c) for c in ctrl])
-        q = self.pending = Pending(CURVE, pts, segments=self.settings.arc_segments)
+        loop = "end" not in refs and len(pts) >= 4 and self._stroke_loops(g["screen"], ctrl)
+        if loop:
+            pts = pts[:-1]      # v0.38.6: back on its start, a closed Draw Curve
+        q = self.pending = Pending(CURVE, pts, segments=self.settings.arc_segments, closed=loop)
         if "start" in refs:
             q.refs[0] = refs["start"]
         if "end" in refs:
@@ -2243,7 +2282,9 @@ class Session:
         q.sync()
         self._anchor_from_stroke(q.points, g["raw"])
         self.message = ("Draw Curve, Auto Path: %d points  ·  click: next point  ·  drag a point or its "
-                        "handles to correct  ·  W" % len(pts))
+                        "handles to correct  ·  W" % len(pts)) if not loop else (
+            "Draw Curve, Auto Path: closed loop of %d points  ·  drag a point or its handles to correct  ·  W"
+            % len(pts))
 
     def _anchor_from_stroke(self, points, raw):
         """v0.38.4 (Romain, 7 déc 5 h 01: « Il faut bien garder le tracé qu'on voit
@@ -2348,6 +2389,8 @@ class Session:
             else:
                 self._warn("A stroke keeps its two ends: Backspace redraws it, Esc cancels")
             return
+        if ref[0] == "e":
+            p.closed = False        # v0.38.6: a loop loses an end, it opens
         if ref == ("e", 0):
             ctrl = ctrl[1:]
             p.refs.pop("start", None)
@@ -2359,7 +2402,7 @@ class Session:
         p.ctrl = ctrl
         p._points_from_ctrl()
         if not self.settings.freehand_auto:
-            p.segments = geo.clamp(len(ctrl) - 1, self.curve_segments(), self.settings.curve_max)
+            p.segments = self._kept_segments(ctrl)
         self.message = "Point removed: %d left" % len(ctrl)
 
     def on_release(self, ev):
@@ -3962,10 +4005,10 @@ class Session:
         if g is not None and g["mode"] == "stroke":
             ov.raw_stroke = (sp.polyline(g["keep"], 24) if g.get("keep") else []) + list(g["raw"])
         elif p is not None and p.editable_curve():
-            line, _ = p.polyline()
-            ov.pending_line = line
+            line, closed = p.polyline()
+            ov.pending_line, ov.pending_closed = line, closed
             ov.smooth_curve = sp.polyline(p.ctrl, 24)
-            last = len(line) - 1
+            last = len(line) - 1 if not closed else 0
             ov.handles = [(pt, "fixed" if i in (0, last) else "mobile") for i, pt in enumerate(line)]
             if p.controls_visible():
                 for i in range(len(p.ctrl) - 1):

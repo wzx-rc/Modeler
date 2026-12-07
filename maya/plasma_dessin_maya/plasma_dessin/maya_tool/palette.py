@@ -860,7 +860,7 @@ class Palette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.fit_tol.valueChanged.connect(lambda v: self._fit_later("tolerance", v))
         self.fit_phase.valueChanged.connect(lambda v: self.session.set_fit_option("phase", v))
         self.segments = Spin()
-        self.segments.setRange(1, self.session.settings.circle_max)
+        self.segments.setRange(1, max(self.session.settings.circle_max, 4 * self.session.settings.curve_max))
         self.segments.valueChanged.connect(self.session.set_segments)
         self.seg_row = ValueRow("Segments", self.segments, slider_max=self.session.settings.circle_max,
                                 field_w=34)

@@ -56,7 +56,9 @@ class Freehand(unittest.TestCase):
         s.set_tool(FREEHAND)
         drag(s, 20, 20, 160, 60, steps=30)     # a short stroke: 2 segments before
         self.assertIsNotNone(s.pending.ctrl)
-        self.assertEqual(s.pending.segments, 9)
+        # v0.38.6: at least the Segments value, two per span of the kept stroke
+        self.assertGreaterEqual(s.pending.segments, 9)
+        self.assertEqual(s.pending.segments, max(9, 2 * (len(s.pending.ctrl) - 1)))
 
 
 class Chain(unittest.TestCase):

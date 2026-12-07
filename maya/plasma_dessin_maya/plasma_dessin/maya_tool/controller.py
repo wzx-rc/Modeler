@@ -888,7 +888,8 @@ class Controller:
         lifter = self.scene.lifter
         try:
             key = (tuple(view.modelViewMatrix()), tuple(view.projectionMatrix()), view.portWidth(), port_h,
-                   id(lifter.surface), lifter.offset, lifter.frame.name)
+                   id(lifter.surface), lifter.offset, lifter.frame.name,
+                   len(getattr(lifter, "_anchors", ())), lifter.view)   # v0.38.6: handles on their anchors
         except Exception:  # noqa: BLE001 - vue sans matrices lisibles : pas de mémoire
             return None
         if key != self._proj_key:
