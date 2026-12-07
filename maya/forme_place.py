@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.15.3"
+VERSION = "0.15.4"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -3480,7 +3480,7 @@ class RtNet(object):
                 continue                              # (the outside of the net, or a loop round the scan)
             seen.add(key)
             k = len(face)
-            if k < 4:
+            if k < 3:
                 self.loops.append((key, line, "%d sides" % k, face))
                 continue
             turn = []
@@ -3494,6 +3494,18 @@ class RtNet(object):
                 d0, d1 = _rt_unit(d0 - (d0 @ un) * un), _rt_unit(d1 - (d1 @ un) * un)
                 a_ = math.degrees(math.acos(max(-1.0, min(1.0, float(d0 @ d1)))))
                 turn.append(a_ if float(np.cross(d0, d1) @ nrm) >= 0 else -a_)    # (< 0: a corner going in)
+            # three sides, or three sharp corners and the others nearly flat: a triangle (three grids round
+            # a middle point)
+            tri = None
+            if k == 3:
+                tri = [0, 1, 2]
+            else:
+                by = sorted(range(k), key=lambda j: -turn[j])
+                if turn[by[2]] >= RT_TRI_TURN and turn[by[3]] < RT_TRI_FLAT:
+                    tri = sorted(by[:3])
+            if tri is not None:
+                self.patches.append(self._tri_patch(face, tri, key, line, surf))
+                continue
             if k == 4:
                 corners = [0, 1, 2, 3]
             else:
@@ -3528,7 +3540,7 @@ class RtNet(object):
                 except Exception as exc:
                     p["plasma_why"] = "PLASMA Fill failed: %s" % exc
             self.patches.append(p)
-        for k in [k for k in self._kept if k[0] == "g" and k[1] not in seen]:
+        for k in [k for k in self._kept if k[0] in ("g", "t") and k[1] not in seen]:
             del self._kept[k]
         return self
 
@@ -3573,6 +3585,117 @@ class RtNet(object):
         X[0], X[-1], X[:, 0], X[:, -1] = B, T, L, R
         self._kept[("g", p["key"])] = (key, X)
         return X
+
+    def _tri_sides(self, p):
+        """A triangle's three sides: their curves."""
+        face, n = p["sides"][0], p["spans"]
+        out, k_, acc = [[], [], []], 0, 0
+        for e, _ in face:
+            out[k_].append(e)
+            acc += self.edges[e]["n"]
+            if k_ < 2 and acc >= sum(n[:k_ + 1]):
+                k_ += 1
+        return out
+
+    def _tri_patch(self, face, corners, key, line, surf):
+        """A loop with three corners: a point in its middle, a curve from it
+        to a point of each side, three grids (each side's spans n0, n1, n2:
+        the middle curves have S - n spans, S half of them all: an even
+        count, each side shorter than the two others)."""
+        face = face[corners[0]:] + face[:corners[0]]
+        cut = [c_ - corners[0] for c_ in corners] + [len(face)]
+        sides = [face[cut[s_]:cut[s_ + 1]] for s_ in range(3)]
+        n = [sum(self.edges[e]["n"] for e, _ in sd) for sd in sides]
+        N = sum(n)
+        p = {"key": key, "sides": [face], "spans": n, "line": line, "hole": key in self.holes, "tri": True,
+             "ok": False, "grid": None, "plasma": None, "plasma_why": None, "planes": [], "why": None}
+        if N % 2:
+            p["why"] = "triangle: %d spans round it (odd): wheel over a curve" % N
+            return p
+        S = N // 2
+        sp = [S - nk for nk in n]               # the middle curve to side k
+        if min(sp) < 1:
+            p["why"] = "triangle: a side has as many spans as the two others: wheel over a curve"
+            return p
+        p["ok"] = True
+        if p["hole"]:
+            return p
+        keys, B = self._border(face)
+        flat = all(self.is_lin(e) for e, _ in face)
+        ck = (B.tobytes(), tuple(keys), flat, getattr(surf, "mask_version", 0))
+        got = self._kept.get(("t", key))
+        if got is not None and got[0] == ck:
+            p["plasma"] = got[1]
+            return p
+        c0 = [0, n[0], n[0] + n[1]]              # the corners along the border
+        a = [sp[(k_ - 1) % 3] for k_ in range(3)]  # side k: a_k spans from its corner to its middle point
+        m = [(c0[k_] + a[k_]) % N for k_ in range(3)]
+        mids = [B[j] for j in m]
+        ctr = (mids[0] + mids[1] + mids[2]) / 3.0
+        cnt = B.mean(axis=0)
+        ctr = 0.5 * (ctr + cnt)
+        X = [q for q in B]
+        vkeys = list(keys)
+        spoke = []                               # spoke k: point indices from m_k to the middle
+        centre = len(X)
+        X.append(ctr)
+        vkeys.append(None)
+        for k_ in range(3):
+            run = [m[k_]]
+            for t in range(1, sp[k_]):
+                X.append(B[m[k_]] + (ctr - B[m[k_]]) * (t / float(sp[k_])))
+                vkeys.append(None)
+                run.append(len(X) - 1)
+            run.append(centre)
+            spoke.append(run)
+        quads = []
+        inner = []
+        for k_ in range(3):
+            # the grid at corner k: bottom = the side from the corner to m_k, right = spoke k, top = spoke
+            # k-1 (m_(k-1) to the middle), left = the border back from the corner to m_(k-1)
+            bot = [(c0[k_] + j) % N for j in range(a[k_] + 1)]
+            right = spoke[k_]
+            top = spoke[(k_ - 1) % 3]
+            left = [(c0[k_] - j) % N for j in range(sp[k_] + 1)]
+            rows, cols = len(left), len(bot)
+            P = lambda ids: np.array([X[i] for i in ids])
+            Bp, Rp, Tp, Lp = P(bot), P(right), P(top), P(left)
+            par = lambda Z: _rt_along(Z) / max(_rt_along(Z)[-1], 1e-12)
+            u = (0.5 * (par(Bp) + par(Tp)))[None, :, None]
+            v = (0.5 * (par(Lp) + par(Rp)))[:, None, None]
+            G = ((1 - v) * Bp[None] + v * Tp[None] + (1 - u) * Lp[:, None] + u * Rp[:, None]
+                 - ((1 - u) * (1 - v) * Bp[0] + u * (1 - v) * Bp[-1] + (1 - u) * v * Tp[0] + u * v * Tp[-1]))
+            I = np.full((rows, cols), -1, int)
+            I[0], I[-1], I[:, 0], I[:, -1] = bot, top, left, right
+            for j in range(1, rows - 1):
+                for i in range(1, cols - 1):
+                    I[j, i] = len(X)
+                    X.append(G[j, i])
+                    vkeys.append(None)
+                    inner.append(I[j, i])
+            for j in range(rows - 1):
+                for i in range(cols - 1):
+                    quads.append([int(I[j, i]), int(I[j, i + 1]), int(I[j + 1, i + 1]), int(I[j + 1, i])])
+        X = np.array(X, float)
+        free = [i for i in range(len(X)) if vkeys[i] is None]
+        if free and not flat:
+            X0 = X.copy()
+            Q, _ = surf.closest(X[free])
+            M = getattr(surf, "last_mask", None)
+            X[free] = np.array(Q, float)
+            if M is not None and len(M) == len(free) and np.any(M):
+                Mf = np.zeros(len(X), bool)
+                Mf[free] = M
+                pairs = [(f[k2], f[(k2 + 1) % 4]) for f in quads for k2 in range(4)]
+                X = rt_unmask_points(X0, X, Mf, pairs)
+        nrm = self._side(face, "dn").mean(axis=0)
+        f0 = quads[0]
+        if np.cross(X[f0[1]] - X[f0[0]], X[f0[2]] - X[f0[1]]) @ nrm < 0:
+            quads = [f[::-1] for f in quads]     # (facing out of the scan)
+        out = (vkeys, X, quads)
+        self._kept[("t", key)] = (ck, out)
+        p["plasma"] = out
+        return p
 
     def _border(self, face):
         """A loop's border as the mesh has it: the keys its points are
@@ -3692,6 +3815,10 @@ class RtNet(object):
                 if p["plasma"] is None and p["grid"] is None:
                     out.append((p["line"], p["plasma_why"] or "PLASMA Fill failed"))
                 continue
+            if p.get("tri"):
+                if not p["ok"] and not p["hole"]:
+                    out.append((p["line"], p["why"] or "triangle not filled"))
+                continue
             if not p["ok"] and not p["hole"]:
                 sp = p["spans"]
                 a, b = (sp[0], sp[2]) if sp[0] != sp[2] else (sp[1], sp[3])
@@ -3708,7 +3835,7 @@ class RtNet(object):
             return False
         count = {k: E["n"] for k, E in self.edges.items()}
         length = {k: _rt_along(c["line"])[-1] for k, c in self.curves.items()}
-        grids = [p for p in self.patches if p["ok"]]
+        grids = [p for p in self.patches if p["ok"] and not p.get("tri")]
         done, seen, todo = set(), set(), [e]
         while todo:
             f = todo.pop()
@@ -3749,6 +3876,23 @@ class RtNet(object):
                 continue
             moved = False
             for p in self.patches:
+                if p.get("tri") and not p["ok"] and not p["hole"]:
+                    # a triangle: an even count of spans round it, no side as long as the two others
+                    n = p["spans"]
+                    big = int(np.argmax(n))
+                    want = [] if sum(n) % 2 == 0 and max(n) < sum(n) - max(n) else None
+                    es = [x for x, _ in p["sides"][0]]
+                    if want is None:
+                        per = lambda x: _rt_along(self.curves[x]["line"])[-1] / max(self.edges[x]["n"], 1)
+                        bounds = self._tri_sides(p)
+                        cand = [x for k_, sd in enumerate(bounds) if k_ != big or sum(n) % 2 for x in sd]
+                        if max(n) >= sum(n) - max(n):
+                            cand = [x for k_, sd in enumerate(bounds) if k_ != big for x in sd]
+                        cand.sort(key=lambda x: -per(x))
+                        if any(self.spans(x, 1) for x in cand):
+                            moved = True
+                            break
+                    continue
                 if p["ok"] or p["hole"]:
                     continue
                 for ax in (0, 1):
@@ -3864,6 +4008,8 @@ RT_LIFT = 0.1                # mm: the net's mesh is shown this far off the scan
 RT_SEE = 1.5                 # mm: a point this far under the scan still shows
 RT_SNAP_PX = 16.0            # a point or a curve this near the pointer (pixels) catches it
 RT_FILL_VAR = "formePlaceRtFill"   # optionVar: the fill chosen (grid / plasma)
+RT_TRI_TURN = 35.0                 # a loop with three corners turning this much (or more) ...
+RT_TRI_FLAT = 22.0                 # ... and the others less than this: a triangle
 RT_FILLET_SEGS = 4                 # a fillet point's arc: its segments at first
 RT_MASK_SG = "Forme_Mask_SG"       # the scan's faces painted black (masked): ignored by the net
 RT_MASK_MAT = "Forme_Mask_Mat"
@@ -5592,6 +5738,12 @@ class Retopo(QtCore.QObject):
                         seen_e.add((a_, b_))
                         ov.inner.append(L[[a_, b_]])
                 continue
+            if p.get("tri"):
+                ov.fills.append((S, "bad"))
+                ov.lines.append((S, "bad"))
+                c = S.mean(axis=0)
+                ov.tags.append((float(c[0]), float(c[1]), "%d spans" % sum(p["spans"]), "bad"))
+                continue
             if not p["ok"]:
                 ov.fills.append((S, "bad"))
                 ov.lines.append((S, "bad"))
@@ -7170,9 +7322,10 @@ def _selftest_retopo(step, shot):
     rt.release(view, *px)
     gone = len(rt.net.nodes)
     said = w.rt_status.text()
+    tri = rt.counts()[0] == 1 and rt.counts()[2] == 0 and bool(rt.net.patches) and bool(rt.net.patches[0].get("tri"))
     rt.undo()
-    step("retopo: Ctrl + click on a point deletes it (undo brings it back)", gone == 3 and "add a point" in said
-         and len(rt.net.nodes) == 4 and rt.counts()[1] == quads, nodes=gone, status=said)
+    step("retopo: Ctrl + click on a point deletes it: a triangle left, filled (undo brings it back)", gone == 3
+         and tri and len(rt.net.nodes) == 4 and rt.counts()[1] == quads, nodes=gone, status=said, triangle=tri)
 
     # 2. the wheel over a curve: one more span, on the facing curve too
     px = at(0, 20, -7)
