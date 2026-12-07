@@ -163,6 +163,13 @@ class Fixes0281(unittest.TestCase):
         pts, _closed = p.polyline()
         data["points"] = [list(q) for q in pts]
         res = assembly.fill_regions([{"id": "c", "type": "curve", "closed": True, "points": data["points"],
-                                      "data": data}])
+                                      "data": data}], respect_segments=False)
         q = fill.quality(res)
         self.assertGreater(q["min_angle"], 45.0)
+        # v0.41.4 (Romain, 7 déc 14 h 35): Keep curve segments = every point of the line on the border
+        res = assembly.fill_regions([{"id": "c", "type": "curve", "closed": True, "points": data["points"],
+                                      "data": data}])
+        border = {tuple(res.vertices[i]) for f in res.faces for i in f}
+        for p in data["points"]:
+            self.assertTrue(any(abs(p[0] - b[0]) < 1e-9 and abs(p[1] - b[1]) < 1e-9 for b in border))
+        self.assertGreater(fill.quality(res)["min_angle"], 30.0)

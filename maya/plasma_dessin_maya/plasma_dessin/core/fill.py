@@ -765,7 +765,7 @@ def fill_components(components, rings=0, respect_segments=True, density=None):
         return c.get("type") in ("trace", "rect", "path") or bool((c.get("data") or {}).get("bevel")) or shared(c)
 
     def respected(c):
-        return (respect_segments and c.get("type") in SEGMENTED) or shared(c)
+        return (respect_segments and c.get("type") in SEGMENTED + DRAWN_CURVES) or shared(c)
 
     # Lignes guides concernées par ce remplissage.
     def in_outer(p):
@@ -910,7 +910,7 @@ def fill_single(comp, rings=0, respect_segments=True, density=None):
     if len(outer) < 3:
         raise FillError("The shape needs at least 3 points")
     keep_all = comp.get("type") in ("trace", "rect", "path") or bool(data.get("bevel"))
-    respected = respect_segments and comp.get("type") in SEGMENTED
+    respected = respect_segments and comp.get("type") in SEGMENTED + DRAWN_CURVES   # v0.41.4: a Pen's points too
     src = _prepare(_curve_of(comp))
     corners = find_corners(src)
     if keep_all:

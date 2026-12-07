@@ -132,6 +132,24 @@ def alone(components):
             if not any(o is not c and (_inside(c, o) or _inside(o, c)) for o in loops)]
 
 
+def _even_count(c):
+    """v0.41.4 (Romain, 7 déc 14 h 35: « Keep curve segments doit prendre en
+    compte les points du fillet vertex »): a closed Draw Curve keeps every
+    point of its line as a vertex of the border; an odd count cannot close in
+    quads, so its longest side gets one more point in its middle."""
+    pts = c.get("points") or ()
+    if c.get("type") != "curve" or not c.get("closed") or len(pts) < 4 or len(pts) % 2 == 0 \
+            or (c.get("data") or {}).get("role") == "guide" or c.get("role") == "guide":
+        return c
+    pts = [tuple(p) for p in pts]
+    n = len(pts)
+    k = max(range(n), key=lambda i: math.hypot(pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1]))
+    a, b = pts[k], pts[(k + 1) % n]
+    out = dict(c)
+    out["points"] = pts[:k + 1] + [((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)] + pts[k + 1:]
+    return out
+
+
 def fill_regions(components, rings=0, respect_segments=True, density=None, lines=True, support=0.0,
                  size=None, relax=False):
     """Remplit les traits : les traits de bord ouverts sont d'abord fermés
@@ -140,6 +158,8 @@ def fill_regions(components, rings=0, respect_segments=True, density=None, lines
     sinon `_fill_regions`. lines=False : comme avant la v0.24.0."""
     from .fermeture import close_open
     from .lignes import fill_lines
+    if respect_segments:
+        components = [_even_count(c) for c in components]
     components, closing = close_open(components)
     if size and not density:
         # v0.24.0: wanted length of a quad's side -> points around the largest outline.
