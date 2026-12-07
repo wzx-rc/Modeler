@@ -1711,6 +1711,10 @@ class Session:
         self._changed()
         return True
 
+    def _edit_only(self):
+        """v0.40.3: WZX edit mode on a drawing: its points move, none is added."""
+        return self.settings.edit_after_draw and not self.drawing and self.pending is not None
+
     def _finish_draw(self):
         """v0.40.3: a shape that is complete (Pen closed, circle, rectangle) is
         done at once in edit mode, as W."""
@@ -2471,6 +2475,12 @@ class Session:
                 p.refs[0] = t.ref
             self.gesture = {"mode": "place", "index": 0, "first": True,
                             "press": ev.screen, "dragging": False}
+        elif p.needs_more() and p.kind != FREEHAND and self._edit_only():
+            # v0.40.3 (Romain, 7 déc 9 h 55: « en mode edit ne pas reproposer de la
+            # continuer [...] il faut reprendre le tool Pen pour ça »): no new point
+            self._press_before = None
+            self._changed()
+            return
         elif p.needs_more() and p.kind != FREEHAND:
             p.points.append(t.pos)
             if t.kind == "point":
@@ -5254,7 +5264,8 @@ class Session:
 
             # v0.32.0 (PC test of 0.31.0): no line to the cursor while a Bevel Path is
             # edited (its corners are moved, not added to)
-            ghost_target = (h.pos if (h is not None and g is None and p.needs_more() and p.bevel_edit is None)
+            ghost_target = (h.pos if (h is not None and g is None and p.needs_more() and p.bevel_edit is None
+                                      and not self._edit_only())     # v0.40.3: edit mode, nothing to add
                             else None)
             if ghost_target is not None and p.points:
                 last = p.points[-1]

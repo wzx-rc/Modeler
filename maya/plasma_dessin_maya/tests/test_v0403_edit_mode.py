@@ -103,6 +103,17 @@ class EditMode(unittest.TestCase):
         self.assertIsNone(s.pending)
         self.assertEqual(len(scene.created), 1)
 
+    def test_open_pen_in_edit_is_not_continued(self):
+        s, scene = session()
+        pen(s, ((40, 40), (240, 40), (240, 200)))
+        s.on_key(VALIDATE)
+        self.assertEqual(s.editing, "c0")
+        s.on_move(ev(s, 255, 212))
+        self.assertEqual(s._overlay().ghost_lines, [])
+        click(s, 255, 212)                         # near the end, not on a point
+        self.assertEqual(len(s.pending.points), 3)
+        self.assertEqual(s.editing, "c0")
+
     def test_lit_tool_clicked_again(self):
         s, scene = session()
         pen(s, ((40, 40), (240, 40), (240, 200)))
