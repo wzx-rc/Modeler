@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.15.5"
+VERSION = "0.15.6"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2875,6 +2875,7 @@ def rt_simplify(L, tol, most=6):
 
 class RtNet(object):
     fill = "grid"             # how loops fill, for every net: "grid" (a Coons grid, four corners) / "plasma" (PLASMA's Fill)
+    follow = True             # Follow Scan Tension: inside loops of linear curves, the fill lies on the scan (off: stretched)
     """The net: points (nodes) on the scan, curves (edges) between two of
     them through their own middle points, each with a number of spans, and
     the planes some curves are held on. solve() reads its loops and fills
@@ -3559,7 +3560,8 @@ class RtNet(object):
         plane all its curves are on."""
         B, R = self._side(p["sides"][0]), self._side(p["sides"][1])
         T, L = self._side(p["sides"][2])[::-1], self._side(p["sides"][3])[::-1]
-        flat = False   # (linear curves stay straight; the grid inside them still lies on the scan)
+        # every curve linear and Follow Scan Tension off: the grid stays stretched between them (not on the scan)
+        flat = not self.follow and all(self.is_lin(e) for e in p["key"])
         key = (B.tobytes(), R.tobytes(), T.tobytes(), L.tobytes(), tuple(p["planes"]), flat,
                getattr(surf, "mask_version", 0))
         got = self._kept.get(("g", p["key"]))
@@ -3631,7 +3633,7 @@ class RtNet(object):
         if p["hole"]:
             return p
         keys, B = self._border(face)
-        flat = False
+        flat = not self.follow and all(self.is_lin(e) for e, _ in face)
         ck = (B.tobytes(), tuple(keys), flat, getattr(surf, "mask_version", 0))
         got = self._kept.get(("t", key))
         if got is not None and got[0] == ck:
@@ -3730,7 +3732,7 @@ class RtNet(object):
         keys, B = self._border(face)
         if len(B) % 2:
             return None, "PLASMA Fill: %d border points (odd): wheel over a curve" % len(B)
-        flat = False   # (linear curves stay straight; the fill inside them still lies on the scan)
+        flat = not self.follow and all(self.is_lin(e) for e, _ in face)
         key = (B.tobytes(), tuple(keys), flat, getattr(surf, "mask_version", 0))
         got = self._kept.get(("p", frozenset(e for e, _ in face)))
         if got is not None and got[0] == key:
@@ -4025,6 +4027,7 @@ RT_LIFT = 0.1                # mm: the net's mesh is shown this far off the scan
 RT_SEE = 1.5                 # mm: a point this far under the scan still shows
 RT_SNAP_PX = 16.0            # a point or a curve this near the pointer (pixels) catches it
 RT_FILL_VAR = "formePlaceRtFill"   # optionVar: the fill chosen (grid / plasma)
+RT_FOLLOW_VAR = "formePlaceRtFollow"  # optionVar: Follow Scan Tension (1 / 0)
 RT_TRI_TURN = 35.0                 # a loop with three corners turning this much (or more) ...
 RT_TRI_FLAT = 22.0                 # ... and the others less than this: a triangle
 RT_FILLET_SEGS = 4                 # a fillet point's arc: its segments at first
@@ -6336,6 +6339,17 @@ class Window(QtWidgets.QWidget):
         self.rt_fill.currentIndexChanged.connect(self._retopo_fill)
         fill_row.addWidget(self.rt_fill, 1)
         lay.addLayout(fill_row)
+        self.rt_follow = QtWidgets.QCheckBox("Follow Scan Tension")
+        self.rt_follow.setToolTip("Loops of linear curves (squares): on, the fill inside lies on the scan (the curves "
+                                  "stay straight); off, it stays stretched between the curves")
+        try:
+            on = bool(cmds.optionVar(q=RT_FOLLOW_VAR)) if cmds.optionVar(exists=RT_FOLLOW_VAR) else True
+        except Exception:
+            on = True
+        self.rt_follow.setChecked(on)
+        RtNet.follow = on
+        self.rt_follow.toggled.connect(self._retopo_follow)
+        lay.addWidget(self.rt_follow)
         self.rt_plane.toggled.connect(self._retopo_settings)
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(6)
@@ -6405,6 +6419,17 @@ class Window(QtWidgets.QWidget):
         RtNet.fill = self.rt_fill.currentData() or "grid"
         try:
             cmds.optionVar(stringValue=(RT_FILL_VAR, RtNet.fill))
+        except Exception:
+            pass
+        t = self.retopo
+        if t.on and t.surf is not None:
+            t.net.settle(t.surf)
+            t._commit()
+
+    def _retopo_follow(self, on):
+        RtNet.follow = bool(on)
+        try:
+            cmds.optionVar(intValue=(RT_FOLLOW_VAR, int(bool(on))))
         except Exception:
             pass
         t = self.retopo
