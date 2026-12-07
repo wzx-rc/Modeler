@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.14.1"
+VERSION = "0.15.0"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -2694,16 +2694,70 @@ def rt_straight_on(surf, L, up):
     Seen along `up`, the line stays straight."""
     L = np.array(L, dtype=float).reshape(-1, 3)
     Q, N = surf.closest(L)
+    Mc = getattr(surf, "last_mask", None)
     Q, N = np.array(Q, float), np.array(N, float)
     flat = L + ((Q - L) @ up)[:, None] * up        # (the closest point's height, not its side step)
     reach = max(1.0, 0.25 * float(np.linalg.norm(L[-1] - L[0])))
     got = surf.along(L, up, reach) if hasattr(surf, "along") else None
     if got is None:
         return flat, N
+    Ma = getattr(surf, "last_mask", None)
     P, Nn = got
     ok = np.isfinite(P).all(axis=1)
     out = np.where(ok[:, None], P, flat)
+    if Mc is not None and Ma is not None and len(Mc) == len(Ma) == len(L):
+        try:
+            surf.last_mask = np.where(ok, Ma, Mc)
+        except Exception:
+            pass
     return out, np.where(ok[:, None], Nn, N)
+
+
+def rt_unmask_line(L0, L, M):
+    """A line put on the scan (L, from L0) where the points M are on masked
+    faces: their offset from L0 taken from the unmasked points round them
+    (along the line), as if the scan were smooth there."""
+    L0, L = np.array(L0, float), np.array(L, float)
+    D = L - L0
+    s = _rt_along(L0)
+    ok = ~np.asarray(M, bool)
+    if not ok.any():
+        return L0.copy()
+    for k in range(3):
+        D[:, k] = np.interp(s, s[ok], D[ok, k])
+    return L0 + D
+
+
+def rt_harmonic(D, fixed, pairs, iters=400):
+    """The values D (n, 3) of the free points (not `fixed`) made smooth
+    between the fixed ones: each the mean of its neighbours (`pairs`: the
+    edges (i, j)), as a membrane."""
+    D = np.array(D, float)
+    free = ~np.asarray(fixed, bool)
+    if not free.any() or not len(pairs):
+        return D
+    pairs = np.asarray(pairs, int)
+    i = np.concatenate([pairs[:, 0], pairs[:, 1]])
+    j = np.concatenate([pairs[:, 1], pairs[:, 0]])
+    cnt = np.bincount(i, minlength=len(D)).astype(float)
+    if (~free).any():
+        D[free] = D[~free].mean(axis=0)
+    for _ in range(iters):
+        S = np.zeros_like(D)
+        np.add.at(S, i, D[j])
+        avg = S / np.maximum(cnt, 1.0)[:, None]
+        D[free & (cnt > 0)] = avg[free & (cnt > 0)]
+    return D
+
+
+def rt_unmask_points(X0, X, M, pairs):
+    """Points X0 put on the scan (X); where they are on masked faces (M),
+    their offset to the scan made smooth from the points round them."""
+    M = np.asarray(M, bool)
+    if not M.any():
+        return X
+    D = rt_harmonic(np.array(X, float) - np.array(X0, float), ~M, pairs)
+    return np.array(X0, float) + D
 
 
 _RT_PLASMA = None
@@ -2828,7 +2882,8 @@ class RtNet(object):
 
     def __init__(self, size=RT_SIZE):
         self.size = float(size)
-        self.nodes = {}       # id: {"p": point, "n": the scan's normal there}
+        self.nodes = {}       # id: {"p": point, "n": the scan's normal there, "lin": a linear point (square),
+                              #      "r": a fillet point's radius (mm, 0: none)}
         self.edges = {}       # id: {"a": node, "b": node, "mid": [points], "n": spans, "planes": [ids]}
         self.planes = {}      # id: {"o": point, "n": normal, "hits": the clicks that made it, "world": degrees}
         self.holes = set()    # loops left empty on purpose: frozenset of their curves
@@ -2844,7 +2899,10 @@ class RtNet(object):
         r = lambda v: [round(float(c), 5) for c in v]
         return json.dumps({
             "size": self.size, "id": self._id,
-            "nodes": {str(i): {"p": r(N["p"]), "n": r(N["n"])} for i, N in self.nodes.items()},
+            "nodes": {str(i): dict({"p": r(N["p"]), "n": r(N["n"])},
+                                   **({"lin": 1} if N.get("lin") else {}),
+                                   **({"r": round(float(N["r"]), 5)} if N.get("r") else {}))
+                      for i, N in self.nodes.items()},
             "edges": {str(e): {"a": E["a"], "b": E["b"], "mid": [r(m) for m in E["mid"]], "n": E["n"],
                                "planes": list(E["planes"])} for e, E in self.edges.items()},
             "planes": {str(k): {"o": r(pl["o"]), "n": r(pl["n"]), "hits": [r(h) for h in pl["hits"]],
@@ -2857,7 +2915,8 @@ class RtNet(object):
         net = cls(d.get("size", RT_SIZE))
         net._id = int(d.get("id", 0))
         a = lambda v: np.array(v, float)
-        net.nodes = {int(i): {"p": a(N["p"]), "n": a(N["n"])} for i, N in d.get("nodes", {}).items()}
+        net.nodes = {int(i): {"p": a(N["p"]), "n": a(N["n"]), "lin": bool(N.get("lin")), "r": float(N.get("r", 0.0))}
+                     for i, N in d.get("nodes", {}).items()}
         net.edges = {int(e): {"a": int(E["a"]), "b": int(E["b"]), "mid": [a(m) for m in E["mid"]],
                               "n": int(E["n"]), "planes": [int(k) for k in E.get("planes", [])]}
                      for e, E in d.get("edges", {}).items()}
@@ -2965,10 +3024,32 @@ class RtNet(object):
         del self.planes[k]
         return j
 
-    def add_node(self, p, n):
+    def add_node(self, p, n, lin=False):
         i = self._new()
-        self.nodes[i] = {"p": np.array(p, float), "n": _rt_unit(np.array(n, float))}
+        self.nodes[i] = {"p": np.array(p, float), "n": _rt_unit(np.array(n, float)), "lin": bool(lin), "r": 0.0}
         return i
+
+    def is_lin(self, e):
+        """A curve between two linear points: a straight line in space (not
+        laid on the scan), its middle points left out."""
+        E = self.edges[e]
+        return bool(self.nodes[E["a"]].get("lin")) and bool(self.nodes[E["b"]].get("lin"))
+
+    def set_lin(self, i, on):
+        """A point made linear (or not): its curves to linear points lose
+        their middle points (straight)."""
+        if i not in self.nodes:
+            return
+        self.nodes[i]["lin"] = bool(on)
+        if on:
+            for e in self.edges_at(i):
+                if self.is_lin(e):
+                    self.edges[e]["mid"] = []
+
+    def fillet_default(self, i):
+        """A fillet point's first radius: a quarter of its shorter curve."""
+        ln = [_rt_along(self.curves[e]["line"])[-1] for e in self.edges_at(i) if e in self.curves]
+        return 0.25 * min(ln) if ln else self.size
 
     def add_edge(self, a, b, mid=(), plane=None, spans=None):
         """A curve from a to b through `mid`. Held on `plane` when both its
@@ -3036,7 +3117,8 @@ class RtNet(object):
                 continue                          # (the middle point the new one takes the place of)
             (first if sm < at else second).append(m)
         nrm = n if n is not None else (self.curves[e]["dn"][k] if e in self.curves else self.nodes[E["a"]]["n"])
-        i = self.add_node(q, nrm)
+        lin = bool(self.nodes[E["a"]].get("lin")) and bool(self.nodes[E["b"]].get("lin"))
+        i = self.add_node(q, nrm, lin)
         n1 = max(1, int(round(E["n"] * t)))
         n1 = min(n1, max(1, E["n"] - 1))
         n2 = max(1, E["n"] - n1)
@@ -3070,6 +3152,10 @@ class RtNet(object):
                     gone.add(f)
         for e in gone:
             del self.edges[e]
+        if self.nodes[i].get("lin"):
+            self.nodes[j]["lin"] = True                 # (a linear point moved stays linear)
+        if self.nodes[i].get("r") and not self.nodes[j].get("r"):
+            self.nodes[j]["r"] = self.nodes[i]["r"]
         del self.nodes[i]
         self.holes = set(h for h in self.holes if not (h & gone))
         self.purge()
@@ -3103,11 +3189,25 @@ class RtNet(object):
         E = self.edges[e]
         ids = self.edge_planes(e)
         pa, pb = self.pos[E["a"]], self.pos[E["b"]]
+        lin = self.is_lin(e)
         key = (pa.tobytes(), pb.tobytes(), b"".join(m.tobytes() for m in E["mid"]), E["n"], tuple(ids),
-               tuple((self.planes[k]["o"].tobytes(), self.planes[k]["n"].tobytes()) for k in ids))
+               tuple((self.planes[k]["o"].tobytes(), self.planes[k]["n"].tobytes()) for k in ids), lin,
+               getattr(surf, "mask_version", 0))
         got = self._kept.get(("c", e))
         if got is not None and got[0] == key:
             return got[1]
+        if lin:
+            # between two linear points: a straight line in space, the scan not followed
+            t = np.linspace(0.0, 1.0, max(16, 3 * E["n"]) + 1)[:, None]
+            line = pa + t * (pb - pa)
+            na, nb = self.nodes[E["a"]]["n"], self.nodes[E["b"]]["n"]
+            nn = na + nb
+            nn = _rt_unit(nn) if np.linalg.norm(nn) > 1e-6 else _rt_unit(na)
+            ts = np.linspace(0.0, 1.0, E["n"] + 1)[:, None]
+            c = {"line": line, "dn": np.tile(nn, (len(line), 1)), "pts": pa + ts * (pb - pa),
+                 "nrm": np.tile(nn, (E["n"] + 1, 1)), "planes": ids, "lin": True}
+            self._kept[("c", e)] = (key, c)
+            return c
         pl = self._pl(ids)
         mid = list(rt_on_planes(E["mid"], pl)) if (pl and E["mid"]) else list(E["mid"])
         line = _rt_spline(np.array([pa] + mid + [pb]), per=12 if mid else max(16, 3 * E["n"]))
@@ -3123,11 +3223,20 @@ class RtNet(object):
                 n = _rt_unit(sum(nk if nk @ self.nodes[E["a"]]["n"] >= 0 else -nk for _, nk in pl))
                 L = rt_on_planes(L, pl)
                 Nn = np.tile(n, (len(L), 1))
-            elif up is not None:
-                L, Nn = rt_straight_on(surf, L, up)
             else:
-                L, Nn = surf.closest(L)
-                L, Nn = np.array(L, float), np.array(Nn, float)
+                L0 = np.array(L, float)
+                if up is not None:
+                    L, Nn = rt_straight_on(surf, L, up)
+                else:
+                    L, Nn = surf.closest(L)
+                    L, Nn = np.array(L, float), np.array(Nn, float)
+                M = getattr(surf, "last_mask", None)
+                if M is not None and len(M) == len(L) and M.any():
+                    # where the scan is masked: as if it were smooth there (the offset to the scan
+                    # carried on from the points round it)
+                    M = M.copy()
+                    M[0] = M[-1] = False
+                    L = rt_unmask_line(L0, L, M)
             L[0], L[-1] = pa, pb
             return L, Nn
         line, dn = on(line)
@@ -3135,6 +3244,58 @@ class RtNet(object):
         c = {"line": line, "dn": dn, "pts": pts, "nrm": nrm, "planes": ids}
         self._kept[("c", e)] = (key, c)
         return c
+
+    def _fillets(self, surf):
+        """Fillet points (a radius): the corner between their two curves is
+        rounded (the arc from one curve to the other, its middle where the
+        mesh's point is); the handle stays on the corner."""
+        for i, N in self.nodes.items():
+            r = float(N.get("r") or 0.0)
+            es = self.edges_at(i)
+            if r <= 0 or len(es) != 2 or any(e not in self.curves for e in es):
+                continue
+            runs = []
+            for e in es:
+                E, c = self.edges[e], self.curves[e]
+                L = c["line"] if E["a"] == i else c["line"][::-1]
+                runs.append((e, L))
+            rr = min([r] + [0.45 * _rt_along(L)[-1] for _, L in runs])
+            if rr <= 1e-6:
+                continue
+            C = runs[0][1][0]
+            T = []
+            for _, L in runs:
+                sL = _rt_along(L)
+                j = min(int(np.searchsorted(sL, rr)), len(L) - 1)
+                j = max(j, 1)
+                f = (rr - sL[j - 1]) / max(sL[j] - sL[j - 1], 1e-12)
+                T.append((L[j - 1] + (L[j] - L[j - 1]) * min(max(f, 0.0), 1.0), j))
+            (T1, j1), (T2, j2) = T
+            for (e, L), (Tk, jk), To in ((runs[0], T[0], T2), (runs[1], T[1], T1)):
+                # the half of the arc from the middle to this curve: t from 0.5 down to 0 of
+                # B(t) = (1-t)^2 Tk + 2t(1-t) C + t^2 To
+                tt = np.linspace(0.5, 0.0, 9)[:, None]
+                head = (1 - tt) ** 2 * Tk + 2 * tt * (1 - tt) * C + tt ** 2 * To
+                E, c = self.edges[e], self.curves[e]
+                lin = c.get("lin")
+                if not lin and not c["planes"]:
+                    Q, Nq = surf.closest(head)
+                    M = getattr(surf, "last_mask", None)
+                    Q = np.array(Q, float)
+                    if M is not None and len(M) == len(Q) and M.any():
+                        Q = np.where(M[:, None], head, Q)
+                    head = Q
+                elif c["planes"]:
+                    head = rt_on_planes(head, self._pl(c["planes"]))
+                newL = np.vstack([head, L[jk:]])
+                if E["a"] != i:
+                    newL = newL[::-1]
+                dn = c["dn"]
+                pick = np.minimum((np.linspace(0, len(dn) - 1, len(newL))).astype(int), len(dn) - 1)
+                pts = _rt_resample(newL, E["n"])
+                nrm = c["nrm"]
+                pk = np.minimum((np.linspace(0, len(nrm) - 1, len(pts))).astype(int), len(nrm) - 1)
+                self.curves[e] = dict(c, line=newL, dn=dn[pick], pts=pts, nrm=nrm[pk])
 
     def _faces(self):
         """The net's loops: for every curve taken one way, the curves that
@@ -3193,6 +3354,7 @@ class RtNet(object):
         corners whose facing sides have as many spans."""
         self.pos = {i: self.where(i) for i in self.nodes}
         self.curves = {e: self._curve(e, surf) for e in self.edges}
+        self._fillets(surf)
         for k in [k for k in self._kept if k[0] == "c" and k[1] not in self.edges]:
             del self._kept[k]
         self.patches, self.loops = [], []
@@ -3268,7 +3430,9 @@ class RtNet(object):
         plane all its curves are on."""
         B, R = self._side(p["sides"][0]), self._side(p["sides"][1])
         T, L = self._side(p["sides"][2])[::-1], self._side(p["sides"][3])[::-1]
-        key = (B.tobytes(), R.tobytes(), T.tobytes(), L.tobytes(), tuple(p["planes"]))
+        flat = all(self.is_lin(e) for e in p["key"])     # (every curve linear: the grid stays as it is)
+        key = (B.tobytes(), R.tobytes(), T.tobytes(), L.tobytes(), tuple(p["planes"]), flat,
+               getattr(surf, "mask_version", 0))
         got = self._kept.get(("g", p["key"]))
         if got is not None and got[0] == key:
             return got[1]
@@ -3277,13 +3441,27 @@ class RtNet(object):
         v = (0.5 * (par(L) + par(R)))[:, None, None]
         X = ((1 - v) * B[None] + v * T[None] + (1 - u) * L[:, None] + u * R[:, None]
              - ((1 - u) * (1 - v) * B[0] + u * (1 - v) * B[-1] + (1 - u) * v * T[0] + u * v * T[-1]))
-        if X.shape[0] > 2 and X.shape[1] > 2:
+        if X.shape[0] > 2 and X.shape[1] > 2 and not flat:
             inner = X[1:-1, 1:-1].reshape(-1, 3)
             if p["planes"]:
                 inner = rt_on_planes(inner, self._pl(p["planes"]))
+                X[1:-1, 1:-1] = inner.reshape(X.shape[0] - 2, X.shape[1] - 2, 3)
             else:
-                inner = np.array(surf.closest(inner)[0], float)
-            X[1:-1, 1:-1] = inner.reshape(X.shape[0] - 2, X.shape[1] - 2, 3)
+                got3 = np.array(surf.closest(inner)[0], float)
+                M = getattr(surf, "last_mask", None)
+                X0 = X.copy()
+                X[1:-1, 1:-1] = got3.reshape(X.shape[0] - 2, X.shape[1] - 2, 3)
+                if M is not None and len(M) == len(inner) and np.any(M):
+                    # masked faces: the grid there as if the scan were smooth (its offset to the
+                    # scan carried on from the grid round it)
+                    rows, cols = X.shape[0], X.shape[1]
+                    Mf = np.zeros((rows, cols), bool)
+                    Mf[1:-1, 1:-1] = np.asarray(M, bool).reshape(rows - 2, cols - 2)
+                    idx = np.arange(rows * cols).reshape(rows, cols)
+                    pairs = np.vstack([np.stack([idx[:, :-1].ravel(), idx[:, 1:].ravel()], 1),
+                                       np.stack([idx[:-1].ravel(), idx[1:].ravel()], 1)])
+                    X = rt_unmask_points(X0.reshape(-1, 3), X.reshape(-1, 3), Mf.ravel(),
+                                         pairs).reshape(rows, cols, 3)
         X[0], X[-1], X[:, 0], X[:, -1] = B, T, L, R
         self._kept[("g", p["key"])] = (key, X)
         return X
@@ -3311,7 +3489,8 @@ class RtNet(object):
         keys, B = self._border(face)
         if len(B) % 2:
             return None, "PLASMA Fill: %d border points (odd): wheel over a curve" % len(B)
-        key = (B.tobytes(), tuple(keys))
+        flat = all(self.is_lin(e) for e, _ in face)
+        key = (B.tobytes(), tuple(keys), flat, getattr(surf, "mask_version", 0))
         got = self._kept.get(("p", frozenset(e for e, _ in face)))
         if got is not None and got[0] == key:
             return got[1], got[2]
@@ -3345,19 +3524,28 @@ class RtNet(object):
             which[j] = i
         inner = [j for j in range(len(V2)) if j not in which]
         X = c + V2[:, :1] * e1 + V2[:, 1:2] * e2
-        if inner:
+        if inner and not flat:
             Q = X[inner]
             got3 = None
             if hasattr(surf, "along"):
                 reach = max(1.0, 0.3 * float(np.linalg.norm(B.max(axis=0) - B.min(axis=0))))
                 got3 = surf.along(Q, n, reach)
+            Ma = getattr(surf, "last_mask", None) if got3 is not None else None
             near = np.array(surf.closest(Q)[0], float)
+            Mc = getattr(surf, "last_mask", None)
             if got3 is not None:
                 ok = np.isfinite(got3[0]).all(axis=1)
                 Q = np.where(ok[:, None], got3[0], near)
+                M = np.where(ok, Ma, Mc) if (Ma is not None and Mc is not None) else None
             else:
-                Q = near
+                Q, M = near, Mc
+            X0 = X.copy()
             X[inner] = Q
+            if M is not None and len(M) == len(inner) and np.any(M):
+                Mf = np.zeros(len(X), bool)
+                Mf[inner] = M
+                pairs = [(f[k], f[(k + 1) % len(f)]) for f in res.faces for k in range(len(f))]
+                X = rt_unmask_points(X0, X, Mf, pairs)
         quads = [list(f) for f in res.faces]
         a, b, d_ = X[quads[0][0]], X[quads[0][1]], X[quads[0][2]]
         if np.cross(b - a, d_ - b) @ n < 0:
@@ -3568,6 +3756,8 @@ RT_LIFT = 0.1                # mm: the net's mesh is shown this far off the scan
 RT_SEE = 1.5                 # mm: a point this far under the scan still shows
 RT_SNAP_PX = 16.0            # a point or a curve this near the pointer (pixels) catches it
 RT_FILL_VAR = "formePlaceRtFill"   # optionVar: the fill chosen (grid / plasma)
+RT_MASK_SG = "Forme_Mask_SG"       # the scan's faces painted black (masked): ignored by the net
+RT_MASK_MAT = "Forme_Mask_Mat"
 RT_CLOSE_PX = 26.0           # the first point of the line being drawn catches from this far (closing it)
 RT_STILL = 0.15              # s: the camera still this long, the net is drawn whole again
 
@@ -3578,7 +3768,11 @@ class RtSurface(object):
 
     def __init__(self, meshes):
         self.items = []
+        self.masks = []           # per mesh: its masked faces (a bool per face), or None
+        self.mask_version = 0     # changes with the mask (the curves and grids are read again)
+        self.last_mask = None     # after closest() / along(): which points landed on masked faces
         for _path, fn in meshes:
+            self.masks.append(None)
             mi = m = None
             try:
                 dag = fn.getPath()
@@ -3589,35 +3783,53 @@ class RtSurface(object):
                 mi = None
             self.items.append([mi, m, fn])
 
+    def set_masks(self, masks):
+        self.masks = list(masks) + [None] * max(0, len(self.items) - len(masks))
+        self.mask_version += 1
+
+    def any_mask(self):
+        return any(m is not None and m.any() for m in self.masks)
+
+    def _masked(self, k, face):
+        m = self.masks[k] if k < len(self.masks) else None
+        return m is not None and 0 <= face < len(m) and bool(m[face])
+
     def _one(self, item, mp):
         mi, m, fn = item
         if mi is not None:
             try:
                 r = mi.getClosestPoint(mp)
-                return om.MPoint(r.point) * m, om.MVector(r.normal).transformAsNormal(m)
+                try:
+                    face = int(r.face)
+                except Exception:
+                    face = -1
+                return om.MPoint(r.point) * m, om.MVector(r.normal).transformAsNormal(m), face
             except Exception:
                 item[0] = None                   # (this Maya's intersector differs: the mesh itself answers)
-        q, n, _ = fn.getClosestPointAndNormal(mp, om.MSpace.kWorld)
-        return om.MPoint(q), om.MVector(n)
+        q, n, face = fn.getClosestPointAndNormal(mp, om.MSpace.kWorld)
+        return om.MPoint(q), om.MVector(n), int(face)
 
     def closest(self, P):
         Q = np.array(P, dtype=float).reshape(-1, 3)
         N = np.zeros_like(Q)
         N[:, 1] = 1.0
+        M = np.zeros(len(Q), bool)
         for k in range(len(Q)):
             mp = om.MPoint(Q[k, 0] / MM, Q[k, 1] / MM, Q[k, 2] / MM)
             best = None
-            for item in self.items:
+            for t, item in enumerate(self.items):
                 try:
-                    q, n = self._one(item, mp)
+                    q, n, face = self._one(item, mp)
                 except Exception:
                     continue
                 d = q.distanceTo(mp)
                 if best is None or d < best[0]:
-                    best = (d, q, n)
+                    best = (d, q, n, t, face)
             if best is not None:
                 Q[k] = (best[1].x * MM, best[1].y * MM, best[1].z * MM)
                 N[k] = _rt_unit(np.array([best[2].x, best[2].y, best[2].z]))
+                M[k] = self._masked(best[3], best[4])
+        self.last_mask = M
         return Q, N
 
     def along(self, P, d, reach):
@@ -3629,10 +3841,12 @@ class RtSurface(object):
         N = np.zeros_like(P)
         N[:, 1] = 1.0
         vec = om.MFloatVector(float(d[0]), float(d[1]), float(d[2]))
+        M = np.zeros(len(P), bool)
+        self.last_mask = M
         for k in range(len(P)):
             src = om.MFloatPoint(P[k, 0] / MM, P[k, 1] / MM, P[k, 2] / MM)
             best = None
-            for item in self.items:
+            for t, item in enumerate(self.items):
                 fn = item[2]
                 try:
                     try:
@@ -3643,9 +3857,10 @@ class RtSurface(object):
                 except Exception:
                     continue
                 if r and r[2] >= 0 and abs(r[1]) <= reach / MM and (best is None or abs(r[1]) < best[0]):
-                    best = (abs(r[1]), r[0], fn, r[2])
+                    best = (abs(r[1]), r[0], fn, r[2], t)
             if best is None:
                 continue
+            M[k] = self._masked(best[4], int(best[3]))
             q = best[1]
             Q[k] = (q.x * MM, q.y * MM, q.z * MM)
             try:
@@ -3654,6 +3869,103 @@ class RtSurface(object):
             except Exception:
                 pass
         return Q, N
+
+
+def rt_mask_sg(make=True):
+    """The shading group of the masked faces (black), made when asked."""
+    if cmds.objExists(RT_MASK_SG):
+        return RT_MASK_SG
+    if not make:
+        return None
+    mat = RT_MASK_MAT if cmds.objExists(RT_MASK_MAT) else cmds.shadingNode("lambert", asShader=True, name=RT_MASK_MAT)
+    cmds.setAttr(mat + ".color", 0.0, 0.0, 0.0, type="double3")
+    cmds.setAttr(mat + ".diffuse", 0.0)
+    sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=RT_MASK_SG)
+    cmds.connectAttr(mat + ".outColor", sg + ".surfaceShader", force=True)
+    return sg
+
+
+def _rt_shape_of(name):
+    try:
+        long = cmds.ls(name, long=True) or []
+        if not long:
+            return None
+        if cmds.nodeType(long[0]) == "mesh":
+            return long[0]
+        sh = cmds.listRelatives(long[0], shapes=True, fullPath=True, noIntermediate=True) or []
+        return sh[0] if sh else None
+    except Exception:
+        return None
+
+
+def rt_mask_members():
+    """The masked faces: {mesh shape (long name): [face ranges (a, b)]}."""
+    sg = rt_mask_sg(make=False)
+    out = {}
+    if sg is None:
+        return out
+    seen = {}
+    for m in cmds.sets(sg, q=True) or []:
+        if ".f[" not in m:
+            continue
+        obj, rng = m.split(".f[", 1)
+        if obj not in seen:
+            seen[obj] = _rt_shape_of(obj)
+        sh = seen[obj]
+        if sh is None:
+            continue
+        rng = rng.rstrip("]")
+        a, _, b = rng.partition(":")
+        try:
+            a = int(a)
+            b = int(b) if b else a
+        except ValueError:
+            continue
+        out.setdefault(sh, []).append((a, b))
+    return out
+
+
+def rt_mask_of(fn, members=None):
+    """A mesh's masked faces as a bool per face, or None (none masked)."""
+    members = rt_mask_members() if members is None else members
+    try:
+        path = fn.fullPathName()
+        count = fn.numPolygons
+    except Exception:
+        return None
+    got = members.get(path)
+    if not got:
+        return None
+    m = np.zeros(int(count), bool)
+    for a, b in got:
+        m[max(0, a):min(count, b + 1)] = True
+    return m if m.any() else None
+
+
+def rt_shading_of(shape):
+    """The mesh's own shading group (not the mask's)."""
+    try:
+        sgs = cmds.listConnections(shape, type="shadingEngine") or []
+    except Exception:
+        sgs = []
+    sgs = [g for g in dict.fromkeys(sgs) if g != RT_MASK_SG]
+    return sgs[0] if sgs else "initialShadingGroup"
+
+
+def rt_mask_assign(faces, on):
+    """Faces (Maya names) masked (black) or given back their own shading."""
+    if not faces:
+        return
+    if on:
+        cmds.sets(faces, e=True, forceElement=rt_mask_sg())
+        return
+    by = {}
+    for f in faces:
+        sh = _rt_shape_of(f.split(".f[", 1)[0])
+        if sh is not None:
+            by.setdefault(sh, []).append(f)
+    for sh, fs in by.items():
+        cmds.sets(fs, e=True, forceElement=rt_shading_of(sh))
 
 
 def rt_group(make=True):
@@ -3827,7 +4139,9 @@ class NetOverlay(Overlay):
             if len(pts) > 1:
                 p.setPen(pen[kind])
                 p.drawPolyline(poly(pts))
-        for x, y, kind in self.knots:
+        for knot in self.knots:
+            x, y, kind = knot[:3]
+            form = knot[3] if len(knot) > 3 else "dot"
             if kind == "mid":
                 p.setPen(QtGui.QPen(ink, 1.0))
                 p.setBrush(QtGui.QColor(0xFF, 0x9A, 0x2E))
@@ -3837,7 +4151,14 @@ class NetOverlay(Overlay):
                 p.setBrush({"node": QtGui.QColor(0x17, 0x19, 0x1D, 200), "hot": QtGui.QColor(0xFF, 0xF1, 0xB8),
                             "last": QtGui.QColor(0xFF, 0x9A, 0x2E)}[kind])
                 r = 6.0 if kind != "node" else 5.0
-                p.drawEllipse(QtCore.QPointF(x, y), r, r)
+                if form == "sq":                        # a linear point: a square
+                    p.drawRect(QtCore.QRectF(x - r, y - r, 2 * r, 2 * r))
+                else:
+                    p.drawEllipse(QtCore.QPointF(x, y), r, r)
+                    if form == "fil":                   # a fillet point: a ring round it
+                        p.setBrush(QtCore.Qt.NoBrush)
+                        p.setPen(QtGui.QPen(QtGui.QColor(0xFF, 0x9A, 0x2E), 1.2, QtCore.Qt.DashLine))
+                        p.drawEllipse(QtCore.QPointF(x, y), r + 4.0, r + 4.0)
         p.setBrush(QtCore.Qt.NoBrush)
         # a point or a curve caught by the pointer: it connects there
         for ring in self.rings:
@@ -3890,6 +4211,16 @@ class Retopo(QtCore.QObject):
         self.targets = set()
         self.chain = None         # the point the line being drawn goes on from
         self.shape = None         # a shape drawn by one drag: "circle" / "rect" / "slot" (None: curves)
+        self.linear = False       # Linear mode: new points are linear (squares), the curves between them straight
+        self.painting = None      # painting the scan's mask: "paint" (black, ignored) / "erase"; None
+        self._mask_job = None
+        self._mask_busy = False
+        self._mask_tool = None
+        self._mask_timer = QtCore.QTimer(self)
+        self._mask_timer.setSingleShot(True)
+        self._mask_timer.setInterval(400)
+        self._mask_timer.timeout.connect(self._mask_refresh)
+        self._mmb = None          # a middle-button press on a point: its fillet
         self.chain_start = None   # the line's first point (clicked again: the line is closed)
         self.chain_edges = 0      # the curves the line has made so far
         self.chain_plane = None   # the plane that line is held on
@@ -3953,6 +4284,7 @@ class Retopo(QtCore.QObject):
         meshes = scans or [(p, f) for p, f, _ in self.pl._meshes if not p.startswith(own)]
         self.targets = set(p for p, _ in meshes)
         self.surf = RtSurface(meshes)
+        self.read_mask()
         for p, f in scans:
             try:
                 self.pl.scan_data(p, f)               # (read now, once: not at the first click)
@@ -3983,6 +4315,121 @@ class Retopo(QtCore.QObject):
         if self.targets:
             self.net.settle(self.surf)
 
+    # ---- the scan's mask (faces painted black: the net goes over them as if the scan were smooth)
+    def read_mask(self):
+        surf = self.surf
+        if surf is None or not hasattr(surf, "set_masks"):
+            return False
+        try:
+            members = rt_mask_members()
+            surf.set_masks([rt_mask_of(it[2], members) for it in surf.items])
+            return True
+        except Exception:
+            traceback.print_exc()
+            return False
+
+    def _mask_shapes(self):
+        out = []
+        for it in (self.surf.items if self.surf is not None and hasattr(self.surf, "items") else []):
+            try:
+                out.append(it[2].fullPathName())
+            except Exception:
+                pass
+        return out
+
+    def paint_mask(self, mode):
+        """Maya's Paint Selection tool on the scan's faces: what is painted is
+        masked (black), or with "erase" given back. None: back to the net."""
+        if mode == self.painting:
+            return
+        if mode is None:
+            self.painting = None
+            if self._mask_job is not None:
+                try:
+                    cmds.scriptJob(kill=self._mask_job, force=True)
+                except Exception:
+                    pass
+                self._mask_job = None
+            try:
+                cmds.select(clear=True)
+                cmds.selectMode(object=True)
+                cmds.setToolTo("selectSuperContext")
+            except Exception:
+                pass
+            self._mask_refresh()
+            return
+        if not self.on:
+            self.start()
+        self.end_chain()
+        shapes = self._mask_shapes()
+        if not shapes:
+            self._say("Nothing to paint on: pick or import a scan first")
+            return
+        self.painting = mode
+        tr = []
+        for sh in shapes:
+            par = cmds.listRelatives(sh, parent=True, fullPath=True) or []
+            tr += par
+        try:
+            cmds.select(tr, replace=True)
+            cmds.selectMode(component=True)
+            cmds.selectType(facet=True)
+            cmds.hilite(tr)
+            cmds.select(clear=True)
+            cmds.setToolTo("artSelectContext")
+            try:
+                cmds.artSelectCtx("artSelectContext", e=True, selectop="select")
+            except Exception:
+                pass
+        except Exception:
+            traceback.print_exc()
+        if self._mask_job is None:
+            self._mask_job = cmds.scriptJob(event=["SelectionChanged", self._mask_selected])
+        self._say("Paint on the scan: %s · click Paint again to go back to the net" %
+                  ("masked faces turn black (ignored)" if mode == "paint" else "the black faces painted come back"))
+
+    def _mask_selected(self, *_):
+        if self.painting is None or self._mask_busy:
+            return
+        QtCore.QTimer.singleShot(0, self._mask_take)
+
+    def _mask_take(self):
+        if self.painting is None or self._mask_busy:
+            return
+        shapes = set(self._mask_shapes())
+        try:
+            sel = [f for f in (cmds.ls(sl=True) or []) if ".f[" in f and _rt_shape_of(f.split(".f[", 1)[0]) in shapes]
+        except Exception:
+            sel = []
+        if not sel:
+            return
+        self._mask_busy = True
+        try:
+            rt_mask_assign(sel, self.painting == "paint")
+            cmds.select(clear=True)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self._mask_busy = False
+        self._mask_timer.start()
+
+    def _mask_refresh(self):
+        """The mask read again, the net laid over it again."""
+        if self.surf is None:
+            return
+        if self.read_mask():
+            self.net.settle(self.surf)
+            self._commit(save=False)
+
+    def clear_mask(self):
+        shapes = set(self._mask_shapes())
+        sg = rt_mask_sg(make=False)
+        if sg is None:
+            return
+        faces = [m for m in (cmds.sets(sg, q=True) or []) if ".f[" in m and _rt_shape_of(m.split(".f[", 1)[0]) in shapes]
+        rt_mask_assign(faces, False)
+        self._mask_refresh()
+
     def _scene_changed(self, ev=None, *_):
         # an undo or a redo of Maya's: its meshes are read again (an MFnMesh kept over one can be gone);
         # another scene: its own net too
@@ -3994,6 +4441,8 @@ class Retopo(QtCore.QObject):
     def stop(self):
         if not self.on:
             return
+        if self.painting is not None:
+            self.paint_mask(None)
         self.end_chain()
         self.on = False
         try:
@@ -4252,6 +4701,9 @@ class Retopo(QtCore.QObject):
             elif hot is not None and hot[0] == "mid" and not pr["free"]:
                 self._push()
                 pr["mode"], pr["edge"], pr["k"] = "mid", hot[1], hot[2]
+            elif hot is not None and hot[0] in ("edge", "mid") and not pr["free"] and hot[1] in self.net.edges \
+                    and self.net.is_lin(hot[1]):
+                pr["mode"] = "none"                    # (a curve between linear points stays straight)
             elif hot is not None and hot[0] == "edge" and not pr["free"] and pr["hit"] is not None:
                 self._push()
                 pr["mode"], pr["edge"] = "mid", hot[1]
@@ -4315,6 +4767,17 @@ class Retopo(QtCore.QObject):
             self.hot = self._pick(view, x, y)
             self._draw(view)
             return
+        if pr["mode"] is None and pr["shift"] and not pr.get("ctrl") and pr["hot"] is not None \
+                and pr["hot"][0] == "node" and pr["hot"][1] in self.net.nodes:
+            # Shift + click on a point: linear (a square) or back to a curve point
+            self._push()
+            i = pr["hot"][1]
+            self.net.set_lin(i, not self.net.nodes[i].get("lin"))
+            self.net.settle(self.surf, split=False)
+            self._commit(view)
+            self.hot = self._pick(view, x, y)
+            self._draw(view)
+            return
         if pr["mode"] is None:
             if self.shape:
                 self._say("Drag to draw the %s (a click alone does nothing)" % {"circle": "circle", "rect": "rectangle",
@@ -4339,6 +4802,50 @@ class Retopo(QtCore.QObject):
             self._stroke(view, x, y, pr)
         self.hot = self._pick(view, x, y)
         self._draw(view)
+
+    # ---- the middle button on a point: a fillet point
+    def mmb_press(self, view, x, y):
+        hot = self._pick(view, x, y)
+        if hot is None or hot[0] != "node" or hot[1] not in self.net.nodes:
+            return False
+        self._mmb = {"node": hot[1], "x": x, "y": y, "moved": False, "before": self.net.dump()}
+        return True
+
+    def mmb_drag(self, view, x, y):
+        """Middle drag from a point: its fillet's radius, the pointer's
+        distance to the point on the scan."""
+        m = self._mmb
+        if m is None or m["node"] not in self.net.nodes:
+            return
+        if not m["moved"] and math.hypot(x - m["x"], y - m["y"]) / view.scale < RT_DRAG_PX:
+            return
+        m["moved"] = True
+        hit = self._hit(view, x, y)
+        if hit is None:
+            return
+        i = m["node"]
+        self.net.nodes[i]["r"] = float(np.linalg.norm(hit[0] - self.net.pos.get(i, self.net.where(i))))
+        self.net.solve(self.surf)
+        self._say("Fillet: %.1f mm" % self.net.nodes[i]["r"])
+        self._draw(view)
+
+    def mmb_release(self, view, x, y):
+        """Middle click on a point: a fillet point (or a corner again)."""
+        m, self._mmb = self._mmb, None
+        if m is None or m["node"] not in self.net.nodes:
+            return
+        i = m["node"]
+        if not m["moved"]:
+            if len(self.net.edges_at(i)) != 2:
+                self._say("A fillet point needs two curves (not an end, not a T)")
+                self._draw(view)
+                return
+            self.net.nodes[i]["r"] = 0.0 if self.net.nodes[i].get("r") else self.net.fillet_default(i)
+        self._undo.append(m["before"])
+        del self._redo[:]
+        self.net.settle(self.surf, split=False)
+        self._commit(view)
+        self._say()
 
     def _insert_mid(self, e, p):
         """A middle point put in a curve where p is along it; its place in
@@ -4396,7 +4903,7 @@ class Retopo(QtCore.QObject):
                         plane = self.net.plane_hit(plane, self.net.where(self.chain), last["n"])
                 on = self._on_plane(view, x, y, plane, p)
                 p = on if on is not None else p
-            tid = self.net.add_node(p, n)
+            tid = self.net.add_node(p, n, self.linear)
         made = None
         started = self.chain is None or self.chain not in self.net.nodes
         if not started and tid != self.chain:
@@ -4447,7 +4954,7 @@ class Retopo(QtCore.QObject):
                 self._pointer_on = got[2]
         a = self._join(start)
         if a is None:
-            a = self.net.add_node(pts[0], self._smooth_normal(pr["hit"]))
+            a = self.net.add_node(pts[0], self._smooth_normal(pr["hit"]), self.linear)
         else:
             self.net.solve(self.surf)
             self._draw(view)
@@ -4465,7 +4972,8 @@ class Retopo(QtCore.QObject):
                     self._pointer_on = got[2]
             b = self._join(end)
             if b is None or b == a:
-                b = self.net.add_node(pts[-1], self._smooth_normal(hit) if hit is not None else self.net.nodes[a]["n"])
+                b = self.net.add_node(pts[-1], self._smooth_normal(hit) if hit is not None else self.net.nodes[a]["n"],
+                                      self.linear)
         # the sharp turns of the stroke become points of the net (corners of the loops it makes); a
         # closed loop gets four points at least (the others at even lengths), so that it fills
         cuts = [] if straight else rt_stroke_corners(pts, closed)
@@ -4481,7 +4989,7 @@ class Retopo(QtCore.QObject):
         ends = [a]
         for i in cuts:
             q = self.surf.closest(pts[i:i + 1])[1][0]
-            ends.append(self.net.add_node(pts[i], np.array(q, float)))
+            ends.append(self.net.add_node(pts[i], np.array(q, float), self.linear))
         ends.append(b)
         bounds = [0] + list(cuts) + [len(pts) - 1]
         plane = None
@@ -4496,6 +5004,8 @@ class Retopo(QtCore.QObject):
             length = _rt_along(P)[-1]
             mid = [m for m in rt_simplify(P, max(0.3, 0.015 * length))
                    if min(np.linalg.norm(m - P[0]), np.linalg.norm(m - P[-1])) > 0.25 * self.net.size]
+            if self.linear:
+                mid = []                               # (Linear: straight between its points)
             e = self.net.add_edge(ends[j], ends[j + 1], mid=mid, plane=plane)
             if e is not None:
                 made.append(e)
@@ -4904,7 +5414,8 @@ class Retopo(QtCore.QObject):
         for i, (sx, sy, ok) in scr["nodes"].items():
             if ok:
                 kind = "last" if i == self.chain else ("hot" if hot == ("node", i) else "node")
-                ov.knots.append((sx, sy, kind))
+                N = net.nodes.get(i, {})
+                ov.knots.append((sx, sy, kind, "sq" if N.get("lin") else ("fil" if N.get("r") else "dot")))
         pr = self._press
         if pr is not None and pr.get("mode") == "shape" and pr.get("end") is not None:
             pieces = rt_shape_outline(self.shape, pr["x"], pr["y"], pr["end"][0], pr["end"][1])
@@ -4988,6 +5499,8 @@ class Retopo(QtCore.QObject):
         t = ev.type()
         if not self.on:
             return False
+        if self.painting is not None:
+            return False                          # (painting the mask: the mouse and the keys are Maya's)
         if t in (E.ShortcutOverride, E.KeyPress):
             name = self._key_name(ev)
             if name is None:
@@ -5026,6 +5539,17 @@ class Retopo(QtCore.QObject):
             self.wheel(view, x, y, 1 if d > 0 else (-1 if d < 0 else 0))
             return True
         left = ev.button() == QtCore.Qt.LeftButton
+        middle = ev.button() == QtCore.Qt.MiddleButton
+        if self._mmb is not None:
+            if t == E.MouseMove:
+                self.mmb_drag(view, x, y)
+            elif t == E.MouseButtonRelease and middle:
+                self.mmb_release(view, x, y)
+            return True
+        if t == E.MouseButtonPress and middle and self._press is None and self.chain is None:
+            if self.mmb_press(view, x, y):
+                return True                       # (middle button on a point: its fillet)
+            return False                          # (elsewhere: Maya's)
         if t == E.MouseMove:
             if self._press is not None:
                 self.drag(view, x, y, bool(mods & QtCore.Qt.ShiftModifier))
@@ -5319,7 +5843,9 @@ class Window(QtWidgets.QWidget):
 
     # ---- the Retopo tab
     def _retopo_shape(self, button):
-        self.retopo.shape = button.property("shape") or None
+        kind = button.property("shape") or None
+        self.retopo.linear = kind == "linear"
+        self.retopo.shape = None if kind == "linear" else kind
         if not self.rt_btn.isChecked():
             self.rt_btn.setChecked(True)
         if self.retopo.on:
@@ -5338,14 +5864,17 @@ class Window(QtWidgets.QWidget):
         self.rt_btn.toggled.connect(self._retopo_toggle)
         lay.addWidget(self.rt_btn)
         # what one drag draws: curves (clicks and freehand), or a whole closed shape
-        shapes = QtWidgets.QHBoxLayout()
+        shapes = QtWidgets.QGridLayout()
         shapes.setSpacing(6)
         self.rt_shapes = QtWidgets.QButtonGroup(page)
         self.rt_shapes.setExclusive(True)
         for k, (label, kind, tip) in enumerate((("Curves", None, "Clicks: points and curves; drag: a freehand curve"),
                                                 ("Circle", "circle", "Drag from the centre: a circle, four sides"),
                                                 ("Rect", "rect", "Drag corner to corner: a rectangle"),
-                                                ("Slot", "slot", "Drag corner to corner: a slot (round ends)"))):
+                                                ("Slot", "slot", "Drag corner to corner: a slot (round ends)"),
+                                                ("Linear", "linear", "Linear points (squares): the curves between two "
+                                                 "of them are straight lines, and so is the mesh (the scan is "
+                                                 "not followed)"))):
             c = QtWidgets.QPushButton(label)
             c.setObjectName("chip")
             c.setCheckable(True)
@@ -5353,13 +5882,36 @@ class Window(QtWidgets.QWidget):
             c.setToolTip(tip)
             c.setProperty("shape", kind or "")
             self.rt_shapes.addButton(c, k)
-            shapes.addWidget(c)
+            shapes.addWidget(c, k // 4, k % 4)              # (Linear under Curves)
         self.rt_shapes.buttonClicked.connect(self._retopo_shape)
         lay.addLayout(shapes)
         self.rt_status = QtWidgets.QLabel("Curves drawn on the scan, their loops filled with quads")
         self.rt_status.setObjectName("status")
         self.rt_status.setWordWrap(True)
         lay.addWidget(self.rt_status)
+        # the scan's mask: faces painted black are ignored (the net goes over them as if the scan were smooth)
+        mask = QtWidgets.QHBoxLayout()
+        mask.setSpacing(6)
+        mask.addWidget(QtWidgets.QLabel("Mask"))
+        self.rt_mask = QtWidgets.QButtonGroup(page)
+        self.rt_mask.setExclusive(False)
+        for label, mode, tip in (("Paint", "paint", "Paint the scan's faces black: the net ignores them (a screw, "
+                                                    "a dent: the mesh goes over as if the scan were smooth there)"),
+                                 ("Erase", "erase", "Paint black faces back to the scan")):
+            c = QtWidgets.QPushButton(label)
+            c.setObjectName("chip")
+            c.setCheckable(True)
+            c.setToolTip(tip)
+            c.setProperty("mode", mode)
+            self.rt_mask.addButton(c)
+            mask.addWidget(c)
+        self.rt_mask.buttonToggled.connect(self._retopo_mask)
+        c = QtWidgets.QPushButton("Clear mask")
+        c.setObjectName("chip")
+        c.setToolTip("Every black face of the scan back to the scan")
+        c.clicked.connect(lambda *_: self._retopo_do(self.retopo.clear_mask))
+        mask.addWidget(c)
+        lay.addLayout(mask)
         lay.addWidget(self._line())
         self.rt_plane = QtWidgets.QCheckBox("Plane constraint")
         self.rt_plane.setToolTip("A curve stays on the plane read on the scan under it: flat faces stay flat, "
@@ -5429,6 +5981,10 @@ class Window(QtWidgets.QWidget):
                                 "Enter, right click or a double click: end the line.\n"
                                 "Drag back to where a curve started: Close (a loop).\n"
                                 "Circle / Rect / Slot: one drag draws the whole shape.\n"
+                                "Linear: square points, straight curves (the scan not followed).\n"
+                                "Shift+click a point: linear / curve point.\n"
+                                "Middle click a point: fillet point; middle drag: its radius.\n"
+                                "Mask Paint: faces painted black are ignored (as if smooth).\n"
                                 "A closed loop fills with quads (its four sharpest corners).\n"
                                 "Wheel over a curve: its spans (the whole ring follows).\n"
                                 "Drag a point: move it.  Drag a curve: bend it.\n"
@@ -5441,6 +5997,22 @@ class Window(QtWidgets.QWidget):
         self.retopo.stopped.connect(lambda: self.rt_btn.setChecked(False))
         self.retopo.changed.connect(self._retopo_count)
         return page
+
+    def _retopo_mask(self, button, on):
+        mode = button.property("mode")
+        if on:
+            for b in self.rt_mask.buttons():
+                if b is not button and b.isChecked():
+                    b.blockSignals(True)
+                    b.setChecked(False)
+                    b.blockSignals(False)
+            if not self.rt_btn.isChecked():
+                self.rt_btn.setChecked(True)
+            self.retopo.paint_mask(None)
+            self.retopo.paint_mask(mode)
+        elif self.retopo.painting == mode:
+            self.retopo.paint_mask(None)
+            self.retopo._say()
 
     def _retopo_density(self, *_):
         """The net's curves take the new density at once (one undo step)."""
@@ -5481,6 +6053,10 @@ class Window(QtWidgets.QWidget):
                 self.rt_btn.setChecked(False)
         else:
             self.retopo.stop()
+            for b in self.rt_mask.buttons():
+                b.blockSignals(True)
+                b.setChecked(False)
+                b.blockSignals(False)
 
     def _retopo_do(self, fn):
         try:
@@ -6550,6 +7126,77 @@ def _selftest_retopo(step, shot):
          and cmds.polyEvaluate(got, face=True) == quads and cmds.polyEvaluate(got, triangle=True) == 2 * quads
          and not cmds.listRelatives(got, parent=True) and bb is not None
          and abs(bb[0] - 20.0) < 1e-3 and abs(bb[3] - 20.0) < 1e-3, extracted=got, quads=quads, bbox=bb)
+    cmds.select(clear=True)
+
+    # 5b. Linear mode (squares, straight curves off the scan), Shift + click, middle click (fillet), the mask
+    w.tabs.setCurrentIndex(1)
+    w.rt_btn.setChecked(True)
+    QtWidgets.QApplication.processEvents()
+    view = active_view()
+    w._retopo_do(rt.clear)
+    w.rt_plane.setChecked(False)
+    lin_chip = [b for b in w.rt_shapes.buttons() if b.property("shape") == "linear"][0]
+    lin_chip.click()
+    for c in ((-12, 20, -7), (12, 20, -7), (12, 20, 7), (-12, 20, 7), (-12, 20, -7)):
+        click(*c)
+    lines = [c["line"] for c in rt.net.curves.values()]
+    dev = max(float(np.max(np.linalg.norm(np.cross(L - L[0], (L[-1] - L[0]) / np.linalg.norm(L[-1] - L[0])),
+                                          axis=1))) for L in lines) if lines else 1.0
+    rt._draw(view)
+    squares = sum(1 for k in rt.overlay.knots if len(k) > 3 and k[3] == "sq")
+    step("retopo: Linear mode: square points, straight curves, one grid", rt.linear and len(rt.net.nodes) == 4
+         and all(N.get("lin") for N in rt.net.nodes.values()) and dev < 1e-6 and squares == 4
+         and rt.counts()[0] == 1, dev=dev, squares=squares, q=rt.counts())
+    shot("rt-6-linear")
+    [b for b in w.rt_shapes.buttons() if b.property("shape") == ""][0].click()
+    i0 = [i for i, N in rt.net.nodes.items() if N["p"][0] > 0 and N["p"][2] > 0][0]
+    px = at(*rt.net.pos[i0])
+    rt.hover(view, *px)
+    rt.press(view, *px, True, False)
+    rt.release(view, *px, True)
+    step("retopo: Shift + click a point: back to a curve point (and the line not started)",
+         not rt.linear and not rt.net.nodes[i0]["lin"] and rt.chain is None and len(rt.net.nodes) == 4)
+    j0 = [i for i, N in rt.net.nodes.items() if N["p"][0] < 0 and N["p"][2] < 0][0]
+    pj = at(*rt.net.pos[j0])
+    rt.hover(view, *pj)
+    took = rt.mmb_press(view, *pj)
+    rt.mmb_release(view, *pj)
+    r = rt.net.nodes[j0].get("r", 0.0)
+    gap = min(float(np.min(np.linalg.norm(rt.net.curves[e]["line"] - rt.net.pos[j0], axis=1)))
+              for e in rt.net.edges_at(j0))
+    step("retopo: middle click a point: fillet point, the corner rounded", took and r > 0.5 and gap > 0.2 * r
+         and rt.counts()[0] == 1 and rt.counts()[2] == 0, r=r, gap=gap, q=rt.counts())
+    shot("rt-7-fillet")
+    # the mask: faces under the middle of the loop painted (as the Paint Selection tool would select them)
+    fn = rt.surf.items[0][2]
+    shape = fn.fullPathName()
+    pts = np.array([(q.x, q.y, q.z) for q in fn.getPoints(om.MSpace.kWorld)]) * MM
+    cnt, ids = fn.getVertices()
+    cnt, ids = np.array(cnt), np.array(ids)
+    start = np.concatenate([[0], np.cumsum(cnt)[:-1]])
+    cen = np.array([pts[ids[a_:a_ + c_]].mean(axis=0) for a_, c_ in zip(start, cnt)])
+    pick = np.where((np.hypot(cen[:, 0], cen[:, 2]) < 4.0) & (cen[:, 1] > 19.9))[0]
+    w.rt_mask.buttons()[0].setChecked(True)
+    QtWidgets.QApplication.processEvents()
+    ctx = cmds.currentCtx()
+    cmds.select(["%s.f[%d]" % (shape, int(f)) for f in pick], replace=True)
+    rt._mask_take()
+    rt._mask_refresh()
+    masked = rt.surf.any_mask() and int(sum(m.sum() for m in rt.surf.masks if m is not None)) == len(pick)
+    black = len(cmds.ls(cmds.sets(RT_MASK_SG, q=True) or [], flatten=True)) == len(pick)
+    step("retopo: Mask Paint: Maya's paint selection on the scan, painted faces black and read as masked",
+         ctx == "artSelectContext" and len(pick) > 0 and masked and black and not cmds.ls(sl=True)
+         and rt.counts()[0] == 1, ctx=ctx, faces=int(len(pick)), masked=masked, black=black)
+    shot("rt-8-mask")
+    w.rt_mask.buttons()[0].setChecked(False)
+    QtWidgets.QApplication.processEvents()
+    back = rt.painting is None and rt.on and cmds.currentCtx() != "artSelectContext"
+    w._retopo_do(rt.clear_mask)
+    step("retopo: Paint off: back to the net; Clear mask: no face masked", back
+         and not rt.surf.any_mask() and not cmds.sets(RT_MASK_SG, q=True), ctx=cmds.currentCtx())
+
+    w._retopo_do(rt.clear)
+    w.rt_btn.setChecked(False)
     cmds.select(clear=True)
     w.tabs.setCurrentIndex(0)
 
