@@ -34,6 +34,7 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
         draw_patch(p, st);
         draw_brush(p, st, ctx.input(|i| i.pointer.hover_pos()), resp.hovered() || resp.dragged());
         draw_push(p, st);
+        draw_sdf_parts(p, st);
         draw_shell(p, st);
         draw_mirror(p, st);
         draw_array(p, st);
@@ -86,6 +87,9 @@ fn gizmo_points(st: &AppState) -> Option<(Pos2, [Option<Pos2>; 3])> {
 
 /// The handle under the pointer: a size handle, an arrow, a plane square.
 pub fn handle_at(st: &AppState, p: Pos2) -> Option<Handle> {
+    if st.sdf_parts_mode() {
+        return sdf_part_handle_at(st, p);
+    }
     // the selected Shell's dot (or its line across the wall)
     if let Some(g) = st.shell_grip() {
         if let (Some(a), Some(b)) = (world(st, g.from), world(st, g.at)) {
@@ -781,6 +785,35 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
         return;
     }
 
+    // the SDF tab in Face or Edge mode: the Cube's faces and edges
+    // (`sdf_cage.rs`): a click picks one, its arrow, square or dot dragged
+    if st.workspace == crate::workspace::Workspace::Sdf && st.tool == Tool::Select && st.sdf_parts_mode() {
+        if st.sdf_part_drag.is_none() {
+            st.sdf_part_hover(hover.map(p2));
+        }
+        if resp.drag_started_by(PointerButton::Primary) {
+            let origin = ctx.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
+            if let Some(h) = sdf_part_handle_at(st, origin) {
+                st.begin_sdf_part_drag(h, p2(origin));
+            }
+        }
+        if resp.dragged_by(PointerButton::Primary) && st.sdf_part_drag.is_some() {
+            if let Some(p) = hover.or(resp.interact_pointer_pos()) {
+                st.update_sdf_part_drag(p2(p), ctrl);
+                st.interacting = true;
+            }
+        }
+        if resp.drag_stopped() && st.sdf_part_drag.is_some() {
+            st.end_sdf_part_drag();
+        }
+        if st.sdf_part_drag.is_none() && resp.clicked_by(PointerButton::Primary) {
+            if let Some(p) = resp.interact_pointer_pos().or(hover) {
+                st.sdf_part_click(p2(p));
+            }
+        }
+        return;
+    }
+
     // the SDF tab: a click picks the shape under the pointer inside its SDF
     // object; the gizmo then works on that shape (`sdf.rs`)
     if st.workspace == crate::workspace::Workspace::Sdf && st.tool == Tool::Select {
@@ -1273,7 +1306,7 @@ fn draw_gizmo(p: &Painter, st: &AppState) {
     // Face modes): `pivot` says where, if anywhere. Not while a fillet is
     // dragged in the view (Romain 25 nov., 6 h 17: "Quand on direct fillet
     // un point cacher le Gizmo": it sat on the corner being rounded)
-    if st.tool != Tool::Select || st.creation.is_some() || st.round_drag.is_some() {
+    if st.tool != Tool::Select || st.creation.is_some() || st.round_drag.is_some() || st.sdf_parts_mode() {
         return;
     }
     // a bevel being sized: the pointer sets its width, no handles
@@ -2154,6 +2187,130 @@ fn draw_knife(p: &Painter, st: &AppState, pointer: Option<Pos2>) {
     }
 }
 
+/// The SDF Cube's face arrow, face square or edge dot under the pointer.
+fn sdf_part_handle_at(st: &AppState, p: Pos2) -> Option<Handle> {
+    let hs = st.sdf_part_handles();
+    // the square and the dot first (small targets), then the arrow
+    for (h, a, b) in &hs {
+        if matches!(h, Handle::SdfScale | Handle::SdfEdge) {
+            if let (Some(a), Some(b)) = (world(st, *a), world(st, *b)) {
+                if (b - p).length() < 10.0 || (*h == Handle::SdfEdge && dist_seg(p, a, b) < 5.0 && (b - a).length() > 6.0) {
+                    return Some(*h);
+                }
+            }
+        }
+    }
+    for (h, a, b) in &hs {
+        if *h == Handle::SdfMove {
+            if let (Some(a), Some(b)) = (world(st, *a), world(st, *b)) {
+                if crate::gizmo::push_at(a, b, p) {
+                    return Some(*h);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The SDF tab's Cube in Face or Edge mode: its edges, the face or edge
+/// under the pointer and the picked one, their handles and values.
+fn draw_sdf_parts(p: &Painter, st: &AppState) {
+    if !st.sdf_parts_mode() {
+        return;
+    }
+    let face_mode = st.sel_mode == SelMode::Face;
+    let poly = |pts: &[DVec3; 4]| -> Option<Vec<Pos2>> { pts.iter().map(|q| world(st, *q)).collect() };
+    let seg = |e: &[DVec3; 2]| -> Option<[Pos2; 2]> { Some([world(st, e[0])?, world(st, e[1])?]) };
+    let cube = |id: nurbs_kernel::FeatureId, n: forme_core::NodeId| {
+        let f = st.doc.feature(id)?;
+        let scene = crate::sdf::scene_of(f)?;
+        let sh = scene.node(n)?.shape()?.clone();
+        (sh.kind == forme_core::PrimKind::Box).then(|| crate::sdf_cage::cube_lines(&sh, &crate::sdf::node_world(f, scene, n)))
+    };
+    // the hovered face or edge (on any Cube)
+    if let Some((id, n, k)) = st.sdf_hover_part {
+        let picked = st.sdf_sel == Some((id, n)) && if face_mode { st.sdf_face == Some(k) } else { st.sdf_edge == Some(k) };
+        if let (Some((faces, edges)), false) = (cube(id, n), picked) {
+            if face_mode {
+                if let Some(q) = poly(&faces[k]) {
+                    p.add(Shape::convex_polygon(q.clone(), tint(accent(), 0.10), Stroke::NONE));
+                    p.add(Shape::closed_line(q, Stroke::new(1.2, tint(accent(), 0.6))));
+                }
+            } else if let Some([a, b]) = seg(&edges[k]) {
+                p.line_segment([a, b], Stroke::new(3.0, tint(EDGE_SEL, 0.55)));
+            }
+        }
+    }
+    let Some((id, n, sh, _)) = st.sdf_cube() else { return };
+    let Some((faces, edges)) = cube(id, n) else { return };
+    // the picked Cube's 12 edges, faint (the cage, even under a bevel)
+    for e in &edges {
+        if let Some(s) = seg(e) {
+            p.line_segment(s, Stroke::new(1.0, tint(accent(), 0.35)));
+        }
+    }
+    let hot = st.hot_handle;
+    let dragging = st.sdf_part_drag.as_ref().map(|d| d.handle);
+    let lit = |h: Handle| hot == Some(h) || dragging == Some(h);
+    let hs = st.sdf_part_handles();
+    let at = |h: Handle| hs.iter().find(|x| x.0 == h).and_then(|x| Some((world(st, x.1)?, world(st, x.2)?)));
+    let c = forme_core::cage::Cage::default();
+    let cg = sh.cage.unwrap_or(c);
+    if face_mode {
+        let Some(f) = st.sdf_face else { return };
+        if let Some(q) = poly(&faces[f]) {
+            p.add(Shape::convex_polygon(q.clone(), tint(accent(), 0.18), Stroke::NONE));
+            p.add(Shape::closed_line(q, Stroke::new(2.0, accent())));
+        }
+        let col = [AXIS_X, AXIS_Y, AXIS_Z][f / 2];
+        if let Some((a, b)) = at(Handle::SdfMove) {
+            crate::gizmo::draw_push(p, a, b, col, chip_bg(), lit(Handle::SdfMove));
+            if lit(Handle::SdfMove) && st.gizmo_readout.is_none() {
+                let v = cg.moves[f];
+                chip(p, b + vec2(14.0, -6.0), Align2::LEFT_BOTTOM, &format!("Move {}{} mm", if v >= 0.0 { "+" } else { "−" }, fmt_mm(v.abs())), col, col);
+            }
+        }
+        if let Some((a, b)) = at(Handle::SdfScale) {
+            let on = lit(Handle::SdfScale);
+            p.line_segment([a, b], Stroke::new(1.0, tint(accent(), 0.7)));
+            let r = if on { 5.5 } else { 4.5 };
+            p.rect(Rect::from_center_size(b, vec2(r, r) * 2.0), 1.0, if on { HOT } else { chip_bg() }, Stroke::new(1.3, accent()), egui::StrokeKind::Middle);
+            if on && st.gizmo_readout.is_none() {
+                chip(p, b + vec2(12.0, 8.0), Align2::LEFT_TOP, &format!("Scale {:.0} %", cg.scales[f] * 100.0), accent(), accent());
+            }
+        }
+        chip_name(p, st, &faces[f], forme_core::cage::FACE_NAMES[f]);
+    } else {
+        let Some(e) = st.sdf_edge else { return };
+        if let Some(s) = seg(&edges[e]) {
+            p.line_segment(s, Stroke::new(3.0, EDGE_SEL));
+        }
+        if let Some((a, b)) = at(Handle::SdfEdge) {
+            let on = lit(Handle::SdfEdge);
+            crate::gizmo::draw_inset(p, a, b, EDGE_SEL, chip_bg(), on);
+            if on && st.gizmo_readout.is_none() {
+                let r = sh.edge_radius(e);
+                let what = if r < 0.0 || (r == 0.0 && st.sdf_chamfer) { "Chamfer" } else { "Bevel" };
+                chip(p, b + vec2(14.0, 0.0), Align2::LEFT_CENTER, &format!("{what} {} mm", fmt_mm(r.abs())), EDGE_SEL, EDGE_SEL);
+            }
+        }
+    }
+    if let (Some(txt), Some(h)) = (&st.gizmo_readout, st.sdf_part_drag.as_ref().and(p.ctx().input(|i| i.pointer.latest_pos()))) {
+        chip(p, h + vec2(16.0, 16.0), Align2::LEFT_TOP, txt, HOT, HOT);
+    }
+}
+
+/// A face's name in a small chip at its middle (only while nothing is dragged).
+fn chip_name(p: &Painter, st: &AppState, q: &[DVec3; 4], name: &str) {
+    if st.sdf_part_drag.is_some() {
+        return;
+    }
+    let mid = (q[0] + q[1] + q[2] + q[3]) * 0.25;
+    if let Some(c) = world(st, mid) {
+        chip(p, c + vec2(0.0, 14.0), Align2::CENTER_TOP, name, accent(), accent());
+    }
+}
+
 /// The extrusion under way: its value by the pointer, the normal it moves
 /// along. The selected inset or extrusion: its dot and its arrow.
 fn draw_push(p: &Painter, st: &AppState) {
@@ -2730,6 +2887,16 @@ fn sculpt_poly_hint(st: &AppState) -> Option<String> {
     }
     if st.sdf_drag.is_some() {
         return Some("Release: keep it · the blend follows live · Ctrl: no snapping".into());
+    }
+    if st.sdf_part_drag.is_some() {
+        return Some("Release: keep it · Ctrl: Chamfer instead of Bevel (an edge) · the faces stay flat".into());
+    }
+    if st.sdf_parts_mode() && st.tool == Tool::Select {
+        return Some(if st.sel_mode == SelMode::Face {
+            "Click a Cube's face · Arrow: move it along the Cube's axis · Square: scale it · 2: edges · 4: whole shapes".into()
+        } else {
+            "Click a Cube's edge · Dot: drag in for its own Bevel · Ctrl while dragging: Chamfer · 3: faces · 4: whole shapes".into()
+        });
     }
     if st.workspace == Workspace::Sdf && st.tool == Tool::Select {
         return Some(if st.sdf_comp() {

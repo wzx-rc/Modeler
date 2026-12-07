@@ -253,6 +253,11 @@ pub fn node_lines(f: &Feature, scene: &Scene, id: NodeId) -> Vec<Vec<[f32; 3]>> 
     let ring = |r: f32, y: f32| -> Vec<[f32; 3]> { (0..=48).map(|i| i as f32 / 48.0 * std::f32::consts::TAU).map(|a| p(Vec3::new(r * a.cos(), y, r * a.sin()))).collect() };
     let s = sh.size;
     match sh.kind {
+        PrimKind::Box if sh.cage.is_some() => {
+            // its cage: the 12 edges where its faces meet
+            let pl = crate::sdf_cage::planes_of(sh);
+            (0..12).filter_map(|e| forme_core::cage::edge_ends(&pl, e)).map(|[a, b]| vec![p(a), p(b)]).collect()
+        }
         PrimKind::Box => {
             let c = |i: usize| Vec3::new(if i & 1 == 0 { -s.x } else { s.x }, if i & 2 == 0 { -s.y } else { s.y }, if i & 4 == 0 { -s.z } else { s.z });
             let mut out = vec![];
@@ -734,7 +739,13 @@ pub fn scale_shape(sh: &mut Shape, k: Vec3) {
     let across = (k.x * k.z).sqrt();
     let mean = (k.x * k.y * k.z).cbrt();
     match sh.kind {
-        PrimKind::Box => sh.size *= k,
+        PrimKind::Box => {
+            sh.size *= k;
+            // a cage's moves follow the box (its scales are ratios)
+            if let Some(c) = sh.cage {
+                sh.cage = Some(c.scaled(k));
+            }
+        }
         PrimKind::Sphere => sh.size *= mean,
         PrimKind::Cylinder | PrimKind::Capsule | PrimKind::Cone | PrimKind::Tube | PrimKind::Prism => {
             sh.size = Vec3::new(sh.size.x * across, sh.size.y * k.y, sh.size.z * across);

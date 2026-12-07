@@ -183,7 +183,22 @@ impl<'a> Builder<'a> {
         };
         // per-edge fillets: radii in the aux buffer, flag in w3.w
         let n_edges = shape.edge_count();
-        let (aux_off, aux_count, edge_flag) = if n_edges > 0 && shape.edges.len() == n_edges {
+        let (aux_off, aux_count, edge_flag) = if let Some(pl) = shape.cage_planes() {
+            // a Cube's cage: its 12 radii (each clamped to what its faces
+            // reach), then its 6 planes; flag 2
+            let off = self.prog.aux.len() * 2;
+            let r: Vec<f32> = (0..12).map(|e| {
+                let r = shape.edge_radius(e);
+                r.signum() * r.abs().min(crate::cage::edge_max(&pl, e))
+            }).collect();
+            for chunk in r.chunks(4) {
+                self.prog.aux.push([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            }
+            for p in pl {
+                self.prog.aux.push(p);
+            }
+            (off as f32, 12.0, 2.0)
+        } else if n_edges > 0 && shape.edges.len() == n_edges {
             let off = self.prog.aux.len() * 2;
             for chunk in shape.edges.chunks(4) {
                 let mut v = [0.0f32; 4];
@@ -473,6 +488,13 @@ pub fn eval_prim(w: &[[f32; 4]], aux: &[[f32; 4]], p_in: Vec3) -> f32 {
         aux.get(k).map(|v| v[i % 4]).unwrap_or(0.0)
     };
     let mut d = match kind {
+        0 if w[3][3] > 1.5 => {
+            // a Cube's cage: its planes after its 12 radii
+            let k = w[3][0] as usize / 2 + 3;
+            let row = |j: usize| aux.get(k + j).copied().unwrap_or([0.0, 0.0, 0.0, 1e9]);
+            let pl = [row(0), row(1), row(2), row(3), row(4), row(5)];
+            crate::cage::hexa(p, &pl, &er)
+        }
         0 if edges => box_edges(p, size, &er),
         1 if edges => cyl_edges(p, size, if p.y >= 0.0 { er(0) } else { er(1) }),
         0 => {

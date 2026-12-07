@@ -124,6 +124,43 @@ fn box_edges(p: vec3<f32>, size: vec3<f32>, off: u32) -> f32 {
     return d;
 }
 
+// a Cube's cage (forme_core::cage::hexa): its 12 radii, then its 6
+// planes in the aux buffer
+fn hexa_wedge(qb: f32, qc: f32, r: f32) -> f32 {
+    if (r < 0.0) {
+        return max(max(qb, qc), (qb + qc - r) * SQRT1_2);
+    }
+    if (r == 0.0) {
+        return max(qb, qc);
+    }
+    let v = vec2<f32>(qb + r, qc + r);
+    return length(max(v, vec2<f32>(0.0))) + min(max(v.x, v.y), 0.0) - r;
+}
+
+fn hexa(p: vec3<f32>, off: u32) -> f32 {
+    let k = off / 2u + 3u;
+    var q = vec3<f32>(0.0);
+    var s = vec3<f32>(1.0);
+    for (var a = 0u; a < 3u; a = a + 1u) {
+        let pu = aux[k + 2u * a];
+        let pw = aux[k + 2u * a + 1u];
+        let u = dot(pu.xyz, p) - pu.w;
+        let w = dot(pw.xyz, p) - pw.w;
+        q[a] = max(u, w);
+        if (u >= w) { s[a] = 1.0; } else { s[a] = -1.0; }
+    }
+    let r0 = edge_r(off, oct_k(s.y, s.z));
+    let r1 = edge_r(off, 4u + oct_k(s.z, s.x));
+    let r2 = edge_r(off, 8u + oct_k(s.x, s.y));
+    var d = max(hexa_wedge(q.y, q.z, r0), max(hexa_wedge(q.z, q.x, r1), hexa_wedge(q.x, q.y, r2)));
+    let rm = min(r0, min(r1, r2));
+    if (rm > 0.0) {
+        let qs = q + vec3<f32>(rm);
+        d = max(d, length(max(qs, vec3<f32>(0.0))) + min(max(qs.x, max(qs.y, qs.z)), 0.0) - rm);
+    }
+    return d;
+}
+
 fn cyl_edges(p: vec3<f32>, size: vec3<f32>, r: f32) -> f32 {
     let dx = length(p.xz) - size.x;
     let dy = abs(p.y) - size.y;
@@ -161,7 +198,9 @@ fn eval_prim(pc: u32, p_in: vec3<f32>) -> f32 {
     let eoff = u32(w3.x);
     switch kind {
         case 0u: {
-          if (per_edge) {
+          if (w3.w > 1.5) {
+            d = hexa(p, eoff);
+          } else if (per_edge) {
             d = box_edges(p, size, eoff);
           } else {
             let r = min(rnd, min3(size));

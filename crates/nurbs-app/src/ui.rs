@@ -323,7 +323,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             ui.set_height(ISLAND_H - 10.0);
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if st.workspace != Workspace::Sculpt && st.workspace != Workspace::Sdf {
+                if st.workspace != Workspace::Sculpt {
                     marked(ui, "Component modes", |ui| mode_pill(ui, st));
                 }
                 gizmo_buttons(ui, st);
@@ -886,10 +886,13 @@ fn sdf_controls(ui: &mut Ui, st: &mut AppState) {
 /// The component modes (like Plasticity): Vertex, Edge, Face, Object, the
 /// current one lit (with the Select tool).
 fn mode_pill(ui: &mut Ui, st: &mut AppState) {
-    let n = SelMode::ALL.len() as f32;
+    // the SDF tab: Edge and Face (a Cube's own, `sdf_cage.rs`) and Object
+    let sdf = st.workspace == Workspace::Sdf;
+    let modes: Vec<SelMode> = SelMode::ALL.into_iter().filter(|m| !sdf || *m != SelMode::Vertex).collect();
+    let n = modes.len() as f32;
     let (well, _) = ui.allocate_exact_size(vec2(n * 30.0 + 6.0, 30.0), Sense::hover());
     ui.painter().rect(well, 9.0, WELL(), Stroke::new(1.0, DIVIDER()), StrokeKind::Inside);
-    for (i, m) in SelMode::ALL.into_iter().enumerate() {
+    for (i, m) in modes.into_iter().enumerate() {
         let r = Rect::from_min_size(well.min + vec2(3.0 + i as f32 * 30.0, 3.0), vec2(30.0, 24.0));
         let resp = ui.interact(r, Id::new(("isl-selmode", i)), Sense::click());
         let on = st.sel_mode == m && st.tool == Tool::Select;
@@ -902,13 +905,26 @@ fn mode_pill(ui: &mut Ui, st: &mut AppState) {
         } else if resp.hovered() {
             p.rect_filled(r, 7.0, RAISED());
         }
-        let icon = [Icon::ModeVertex, Icon::ModeEdge, Icon::ModeFace, Icon::ModeObject][i];
+        let icon = match m {
+            SelMode::Vertex => Icon::ModeVertex,
+            SelMode::Edge => Icon::ModeEdge,
+            SelMode::Face => Icon::ModeFace,
+            SelMode::Object => Icon::ModeObject,
+        };
         icons::paint(p, Rect::from_center_size(r.center(), vec2(17.0, 17.0)), icon, if on { on_accent() } else if lit { accent() } else { TEXT_ICON() });
-        let tip = match m {
+        let tip = if sdf {
+            match m {
+                SelMode::Edge => "Edge (2 or F10): a Cube's edge, its own Bevel or Chamfer by its dot",
+                SelMode::Face => "Face (3 or F11): a Cube's face, moved along its axis or scaled",
+                _ => "Object (4, ² or F8): pick whole shapes in an SDF object",
+            }
+        } else {
+            match m {
             SelMode::Vertex => "Vertex (1 or F9): pick the part's corners · drag a rectangle to pick several",
             SelMode::Edge => "Edge (2 or F10): pick edges to fillet or chamfer · drag a rectangle to pick several",
             SelMode::Face => "Face (3 or F11): pick faces to inset (I) or extrude (Ctrl + E) · drag a rectangle to pick several",
             SelMode::Object => "Object (4, ² or F8): pick and move whole shapes",
+            }
         };
         let tip = format!("{tip}\nCtrl or Shift + click: convert what is picked to it");
         if resp.on_hover_text(tip).clicked() {
@@ -931,7 +947,7 @@ fn mode_pill(ui: &mut Ui, st: &mut AppState) {
                     }
                 }
                 st.sel_mode = m;
-            } else if ctrl {
+            } else if ctrl && !sdf {
                 st.convert_selection(m);
             } else {
                 st.set_sel_mode(m);
@@ -1328,7 +1344,8 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     if matches!(sh.kind, PrimKind::Box | PrimKind::Cylinder) {
         let was = sh.round;
         let mut v = was;
-        if slider_row(ui, "Fillet", &mut v, 0.0..=50.0, 0.1, "mm").0 && (v - was).abs() > 1e-5 {
+        let label = if sh.kind == PrimKind::Box && !sh.edges.is_empty() { "Fillet (all edges)" } else { "Fillet" };
+        if slider_row(ui, label, &mut v, 0.0..=50.0, 0.1, "mm").0 && (v - was).abs() > 1e-5 {
             st.sdf_live_node("Fillet", |x| {
                 if let Some(s) = x.shape_mut() {
                     s.round = v;
@@ -1337,6 +1354,10 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             });
             live = true;
         }
+    }
+    // a Cube's own faces and edges (Face / Edge mode, `sdf_cage.rs`)
+    if sh.kind == PrimKind::Box {
+        live |= sdf_cube_rows(ui, st, &sh);
     }
     // the blend's profile: round, or a flat chamfer between the shapes
     if nd.combine.blend > 0.0 {
@@ -1415,7 +1436,7 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             Repeat::None => {}
         }
     }
-    if !any_down && !live && st.is_live() && st.sdf_drag.is_none() {
+    if !any_down && !live && st.is_live() && st.sdf_drag.is_none() && st.sdf_part_drag.is_none() {
         st.end_live();
     }
     ui.add_space(4.0);
@@ -1429,6 +1450,103 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             }
         }
     });
+}
+
+/// The picked Cube's face (Face mode) or edge (Edge mode): its values, and
+/// in Object mode a line saying where they are. True while a slider is live.
+fn sdf_cube_rows(ui: &mut Ui, st: &mut AppState, sh: &forme_core::Shape) -> bool {
+    use forme_core::cage;
+    let mut live = false;
+    let pl = crate::sdf_cage::planes_of(sh);
+    let c = sh.cage.unwrap_or_default();
+    let note = |ui: &mut Ui, txt: &str| {
+        let g = ui.painter().layout_no_wrap(txt.to_string(), regular(11.5), TEXT2());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+    };
+    match st.sel_mode {
+        SelMode::Face => {
+            let Some(f) = st.sdf_face else {
+                note(ui, "Click one of the Cube's faces in the view");
+                return false;
+            };
+            section(ui, &format!("Face · {}", cage::FACE_NAMES[f]));
+            let reach = sh.size[f / 2] * 2.0;
+            let mut v = c.moves[f];
+            if slider_row(ui, ["Move X", "Move X", "Move Y", "Move Y", "Move Z", "Move Z"][f], &mut v, -reach..=reach, 0.1, "mm").0 && (v - c.moves[f]).abs() > 1e-5 {
+                live |= st.sdf_cube_edit("Move face", true, |s| {
+                    let mut k = s.cage.unwrap_or_default();
+                    k.moves[f] = v;
+                    s.cage = Some(k);
+                });
+            }
+            let mut sc = c.scales[f] * 100.0;
+            if slider_row(ui, "Scale", &mut sc, 5.0..=400.0, 1.0, "%").0 && (sc - c.scales[f] * 100.0).abs() > 1e-3 {
+                live |= st.sdf_cube_edit("Scale face", true, |s| {
+                    let mut k = s.cage.unwrap_or_default();
+                    k.scales[f] = sc / 100.0;
+                    s.cage = Some(k);
+                });
+            }
+            ui.horizontal(|ui| {
+                if secondary_btn(ui, "Reset face", 96.0).clicked() {
+                    st.sdf_cube_edit("Reset face", false, |s| {
+                        let mut k = s.cage.unwrap_or_default();
+                        k.moves[f] = 0.0;
+                        k.scales[f] = 1.0;
+                        s.cage = Some(k);
+                    });
+                }
+                if sh.cage.is_some() && secondary_btn(ui, "Back to a box", 110.0).clicked() {
+                    st.sdf_cube_edit("Back to a box", false, |s| s.cage = None);
+                }
+            });
+        }
+        SelMode::Edge => {
+            let Some(e) = st.sdf_edge else {
+                note(ui, "Click one of the Cube's 12 edges in the view");
+                return false;
+            };
+            section(ui, &format!("Edge · {}", cage::edge_name(e)));
+            let r = sh.edge_radius(e);
+            let chamfer = if r != 0.0 { r < 0.0 } else { st.sdf_chamfer };
+            if let Some(k) = segmented(ui, &[(false, "Bevel", accent()), (true, "Chamfer", accent())], chamfer, 26.0) {
+                st.sdf_chamfer = k;
+                if r != 0.0 {
+                    st.sdf_cube_edit(if k { "Chamfer edge" } else { "Bevel edge" }, false, |s| s.set_edge(e, if k { -r.abs() } else { r.abs() }));
+                }
+            }
+            let max = cage::edge_max(&pl, e);
+            let mut v = r.abs().min(max);
+            if slider_row(ui, "Size", &mut v, 0.0..=max.max(0.1), 0.1, "mm").0 && (v - r.abs()).abs() > 1e-5 {
+                let v = v.min(max);
+                live |= st.sdf_cube_edit(if chamfer { "Chamfer edge" } else { "Bevel edge" }, true, |s| s.set_edge(e, if chamfer { -v } else { v }));
+            }
+            ui.horizontal(|ui| {
+                if secondary_btn(ui, "Same on all 12", 120.0).clicked() {
+                    let v = if chamfer { -r.abs() } else { r.abs() };
+                    st.sdf_cube_edit("Same on all edges", false, |s| {
+                        for k in 0..12 {
+                            s.set_edge(k, v);
+                        }
+                    });
+                }
+                if secondary_btn(ui, "Sharp", 70.0).clicked() {
+                    st.sdf_cube_edit("Sharp edge", false, |s| s.set_edge(e, 0.0));
+                }
+            });
+        }
+        _ => {
+            let edges = (0..12).filter(|k| sh.edge_radius(*k) != sh.round).count();
+            let faces = (0..6).filter(|k| c.moves[*k] != 0.0 || c.scales[*k] != 1.0).count();
+            let mut txt = "2: its edges · 3: its faces".to_string();
+            if edges > 0 || faces > 0 {
+                txt = format!("{edges} edge{} of its own · {faces} face{} changed · {txt}", if edges == 1 { "" } else { "s" }, if faces == 1 { "" } else { "s" });
+            }
+            note(ui, &txt);
+        }
+    }
+    live
 }
 
 /// A small title in the rail.
@@ -7200,6 +7318,19 @@ fn tab_keys(ctx: &egui::Context, st: &mut AppState, space: Workspace, shift: boo
         }
         Workspace::Sdf => {
             use crate::sdf::{prim_key, SDF_PRIMS};
+            // the modes: 2 a Cube's edges, 3 its faces, 4 (²) whole shapes
+            let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            let digit = |k: Key| ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key, physical_key, pressed: true, .. } if *physical_key == Some(k) || (physical_key.is_none() && *key == k))));
+            for (k, m) in [(Key::Num2, SelMode::Edge), (Key::Num3, SelMode::Face), (Key::Num4, SelMode::Object), (Key::Backtick, SelMode::Object)] {
+                if !ctrl && !alt && digit(k) {
+                    st.set_sel_mode(m);
+                }
+            }
+            for (k, m) in [(Key::F8, SelMode::Object), (Key::F10, SelMode::Edge), (Key::F11, SelMode::Face)] {
+                if pressed(k) {
+                    st.set_sel_mode(m);
+                }
+            }
             for k in SDF_PRIMS {
                 let key = match prim_key(k) {
                     "B" => Key::B,

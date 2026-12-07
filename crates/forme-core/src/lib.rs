@@ -2,6 +2,7 @@
 //! Pure Rust, no platform dependencies: runs the same on iPad and desktop.
 
 pub mod bake;
+pub mod cage;
 pub mod demo;
 pub mod edges;
 pub mod export;

@@ -2012,6 +2012,9 @@ fn main() {
     if want("sdf") {
         sdf_tab(&mut h);
     }
+    if want("sdf-cube") {
+        sdf_cube(&mut h);
+    }
     if want("sdfx") {
         sdf_more(&mut h);
     }
@@ -10759,6 +10762,142 @@ fn main() {
 /// The SDF tab (Romain 20 nov., 23 h 47: the SDF engine back, green): a
 /// cube, a sphere blended on it and moved by the gizmo (live), a cylinder
 /// carved through, a capsule and a torus, sizes and fillet from the window.
+/// The SDF tab's Cube face by face and edge by edge (Romain 7 Dec., 21 h 44,
+/// after the mock-up): Face mode, the top's arrow up then its square in,
+/// the front pulled out; Edge mode, an edge bevelled by its dot, another
+/// chamfered with Ctrl; back in Object mode, raymarched too.
+fn sdf_cube(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF cube");
+    h.key(Key::F4);
+    h.steps(3);
+    h.key(Key::B);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.st.sdf_edit_node("Size", |n| {
+        if let Some(s) = n.shape_mut() {
+            s.size = Vec3::new(16.0, 10.0, 12.0);
+        }
+    });
+    h.st.sdf_settle();
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.dist *= 2.0;
+    h.steps(3);
+    let handle = |h: &Harness, k: Handle| h.st.sdf_part_handles().into_iter().find(|x| x.0 == k).map(|x| (x.1.as_vec3(), x.2.as_vec3()));
+    let world = |h: &Harness, v: Vec3| {
+        let (_, _, _, m) = h.st.sdf_cube().unwrap();
+        m.transform_point3(v)
+    };
+    // Face mode: the top face under the pointer, then picked
+    h.key_now(Key::Num3);
+    h.steps(2);
+    let top = h.screen_of(world(h, Vec3::new(5.0, 10.0, 4.0)));
+    h.move_to(top);
+    h.steps(2);
+    h.shot("sdf-cube-01-face-hover");
+    h.click(top);
+    h.steps(2);
+    eprintln!("face picked: {:?}", h.st.sdf_face);
+    h.shot("sdf-cube-02-face-top");
+    // its arrow dragged 6 mm up (the Cube's Y)
+    let (a, b) = handle(h, Handle::SdfMove).expect("the arrow");
+    let grab = a + (b - a) * 0.7;
+    let (pg, pt) = (h.screen_of(grab), h.screen_of(grab + Vec3::Y * 6.0));
+    h.drag(pg, pt, 10, false);
+    h.steps(1);
+    h.shot("sdf-cube-03-move-live");
+    h.press(pt, false);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.shot("sdf-cube-04-moved");
+    // its square dragged half way in: the top scaled to 50 %
+    let (mid, sq) = handle(h, Handle::SdfScale).expect("the square");
+    let (ps, pt) = (h.screen_of(sq), h.screen_of(mid + (sq - mid) * 0.5));
+    h.drag(ps, pt, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.shot("sdf-cube-05-scaled");
+    // the front face pulled out 5 mm along Z
+    let front = h.screen_of(world(h, Vec3::new(6.0, -4.0, 12.0)));
+    h.click(front);
+    h.steps(2);
+    let (a, b) = handle(h, Handle::SdfMove).expect("the front's arrow");
+    let grab = a + (b - a) * 0.7;
+    let (pg, pt) = (h.screen_of(grab), h.screen_of(grab + Vec3::Z * 5.0));
+    h.drag(pg, pt, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    eprintln!("cage: {:?}", h.st.sdf_cube().and_then(|c| c.2.cage));
+    h.shot("sdf-cube-06-front");
+    // Edge mode: the top / front edge picked, its dot dragged 3 mm in
+    h.key_now(Key::Num2);
+    h.steps(2);
+    let (_, _, sh, m) = h.st.sdf_cube().unwrap();
+    let pl = nurbs_app::sdf_cage::planes_of(&sh);
+    let [ea, eb] = forme_core::cage::edge_ends(&pl, 0).unwrap();
+    let em = m.transform_point3((ea + eb) * 0.5);
+    h.move_to(h.screen_of(em));
+    h.steps(2);
+    h.shot("sdf-cube-07-edge-hover");
+    h.click(h.screen_of(em));
+    h.steps(2);
+    eprintln!("edge picked: {:?} ({})", h.st.sdf_edge, h.st.sdf_edge.map(forme_core::cage::edge_name).unwrap_or_default());
+    let inward = m.transform_vector3(forme_core::cage::edge_inward(&pl, 0)).normalize();
+    let (pa, pt) = (h.screen_of(em), h.screen_of(em + inward * 3.0));
+    h.drag(pa, pt, 10, false);
+    h.steps(1);
+    h.shot("sdf-cube-08-bevel-live");
+    h.press(pt, false);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.shot("sdf-cube-09-bevel");
+    // a vertical edge (front / right), chamfered: Ctrl held while dragged
+    let e = forme_core::cage::edge_between(0, 4).unwrap();
+    let [ea, eb] = forme_core::cage::edge_ends(&pl, e).unwrap();
+    let em = m.transform_point3((ea + eb) * 0.5);
+    h.click(h.screen_of(em));
+    h.steps(2);
+    // seen almost end on from here: the pointer's travel on screen sizes it
+    let pa = h.screen_of(em);
+    let pt = pa + egui::vec2(-36.0, -10.0);
+    h.press(pa, true);
+    h.hold(Modifiers::CTRL);
+    for i in 1..=10 {
+        h.move_to(pa + (pt - pa) * (i as f32 / 10.0));
+    }
+    h.steps(1);
+    h.shot("sdf-cube-10-chamfer-live");
+    h.press(pt, false);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(2);
+    eprintln!("edges: {:?}", h.st.sdf_cube().map(|c| (0..12).map(|k| c.2.edge_radius(k)).collect::<Vec<_>>()));
+    h.shot("sdf-cube-11-chamfer");
+    // Ctrl + Z twice: the chamfer, then the bevel gone
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::Z);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(2);
+    eprintln!("after undo: {:?}", h.st.sdf_cube().map(|c| (0..12).map(|k| c.2.edge_radius(k)).collect::<Vec<_>>()));
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::Y);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    // Object mode, the whole shape; then raymarched
+    h.key_now(Key::Num4);
+    h.steps(2);
+    h.st.camera.yaw += 0.5;
+    h.steps(2);
+    h.shot("sdf-cube-12-object");
+    h.st.settings.sdf_raymarch = true;
+    h.steps(3);
+    h.shot("sdf-cube-13-raymarch");
+    h.st.settings.sdf_raymarch = false;
+}
+
 fn sdf_tab(h: &mut Harness) {
     use egui::Key;
     use nurbs_app::state::{GizmoMode, Handle};

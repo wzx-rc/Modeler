@@ -50,6 +50,7 @@ pub mod fpoly;
 pub mod linked;
 pub mod tab_anim;
 pub mod sdf;
+pub mod sdf_cage;
 pub mod common;
 pub mod scope;
 pub mod gizmo;

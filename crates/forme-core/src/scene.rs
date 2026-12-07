@@ -158,6 +158,10 @@ pub struct Shape {
     /// `round` / `chamfer`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edges: Vec<f32>,
+    /// A Cube's cage: its faces moved along their axes or scaled
+    /// (`cage.rs`). None: the plain box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cage: Option<crate::cage::Cage>,
 }
 
 impl Shape {
@@ -228,6 +232,7 @@ impl Shape {
             sides: 6,
             profile: None,
             edges: vec![],
+            cage: None,
         }
     }
 
@@ -277,8 +282,18 @@ impl Shape {
         (-he, he)
     }
 
+    /// The cage's planes when it is a Cube whose faces were moved or
+    /// scaled (None: the plain box).
+    pub fn cage_planes(&self) -> Option<[crate::cage::Plane; 6]> {
+        let c = self.cage.as_ref().filter(|c| self.kind == PrimKind::Box && !c.is_box())?;
+        c.planes(self.size)
+    }
+
     /// Conservative local bounding box (half extents).
     pub fn local_half_extents(&self) -> Vec3 {
+        if let Some(cs) = self.cage_planes().and_then(|pl| crate::cage::corners(&pl)) {
+            return cs.iter().fold(Vec3::ZERO, |m, c| m.max(c.abs()));
+        }
         let s = self.size;
         let base = match self.kind {
             PrimKind::Box | PrimKind::Sphere => s,

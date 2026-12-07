@@ -437,6 +437,13 @@ pub enum Handle {
     /// Y on a vertex alone: its arrow along the n-th edge leaving it
     /// (`slide_dirs`); dragged, a move along that edge.
     Slide(u8),
+    /// The SDF tab's Cube in Face mode: the picked face's arrow (along the
+    /// Cube's own axis) and its square (scale about its middle).
+    SdfMove,
+    SdfScale,
+    /// The SDF tab's Cube in Edge mode: the picked edge's dot (its own
+    /// bevel or chamfer).
+    SdfEdge,
 }
 
 /// The directions a move handle may take: along its axis, in its plane, or
@@ -1021,6 +1028,14 @@ pub struct AppState {
     pub sdf: crate::sdf::SdfSettings,
     pub sdf_sel: Option<(FeatureId, forme_core::NodeId)>,
     pub sdf_drag: Option<crate::sdf::SdfDrag>,
+    /// The SDF tab's Cube in Face / Edge mode (`sdf_cage.rs`): the face or
+    /// edge picked, the one under the pointer, the drag on its handle, and
+    /// Chamfer (flat) rather than Bevel (round) for the next edge.
+    pub sdf_face: Option<usize>,
+    pub sdf_edge: Option<usize>,
+    pub sdf_hover_part: Option<(FeatureId, forme_core::NodeId, usize)>,
+    pub sdf_part_drag: Option<crate::sdf_cage::CageDrag>,
+    pub sdf_chamfer: bool,
     pub sdf_meshed: std::collections::HashMap<FeatureId, (u64, bool)>,
     pub sdf_jobs: Vec<crate::sdf::SdfJob>,
     /// Each SDF object's triangles' materials as last meshed: the engine's,
@@ -1196,6 +1211,11 @@ impl AppState {
             sdf: Default::default(),
             sdf_sel: None,
             sdf_drag: None,
+            sdf_face: None,
+            sdf_edge: None,
+            sdf_hover_part: None,
+            sdf_part_drag: None,
+            sdf_chamfer: false,
             sdf_meshed: Default::default(),
             sdf_jobs: vec![],
             sdf_mats: Default::default(),
@@ -2946,8 +2966,15 @@ impl AppState {
             // in the Poly tab a Poly mesh stays selected (Maya): its
             // components are the ones the mode picks
             let poly_tab = self.workspace == crate::workspace::Workspace::Poly;
+            // the SDF tab: an SDF object stays selected, its Cube's faces
+            // or edges are the ones the mode picks (`sdf_cage.rs`)
+            let sdf_tab = self.workspace == crate::workspace::Workspace::Sdf;
+            self.sdf_face = None;
+            self.sdf_edge = None;
+            self.sdf_hover_part = None;
             let keep = |f: &Feature| {
-                (poly_tab && f.mesh.as_ref().map(|m| m.kind == nurbs_kernel::mesh::MeshKind::Poly).unwrap_or(false) && !crate::linked::shows_nurbs(f))
+                (sdf_tab && crate::sdf::is_sdf(f))
+                    || (poly_tab && f.mesh.as_ref().map(|m| m.kind == nurbs_kernel::mesh::MeshKind::Poly).unwrap_or(false) && !crate::linked::shows_nurbs(f))
                     || match m {
                         SelMode::Object => true,
                         SelMode::Edge => f.round.is_some(),
@@ -4811,7 +4838,7 @@ impl AppState {
                 let n = (self.view().eye.as_dvec3() - pivot).try_normalize()?;
                 BasePlane::new(pivot, n, None).hit(ro, rd)
             }
-            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) => None,
+            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) | Handle::SdfMove | Handle::SdfScale | Handle::SdfEdge => None,
             Handle::Rot(a) => BasePlane::new(pivot, self.gizmo_rot() * DVec3::AXES[a], None).hit(ro, rd),
             Handle::Scale(a) => {
                 let axis = self.scale_frame()? * DVec3::AXES[a];
@@ -5033,7 +5060,7 @@ impl AppState {
                     crate::objects::put_objects(doc, &d.objects, Some(nurbs_kernel::Sim { t: delta, ..Default::default() }), None, None);
                 });
             }
-            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) => {}
+            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) | Handle::SdfMove | Handle::SdfScale | Handle::SdfEdge => {}
             Handle::Rot(a) => {
                 // the world's axis (E), the box's own (Y: its frame)
                 let axis = self.gizmo_rot() * DVec3::AXES[a];
