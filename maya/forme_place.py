@@ -3603,6 +3603,11 @@ class Retopo(QtCore.QObject):
         meshes = scans or [(p, f) for p, f, _ in self.pl._meshes if not p.startswith(own)]
         self.targets = set(p for p, _ in meshes)
         self.surf = RtSurface(meshes)
+        for p, f in scans:
+            try:
+                self.pl.scan_data(p, f)               # (read now, once: not at the first click)
+            except Exception:
+                pass
         self._press = None
         if net:
             got = rt_saved_net()
@@ -6004,8 +6009,14 @@ def selftest_retopo_scan(out_dir, obj, quit_after=False):
                 rt.press(view, *c)
                 rt.release(view, *c)
             rt.key("enter", view)
-            # (the loop's upper side: corners 2 and 3, the port's y going up)
-            b = (cx + 6, (corners[2][1] + corners[3][1]) * 0.5)
+            # onto the loop's upper side (corners 2 and 3, the port's y going up), where it is on screen
+            ends = [min(rt.net.nodes, key=lambda i: math.hypot(*np.subtract(view.project(om.MPoint(
+                *(rt.net.where(i) / MM))), c))) for c in (corners[2], corners[3])]
+            up = rt.net.find_edge(*ends)
+            line = rt.net.curves[up]["line"] if up in rt.net.curves else None
+            b = view.project(om.MPoint(*(line[len(line) // 2] / MM))) if line is not None else \
+                (cx + 6, (corners[2][1] + corners[3][1]) * 0.5)
+            b = (b[0] + 4.0, b[1] - 4.0)              # (let go a little beside it: the catch puts it on)
             t0 = time.time()
             rt.hover(view, *a1)
             rt.press(view, *a1)
@@ -6016,7 +6027,7 @@ def selftest_retopo_scan(out_dir, obj, quit_after=False):
             tee = [i for i in rt.net.nodes if len(rt.net.edges_at(i)) == 3]
             step("scan: a free end dragged onto a curve connects to it (T)", ring == 1 and len(tee) == 1
                  and len(rt.net.edges) == n_e + 2, ring=ring, tee=len(tee), edges=len(rt.net.edges),
-                 drag_ms=ms(t0))
+                 drag_ms=ms(t0), start=a1, target=b, side_found=line is not None, scale=view.scale)
         else:
             step("scan: a free end dragged onto a curve connects to it (T)", False, a0=a0, a1=a1)
         shot("rs-2-snap")
@@ -6034,10 +6045,12 @@ def selftest_retopo_scan(out_dir, obj, quit_after=False):
         # the camera turned round the scan
         rt._draw(view)
         rays[0] = 0
-        ry = cmds.getAttr("persp.rotateY")
+        bb = cmds.exactWorldBoundingBox(meshes[0])
+        mid = [(bb[i] + bb[i + 3]) * 0.5 for i in range(3)]
         frames, moved, light = [], 0, 0
         for k in range(1, 25):
-            cmds.setAttr("persp.rotateY", ry + 1.5 * k)
+            # round the scan, as Alt + drag tumbles
+            cmds.rotate(0, 1.5, 0, "persp", relative=True, worldSpace=True, pivot=mid)
             t0 = time.time()
             cmds.refresh(force=True)
             frames.append(ms(t0))
@@ -6053,7 +6066,7 @@ def selftest_retopo_scan(out_dir, obj, quit_after=False):
         t0 = time.time()
         rt._draw(view)
         full = ms(t0)
-        step("scan: the camera turned (24 frames): the net follows light, then whole", moved >= 20 and light >= 20
+        step("scan: the camera turned round the scan (24 frames of 1.5 degrees): the net follows light, then whole", moved >= 20 and light >= 20
              and during == 0 and whole, frames_moving=moved, frames_light=light, rays_while_moving=during,
              frame_ms_max=max(frames), frame_ms_mean=round(sum(frames) / len(frames), 1), full_draw_ms=full)
         shot("rs-4-still")
