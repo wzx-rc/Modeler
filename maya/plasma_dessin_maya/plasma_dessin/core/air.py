@@ -558,3 +558,99 @@ def fill_3d(comps3, rings=0, respect_segments=True, density=None, normals=()):
     info = dict(res.info)
     info["air"] = dict(hinfo, normal=list(base.w), rise=(max(hs) - min(hs)) if hs else 0.0)
     return verts3, faces, info, res
+
+
+# ------------------------------------------------------------ sur un scan
+def side_on(comps2, comps3, keep=0.6):
+    """v0.40.8 (Romain, 7 déc 12 h 22 : « il ne veut pas prendre le path alors
+    que c'est une forme assez simple ») : True when the lines, as seen in the
+    axis of their drawing (comps2, 2D of the frame), enclose much less than
+    on their own mean plane (comps3) — a shape drawn round a scan and seen
+    from the side folds over itself, the 2D fill then finds no room."""
+    comps3 = [c for c in comps3 if len(c.get("points3") or ()) >= 2 and not is_guide(c)]
+    if not comps3 or not any(c.get("closed") for c in comps3):
+        return False
+    try:
+        seen = domain([c for c in comps2 if not is_guide(c)])[1]
+        own = domain(_project(comps3, choose_base(comps3)))[1]
+    except Exception:  # noqa: BLE001 - nothing to compare: the usual fill
+        return False
+    return own > 0 and seen < keep * own
+
+
+def fill_on_scan(comps3, hit, offset, rings=0, respect_segments=True, density=None):
+    """v0.40.8: fill of lines drawn on a scan, made on their own mean plane
+    (not the axis of the drawing), then each vertex inside pressed onto the
+    scan, at the offset; the vertices of the lines stay where the lines are.
+
+    hit(origin, unit direction, reach) -> (point, normal) of the scan, or None.
+    Returns (vertices 3D, faces, info, res); faces point out of the scan."""
+    from .assembly import fill_regions
+    from .fill import faces_y_up
+    comps3 = [c for c in comps3 if len(c.get("points3") or ()) >= 2]
+    if not comps3:
+        raise FillError("Nothing to fill: select lines")
+    pts = [tuple(p) for c in comps3 for p in c["points3"]]
+    size = _size(pts)
+    base = choose_base(comps3)
+    comps2, _area = domain(_project(comps3, base))
+    res = fill_regions(comps2, rings=rings, respect_segments=respect_segments, density=density)
+    faces = faces_y_up(res)
+    hs, _hinfo = heights(res.vertices, faces, comps3, base, size)
+    guess = [base.to3d(p[0], p[1], h) for p, h in zip(res.vertices, hs)]
+    reach = 0.25 * size
+    w = base.w
+    # Which side of the base is out of the scan: the normals under the lines.
+    vote = 0.0
+    step = max(1, len(pts) // 24)
+    for p in pts[::step]:
+        r = hit(tuple(p[i] + w[i] * reach for i in range(3)), tuple(-x for x in w), 2.0 * reach)
+        if r is not None:
+            vote += _dot(_unit(r[1]), w)
+    out = w if vote >= 0 else tuple(-x for x in w)
+    # The vertices on the border: on the lines, between their 3D points.
+    tol = 1e-6 * size
+    segs = []
+    for c in comps3:
+        p3 = [tuple(p) for p in c["points3"]]
+        q2 = [base.to2d(p) for p in p3]
+        n = len(p3)
+        for i in range(n if c.get("closed") else n - 1):
+            j = (i + 1) % n
+            segs.append((q2[i], q2[j], p3[i], p3[j]))
+
+    def on_line(v):
+        best = None
+        for a, b, pa, pb in segs:
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            ll = dx * dx + dy * dy
+            t = 0.0 if ll <= 1e-30 else max(0.0, min(1.0, ((v[0] - a[0]) * dx + (v[1] - a[1]) * dy) / ll))
+            d = math.hypot(a[0] + dx * t - v[0], a[1] + dy * t - v[1])
+            if d <= tol and (best is None or d < best[0]):
+                best = (d, tuple(pa[k] + (pb[k] - pa[k]) * t for k in range(3)))
+        return best[1] if best else None
+    border = _border(faces)
+    verts3, pressed, kept = [], 0, 0
+    back = tuple(-x for x in out)
+    for i, (v2, g) in enumerate(zip(res.vertices, guess)):
+        p = on_line(v2) if i in border else None
+        if p is not None:
+            verts3.append(p)
+            kept += 1
+            continue
+        r = hit(tuple(g[i] + out[i] * reach for i in range(3)), back, 2.0 * reach)
+        if r is None:
+            verts3.append(g)
+            continue
+        q, n = r
+        n = _unit(n)
+        if _dot(n, out) < 0:
+            n = (-n[0], -n[1], -n[2])
+        verts3.append(tuple(q[i] + n[i] * offset for i in range(3)))
+        pressed += 1
+    if _dot(out, w) < 0:
+        faces = [tuple(reversed(f)) for f in faces]
+    info = dict(res.info)
+    info["scan"] = {"normal": list(out), "pressed": pressed, "on_lines": kept,
+                    "missed": len(verts3) - pressed - kept}
+    return verts3, faces, info, res

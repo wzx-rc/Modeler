@@ -1657,10 +1657,20 @@ class Controller:
             # se superposent vus dans l'axe, ils se remplissent séparément.
             comps = [c for c in comps if c.get("axis", "+Y") == lifter.frame.name]
         support, size = getattr(self, "_fill_opts", (self.fill_support, self.fill_size))
+        on_scan = lifter.scan is not None and lifter.plane is None and lifter.active
+        if on_scan and air_core.side_on(comps, self._comps3(comps)):
+            # v0.40.8: drawn round the scan, the shape folds seen in its axis.
+            return self._fill_scan_plane(comps, rings, respect_segments, only, name, container)
         try:
             res = assembly.fill_regions(comps, rings=rings, respect_segments=respect_segments,
                                         support=support, size=size or None)
         except fill.FillError as exc:
+            if on_scan:
+                # v0.40.8: on the shape's own plane before giving up.
+                made = self._fill_scan_plane(comps, rings, respect_segments, only, name, container,
+                                             quiet=True)
+                if made:
+                    return made
             self.session._warn(str(exc))
             return None
         self._closing = res.info.get("closing")
@@ -2058,6 +2068,55 @@ class Controller:
         self.session._warn("%d quads created between the lines (3D surface, %s, min angle %d deg seen "
                            "from the base plane)%s: Ctrl+Z to undo"
                            % (info.get("quads", len(faces)), shape, round(info.get("min_angle", 0.0)), apart))
+        return made
+
+    @staticmethod
+    def _comps3(comps):
+        return [{"id": c["id"], "type": c.get("type"), "closed": c.get("closed"),
+                 "points3": c.get("points3") or [], "data": c.get("data") or {},
+                 **({"role": "guide"} if fill.is_guide(c) else {})} for c in comps]
+
+    def _fill_scan_plane(self, comps, rings, respect_segments, only, name, container, quiet=False):
+        """v0.40.8 (Romain, 7 déc 12 h 22 : « il ne veut pas prendre le path
+        alors que c'est une forme assez simple ») : lines on a scan filled on
+        their own mean plane, the vertices inside pressed onto the scan at the
+        offset (core/air.fill_on_scan). None when it does not fill either."""
+        lifter = self.scene.lifter
+        scan = lifter.scan
+        near = getattr(scan, "ray_hit_near", None)
+        if near is None:
+            return None
+        try:
+            verts3, faces, info, res = air_core.fill_on_scan(self._comps3(comps), near, lifter.lift_offset,
+                                                             rings=rings, respect_segments=respect_segments)
+        except fill.FillError as exc:
+            if not quiet:
+                self.session._warn(str(exc))
+            return None
+        self._closing = info.get("closing")
+        self._lines_note = info.get("lines_note")
+        n = len(verts3)
+        planes = {"vertices": n, "groups": [{"start": 0, "end": n, "exact": False}]}
+        source = {"ids": [c["id"] for c in comps], "rings": int(rings), "respect": bool(respect_segments),
+                  "axis": "3d", "vertices": n}
+        if container:
+            source["container"] = container
+        try:
+            source["stamp"] = self.scene.drawings_stamp(list(only) if only is not None else source["ids"])
+        except Exception:  # noqa: BLE001 - the mesh is made anyway, its state is "unknown"
+            log(traceback.format_exc())
+        made = self.scene.create_mesh(res.vertices, faces, planes=planes, source=source, name=name,
+                                      verts3d=verts3)
+        if container:
+            try:
+                made = self.scene.put_in_container(made, container)
+            except Exception:  # noqa: BLE001 - the mesh stays at the root
+                log(traceback.format_exc())
+        sc = info.get("scan") or {}
+        miss = (", %d not found on the scan" % sc["missed"]) if sc.get("missed") else ""
+        self.session._warn("%d quads created on the scan (filled on the shape's own plane, min angle %d deg%s): "
+                           "Ctrl+Z to undo" % (info.get("quads", len(faces)), round(info.get("min_angle", 0.0)),
+                                               miss))
         return made
 
     def _fill_bevels(self, bevels, only, name, container):

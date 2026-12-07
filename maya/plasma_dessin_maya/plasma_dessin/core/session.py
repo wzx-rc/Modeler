@@ -244,6 +244,27 @@ def _copy(ctrl):
     return list(ctrl) if ctrl is not None else None
 
 
+def _even(fine, seg):
+    """seg + 1 points along the polyline `fine`, at equal lengths (v0.40.8)."""
+    acc = [0.0]
+    for p, q in zip(fine, fine[1:]):
+        acc.append(acc[-1] + math.hypot(q[0] - p[0], q[1] - p[1]))
+    total = acc[-1]
+    if total <= 1e-12:
+        return [fine[0]] * seg + [fine[-1]]
+    out, j = [fine[0]], 0
+    for k in range(1, seg):
+        target = total * k / float(seg)
+        while j < len(acc) - 2 and acc[j + 1] < target:
+            j += 1
+        span = acc[j + 1] - acc[j]
+        t = 0.0 if span <= 1e-15 else (target - acc[j]) / span
+        a, b = fine[j], fine[j + 1]
+        out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+    out.append(fine[-1])
+    return out
+
+
 @dataclass
 class Pending:
     kind: str
@@ -541,8 +562,10 @@ class Pending:
         seg = max(1, int(self.segments))
         spans = self.span_count()
         lens = {}
+        pen = self.mode == "pen"
         for k in range(spans):
-            if not self.span_straight(k):
+            if pen or not self.span_straight(k):
+                # v0.40.8: a Pen's straight spans are cut too (Segments counts for all)
                 lens[k] = geo.dist(self.points[k], self.points[(k + 1) % n])
         if len(lens) < 2:
             return {k: seg for k in lens}
@@ -557,6 +580,8 @@ class Pending:
             marks.append(0)
         spans = self.span_count()
         segs = self._span_segments()
+        if self.mode == "pen":
+            return self._pen_even_polyline(spans, segs, marks, out)
         for k in range(spans):
             last = self.closed and k == spans - 1
             if self.span_straight(k):
@@ -580,6 +605,39 @@ class Pending:
                 w = (u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t)
                 out.append((w[0] * a[0] + w[1] * c1[0] + w[2] * c2[0] + w[3] * b[0],
                             w[0] * a[1] + w[1] * c1[1] + w[2] * c2[1] + w[3] * b[1]))
+        return out
+
+    def _pen_even_polyline(self, spans, segs, marks, out):
+        """v0.40.8 (Romain, 7 déc 12 h 22: « trop de points de segmentation »: on a
+        span between two corners the points bunched up at both ends, 0.09 cm
+        beside 1.2, and the straight closing span was one 14 cm edge; the Fill
+        then found no centre patch): each span of a Pen is cut in `segs[k]`
+        pieces of equal length along it, straight spans as well."""
+        n = len(self.points)
+        for k in range(spans):
+            last = self.closed and k == spans - 1
+            seg = max(1, segs.get(k, 1))
+            if self.span_straight(k):
+                a, b = self.points[k], self.points[(k + 1) % n]
+                pts = [(a[0] + (b[0] - a[0]) * j / float(seg), a[1] + (b[1] - a[1]) * j / float(seg))
+                       for j in range(seg + 1)]
+            else:
+                a, c1, c2, b = self.span_bezier(k)
+                fine = []
+                m = max(16, 8 * seg)
+                for j in range(m + 1):
+                    t = j / float(m)
+                    u = 1.0 - t
+                    w = (u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t)
+                    fine.append((w[0] * a[0] + w[1] * c1[0] + w[2] * c2[0] + w[3] * b[0],
+                                 w[0] * a[1] + w[1] * c1[1] + w[2] * c2[1] + w[3] * b[1]))
+                pts = _even(fine, seg)
+            for j in range(1, seg + 1):
+                if last and j == seg:
+                    break
+                out.append(pts[j] if j < seg else self.points[(k + 1) % n])
+                if j == seg and marks is not None:
+                    marks.append(len(out) - 1)
         return out
 
     def pen_fillet_max(self, i):
