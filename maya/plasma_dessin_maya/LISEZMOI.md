@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.39.0)
+# PLASMA · Force Lines (v0.39.1)
+
+Fait en v0.39.1 (essai de la 0.39.0) : Round posé sur le scan (ses coins cliqués ne sont pas sur sa ligne : chaque point de ses arrondis prend sa place à côté du coin cliqué le plus proche, il flottait de 0,8 cm), rayon de Round borné au plus grand que ses coins admettent ; un point déplacé de son clic (Maj en Arcs) prend aussi sa place ; message de Lazy ; boucle Freehand sans coude à la jonction. 467 tests.
 
 Fait en v0.39.0 (choix de Romain sur les maquettes, 7 déc 5 h 31) : Draw Curve a une rangée **Mode** dans la palette :
 - **Points** : le mode d'avant (la courbe passe par chaque clic ; Auto Path reste ici) ;

@@ -175,3 +175,64 @@ class ModeSwitch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Fixes0391(unittest.TestCase):
+    """v0.39.1, PC test of 0.39.0 on the head."""
+
+    def test_round_radius_clamped(self):
+        s, _ = curve("rounded")
+        for x, y in ((40, 40), (240, 40), (240, 200)):
+            click(s, x, y)
+        p = s.pending
+        p.set_bevel_from((-50.0, 50.0))
+        self.assertLessEqual(p.bevel_radius(), p.round_max() + 1e-12)
+        self.assertAlmostEqual(p.bevel, p.bevel_radius())
+
+    def test_round_points_anchored_on_a_scan(self):
+        from plasma_dessin.core.surface import Lifter, UV
+        from tests.test_core import Pointer, project
+        from test_v0380_pose3d import EYE, Field
+        s, scene = curve("rounded")
+        lf = Lifter(offset=0.1)
+        lf.set_surface(Field(lambda x, y: 0.05 * x), "field")
+        lf.set_frame("+Z")
+        lf.view = (EYE, (0.0, 0.0, -1.0), False)
+        scene.lifter = lf
+
+        def e(x, y):
+            u = (x / SCALE, y / SCALE)
+            return Pointer((x, y), UV(u, (u[0], u[1], 0.05 * u[0]), (0.0, 0.0, 1.0)), project)
+        for x, y in ((40, 40), (240, 40), (240, 200), (40, 200)):
+            s.on_move(e(x, y))
+            s.on_press(e(x, y))
+            s.on_release(e(x, y))
+        s.overlay()
+        line, _ = s.pending.polyline()
+        self.assertTrue(all(lf.anchor(q) is not None for q in line))
+        for q in line:
+            a = lf.anchor(q)[0]
+            self.assertAlmostEqual(a[2], 0.05 * a[0], places=3)
+
+    def test_lazy_says_lazy(self):
+        s, _ = curve("lazy")
+        pts = [(40 + 4 * k, 120 + 50 * math.sin(k / 15.0)) for k in range(80)]
+        s.on_move(ev(*pts[0]))
+        s.on_press(ev(*pts[0]))
+        for q in pts[1:]:
+            s.on_move(ev(*q))
+        s.on_release(ev(*pts[-1]))
+        self.assertIn("Lazy", s.message)
+
+    def test_freehand_loop_smooth_at_its_join(self):
+        from plasma_dessin.core.session import FREEHAND
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from test_v0386_loops import loop
+        s, _ = new_session(grid_snap=False)
+        s.set_tool(FREEHAND)
+        loop(s)
+        line, closed = s.pending.polyline()
+        self.assertTrue(closed)
+        n = len(line)
+        worst = max(angle(line[i - 1], line[i], line[(i + 1) % n]) for i in range(n))
+        self.assertLess(worst, 25.0)

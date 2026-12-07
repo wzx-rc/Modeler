@@ -316,7 +316,10 @@ class Pending:
 
     def bevel_radius(self):
         if self.kind == CURVE:
-            return max(0.0, self.bevel)      # v0.39.0 Rounded Polyline: one radius for its corners
+            # v0.39.0 Rounded Polyline: one radius for its corners; v0.39.1 (PC
+            # test: 1.45 cm pulled for a corner taking 1.32): no more than the
+            # widest corner takes
+            return max(0.0, min(self.bevel, self.round_max()))
         if self.kind == BEVEL:
             if len(self.points) < 3:
                 return 0.0
@@ -349,6 +352,18 @@ class Pending:
         if self.kind == BEVEL and len(self.points) == 3 and self.bevel <= 0:
             self.bevel = self._corner_frame()[3] * 0.35
 
+    def round_max(self):
+        """Largest radius a corner of the Rounded Polyline takes (half its sides)."""
+        n = len(self.points)
+        best = 0.0
+        for k in range(n) if self.closed else range(1, n - 1):
+            a, c, b = self.points[k - 1], self.points[k], self.points[(k + 1) % n]
+            theta = geo.corner_angle(a, c, b)
+            if theta is None or theta < 1e-3 or abs(theta - math.pi) < 1e-3:
+                continue
+            best = max(best, 0.5 * min(geo.dist(a, c), geo.dist(b, c)) * math.tan(theta / 2.0))
+        return best if best > 0 else float("inf")
+
     def _round_frame(self):
         """Rounded Polyline: (corner, bisector, angle, max radius) of the corner
         that carries the radius grip (the 2nd point; the 1st of a closed one)."""
@@ -375,6 +390,7 @@ class Pending:
                 c, u, theta, _ = fr
                 t = (pos[0] - c[0]) * u[0] + (pos[1] - c[1]) * u[1]
                 self.bevel = max(0.0, t / (1.0 / math.sin(theta / 2.0) - 1.0))
+                self.bevel = self.bevel_radius()
             return
         if self.kind == BEVEL:
             c, u, theta, rmax = self._corner_frame()
@@ -2459,6 +2475,11 @@ class Session:
             # v0.38.6 (PC test of 0.38.4: a Freehand stroke back on its start
             # stayed open): the stroke is a loop, its two ends one point.
             ctrl = list(ctrl)
+            # v0.39.1 (PC test: a 148 deg kink where the loop closed): the join
+            # point between the two controls beside it, the loop goes on smooth
+            if "start" not in p.refs:
+                a, b = ctrl[1], ctrl[-2]
+                ctrl[0] = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5)
             ctrl[-1] = ctrl[0]
             p.closed = True
             p.refs.pop("end", None)
@@ -2530,10 +2551,11 @@ class Session:
             q.refs[len(pts) - 1] = refs["end"]
         q.sync()
         self._anchor_from_stroke(q.points, g.get("mouse") or g["raw"])
-        self.message = ("Draw Curve, Auto Path: %d points  ·  click: next point  ·  drag a point or its "
-                        "handles to correct  ·  W" % len(pts)) if not loop else (
-            "Draw Curve, Auto Path: closed loop of %d points  ·  drag a point or its handles to correct  ·  W"
-            % len(pts))
+        how = "Lazy Stroke" if lazy else "Auto Path"
+        self.message = ("Draw Curve, %s: %d points  ·  click: next point  ·  drag a point or its "
+                        "handles to correct  ·  W" % (how, len(pts))) if not loop else (
+            "Draw Curve, %s: closed loop of %d points  ·  drag a point or its handles to correct  ·  W"
+            % (how, len(pts)))
 
     def _lazy_move(self, g, ev):
         """v0.39.0 Lazy Stroke: the pen stays still until the mouse is a rope
@@ -2555,6 +2577,31 @@ class Session:
                 g["raw"].append(pw)
                 g["screen"].append(ps)
         g["rope"] = (pw, tuple(ev.world))
+
+    def _anchor_derived(self, p):
+        """v0.39.1 (PC test of 0.39.0: a Rounded Polyline had no anchor, its
+        clicked corners are not on its line, and floated 0.8 cm off the scan):
+        a point of the line, or a point moved off its click (Shift in Tangent
+        Arcs), without a place on the scan takes it beside the nearest clicked
+        point, at its depth (Lifter.place_near)."""
+        lf = getattr(self.scene, "lifter", None)
+        if (p is None or p.kind != CURVE or lf is None or getattr(lf, "place_near", None) is None
+                or not self._on_scan()):
+            return
+        try:
+            known = [(q, lf.anchor(q)) for q in p.points]
+        except Exception:  # noqa: BLE001
+            return
+        known = [(q, a) for q, a in known if a is not None]
+        if not known:
+            return
+        todo = [q for q in p.points if lf.anchor(q) is None]
+        if p.mode == "rounded":
+            todo += [q for q in p.polyline()[0] if lf.anchor(q) is None]
+        for q in todo:
+            c, a = min(known, key=lambda k: (k[0][0] - q[0]) ** 2 + (k[0][1] - q[1]) ** 2)
+            p3 = lf.place_near(q, a[0])
+            lf.remember(tuple(q), p3 or a[0], a[1])
 
     def _anchor_line(self, line, raw, every=4):
         """v0.38.8 (PC test of 0.38.7: every point of the Freehand line anchored
@@ -2942,6 +2989,7 @@ class Session:
 
     # ------------------------------------------------------------ sorties
     def export(self, p):
+        self._anchor_derived(p)
         pts, closed = p.polyline()
         data = {
             "type": p.kind,
@@ -4345,6 +4393,7 @@ class Session:
                     ov.handles.append((hp, "grip" if hot[0] == "curve" else "hot"))
             ov.badges.append((_badge_anchor(p), str(p.segments)))
         elif p is not None:
+            self._anchor_derived(p)
             line, closed = p.polyline()
             ov.pending_line, ov.pending_closed = line, closed
             if p.kind == CIRCLE and len(p.points) == 2:
