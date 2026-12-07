@@ -288,7 +288,8 @@ def current_overlay():
         if lifter.air:
             ov.tool_label += "  ·  on the %s" % c.air_label()
         else:
-            ov.tool_label += "  ·  on %s, %s" % (lifter.name.split("|")[-1], lifter.frame.label)
+            ov.tool_label += "  ·  on %s" % lifter.name.split("|")[-1] + \
+                ("" if c.side_free else ", %s" % lifter.frame.label)
         if lifter.air:
             ov.plane_grid = c._grid
             ov.plane_quad = c._quad
@@ -462,6 +463,9 @@ class Controller:
         # v0.24.0, QUAD MESH: holding loops on both sides of the lines drawn inside a
         # shape (0 = none), and wanted length of a quad's side (0 = auto).
         self.auto_side = True       # v0.27.0: a new drawing on a scan takes the side under the cursor
+        # v0.40.9 (Romain, 7 déc 12 h 37 : « Enlève le fait qu'il y ait un côté auto ou un
+        # plan -X etc, on n'a pas besoin de ça ») : WZX Retopo, no side shown nor limiting.
+        self.side_free = False
         self.join_rounding = 4      # v0.25.0, Thickness on a scan: segments of a 90 degree rounding
         self.fill_support = 0.0
         self.fill_size = 0.0
@@ -984,6 +988,11 @@ class Controller:
         n = hit[1]
         if n[0] * d[0] + n[1] * d[1] + n[2] * d[2] > 0:
             n = (-n[0], -n[1], -n[2])
+        if self.side_free:
+            # v0.40.9: the drawing is kept flat as seen from the view, not from
+            # the surface under the first click (a shape on the front of a sphere
+            # begun on its flank was kept from the side, and folded).
+            n = (-d[0], -d[1], -d[2])
         side = surf_core.side_facing(n)
         if side != lf.frame.name:
             lf.set_frame(side)
@@ -1521,7 +1530,7 @@ class Controller:
                 if not ids:
                     axis = lifter.frame.name if lifter.active else "+Y"
                     ids = [c["id"] for c in self.scene.components()
-                           if (c.get("axis", "+Y") == axis or not lifter.active)
+                           if (c.get("axis", "+Y") == axis or not lifter.active or self.side_free)
                            and self.scene.container_of(c["id"]) is None]
                 if not ids:
                     self.session._warn("Select a Path Container to fill it (or update its mesh), "
@@ -1652,12 +1661,17 @@ class Controller:
         if lifter.scan is None and (lifter.air or self._lines_in_air(comps)):
             # v0.23.0: lines on several planes (no scan): a 3D surface between them.
             return self._fill_air(comps, rings, respect_segments, only, name, container)
+        on_scan = lifter.scan is not None and lifter.plane is None and lifter.active
+        if on_scan and self.side_free and comps and any(c.get("axis", "+Y") != lifter.frame.name
+                                                        for c in comps):
+            # v0.40.9: WZX Retopo, every line whatever the side it was kept from:
+            # filled on their own plane, laid on the scan.
+            return self._fill_scan_plane(comps, rings, respect_segments, only, name, container)
         if lifter.active:
             # Seule la face de l'axe courant : le dessus et le dessous d'une pièce
             # se superposent vus dans l'axe, ils se remplissent séparément.
             comps = [c for c in comps if c.get("axis", "+Y") == lifter.frame.name]
         support, size = getattr(self, "_fill_opts", (self.fill_support, self.fill_size))
-        on_scan = lifter.scan is not None and lifter.plane is None and lifter.active
         if on_scan and air_core.side_on(comps, self._comps3(comps)):
             # v0.40.8: drawn round the scan, the shape folds seen in its axis.
             return self._fill_scan_plane(comps, rings, respect_segments, only, name, container)

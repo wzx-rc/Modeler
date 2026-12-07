@@ -4,8 +4,8 @@ Utilisation dans Maya :
     import plasma_dessin
     plasma_dessin.show()
 """
-__version__ = "0.40.8"
-RETOPO_VERSION = "0.1.8"     # WZX Retopo, the simple palette (v0.40.0)
+__version__ = "0.40.9"
+RETOPO_VERSION = "0.1.9"     # WZX Retopo, the simple palette (v0.40.0)
 
 
 def show():

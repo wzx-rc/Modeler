@@ -481,17 +481,15 @@ class RetopoPalette(MayaQWidgetDockableMixin, QtWidgets.QWidget):
     # ------------------------------------------------------------ engine
     def _setup_engine(self):
         """What the simple palette leaves out is set once: no grid snapping,
-        side of the scan by the surface under the cursor, Segments 6."""
+        no side on the scan (kept from the view, never shown), Segments 6."""
         s = self.session.settings
         s.grid_snap = False
         s.curve_auto = False
         s.edit_after_draw = True     # v0.40.3: a drawing done -> edit mode, click a tool to draw again
         if self.session.pending is None:
             self.session.drawing = False
-        try:
-            self.ctrl.set_auto_side(True)
-        except Exception:  # noqa: BLE001
-            self.ctrl.auto_side = True
+        self.ctrl.auto_side = True
+        self.ctrl.side_free = True     # v0.40.9: no side (Auto, -X...) shown nor limiting
         if self.session.pending is None:
             self.session.set_draw_segments(self._seg_default)
         self.session.message = ""      # the hint line under the tools says what to do

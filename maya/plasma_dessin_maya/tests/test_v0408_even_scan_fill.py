@@ -130,5 +130,28 @@ class ScanFill(unittest.TestCase):
         assembly.fill_regions(c2)
 
 
+
+
+class SideFree(unittest.TestCase):
+    """v0.40.9 (Romain, 12 h 37 : « Enlève le fait qu'il y ait un côté auto ou un
+    plan -X etc ») : WZX Retopo shows no side and is not limited by one."""
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def src(self, name):
+        with open(os.path.join(self.ROOT, "plasma_dessin", "maya_tool", name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_palette_sets_side_free(self):
+        self.assertIn("self.ctrl.side_free = True", self.src("retopo_ui.py"))
+        self.assertNotIn("set_auto_side", self.src("retopo_ui.py"))
+
+    def test_controller_side_free(self):
+        c = self.src("controller.py")
+        self.assertIn("self.side_free = False", c)
+        self.assertIn('("" if c.side_free else', c)           # no side in the viewport label
+        self.assertIn("n = (-d[0], -d[1], -d[2])", c)           # kept from the view
+        self.assertIn("or self.side_free)", c)                  # container: every side
+
+
 if __name__ == "__main__":
     unittest.main()
