@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.16.2"
+VERSION = "0.16.3"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -3508,6 +3508,7 @@ class RtNet(object):
         taking its half (and the rest of its spans after the arc)."""
         self.fillet_dots = {}
         self._uses = None
+        fixed = {}  # curve: (fillet point at one end, spans of its arc held there)
         for i, N in self.nodes.items():
             r = float(N.get("r") or 0.0)
             if r <= 0:
@@ -3526,8 +3527,10 @@ class RtNet(object):
                 continue
             fs = max(2, int(N.get("fs") or RT_FILLET_SEGS))
             half = [fs // 2, fs - fs // 2]
-            # each curve keeps one span after its part of the arc at least
-            half = [min(h, max(0, self.edges[e]["n"] - 1)) for h, (e, _) in zip(half, runs)]
+            # each curve keeps one span after its part of the arc at least (and after the
+            # arc of a fillet already at its other end)
+            held = [fixed.get(e, (None, 0))[1] for e, _ in runs]
+            half = [min(h, max(0, self.edges[e]["n"] - 1 - k)) for h, (e, _), k in zip(half, runs, held)]
             fs = half[0] + half[1]
             C = runs[0][1][0]
             T = []
@@ -3562,8 +3565,20 @@ class RtNet(object):
                 rest = np.vstack([head[-1:], L[jk:]])
                 newL = np.vstack([head, L[jk:]])
                 n_rest = E["n"] - half[side]
-                pts = np.vstack([arc, _rt_resample(rest, max(1, n_rest))[1:]]) if half[side] else \
-                    np.vstack([arc[:1], _rt_resample(rest, E["n"])[1:]])
+                o, k = fixed.get(e, (None, 0))
+                if o is not None and o != i:
+                    # a fillet at the other end too: its arc's points kept, the spans between
+                    prev = c["pts"] if E["a"] == i else c["pts"][::-1]
+                    keep = prev[len(prev) - 1 - k:]
+                    To = keep[0]
+                    R = L[jk:]
+                    m = int(np.argmin(np.linalg.norm(R - To, axis=1))) if len(R) else 0
+                    mid = _rt_resample(np.vstack([head[-1:], R[:m], To[None]]), max(1, n_rest - k))
+                    pts = np.vstack([arc if half[side] else arc[:1], mid[1:], keep[1:]])
+                else:
+                    pts = np.vstack([arc, _rt_resample(rest, max(1, n_rest))[1:]]) if half[side] else \
+                        np.vstack([arc[:1], _rt_resample(rest, E["n"])[1:]])
+                fixed[e] = (i, half[side])
                 dots += list(arc) if side == 0 else list(arc[1:])
                 if E["a"] != i:
                     newL, pts = newL[::-1], pts[::-1]
@@ -3647,14 +3662,39 @@ class RtNet(object):
         if got is None:
             return False
         es = got[0]
-        fs = max(2, int(N.get("fs") or RT_FILLET_SEGS))
         ok = True
-        for e, h in zip(es, (fs // 2, fs - fs // 2)):
-            while e in self.edges and self.edges[e]["n"] < h + 1:
+        for e in es:
+            E = self.edges.get(e)
+            if E is None:
+                continue
+            o = E["b"] if E["a"] == i else E["a"]
+            need = self._fillet_half(i, e) + self._fillet_half(o, e) + 1
+            while e in self.edges and self.edges[e]["n"] < need:
                 if not self.spans(e, 1):
                     ok = False
                     break
         return ok
+
+    def _fillet_half(self, i, e):
+        """The spans of fillet point i's arc on its curve e (0 when i is
+        not a fillet point of e)."""
+        N = self.nodes.get(i)
+        if N is None or not float(N.get("r") or 0.0) > 0:
+            return 0
+        got = self.fillet_pair(i)
+        if got is None or e not in got[0]:
+            return 0
+        fs = max(2, int(N.get("fs") or RT_FILLET_SEGS))
+        return (fs // 2, fs - fs // 2)[got[0].index(e)]
+
+    def fillets_room(self):
+        """Every fillet point given the spans its arc needs (fillet_spans):
+        True when a curve's count changed."""
+        before = {k: E["n"] for k, E in self.edges.items()}
+        for i in list(self.nodes):
+            if float(self.nodes[i].get("r") or 0.0) > 0:
+                self.fillet_spans(i)
+        return any(self.edges[k]["n"] != n for k, n in before.items() if k in self.edges)
 
     def _faces(self):
         """The net's loops: for every curve taken one way, the curves that
@@ -4236,8 +4276,14 @@ class RtNet(object):
         spans are made grids when they can be: the curves just drawn
         (`prefer`) follow the ones that were there."""
         prefer = set(prefer)
+        roomed = False
         for _ in range(40):
             self.solve(surf)
+            if not roomed:
+                # the fillets' arcs get the spans they need (a curve rounded at both ends: both)
+                roomed = True
+                if self.fillets_room():
+                    continue
             if split and self._four_sides():
                 continue
             moved = False
