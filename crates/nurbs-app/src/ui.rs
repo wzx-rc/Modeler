@@ -881,6 +881,14 @@ fn sdf_controls(ui: &mut Ui, st: &mut AppState) {
         st.settings.sdf_raymarch = !on;
         st.save_settings();
     }
+    // its resolution (Romain 8 Dec., 11 h 19): every pixel, one in 2, one in 4
+    for (k, label) in [(1u32, "1:1"), (2, "1:2"), (4, "1:4")] {
+        let lit = st.settings.sdf_ray_scale == k;
+        if chip(ui, None, label, lit, "The raymarch's resolution: lower is faster, softer").clicked() && !lit {
+            st.settings.sdf_ray_scale = k;
+            st.save_settings();
+        }
+    }
 }
 
 /// The component modes (like Plasticity): Vertex, Edge, Face, Object, the
@@ -3124,7 +3132,7 @@ fn context_bar_at(st: &AppState) -> Option<egui::Pos2> {
     let vr = st.view_rect;
     // below the hint line at the top of the view (a group's bar goes above it)
     let room = if st.shown_group().is_some() { 126.0 } else { 84.0 };
-    Some(pos2(((x0 + x1) * 0.5).clamp(vr[0] + 120.0, vr[2] - 120.0), (top - 16.0).clamp(vr[1] + room, vr[3] - 40.0)))
+    Some(pos2(((x0 + x1) * 0.5).clamp(vr[0] + 120.0, (vr[2] - 120.0).max(vr[0] + 120.0)), (top - 16.0).clamp(vr[1] + room, (vr[3] - 40.0).max(vr[1] + room))))
 }
 
 fn context_bar(ctx: &egui::Context, st: &mut AppState) {
@@ -4700,6 +4708,14 @@ fn object_rows(ui: &mut Ui, st: &mut AppState, ob: &nurbs_kernel::Object, indent
     let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click_and_drag());
     let r = Rect::from_min_max(pos2(full.min.x + pad, full.min.y), full.max);
     ui.ctx().data_mut(|d| d.insert_temp(Id::new(("object-row", ob.id)), r.center()));
+    // its shapes' place for the floating Sub Outliner (their own rows, when
+    // drawn below, take it over)
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|d| {
+        for m in &ob.members {
+            d.insert_temp(Id::new(("row-rect", *m)), (r, pass));
+        }
+    });
     // dragged onto another Object: merged into it; a row dropped here: into this one
     resp.dnd_set_drag_payload(RowDrag { shapes: ob.members.clone() });
     drag_ghost(ui, &resp, &ob.name);
@@ -4964,7 +4980,7 @@ fn tree_row(ui: &mut Ui, st: &mut AppState, f: &Feature, ops: usize, focused: bo
     let (r, resp) = ui.allocate_exact_size(vec2(w, if sub { 24.0 } else { 28.0 }), if member { Sense::click_and_drag() } else { Sense::click() });
     ui.ctx().data_mut(|d| {
         d.insert_temp(Id::new(("row", f.id)), r.center());
-        d.insert_temp(Id::new(("row-rect", f.id)), r);
+        d.insert_temp(Id::new(("row-rect", f.id)), (r, ui.ctx().cumulative_pass_nr()));
     });
     if member {
         // a shape of an Object dragged onto another Object (or one of its
@@ -5648,7 +5664,11 @@ fn components_column(ctx: &egui::Context, st: &mut AppState, at: egui::Pos2, hei
     // basse pour qu'elle s'aligne avec le début de la liste… qu'on
     // comprenne que ce sont des sous-composants"): its title by the row,
     // the island's top at the group's header just above it
-    let row = ctx.data(|d| d.get_temp::<Rect>(Id::new(("row-rect", id))));
+    // a row drawn this pass or the one before only: a row kept from an
+    // earlier layout put it at the screen's bottom (Romain 8 Dec., 11 h 08:
+    // "La fenêtre tombe en bas")
+    let pass = ctx.cumulative_pass_nr();
+    let row = ctx.data(|d| d.get_temp::<(Rect, u64)>(Id::new(("row-rect", id)))).filter(|(_, p)| pass.saturating_sub(*p) <= 1).map(|(r, _)| r);
     let screen = ctx.content_rect();
     let y = row.map(|r| (r.min.y - 30.0).max(at.y)).unwrap_or(at.y).min(screen.max.y - 160.0).max(at.y);
     let height = (height - (y - at.y)).max(140.0);
@@ -7414,6 +7434,8 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
             st.edge_sel.clear();
             st.face_sel.clear();
             st.vert_sel.clear();
+        } else if st.workspace == Workspace::Sdf && st.sel_mode == SelMode::Object && st.sdf_leave() {
+            // out of the SDF object entered: the whole object picked
         } else if st.leave_object() {
             // out of the Object entered: the whole Object picked
         } else {

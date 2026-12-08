@@ -716,3 +716,24 @@ fn sdf_hit(i: SOut) -> SHit {
     return out;
 }
 
+
+// at a lower resolution (Romain 8 Dec., 11 h 19: 1:2, 1:4): the colour and
+// the depth into their own targets, scaled up onto the view by `sdf_up.wgsl`
+struct SLow {
+    @location(0) color: vec4<f32>,
+    @location(1) z: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment fn fs_sdf_low(i: SOut) -> SLow {
+    let h = sdf_hit(i);
+    if (h.mask == 0u) {
+        discard;
+    }
+    let d = clamp(h.m.clip.z / max(h.m.clip.w, 1e-6), 0.0, 1.0);
+    var out: SLow;
+    out.color = vec4<f32>(shade(h.m), 1.0);
+    out.z = vec4<f32>(d, 0.0, 0.0, 1.0);
+    out.depth = d;
+    return out;
+}

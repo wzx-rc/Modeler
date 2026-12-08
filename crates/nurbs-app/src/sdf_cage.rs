@@ -100,18 +100,8 @@ pub fn corner_edges(c: usize) -> Vec<usize> {
     (0..12).filter(|e| cage::edge_faces(*e).iter().all(|f| fs.contains(f))).collect()
 }
 
-/// Maya's combos on a set: plain replaces, Shift toggles, Ctrl takes
-/// away, Ctrl + Shift adds. The one clicked ends up last when it is in.
-pub fn combo(set: &mut Vec<usize>, k: usize, shift: bool, ctrl: bool) {
-    let has = set.contains(&k);
-    set.retain(|x| *x != k);
-    match (shift, ctrl) {
-        (false, false) => *set = vec![k],
-        (true, false) if has => {}
-        (_, true) if !shift => {}
-        _ => set.push(k),
-    }
-}
+/// Maya's combos (the common ones, `select.rs`).
+pub use crate::select::combo;
 
 impl AppState {
     /// The SDF tab in Vertex, Face or Edge mode: the picked Cube's parts.
@@ -297,6 +287,64 @@ impl AppState {
                     self.sdf_cells.clear();
                     self.sdf_extrude = None;
                 }
+            }
+        }
+    }
+
+    /// A rectangle in Vertex, Edge or Face mode (Maya's combos, the common
+    /// ones): the picked Cube's or Cylinder's corners, edges (by their
+    /// middle or a point of the rim) and faces (by their middle, a
+    /// Cylinder's side by a point round it) inside it, seen or not; nothing
+    /// picked: the shape under the rectangle's middle.
+    pub fn sdf_parts_marquee(&mut self, a: [f32; 2], b: [f32; 2], shift: bool, ctrl: bool) {
+        let (lo, hi) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
+        let v = self.view();
+        let inside = |q: Vec3| v.project(q).is_some_and(|s| s[0] >= lo[0] && s[0] <= hi[0] && s[1] >= lo[1] && s[1] <= hi[1]);
+        if self.sdf_picked().is_none() {
+            if let Some((id, n)) = self.sdf_pick_at([(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5]) {
+                self.sdf_sel = Some((id, n));
+                self.selection = vec![id];
+            }
+        }
+        let mut got: Vec<usize> = vec![];
+        if let Some((_, _, sh, m)) = self.sdf_cube() {
+            let pl = planes_of(&sh);
+            let (faces, edges) = cube_lines(&sh, &m);
+            match self.sel_mode {
+                SelMode::Vertex => {
+                    if let Some(cs) = cage::corners(&pl) {
+                        got = (0..8).filter(|i| inside(m.transform_point3(cs[*i]))).collect();
+                    }
+                }
+                SelMode::Edge => got = (0..12).filter(|e| inside(((edges[*e][0] + edges[*e][1]) * 0.5).as_vec3())).collect(),
+                _ => got = (0..6).filter(|f| inside((faces[*f].iter().copied().sum::<DVec3>() * 0.25).as_vec3())).collect(),
+            }
+        } else if let Some((_, _, sh, _, m)) = self.sdf_cyl() {
+            let any = |pts: Vec<Vec3>| pts.into_iter().any(|q| inside(m.transform_point3(q)));
+            match self.sel_mode {
+                SelMode::Edge => got = (0..2).filter(|e| any(crate::sdf_cyl::rim(&sh, *e))).collect(),
+                SelMode::Face => {
+                    got = (0..3)
+                        .filter(|f| match f {
+                            0 => inside(m.transform_point3(Vec3::Y * sh.size.y)),
+                            1 => inside(m.transform_point3(-Vec3::Y * sh.size.y)),
+                            _ => any(crate::sdf_cyl::rim(&sh, 0).iter().zip(crate::sdf_cyl::rim(&sh, 1)).map(|(t, b)| (*t + b) * 0.5).collect()),
+                        })
+                        .collect()
+                }
+                _ => {}
+            }
+        } else {
+            return;
+        }
+        if !shift && !ctrl {
+            self.sdf_cells.clear();
+        }
+        self.sdf_extrude = None;
+        crate::select::combo_all(self.sdf_set(), &got, shift, ctrl);
+        if self.sel_mode == SelMode::Edge {
+            if let Some(k) = self.sdf_edge() {
+                self.sdf_chamfer = self.sdf_cube().map(|c| c.2.edge_radius(k) < 0.0).unwrap_or(self.sdf_chamfer);
             }
         }
     }

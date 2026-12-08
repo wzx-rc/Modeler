@@ -18,7 +18,7 @@
 //! shows the picked shape's settings.
 
 use crate::meshes::size;
-use crate::state::{AppState, Handle, Tool};
+use crate::state::{AppState, Handle, SelMode, Tool};
 use forme_core::{CombineMode, NodeId, NodeKind, NodeSpec, PrimKind, Scene, Shape};
 use glam::{DQuat, DVec3, Mat4, Quat, Vec3};
 use nurbs_kernel::mesh::{MeshKind, SdfModel};
@@ -403,16 +403,39 @@ impl AppState {
         Some((f.id, n))
     }
 
-    /// A click in the SDF tab: the shape under the pointer, else the
-    /// element as in Object mode, else nothing.
-    pub fn sdf_click(&mut self, p: [f32; 2]) {
+    /// A click in the SDF tab (Romain 8 Dec., 11 h 11: "prendre un SDF
+    /// object comme une entité, avec son propre transform"): an SDF object
+    /// is taken whole, as an Object of the Forme tab, its gizmo its own
+    /// transform, moving all its shapes; a double-click enters it (its
+    /// shapes one by one, as long as one of them is picked; Esc or a click
+    /// off it: the whole object again). Maya's combos on objects.
+    pub fn sdf_click(&mut self, p: [f32; 2], shift: bool, ctrl: bool, double: bool) {
+        let open = self.sdf_sel.map(|s| s.0);
         if let Some((id, n)) = self.sdf_pick_at(p) {
-            self.sdf_sel = Some((id, n));
-            self.selection = vec![id];
-            return;
+            if double || (open == Some(id) && !shift && !ctrl) {
+                if open != Some(id) {
+                    let name = self.doc.feature(id).map(|f| f.name.clone()).unwrap_or_default();
+                    self.toast(&format!("In {name}: its shapes one by one · Esc: the whole object"), false);
+                }
+                self.sdf_sel = Some((id, n));
+                self.selection = vec![id];
+                self.group_sel = None;
+                return;
+            }
         }
         self.sdf_sel = None;
-        self.selection = self.pick_object(p).map(|id| vec![id]).unwrap_or_default();
+        let got = self.pick_object(p).map(|id| self.pick_ids(id)).unwrap_or_default();
+        self.group_sel = None;
+        crate::select::combo_all(&mut self.selection, &got, shift, ctrl);
+    }
+
+    /// Out of the SDF object entered: the object whole again.
+    pub fn sdf_leave(&mut self) -> bool {
+        let Some((id, _)) = self.sdf_sel.take() else { return false };
+        if self.sel_mode == SelMode::Object {
+            self.selection = vec![id];
+        }
+        true
     }
 
     /// A shape of this kind added: into the SDF object worked on (on top of

@@ -77,11 +77,20 @@ pub struct Settings {
     /// mieux avant"). The mesh stays for picking either way.
     #[serde(default)]
     pub sdf_raymarch: bool,
+    /// The raymarch's resolution: 1 every pixel, 2 a pixel in 2 each way,
+    /// 4 one in 4 (Romain 8 Dec., 11 h 19: "la correction par résolution
+    /// seulement… 1:1 / 1:2 / 1:4"); scaled up onto the view.
+    #[serde(default = "ray_scale_default")]
+    pub sdf_ray_scale: u32,
+}
+
+fn ray_scale_default() -> u32 {
+    2
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { light: false, grid: true, origin: true, snap: true, step: 1.0, points: true, show_tree: true, help: true, sub_fixed: false, tab_anim: true, nav: cfg!(target_os = "ios"), mirror_bar: false, mirror_plane: true, select_through: true, ui_scale: 1.0, move_normal: false, history_off: cfg!(target_os = "ios"), scale_legacy: false, show_scopes: false, sdf_raymarch: false }
+        Settings { light: false, grid: true, origin: true, snap: true, step: 1.0, points: true, show_tree: true, help: true, sub_fixed: false, tab_anim: true, nav: cfg!(target_os = "ios"), mirror_bar: false, mirror_plane: true, select_through: true, ui_scale: 1.0, move_normal: false, history_off: cfg!(target_os = "ios"), scale_legacy: false, show_scopes: false, sdf_raymarch: false, sdf_ray_scale: 2 }
     }
 }
 

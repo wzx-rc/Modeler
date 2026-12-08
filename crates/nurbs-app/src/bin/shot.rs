@@ -93,7 +93,12 @@ impl Harness {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let st = AppState::new(Doc::default(), "Untitled", Kernel::start(None));
-        Harness { gpu, drawer, ctx, st, t: 0.0, size: [1600.0, 900.0], ppp: 2.0, pending: vec![], out: out.to_string(), mods: Modifiers::NONE, pending_tex: Default::default() }
+        // FORME_SHOT_SIZE="w,h" (points): another window size (a portrait screen)
+        let size = std::env::var("FORME_SHOT_SIZE").ok().and_then(|v| {
+            let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (p.len() == 2).then(|| [p[0], p[1]])
+        }).unwrap_or([1600.0, 900.0]);
+        Harness { gpu, drawer, ctx, st, t: 0.0, size, ppp: 2.0, pending: vec![], out: out.to_string(), mods: Modifiers::NONE, pending_tex: Default::default() }
     }
 
     /// A new app state on this document (its own kernel process).
@@ -108,6 +113,8 @@ impl Harness {
         self.st.settings.tab_anim = false;
         // SDF objects drawn from their mesh, as before the raymarcher
         self.st.settings.sdf_raymarch = std::env::var("FORME_SDF_RAY").is_ok();
+        // FORME_SDF_RAY_SCALE: the raymarch at 1:1, 1:2 (default) or 1:4
+        self.st.settings.sdf_ray_scale = std::env::var("FORME_SDF_RAY_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
         self.ctx = egui::Context::default();
         theme::install(&self.ctx);
         self.pending_tex = Default::default();
@@ -15944,7 +15951,7 @@ fn sdf_7dec(h: &mut Harness) {
     // the sphere's row in the Sub Outliner dragged onto A's row
     let items = h.st.element_items(b);
     let rect_of = |h: &Harness, it: nurbs_app::common::Item| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("item-rect", it))));
-    let row_of = |h: &Harness, id: u32| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("row-rect", id))));
+    let row_of = |h: &Harness, id: u32| h.ctx.data(|d| d.get_temp::<(egui::Rect, u64)>(egui::Id::new(("row-rect", id))).map(|(r, _)| r));
     let drag_rows = |h: &mut Harness, from: Pos2, to: Pos2, shot: &str| {
         h.press(from, true);
         for i in 1..=12 {

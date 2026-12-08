@@ -532,6 +532,8 @@ pub struct Frame<'a> {
     /// The part coloured by its distance to the reference: the range and
     /// the tolerance (mm).
     pub deviation: Option<(f32, f32)>,
+    /// The raymarch's resolution: 1 every pixel, 2 or 4 one in 2 or 4.
+    pub sdf_scale: u32,
     pub paint: &'a [egui::ClippedPrimitive],
     pub textures: &'a mut egui::TexturesDelta,
 }
@@ -542,6 +544,16 @@ pub enum RefDraw {
     Hidden,
     Solid,
     Ghost,
+}
+
+/// The raymarch's own targets at 1 / scale of the view's size, and the bind
+/// group that reads them.
+struct LowTargets {
+    size: [u32; 2],
+    color: wgpu::TextureView,
+    z: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    bind: wgpu::BindGroup,
 }
 
 struct Targets {
@@ -598,6 +610,13 @@ pub struct Renderer {
     sdf_layout: wgpu::BindGroupLayout,
     sdf_objs: Vec<SdfGpu>,
     sdf_bounds: Option<([f32; 3], [f32; 3])>,
+    /// The raymarch at a lower resolution: its pipeline (colour and depth
+    /// into their own targets), the pass that scales it up, its targets.
+    sdf_low: wgpu::RenderPipeline,
+    sdf_up: wgpu::RenderPipeline,
+    sdf_up_layout: wgpu::BindGroupLayout,
+    sdf_up_k: wgpu::Buffer,
+    low: Option<LowTargets>,
     /// Some face has a transparent material.
     glass: bool,
     uniforms: wgpu::Buffer,
@@ -741,7 +760,57 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        // the raymarch at a lower resolution, then scaled up
+        let sdf_low = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sdf-low"),
+            layout: Some(&sdf_pl),
+            vertex: wgpu::VertexState { module: &sdf_module, entry_point: Some("vs_sdf"), buffers: &[], compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &sdf_module,
+                entry_point: Some("fs_sdf_low"),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::R32Float, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: depth(true, wgpu::CompareFunction::Less),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let tex_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            count: None,
+        };
+        let sdf_up_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sdf-up-layout"),
+            entries: &[
+                tex_entry(0),
+                tex_entry(1),
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+            ],
+        });
+        let up_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sdf-up"), source: wgpu::ShaderSource::Wgsl(include_str!("sdf_up.wgsl").into()) });
+        let up_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sdf-up-pl"), bind_group_layouts: &[Some(&sdf_up_layout)], immediate_size: 0 });
+        let sdf_up = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sdf-up"),
+            layout: Some(&up_pl),
+            vertex: wgpu::VertexState { module: &up_module, entry_point: Some("vs_up"), buffers: &[], compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState { module: &up_module, entry_point: Some("fs_up"), targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: depth(true, wgpu::CompareFunction::Less),
+            multisample: ms,
+            multiview_mask: None,
+            cache: None,
+        });
+        let sdf_up_k = device.create_buffer(&wgpu::BufferDescriptor { label: Some("sdf-up-k"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         Renderer {
+            sdf_low,
+            sdf_up,
+            sdf_up_layout,
+            sdf_up_k,
+            low: None,
             format,
             layout,
             bg,
@@ -882,6 +951,40 @@ impl Renderer {
         self.targets = Some(Targets { size, color: tex(self.format, "view-msaa"), depth: tex(DEPTH, "view-depth") });
     }
 
+    /// The raymarch's targets at `size` (1 / scale of the view's).
+    fn ensure_low(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+        if self.low.as_ref().map(|t| t.size == size).unwrap_or(false) {
+            return;
+        }
+        let tex = |format: wgpu::TextureFormat, label: &str, sampled: bool| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: if sampled { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::RENDER_ATTACHMENT },
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let color = tex(self.format, "sdf-low-color", true);
+        let z = tex(wgpu::TextureFormat::R32Float, "sdf-low-z", true);
+        let depth = tex(DEPTH, "sdf-low-depth", false);
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sdf-up-bg"),
+            layout: &self.sdf_up_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&color) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&z) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.sdf_up_k.as_entire_binding() },
+            ],
+        });
+        self.low = Some(LowTargets { size, color, z, depth, bind });
+    }
+
     /// Draws the view and the UI into `target` (`size` pixels).
     pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, size: [u32; 2], f: Frame) {
         self.ensure_targets(device, size);
@@ -936,6 +1039,31 @@ impl Renderer {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let sd = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: f.points_to_px };
         let extra = self.egui.update_buffers(device, queue, &mut enc, f.paint, &sd);
+        // the SDF objects at a lower resolution first (1:2, 1:4), into
+        // their own colour and depth, scaled up in the view's pass
+        let scale = f.sdf_scale.max(1);
+        let low = scale > 1 && !self.sdf_objs.is_empty();
+        if low {
+            let ls = [size[0].div_ceil(scale).max(1), size[1].div_ceil(scale).max(1)];
+            self.ensure_low(device, ls);
+            queue.write_buffer(&self.sdf_up_k, 0, bytemuck::cast_slice(&[ls[0] as f32 / size[0] as f32, ls[1] as f32 / size[1] as f32, 0.0, 0.0]));
+            let t = self.low.as_ref().unwrap();
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("sdf-low"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment { view: &t.color, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
+                    Some(wgpu::RenderPassColorAttachment { view: &t.z, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }), store: wgpu::StoreOp::Store } }),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &t.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }), stencil_ops: None }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.sdf_low);
+            for o in &self.sdf_objs {
+                pass.set_bind_group(1, &o.bind, &[]);
+                pass.draw(0..36, 0..1);
+            }
+        }
         {
             let t = self.targets.as_ref().unwrap();
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -975,7 +1103,12 @@ impl Renderer {
                 }
             }
             // the SDF objects, raymarched into the same depth (opaque first)
-            if !self.sdf_objs.is_empty() {
+            if low {
+                pass.set_pipeline(&self.sdf_up);
+                pass.set_bind_group(0, &self.low.as_ref().unwrap().bind, &[]);
+                pass.draw(0..3, 0..1);
+                pass.set_bind_group(0, &self.bind, &[]);
+            } else if !self.sdf_objs.is_empty() {
                 pass.set_pipeline(&self.sdf);
                 for o in &self.sdf_objs {
                     pass.set_bind_group(1, &o.bind, &[]);

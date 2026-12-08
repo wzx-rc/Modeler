@@ -551,6 +551,7 @@ impl Drawer {
             ref_color: REF_GREY,
             xray: st.xray || editor.is_some_and(|p| p.xray),
             deviation: st.deviation_shown().map(|_| (st.dev_range as f32, st.dev_tol as f32)),
+            sdf_scale: st.settings.sdf_ray_scale.clamp(1, 4),
             paint,
             textures,
         };

@@ -845,10 +845,12 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
             let origin = ctx.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
             if let Some(h) = sdf_part_handle_at(st, origin) {
                 st.begin_sdf_part_drag(h, p2(origin));
-            } else {
+            } else if shift || ctrl || !st.begin_sdf_edge_direct(p2(origin), shift) {
                 // a drag on an edge bevels it at once (Romain 7 Dec.: "le
-                // bevel direct mode sur une arête comme dans l'espace NURBS")
-                st.begin_sdf_edge_direct(p2(origin), shift);
+                // bevel direct mode sur une arête comme dans l'espace
+                // NURBS"); elsewhere, or with Shift / Ctrl, a rectangle
+                // picks the parts (Maya's combos, as Poly's)
+                st.marquee = Some((p2(origin), p2(origin)));
             }
         }
         if resp.dragged_by(PointerButton::Primary) && st.sdf_part_drag.is_some() {
@@ -856,9 +858,17 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
                 st.update_sdf_part_drag(p2(p), ctrl);
                 st.interacting = true;
             }
+        } else if resp.dragged_by(PointerButton::Primary) {
+            if let (Some(p), Some(mq)) = (hover.or(resp.interact_pointer_pos()), st.marquee.as_mut()) {
+                mq.1 = p2(p);
+            }
         }
         if resp.drag_stopped() && st.sdf_part_drag.is_some() {
             st.end_sdf_part_drag();
+        } else if resp.drag_stopped() {
+            if let Some((a, b)) = st.marquee.take() {
+                st.sdf_parts_marquee(a, b, shift, ctrl);
+            }
         }
         if st.sdf_part_drag.is_none() && resp.clicked_by(PointerButton::Primary) {
             if let Some(p) = resp.interact_pointer_pos().or(hover) {
@@ -876,6 +886,12 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
                 let origin = ctx.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
                 if let Some(h) = handle_at(st, origin) {
                     st.begin_drag(h, p2(origin));
+                } else {
+                    // off the shape's gizmo: a rectangle over whole objects
+                    // (the object entered is left)
+                    st.sdf_sel = None;
+                    st.marquee = Some((p2(origin), p2(origin)));
+                    return;
                 }
             }
             if resp.dragged_by(PointerButton::Primary) && st.sdf_drag.is_some() {
@@ -890,7 +906,7 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
         }
         if st.sdf_drag.is_none() && st.drag.is_none() && resp.clicked_by(PointerButton::Primary) {
             if let Some(p) = resp.interact_pointer_pos().or(hover) {
-                st.sdf_click(p2(p));
+                st.sdf_click(p2(p), shift, ctrl, resp.double_clicked());
             }
             return;
         }

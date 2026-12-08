@@ -58,6 +58,7 @@ impl Drawer {
             ref_color: [0.5, 0.5, 0.5],
             xray: st.xray,
             deviation: None,
+            sdf_scale: 1,
             paint,
             textures,
         };

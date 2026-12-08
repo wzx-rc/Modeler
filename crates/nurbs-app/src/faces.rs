@@ -487,16 +487,23 @@ impl AppState {
     pub fn marquee_elements(&mut self, a: [f32; 2], b: [f32; 2], shift: bool, ctrl: bool) {
         let (lo, hi) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
         let mut ids: Vec<FeatureId> = vec![];
-        if self.model.is_some() {
+        {
             let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
             let (nx, ny) = (((w / 4.0).ceil() as usize).clamp(1, 160), ((h / 4.0).ceil() as usize).clamp(1, 160));
             let mut faces: Vec<usize> = vec![];
+            let mut meshes: Vec<FeatureId> = vec![];
             for j in 0..=ny {
                 for i in 0..=nx {
                     let s = [lo[0] + w * i as f32 / nx as f32, lo[1] + h * j as f32 / ny as f32];
                     if let Some(hit) = self.pick_at(s) {
                         if !faces.contains(&hit.face) {
                             faces.push(hit.face);
+                        }
+                    }
+                    // the meshes (Sculpt, Poly, SDF objects) in front
+                    if let Some(m) = self.pick_mesh(s, None) {
+                        if self.pick_at(s).map(|k| m.t < k.t).unwrap_or(true) && !meshes.contains(&m.id) {
+                            meshes.push(m.id);
                         }
                     }
                 }
@@ -506,6 +513,7 @@ impl AppState {
                     ids.push(self.element_of(id));
                 }
             }
+            ids.extend(meshes);
         }
         // the curves whose line runs through the rectangle
         let v = self.view();
@@ -543,19 +551,12 @@ impl AppState {
                 }
             }
         }
-        if !(shift || ctrl) {
-            self.selection.clear();
-        }
         self.group_sel = None;
-        for id in all {
-            let at = self.selection.iter().position(|x| *x == id);
-            match (ctrl, at) {
-                (true, Some(i)) => {
-                    self.selection.remove(i);
-                }
-                (false, None) => self.selection.push(id),
-                _ => {}
-            }
+        // Maya's combos, common to every tab (`select.rs`)
+        crate::select::combo_all(&mut self.selection, &all, shift, ctrl);
+        // the SDF tab: whole objects, no shape inside picked
+        if self.workspace == crate::workspace::Workspace::Sdf {
+            self.sdf_sel = None;
         }
     }
 
