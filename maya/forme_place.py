@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.16.0"
+VERSION = "0.16.1"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -3150,6 +3150,15 @@ class RtNet(object):
                                "nrm": a(pl.get("nrm", pl["n"])), "world": float(pl.get("world", RT_PLANE_WORLD))}
                       for k, pl in d.get("planes", {}).items()}
         net.holes = set(frozenset(int(e) for e in h) for h in d.get("holes", []))
+        # two straight curves between the same two points (left by a deleted point before 0.16.1): one kept
+        seen = {}
+        for e in sorted(net.edges):
+            E = net.edges[e]
+            k = (min(E["a"], E["b"]), max(E["a"], E["b"]))
+            if not E["mid"] and k in seen:
+                del net.edges[e]
+            elif not E["mid"]:
+                seen[k] = e
         net.guides = {int(g): {"pts": a(G["pts"]).reshape(-1, 3), "n": a(G.get("n", [])).reshape(-1, 3),
                                "w": float(G.get("w", 1.0))} for g, G in d.get("guides", {}).items()}
         for coll in (net.nodes, net.edges, net.planes, net.guides):
@@ -3407,6 +3416,13 @@ class RtNet(object):
             E1, E2 = self.edges[es[0]], self.edges[es[1]]
             x = E1["b"] if E1["a"] == i else E1["a"]
             y = E2["b"] if E2["a"] == i else E2["a"]
+            if x != y and self.find_edge(x, y) is not None:
+                # the two points left are joined already: no second curve over it (a loop would close on
+                # itself between them and the loop beside it would not fill)
+                del self.edges[es[0]], self.edges[es[1]]
+                self.nodes.pop(i, None)
+                self.purge(keep, planes)
+                return self.find_edge(x, y)
             if x != y:
                 mid = []  # linear: the two points left are joined straight
                 both = [k for k in E1["planes"] if k in E2["planes"]]
