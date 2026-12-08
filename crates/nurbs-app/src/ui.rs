@@ -1235,7 +1235,7 @@ fn sdf_rail(ui: &mut Ui, st: &mut AppState) {
                 let r = icon_btn(ui, prim_icon(*k), false, &tip, w);
                 key_hint(ui, &r, key);
                 if r.clicked() {
-                    st.sdf_add(*k);
+                    st.sdf_arm_or_add(*k);
                 }
             }
         });
@@ -1280,23 +1280,21 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
                 }
                 return;
             }
+            if let Some(sh) = nd.shape().filter(|s| s.kind == PrimKind::Cylinder).cloned() {
+                section(ui, &nd.name);
+                let live = sdf_cyl_rows(ui, st, &sh);
+                if !any_down && !live && st.is_live() && st.sdf_part_drag.is_none() {
+                    st.end_live();
+                }
+                return;
+            }
         }
     }
-    section(ui, "Shapes");
-    // the same rows as the Sub Outliner's (`common::Item`): on / off, the
-    // marker, the right-click menu
-    let marker = st.item_marker(f.id);
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        for (k, n) in list.iter().enumerate() {
-            if k == marker {
-                history_marker_line(ui);
-            }
-            item_row(ui, st, crate::common::Item::Shape(f.id, *n));
-        }
-    });
+    // the shapes' list is the Sub Outliner's alone (Romain 8 Dec.: "deux
+    // fois le panneau de sub"; both drew the same rows with the same ids, so
+    // a click on a row's eye was taken twice and undid itself)
     let Some(n) = picked else {
-        let g = ui.painter().layout_no_wrap("Click a shape (here or in the view) to edit it".to_string(), regular(11.5), TEXT2());
+        let g = ui.painter().layout_no_wrap("Click a shape (in the view or the Sub Outliner) to edit it".to_string(), regular(11.5), TEXT2());
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
         ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
         return;
@@ -1468,6 +1466,106 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             }
         }
     });
+}
+
+/// The picked Cylinder's faces (Face mode) or rims (Edge mode): its
+/// height and radii, a rim's Bevel / Chamfer. True while a slider is live.
+fn sdf_cyl_rows(ui: &mut Ui, st: &mut AppState, sh: &forme_core::Shape) -> bool {
+    use crate::sdf_cyl::{radii, set_radii, FACE_NAMES, RIM_NAMES};
+    let note = |ui: &mut Ui, txt: &str| {
+        let g = ui.painter().layout_no_wrap(txt.to_string(), regular(11.5), TEXT2());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+    };
+    let mut live = false;
+    match st.sel_mode {
+        SelMode::Face => {
+            let Some(f) = st.sdf_face().filter(|f| *f < 3) else {
+                note(ui, "Click the Cylinder's Top, Bottom or Side in the view (Shift: more)");
+                return false;
+            };
+            let n = st.sdf_faces.len();
+            section(ui, &if n > 1 { format!("{n} faces · {} leads", FACE_NAMES[f]) } else { format!("Face · {}", FACE_NAMES[f]) });
+            let (rb, rt) = radii(sh);
+            let mut h = sh.size.y * 2.0;
+            if slider_row(ui, "Height", &mut h, 0.5..=500.0, 0.1, "mm").0 && (h - sh.size.y * 2.0).abs() > 1e-4 {
+                // the cap picked moves, the other stays (both: about the middle)
+                let dh = h * 0.5 - sh.size.y;
+                let top = st.sdf_faces.contains(&0);
+                let bottom = st.sdf_faces.contains(&1);
+                let shift = match (top, bottom) {
+                    (true, false) => dh,
+                    (false, true) => -dh,
+                    _ => 0.0,
+                };
+                live |= st.sdf_cyl_edit("Cylinder height", true, |s, x| {
+                    s.size.y = h * 0.5;
+                    x.pos += x.rot * (glam::Vec3::Y * shift * x.scale);
+                });
+            }
+            let mut d = rt * 2.0;
+            if slider_row(ui, "Top Ø", &mut d, 0.2..=500.0, 0.1, "mm").0 && (d - rt * 2.0).abs() > 1e-4 {
+                live |= st.sdf_cyl_edit("Top diameter", true, |s, _| set_radii(s, rb, d * 0.5));
+            }
+            let mut d = rb * 2.0;
+            if slider_row(ui, "Bottom Ø", &mut d, 0.2..=500.0, 0.1, "mm").0 && (d - rb * 2.0).abs() > 1e-4 {
+                live |= st.sdf_cyl_edit("Bottom diameter", true, |s, _| set_radii(s, d * 0.5, rt));
+            }
+            if sh.taper != 0.0 && secondary_btn(ui, "Straight again", 110.0).clicked() {
+                st.sdf_cyl_edit("Straight cylinder", false, |s, _| s.taper = 0.0);
+            }
+            note(ui, "Cap: arrow moves, square scales · Side: radius");
+        }
+        SelMode::Edge => {
+            let Some(e) = st.sdf_edge().filter(|e| *e < 2) else {
+                note(ui, "Drag a rim to bevel it, or click it (Shift: both)");
+                return false;
+            };
+            let all: Vec<usize> = st.sdf_edges.iter().copied().filter(|e| *e < 2).collect();
+            section(ui, &if all.len() > 1 { "Both rims".to_string() } else { format!("Edge · {}", RIM_NAMES[e]) });
+            let r = sh.edge_radius(e);
+            let chamfer = if r != 0.0 { r < 0.0 } else { st.sdf_chamfer };
+            if let Some(k) = segmented(ui, &[(false, "Bevel", accent()), (true, "Chamfer", accent())], chamfer, 26.0) {
+                st.sdf_chamfer = k;
+                let all = all.clone();
+                st.sdf_cyl_edit(if k { "Chamfer rim" } else { "Bevel rim" }, false, |s, _| {
+                    for g in &all {
+                        let v = s.edge_radius(*g).abs();
+                        s.set_edge(*g, if k { -v } else { v });
+                    }
+                });
+            }
+            let max = crate::sdf_cyl::rim_max(sh, e);
+            let mut v = r.abs();
+            if slider_row(ui, "Size", &mut v, 0.0..=max.max(0.1), 0.1, "mm").0 && (v - r.abs()).abs() > 1e-5 {
+                let all = all.clone();
+                live |= st.sdf_cyl_edit(if chamfer { "Chamfer rim" } else { "Bevel rim" }, true, |s, _| {
+                    for g in &all {
+                        let v = v.min(crate::sdf_cyl::rim_max(s, *g));
+                        s.set_edge(*g, if chamfer { -v } else { v });
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                if secondary_btn(ui, "Same on both", 100.0).clicked() {
+                    st.sdf_cyl_edit("Same on both rims", false, |s, _| {
+                        s.set_edge(0, r);
+                        s.set_edge(1, r);
+                    });
+                }
+                if secondary_btn(ui, "Sharp", 70.0).clicked() {
+                    let all = all.clone();
+                    st.sdf_cyl_edit("Sharp rim", false, |s, _| {
+                        for g in &all {
+                            s.set_edge(*g, 0.0);
+                        }
+                    });
+                }
+            });
+        }
+        _ => note(ui, "A Cylinder has no corners: its faces (3) and rims (2)"),
+    }
+    live
 }
 
 /// The picked Cube's face (Face mode) or edge (Edge mode): its values, and
@@ -3643,18 +3741,19 @@ fn dock_at(ctx: &egui::Context, st: &AppState, area: &str, w: f32) -> egui::Pos2
     let left = sub.map(|r| r.max.x + 8.0).unwrap_or(vr[0] + 8.0).max(vr[0] + 8.0);
     let right = vr[2] - 8.0;
     if area == "op-pop" {
-        // the operation strip keeps its left edge (Romain 28 nov.: the
-        // fillet's slider "saute" when the fillet is made): right of the
-        // place the floating Sub Outliner takes, shown or not, and not
-        // centred, since its width changes with what it shows; a press on
-        // a slider that makes the step finds the slider still under it
-        let slot = if st.settings.show_tree && !st.settings.sub_fixed { screen.min.x + EDGE + LEFT_W + 8.0 + 242.0 + 8.0 } else { left };
-        let _ = cx;
-        // never pulled left over the outliner when it is wide: it grows
-        // taller instead (`op_dock_h`, Romain 7 Dec.: "on ne voit pas le
-        // bas de la outliner")
-        let _ = (w, right);
-        return pos2(slot.max(vr[0] + 8.0), top);
+        // centred on the screen (Romain 8 Dec.: "aligne le panneau
+        // Attribute au centre de l'écran"), kept clear of the floating Sub
+        // Outliner; while a button is down it stays where it was (28 nov.:
+        // a slider that makes its step must stay under the pointer)
+        let key = Id::new("op-pop-x");
+        let down = ctx.input(|i| i.pointer.any_down());
+        let x = (screen.center().x - w * 0.5).clamp(left, (right - w).max(left));
+        let x = match ctx.data(|d| d.get_temp::<f32>(key)) {
+            Some(was) if down => was,
+            _ => x,
+        };
+        ctx.data_mut(|d| d.insert_temp(key, x));
+        return pos2(x, top);
     }
     pos2((cx - w * 0.5).clamp(left, (right - w).max(left)), top)
 }
@@ -5297,7 +5396,11 @@ fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
     let error = st.item_error(it);
     let w = ui.available_width();
     let shape = if let Item::Shape(f, n) = it { Some((f, n)) } else { None };
-    let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), if shape.is_some() { Sense::click_and_drag() } else { Sense::click() });
+    // the row's own press area stops short of its eye / tick (Romain 8
+    // Dec.: a click there could start the row's drag and lose the click)
+    let (r, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+    let row = Rect::from_min_max(r.min, pos2(r.max.x - 34.0, r.max.y));
+    let resp = ui.interact(row, Id::new(("item-row", it)), if shape.is_some() { Sense::click_and_drag() } else { Sense::click() });
     ui.ctx().data_mut(|d| d.insert_temp(Id::new(("item-rect", it)), r));
     if let Some((from, node)) = shape {
         // an SDF shape dragged onto another SDF object's row moves there
@@ -5334,14 +5437,21 @@ fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
     let eresp = ui.interact(er.expand(6.0), Id::new(("item-on", it)), Sense::click());
     let b = Rect::from_center_size(er.center(), vec2(13.0, 13.0));
     let p = ui.painter();
-    if on {
+    if shape.is_some() {
+        // an SDF shape: an eye, as the outliner's (Romain 8 Dec.: "plutôt
+        // l'oeil icon que le check")
+        if eresp.hovered() {
+            p.rect_filled(er.expand(3.0), 4.0, RAISED());
+        }
+        icons::paint(p, er, if on { Icon::Eye } else { Icon::EyeOff }, tint(if eresp.hovered() { TEXT() } else { TEXT2() }, if on { 0.9 } else { 0.6 }));
+    } else if on {
         p.rect_filled(b, 3.0, tint(accent(), if past { 0.45 } else { 1.0 }));
         p.line_segment([b.min + vec2(3.0, 6.8), b.min + vec2(5.6, 9.4)], Stroke::new(1.6, on_accent()));
         p.line_segment([b.min + vec2(5.6, 9.4), b.min + vec2(10.2, 3.8)], Stroke::new(1.6, on_accent()));
     } else {
         p.rect(b, 3.0, Color32::TRANSPARENT, Stroke::new(1.2, if eresp.hovered() { LABEL() } else { DIVIDER() }), StrokeKind::Inside);
     }
-    let eresp = eresp.on_hover_text(if matches!(it, Item::Step(..)) { "On / off: left out of the object's history, the steps after it kept" } else { "On / off: left out of the object, the shapes after it kept" });
+    let eresp = eresp.on_hover_text(if matches!(it, Item::Step(..)) { "On / off: left out of the object's history, the steps after it kept" } else { "Show / hide: left out of the object, the shapes after it kept" });
     let resp = match &error {
         Some(e) => resp.on_hover_text(format!("Left out: {e}")),
         None => resp,
@@ -5534,7 +5644,15 @@ fn components_column(ctx: &egui::Context, st: &mut AppState, at: egui::Pos2, hei
     if st.doc.feature(id).is_none() {
         return;
     }
-    egui::Area::new(Id::new("components")).order(Order::Middle).fixed_pos(at).show(ctx, |ui| {
+    // level with the element's row in the outliner (Romain 8 Dec.: "plus
+    // basse pour qu'elle s'aligne avec le début de la liste… qu'on
+    // comprenne que ce sont des sous-composants"): its title by the row,
+    // the island's top at the group's header just above it
+    let row = ctx.data(|d| d.get_temp::<Rect>(Id::new(("row-rect", id))));
+    let screen = ctx.content_rect();
+    let y = row.map(|r| (r.min.y - 30.0).max(at.y)).unwrap_or(at.y).min(screen.max.y - 160.0).max(at.y);
+    let height = (height - (y - at.y)).max(140.0);
+    egui::Area::new(Id::new("components")).order(Order::Middle).fixed_pos(pos2(at.x, y)).show(ctx, |ui| {
         island().inner_margin(Margin::same(10)).show(ui, |ui| {
             ui.set_width(220.0);
             sub_outliner_body(ui, st, Some(id), (height - 40.0).max(60.0), false);
@@ -7565,7 +7683,7 @@ fn tab_keys(ctx: &egui::Context, st: &mut AppState, space: Workspace, shift: boo
                     _ => Key::T,
                 };
                 if pressed(key) && !alt {
-                    st.sdf_add(k);
+                    st.sdf_arm_or_add(k);
                 }
             }
             for (key, m) in [(Key::A, forme_core::CombineMode::Add), (Key::X, forme_core::CombineMode::Carve), (Key::I, forme_core::CombineMode::Intersect)] {

@@ -267,10 +267,12 @@ pub fn node_lines(f: &Feature, scene: &Scene, id: NodeId) -> Vec<Vec<[f32; 3]>> 
             out
         }
         PrimKind::Cylinder => {
-            let mut out = vec![ring(s.x, s.y), ring(s.x, -s.y)];
+            // its taper (a cap scaled, `sdf_cyl.rs`): the top's own radius
+            let (rb, rt) = crate::sdf_cyl::radii(sh);
+            let mut out = vec![ring(rt, s.y), ring(rb, -s.y)];
             for a in [0.0f32, 0.5, 1.0, 1.5] {
                 let a = a * std::f32::consts::PI;
-                out.push(vec![p(Vec3::new(s.x * a.cos(), s.y, s.x * a.sin())), p(Vec3::new(s.x * a.cos(), -s.y, s.x * a.sin()))]);
+                out.push(vec![p(Vec3::new(rt * a.cos(), s.y, rt * a.sin())), p(Vec3::new(rb * a.cos(), -s.y, rb * a.sin()))]);
             }
             out
         }
@@ -311,7 +313,7 @@ pub fn node_lines(f: &Feature, scene: &Scene, id: NodeId) -> Vec<Vec<[f32; 3]>> 
 }
 
 /// A new shape of this kind, about 20 mm (sizes are half sizes).
-fn new_shape(k: PrimKind) -> Shape {
+pub(crate) fn new_shape(k: PrimKind) -> Shape {
     let mut s = Shape::new(k);
     match k {
         PrimKind::Box => s.size = Vec3::splat(10.0),
@@ -325,7 +327,7 @@ fn new_shape(k: PrimKind) -> Shape {
 }
 
 /// A shape's half height along its Y (to stand it on something).
-fn half_height(s: &Shape) -> f32 {
+pub(crate) fn half_height(s: &Shape) -> f32 {
     s.local_half_extents().y
 }
 

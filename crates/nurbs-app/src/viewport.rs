@@ -35,6 +35,7 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
         draw_brush(p, st, ctx.input(|i| i.pointer.hover_pos()), resp.hovered() || resp.dragged());
         draw_push(p, st);
         draw_sdf_parts(p, st);
+        draw_sdf_draw(p, st);
         draw_sdf_knife(p, st);
         draw_shell(p, st);
         draw_mirror(p, st);
@@ -788,6 +789,40 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
 
     // the SDF tab in Face or Edge mode: the Cube's faces and edges
     // (`sdf_cage.rs`): a click picks one, its arrow, square or dot dragged
+    // a shape armed to be drawn on the scan (`sdf_draw.rs`): pressed on it,
+    // dragged out from its middle, made on release
+    if st.workspace == crate::workspace::Workspace::Sdf && st.sdf_draw.is_some() {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || resp.clicked_by(PointerButton::Secondary) {
+            st.sdf_draw = None;
+            st.gizmo_readout = None;
+            return;
+        }
+        let pressing = st.sdf_draw.as_ref().map(|d| d.base.is_some()).unwrap_or(false);
+        if !pressing {
+            st.sdf_draw_hover(hover.map(p2));
+        }
+        if resp.drag_started_by(PointerButton::Primary) {
+            let origin = ctx.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
+            st.sdf_draw_press(p2(origin));
+        }
+        if resp.dragged_by(PointerButton::Primary) {
+            if let Some(p) = hover.or(resp.interact_pointer_pos()) {
+                st.sdf_draw_drag(p2(p));
+                st.interacting = true;
+            }
+        }
+        if resp.drag_stopped() {
+            st.sdf_draw_release();
+        }
+        if resp.clicked_by(PointerButton::Primary) {
+            if let Some(p) = resp.interact_pointer_pos().or(hover) {
+                if st.sdf_draw_press(p2(p)) {
+                    st.sdf_draw_release();
+                }
+            }
+        }
+        return;
+    }
     // the SDF tab's Knife (K): a loop round a Cube across the edge clicked
     if st.workspace == crate::workspace::Workspace::Sdf && st.tool == Tool::Select && st.sdf_knife {
         st.sdf_knife_hover(hover.map(p2), ctrl);
@@ -2307,6 +2342,11 @@ fn draw_sdf_parts(p: &Painter, st: &AppState) {
             }
         }
     }
+    // a Cylinder hovered or picked (`sdf_cyl.rs`)
+    draw_sdf_cyl(p, st);
+    if st.sdf_cyl().is_some() {
+        return;
+    }
     let Some((id, n, sh, _)) = st.sdf_cube() else { return };
     let Some((faces, edges, corners, seen)) = cube(id, n) else { return };
     // the picked Cube's 12 edges, faint (the cage, even under a bevel)
@@ -2424,6 +2464,178 @@ fn draw_sdf_parts(p: &Painter, st: &AppState) {
     }
     if let (Some(txt), Some(h)) = (&st.gizmo_readout, st.sdf_part_drag.as_ref().and(p.ctx().input(|i| i.pointer.latest_pos()))) {
         chip(p, h + vec2(16.0, 16.0), Align2::LEFT_TOP, txt, HOT, HOT);
+    }
+}
+
+/// The SDF tab's Cylinder in Face or Edge mode: its rims and outline, the
+/// part under the pointer, the picked ones (XSI's colours as the Cube's),
+/// the lead one's handles and value.
+fn draw_sdf_cyl(p: &Painter, st: &AppState) {
+    use crate::fpoly::draw::{XSI_HOT, XSI_SEL};
+    use crate::sdf_cyl::{radius_at, rim, rim_seen};
+    let mode = st.sel_mode;
+    let parts = |id: nurbs_kernel::FeatureId, n: forme_core::NodeId| {
+        let f = st.doc.feature(id)?;
+        let scene = crate::sdf::scene_of(f)?;
+        let sh = scene.node(n)?.shape()?.clone();
+        (sh.kind == forme_core::PrimKind::Cylinder).then(|| (sh.clone(), crate::sdf::node_world(f, scene, n)))
+    };
+    // a part drawn: a cap (its disc), the side (its strips facing the eye),
+    // a rim (its seen arcs)
+    let paint = |sh: &forme_core::Shape, m: &glam::Mat4, what: usize, col: Color32, fill: f32, width: f32| {
+        let eye = m.inverse().transform_point3(st.view().eye);
+        let w = |v: glam::Vec3| world(st, m.transform_point3(v).as_dvec3());
+        let rims = [rim(sh, 0), rim(sh, 1)];
+        let n = rims[0].len();
+        if mode == SelMode::Edge {
+            let pts = &rims[what.min(1)];
+            for i in 0..n {
+                let (a, b) = (pts[i], pts[(i + 1) % n]);
+                if !rim_seen(eye, (a + b) * 0.5, what == 0) {
+                    continue;
+                }
+                if let (Some(x), Some(y)) = (w(a), w(b)) {
+                    p.line_segment([x, y], Stroke::new(width, col));
+                }
+            }
+            return;
+        }
+        if what < 2 {
+            let q: Option<Vec<Pos2>> = rims[what].iter().map(|v| w(*v)).collect();
+            if let Some(q) = q {
+                p.add(Shape::convex_polygon(q.clone(), tint(col, fill), Stroke::NONE));
+                p.add(Shape::closed_line(q, Stroke::new(width, col)));
+            }
+            return;
+        }
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let mid = (rims[0][i] + rims[0][j] + rims[1][i] + rims[1][j]) * 0.25;
+            if glam::Vec3::new(mid.x, 0.0, mid.z).dot(eye - mid) <= 0.0 {
+                continue;
+            }
+            if let (Some(a), Some(b), Some(c), Some(d)) = (w(rims[0][i]), w(rims[0][j]), w(rims[1][j]), w(rims[1][i])) {
+                p.add(Shape::convex_polygon(vec![a, b, c, d], tint(col, fill), Stroke::NONE));
+                p.line_segment([a, b], Stroke::new(width, col));
+                p.line_segment([d, c], Stroke::new(width, col));
+            }
+        }
+    };
+    let set: &[usize] = if mode == SelMode::Edge { &st.sdf_edges } else { &st.sdf_faces };
+    if let Some((id, n, k)) = st.sdf_hover_part {
+        let picked = st.sdf_sel == Some((id, n)) && set.contains(&k);
+        if let (Some((sh, m)), false) = (parts(id, n), picked || st.sdf_part_drag.is_some()) {
+            if matches!(mode, SelMode::Face | SelMode::Edge) {
+                paint(&sh, &m, k, XSI_HOT, 0.16, if mode == SelMode::Edge { 3.0 } else { 1.4 });
+            }
+        }
+    }
+    let Some((_, _, sh, _, m)) = st.sdf_cyl() else { return };
+    // its outline, faint: the rims and the two sides seen from the eye
+    let eye = m.inverse().transform_point3(st.view().eye);
+    let faint = Stroke::new(1.0, Color32::from_rgba_unmultiplied(235, 238, 242, 110));
+    for e in 0..2 {
+        let pts = rim(&sh, e);
+        for i in 0..pts.len() {
+            if let (Some(a), Some(b)) = (world(st, m.transform_point3(pts[i]).as_dvec3()), world(st, m.transform_point3(pts[(i + 1) % pts.len()]).as_dvec3())) {
+                p.line_segment([a, b], faint);
+            }
+        }
+    }
+    let v = glam::Vec3::new(eye.x, 0.0, eye.z).normalize_or(glam::Vec3::X);
+    for s in [-1.0f32, 1.0] {
+        let d = glam::Vec3::new(-v.z, 0.0, v.x) * s;
+        let (a, b) = (d * radius_at(&sh, sh.size.y) + glam::Vec3::Y * sh.size.y, d * radius_at(&sh, -sh.size.y) - glam::Vec3::Y * sh.size.y);
+        if let (Some(a), Some(b)) = (world(st, m.transform_point3(a).as_dvec3()), world(st, m.transform_point3(b).as_dvec3())) {
+            p.line_segment([a, b], faint);
+        }
+    }
+    if !matches!(mode, SelMode::Face | SelMode::Edge) {
+        return;
+    }
+    for k in set.iter().filter(|k| **k < if mode == SelMode::Edge { 2 } else { 3 }) {
+        paint(&sh, &m, *k, XSI_SEL, 0.22, if mode == SelMode::Edge { 3.0 } else { 2.0 });
+    }
+    let hot = st.hot_handle;
+    let dragging = st.sdf_part_drag.as_ref().map(|d| d.handle);
+    let lit = |h: Handle| hot == Some(h) || dragging == Some(h);
+    let hs = st.sdf_part_handles();
+    let at = |h: Handle| hs.iter().find(|x| x.0 == h).and_then(|x| Some((world(st, x.1)?, world(st, x.2)?)));
+    if let Some((a, b)) = at(Handle::SdfMove) {
+        let col = if st.sdf_face() == Some(2) { XSI_SEL } else { AXIS_Y };
+        crate::gizmo::draw_push(p, a, b, col, chip_bg(), lit(Handle::SdfMove));
+    }
+    if let Some((a, b)) = at(Handle::SdfScale) {
+        let on = lit(Handle::SdfScale);
+        p.line_segment([a, b], Stroke::new(1.0, Color32::from_rgba_unmultiplied(235, 238, 242, 170)));
+        let r = if on { 5.5 } else { 4.5 };
+        p.rect(Rect::from_center_size(b, vec2(r, r) * 2.0), 1.0, if on { HOT } else { chip_bg() }, Stroke::new(1.3, Color32::from_rgb(0xEB, 0xEE, 0xF2)), egui::StrokeKind::Middle);
+    }
+    if let Some((a, b)) = at(Handle::SdfEdge) {
+        crate::gizmo::draw_inset(p, a, b, XSI_SEL, chip_bg(), lit(Handle::SdfEdge));
+    }
+    // the lead part's name by it
+    let name = match mode {
+        SelMode::Edge => st.sdf_edge().filter(|e| *e < 2).map(|e| crate::sdf_cyl::RIM_NAMES[e]),
+        _ => st.sdf_face().filter(|f| *f < 3).map(|f| crate::sdf_cyl::FACE_NAMES[f]),
+    };
+    if let (Some(name), Some((a, _))) = (name, hs.first().and_then(|h| Some((world(st, h.1)?, ())))) {
+        if st.gizmo_readout.is_none() {
+            chip(p, a + vec2(-14.0, 14.0), Align2::RIGHT_TOP, name, XSI_SEL, XSI_SEL);
+        }
+    }
+    if let (Some(txt), Some(h)) = (&st.gizmo_readout, st.sdf_part_drag.as_ref().and(p.ctx().input(|i| i.pointer.latest_pos()))) {
+        chip(p, h + vec2(16.0, 16.0), Align2::LEFT_TOP, txt, HOT, HOT);
+    }
+}
+
+/// A shape drawn on the scan: the plane under the pointer (a small ring and
+/// its normal), then while dragged the footprint and the shape's height.
+fn draw_sdf_draw(p: &Painter, st: &AppState) {
+    let Some(d) = st.sdf_draw.as_ref() else { return };
+    if st.workspace != crate::workspace::Workspace::Sdf {
+        return;
+    }
+    let col = Color32::from_rgb(0x9B, 0xE0, 0x8A);
+    let ring = |c: DVec3, n: DVec3, r: f64, stroke: Stroke| {
+        let u = n.any_orthonormal_vector();
+        let v = n.cross(u);
+        let pts: Option<Vec<Pos2>> = (0..48).map(|i| {
+            let a = i as f64 / 48.0 * std::f64::consts::TAU;
+            world(st, c + (u * a.cos() + v * a.sin()) * r)
+        }).collect();
+        if let Some(pts) = pts {
+            p.add(Shape::closed_line(pts, stroke));
+        }
+    };
+    match (d.base, d.hover) {
+        (Some((b, n, _, _)), _) => {
+            let r = d.r.max(0.01);
+            ring(b, n, r, Stroke::new(2.0, col));
+            let sh = crate::sdf_draw::sized(d.kind, r as f32);
+            let h = crate::sdf::half_height(&sh) as f64 * 2.0;
+            let add = st.sdf.mode == forme_core::CombineMode::Add;
+            let (lo, hi) = if add { (b, b + n * h) } else { (b - n * h * 0.5, b + n * h * 0.5) };
+            ring(hi, n, r, Stroke::new(1.2, tint(col, 0.7)));
+            if !add {
+                ring(lo, n, r, Stroke::new(1.2, tint(col, 0.7)));
+            }
+            if let (Some(a), Some(c)) = (world(st, lo), world(st, hi)) {
+                p.line_segment([a, c], Stroke::new(1.0, tint(col, 0.6)));
+            }
+            if let (Some(txt), Some(at)) = (&st.gizmo_readout, p.ctx().input(|i| i.pointer.latest_pos())) {
+                chip(p, at + vec2(16.0, 16.0), Align2::LEFT_TOP, txt, col, col);
+            }
+        }
+        (None, Some((c, n))) => {
+            let r = st.view().pixel_size_at((c.as_vec3() - st.view().eye).length()) as f64 * 10.0;
+            ring(c, n, r, Stroke::new(1.6, col));
+            if let (Some(a), Some(b)) = (world(st, c), world(st, c + n * r * 2.5)) {
+                p.line_segment([a, b], Stroke::new(1.4, col));
+                chip(p, a + vec2(14.0, 10.0), Align2::LEFT_TOP, crate::sdf::prim_label(d.kind), col, col);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -3087,6 +3299,16 @@ fn sculpt_poly_hint(st: &AppState) -> Option<String> {
     if st.sdf_extrude.is_some() && st.workspace == Workspace::Sdf {
         return Some("Arrow: the depth (in: a pocket) · Ctrl + E: again from its end · Esc or a click: done".into());
     }
+    if st.workspace == Workspace::Sdf && st.sdf_draw.is_some() {
+        return Some("Press on the scan at the shape's middle, drag out: its size · A click: its usual size · Add stands on the scan, Carve / Intersect sit across it · Esc, right click or the same key: stop".into());
+    }
+    if st.sdf_parts_mode() && st.tool == Tool::Select && st.sdf_cyl().is_some() {
+        return Some(match st.sel_mode {
+            SelMode::Face => "Click the Cylinder's Top, Bottom or Side · Cap's arrow: move it (the other stays) · Cap's square: scale it (a cone) · Side's arrow: the radius · Shift: toggle · 2: rims · 4: whole shapes".to_string(),
+            SelMode::Edge => "Drag on a rim: its Bevel at once · Click: pick it · Dot: drag in · Ctrl while dragging: Chamfer · Shift: both · 3: faces · 4: whole shapes".to_string(),
+            _ => "A Cylinder has no corners · 2: its rims · 3: its faces · 4: whole shapes".to_string(),
+        });
+    }
     if st.sdf_parts_mode() && st.tool == Tool::Select {
         let combos = "Shift: toggle · Ctrl: take away · Ctrl + Shift: add · Ctrl + 2 3 4 or Ctrl + click a mode: convert · Right button: modes · Shift + right: tools";
         return Some(match st.sel_mode {
@@ -3099,7 +3321,7 @@ fn sculpt_poly_hint(st: &AppState) -> Option<String> {
         return Some(if st.sdf_comp() {
             "Click: another shape · W E R: move, turn, size the shape · A X I: Add, Carve, Intersect · [ ]: blend · B C O P T: a shape more · Ctrl + D: copy · Del: delete".into()
         } else {
-            "B C O P T: cube, cylinder, sphere, capsule, torus (a new SDF object, or into the selected one) · Click an SDF object: its shape under the pointer".into()
+            (if st.reference.is_some() && st.ref_shown { "B C O P T: cube, cylinder, sphere, capsule, torus, drawn on the scan · Click an SDF object: its shape under the pointer" } else { "B C O P T: cube, cylinder, sphere, capsule, torus (a new SDF object, or into the selected one) · Click an SDF object: its shape under the pointer" }).into()
         });
     }
     if st.workspace == Workspace::Sculpt && st.tool == Tool::Select && st.drag.is_none() {

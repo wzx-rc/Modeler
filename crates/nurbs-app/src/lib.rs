@@ -51,6 +51,8 @@ pub mod linked;
 pub mod tab_anim;
 pub mod sdf;
 pub mod sdf_cage;
+pub mod sdf_cyl;
+pub mod sdf_draw;
 pub mod common;
 pub mod scope;
 pub mod gizmo;

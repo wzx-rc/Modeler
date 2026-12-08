@@ -1050,6 +1050,8 @@ pub struct AppState {
     pub sdf_extrude: Option<crate::sdf_cage::SdfExtrude>,
     pub sdf_hover_part: Option<(FeatureId, forme_core::NodeId, usize)>,
     pub sdf_part_drag: Option<crate::sdf_cage::CageDrag>,
+    /// A shape armed to be drawn on the scan (`sdf_draw.rs`).
+    pub sdf_draw: Option<crate::sdf_draw::SdfDraw>,
     pub sdf_chamfer: bool,
     pub sdf_meshed: std::collections::HashMap<FeatureId, (u64, bool)>,
     pub sdf_jobs: Vec<crate::sdf::SdfJob>,
@@ -1235,6 +1237,7 @@ impl AppState {
             sdf_extrude: None,
             sdf_hover_part: None,
             sdf_part_drag: None,
+            sdf_draw: None,
             sdf_chamfer: false,
             sdf_meshed: Default::default(),
             sdf_jobs: vec![],

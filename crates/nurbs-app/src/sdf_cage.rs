@@ -55,6 +55,8 @@ pub struct CageDrag {
     pub p0: [f32; 2],
     pub sdir: Option<[f32; 2]>,
     pub mm_pt: f32,
+    /// A Cylinder's drag (`sdf_cyl.rs`): its shape and place at the start.
+    pub cyl: Option<(Shape, forme_core::Transform)>,
 }
 
 /// The pointer's ray in a shape's own frame.
@@ -115,6 +117,11 @@ impl AppState {
     /// The SDF tab in Vertex, Face or Edge mode: the picked Cube's parts.
     pub fn sdf_parts_mode(&self) -> bool {
         self.workspace == Workspace::Sdf && self.sel_mode != SelMode::Object
+    }
+
+    /// Whether a node is a Cylinder.
+    pub fn is_cyl(&self, id: FeatureId, n: NodeId) -> bool {
+        self.doc.feature(id).and_then(scene_of).and_then(|s| s.node(n)).and_then(|x| x.shape()).map(|s| s.kind == PrimKind::Cylinder).unwrap_or(false)
     }
 
     /// The lead corner, face, edge (the last picked: its handles show).
@@ -237,8 +244,11 @@ impl AppState {
     pub fn sdf_part_under(&self, p: [f32; 2]) -> Option<(FeatureId, NodeId, usize)> {
         match self.sel_mode {
             SelMode::Vertex => self.corner_under(p),
-            SelMode::Edge => self.edge_under(p),
-            SelMode::Face => self.face_under(p),
+            // the picked Cylinder's rims first, then a Cube's, then any
+            // Cylinder's (`sdf_cyl.rs`)
+            SelMode::Edge if self.sdf_cyl().is_some() => self.cyl_edge_under(p).or_else(|| self.edge_under(p)),
+            SelMode::Edge => self.edge_under(p).or_else(|| self.cyl_edge_under(p)),
+            SelMode::Face => self.face_under(p).or_else(|| self.cyl_face_under(p)),
             SelMode::Object => None,
         }
     }
@@ -247,6 +257,7 @@ impl AppState {
     /// the pointer (its Cube picked), else nothing.
     pub fn sdf_part_click(&mut self, p: [f32; 2], shift: bool, ctrl: bool) {
         match self.sdf_part_under(p) {
+            Some((id, n, k)) if self.is_cyl(id, n) => self.cyl_part_pick(id, n, k, shift, ctrl),
             Some((id, n, k)) => {
                 if self.sdf_sel != Some((id, n)) {
                     // another Cube: its own parts
@@ -279,7 +290,7 @@ impl AppState {
                     // a shape with no faces or edges of its own here
                     self.sdf_sel = Some((id, n));
                     self.selection = vec![id];
-                    self.toast("Corners, faces and edges: on a Cube only", false);
+                    self.toast(if self.sel_mode == SelMode::Vertex { "Corners: on a Cube only" } else { "Faces and edges: on a Cube or a Cylinder" }, false);
                 }
                 if !shift && !ctrl {
                     self.sdf_set().clear();
@@ -304,6 +315,16 @@ impl AppState {
         let from = self.sel_mode;
         if from == to || self.workspace != Workspace::Sdf {
             self.set_sel_mode(to);
+            return;
+        }
+        if self.sdf_cyl().is_some() {
+            let got = self.cyl_convert(from, to);
+            let n = got.len();
+            self.set_sel_mode(to);
+            if to != SelMode::Object {
+                *self.sdf_set() = got;
+                self.toast(&format!("Converted to {n} {}", if to == SelMode::Edge { if n == 1 { "rim" } else { "rims" } } else if n == 1 { "face" } else { "faces" }), false);
+            }
             return;
         }
         let whole = from == SelMode::Object || self.sdf_cube().is_none();
@@ -352,6 +373,9 @@ impl AppState {
         let mut out = vec![];
         if !self.sdf_parts_mode() {
             return out;
+        }
+        if self.sdf_cyl().is_some() {
+            return self.cyl_handles();
         }
         let Some((_, _, sh, m)) = self.sdf_cube() else { return out };
         let pl = planes_of(&sh);
@@ -402,7 +426,7 @@ impl AppState {
         if self.sel_mode != SelMode::Edge {
             return false;
         }
-        let Some((id, n, e)) = self.edge_under(p) else { return false };
+        let Some((id, n, e)) = self.sdf_part_under(p) else { return false };
         if self.sdf_sel != Some((id, n)) {
             self.sdf_edges.clear();
             self.sdf_faces.clear();
@@ -425,12 +449,15 @@ impl AppState {
     }
 
     pub fn begin_sdf_part_drag(&mut self, h: Handle, p: [f32; 2]) {
+        if self.sdf_cyl().is_some() {
+            return self.begin_cyl_drag(h, p);
+        }
         let Some((id, n, sh, m)) = self.sdf_cube() else { return };
         let pl = planes_of(&sh);
         let (ro, rd) = local_ray(self, &m, p);
         let c = sh.cage.unwrap_or_default();
         let edges0: [f32; 12] = std::array::from_fn(|k| sh.edge_radius(k));
-        let base = |what: usize, origin: Vec3, dir: Vec3, t0: f32, v0: f32| CageDrag { handle: h, id, node: n, what, m, origin, dir, t0, v0, cage0: c, edges0, chamfer: false, p0: p, sdir: None, mm_pt: 0.0 };
+        let base = |what: usize, origin: Vec3, dir: Vec3, t0: f32, v0: f32| CageDrag { handle: h, id, node: n, what, m, origin, dir, t0, v0, cage0: c, edges0, chamfer: false, p0: p, sdir: None, mm_pt: 0.0, cyl: None };
         let d = match h {
             Handle::SdfMove => {
                 let Some(f) = self.sdf_face() else { return };
@@ -518,6 +545,9 @@ impl AppState {
 
     pub fn update_sdf_part_drag(&mut self, p: [f32; 2], ctrl: bool) {
         let Some(d) = self.sdf_part_drag.clone() else { return };
+        if d.cyl.is_some() {
+            return self.update_cyl_drag(p, ctrl);
+        }
         let (ro, rd) = local_ray(self, &d.m, p);
         let snap = self.settings.snap && !self.snap_off;
         if d.handle == Handle::SdfExtrude {
@@ -652,6 +682,10 @@ impl AppState {
     /// The picked Cube changed by a control of its window (live: one undo
     /// step when the slider is let go).
     pub fn sdf_cube_edit(&mut self, label: &str, live: bool, f: impl FnOnce(&mut Shape)) -> bool {
+        // a Cylinder's rims take the same edits (`sdf_cyl.rs`)
+        if self.sdf_cyl().is_some() {
+            return self.sdf_cyl_edit(label, live, |s, _| f(s));
+        }
         let Some((id, n, mut sh, _)) = self.sdf_cube() else { return false };
         f(&mut sh);
         if let Some(c) = sh.cage {

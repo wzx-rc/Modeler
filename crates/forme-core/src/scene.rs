@@ -317,6 +317,10 @@ impl Shape {
                 }
             }
         };
+        // a taper below 0 widens the top past `size.x` (a Cylinder's cap
+        // scaled up, 8 Dec.)
+        let wide = (1.0 - self.taper).max(1.0);
+        let base = if self.taper < 0.0 && self.kind != PrimKind::Profile { Vec3::new(base.x * wide, base.y, base.z * wide) } else { base };
         base + Vec3::splat(self.shell.max(0.0) + 0.5)
     }
 }

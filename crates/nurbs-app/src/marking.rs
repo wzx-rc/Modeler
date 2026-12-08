@@ -350,7 +350,7 @@ fn run(st: &mut AppState, act: Act, ctx: Ctx, at: [f32; 2]) {
             Ctx::SdfShape(id, n) | Ctx::SdfTools(id, n) | Ctx::SdfConvert(id, n) => st.toggle_item(crate::common::Item::Shape(id, n)),
             _ => {}
         },
-        Act::SdfPlace(k) => st.sdf_add(k),
+        Act::SdfPlace(k) => st.sdf_arm_or_add(k),
         Act::SdfMode(m) => {
             st.sdf.mode = m;
             st.sdf_edit_node(&format!("Make it {}", m.label()), |n| n.combine.mode = m);

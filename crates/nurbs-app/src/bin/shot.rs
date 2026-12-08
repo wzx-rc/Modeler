@@ -2018,6 +2018,12 @@ fn main() {
     if want("sdf7") {
         sdf_7dec(&mut h);
     }
+    if want("sdf-cyl") {
+        sdf_cyl(&mut h);
+    }
+    if want("sdf-scan") {
+        sdf_scan(&mut h);
+    }
     if want("sdf-knife") {
         sdf_knife(&mut h);
     }
@@ -10772,6 +10778,222 @@ fn main() {
 /// after the mock-up): Face mode, the top's arrow up then its square in,
 /// the front pulled out; Edge mode, an edge bevelled by its dot, another
 /// chamfered with Ctrl; back in Object mode, raymarched too.
+/// The SDF Cylinder's faces and rims (Romain 8 Dec.): the top's arrow,
+/// its square (a cone), the side's arrow (the radius), the top rim
+/// bevelled by its dot; the Sub Outliner's eyes and the docked strip.
+fn sdf_cyl(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF cylinder");
+    h.key(Key::F4);
+    h.steps(3);
+    h.key(Key::B);
+    h.st.sdf_settle();
+    h.key(Key::C);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.dist *= 2.4;
+    // the part low in the view: the docked strip sits over its middle top
+    h.st.camera.target.y += 14.0;
+    h.steps(3);
+    h.shot("sdf-cyl-00-object");
+    let handle = |h: &Harness, k: Handle| h.st.sdf_part_handles().into_iter().find(|x| x.0 == k).map(|x| (x.1.as_vec3(), x.2.as_vec3()));
+    let world = |h: &Harness, v: Vec3| {
+        let (_, _, _, _, m) = h.st.sdf_cyl().unwrap();
+        m.transform_point3(v)
+    };
+    let log = |h: &Harness, what: &str| {
+        if let Some((_, _, sh, xf, _)) = h.st.sdf_cyl() {
+            eprintln!("{what}: size {:?} taper {:.3} edges {:?} pos {:?}", sh.size, sh.taper, (0..2).map(|k| sh.edge_radius(k)).collect::<Vec<_>>(), xf.pos);
+        }
+    };
+    log(h, "made");
+    h.key_now(Key::Num3);
+    h.steps(2);
+    let (_, _, sh, _, _) = h.st.sdf_cyl().unwrap();
+    let top = h.screen_of(world(h, Vec3::new(2.0, sh.size.y, 2.0)));
+    h.move_to(top);
+    h.steps(2);
+    h.shot("sdf-cyl-01-top-hover");
+    h.click(top);
+    h.steps(2);
+    eprintln!("face picked: {:?}", h.st.sdf_face());
+    h.shot("sdf-cyl-02-top");
+    let (a, b) = handle(h, Handle::SdfMove).expect("the top's arrow");
+    let grab = a + (b - a) * 0.7;
+    let up = (b - a).normalize();
+    let (pg, pt) = (h.screen_of(grab), h.screen_of(grab + up * 6.0));
+    h.drag(pg, pt, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "top up");
+    h.shot("sdf-cyl-03-top-moved");
+    let (mid, sq) = handle(h, Handle::SdfScale).expect("the square");
+    let (ps, pt) = (h.screen_of(sq), h.screen_of(mid + (sq - mid) * 0.5));
+    h.drag(ps, pt, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "top scaled");
+    h.shot("sdf-cyl-04-cone");
+    // the side: its arrow out 3 mm
+    let (_, _, sh, _, _) = h.st.sdf_cyl().unwrap();
+    let eye = h.st.view().eye;
+    let (_, _, _, _, m) = h.st.sdf_cyl().unwrap();
+    let le = m.inverse().transform_point3(eye);
+    let d = Vec3::new(le.x, 0.0, le.z).normalize();
+    let side = h.screen_of(world(h, d * nurbs_app::sdf_cyl::radius_at(&sh, -sh.size.y * 0.5) * 0.98 - Vec3::Y * sh.size.y * 0.5));
+    h.click(side);
+    h.steps(2);
+    eprintln!("face picked: {:?}", h.st.sdf_face());
+    let (a, b) = handle(h, Handle::SdfMove).expect("the side's arrow");
+    let grab = a + (b - a) * 0.7;
+    let out = (b - a).normalize();
+    let (pg, pt) = (h.screen_of(grab), h.screen_of(grab + out * 3.0));
+    h.drag(pg, pt, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "side out");
+    h.shot("sdf-cyl-05-side");
+    // Edge mode: the top rim hovered, its dot dragged in
+    h.key_now(Key::Num2);
+    h.steps(2);
+    let (_, _, sh, _, m) = h.st.sdf_cyl().unwrap();
+    let le = m.inverse().transform_point3(h.st.view().eye);
+    let (at, inward) = nurbs_app::sdf_cyl::rim_dot(&sh, 0, le);
+    let pa = h.screen_of(m.transform_point3(at));
+    h.move_to(pa);
+    h.steps(2);
+    h.shot("sdf-cyl-06-rim-hover");
+    let pt = h.screen_of(m.transform_point3(at + inward * 2.5));
+    h.drag(pa, pt, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "top rim");
+    h.shot("sdf-cyl-07-rim-bevel");
+    // the bottom rim chamfered from its window's values
+    let (at, _) = nurbs_app::sdf_cyl::rim_dot(&sh, 1, le);
+    h.click(h.screen_of(m.transform_point3(at)));
+    h.steps(2);
+    eprintln!("rim picked: {:?}", h.st.sdf_edge());
+    h.st.sdf_cyl_edit("Chamfer rim", false, |s, _| s.set_edge(1, -1.5));
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "bottom rim");
+    h.shot("sdf-cyl-08-chamfer");
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::Z);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    log(h, "undone");
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::Y);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    // Object mode: the Sub Outliner (eyes) by the object's row, the strip
+    // centred; the Cube hidden by its eye
+    h.key_now(Key::Num4);
+    h.steps(3);
+    h.shot("sdf-cyl-09-object");
+    let cube = h.st.sdf_sel.map(|(f, _)| f).and_then(|f| h.st.doc.feature(f).and_then(nurbs_app::sdf::scene_of).map(|s| (f, nurbs_app::sdf::shapes(s)[0])));
+    if let Some((f, n)) = cube {
+        let it = nurbs_app::common::Item::Shape(f, n);
+        if let Some(r) = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("item-rect", it)))) {
+            h.click(egui::pos2(r.max.x - 18.0, r.center().y));
+            h.st.sdf_settle();
+            h.steps(3);
+            eprintln!("cube on after its eye: {}", h.st.item_on(it));
+        } else {
+            eprintln!("no row for the cube");
+        }
+    }
+    h.shot("sdf-cyl-10-eye");
+}
+
+/// Shapes drawn on the scan in the SDF tab (Romain 8 Dec.): a Cylinder
+/// dragged on the receiver's flank, a Cube on the grip, a Sphere carved.
+fn sdf_scan(h: &mut Harness) {
+    use egui::Key;
+    let path = std::env::var("FORME_REF").unwrap_or_else(|_| "/mnt/project-files/GUN_A_ORIGIN.obj".into());
+    if !std::path::Path::new(&path).exists() {
+        eprintln!("sdf-scan: no {path}");
+        return;
+    }
+    let mut d = Doc::default();
+    d.reference = Some(nurbs_kernel::RefMesh { path: path.clone() });
+    h.reset(d, "SDF on scan");
+    h.step();
+    let end = Instant::now() + Duration::from_secs(180);
+    while h.st.ref_busy() && Instant::now() < end {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.settle();
+    h.st.toast = None;
+    h.key(Key::F4);
+    h.steps(3);
+    let refm = h.st.reference.clone().expect("reference");
+    let side = |x: f64, y: f64| -> Vec3 { refm.hit(DVec3::new(x, y, 100.0), DVec3::new(0.0, 0.0, -1.0)).map(|q| q.0.as_vec3()).unwrap_or(Vec3::new(x as f32, y as f32, 12.0)) };
+    h.st.camera.yaw = 0.45;
+    h.st.camera.pitch = 0.3;
+    h.st.camera.frame(Vec3::new(-40.0, 50.0, 0.0), Vec3::new(40.0, 110.0, 18.0));
+    h.steps(2);
+    h.key_now(Key::C);
+    h.steps(2);
+    let a = h.screen_of(side(-9.0, 84.0));
+    std::thread::sleep(Duration::from_millis(100));
+    h.move_to(a);
+    h.steps(2);
+    h.shot("sdf-scan-01-armed");
+    let b = h.screen_of(side(-4.0, 84.0));
+    h.press(a, true);
+    for i in 1..=10 {
+        h.move_to(a + (b - a) * (i as f32 / 10.0));
+    }
+    h.steps(1);
+    h.shot("sdf-scan-02-drag");
+    h.press(b, false);
+    h.st.sdf_settle();
+    h.steps(3);
+    let pr = |h: &Harness, what: &str| {
+        if let Some((f, n)) = h.st.sdf_picked() {
+            let sc = nurbs_app::sdf::scene_of(f).unwrap();
+            let nd = sc.node(n).unwrap();
+            eprintln!("{what}: {} at {:?} rot {:?} size {:?}", nd.name, nurbs_app::sdf::node_world(f, sc, n).transform_point3(Vec3::ZERO), nd.transform.rot, nd.shape().map(|s| s.size));
+        }
+    };
+    pr(h, "cylinder");
+    h.shot("sdf-scan-03-cylinder");
+    // a Cube on the grip, Esc, a Sphere carved where the click is
+    h.key_now(Key::B);
+    let a = h.screen_of(side(-20.0, 60.0));
+    let b = h.screen_of(side(-15.0, 60.0));
+    h.move_to(a);
+    h.steps(1);
+    h.drag(a, b, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    pr(h, "cube");
+    h.key_now(Key::X);
+    h.key_now(Key::O);
+    let a = h.screen_of(side(12.0, 78.0));
+    eprintln!("sphere click at {a:?}, armed {:?}", h.st.sdf_draw.as_ref().map(|d| d.kind));
+    std::thread::sleep(Duration::from_millis(500));
+    h.move_to(a);
+    h.steps(2);
+    h.click(a);
+    h.st.sdf_settle();
+    h.steps(2);
+    pr(h, "sphere");
+    h.key_now(Key::Escape);
+    h.steps(2);
+    h.shot("sdf-scan-04-three");
+    h.st.camera.yaw += 0.7;
+    h.steps(3);
+    h.shot("sdf-scan-05-turned");
+}
+
 fn sdf_cube(h: &mut Harness) {
     use egui::{Key, Modifiers};
     use nurbs_app::state::Handle;
