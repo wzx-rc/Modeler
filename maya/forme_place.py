@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.16.1"
+VERSION = "0.16.2"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -3742,6 +3742,11 @@ class RtNet(object):
                 # can be a kink on the scan)
                 un = _rt_unit(nrm)
                 d0, d1 = A[-1] - A[-1 - max(1, (len(A) - 1) // 6)], B[max(1, (len(B) - 1) // 6)] - B[0]
+                if self.nodes.get(nodes[j], {}).get("r") and nodes[j] in self.fillet_dots:
+                    # a fillet point: its curves end on its arc (they turn there little by little); the turn is
+                    # its corner's, from the curves' far ends to the point itself
+                    c_ = np.asarray(self.pos.get(nodes[j], self.where(nodes[j])), float)
+                    d0, d1 = c_ - A[0], B[-1] - c_
                 d0, d1 = _rt_unit(d0 - (d0 @ un) * un), _rt_unit(d1 - (d1 @ un) * un)
                 a_ = math.degrees(math.acos(max(-1.0, min(1.0, float(d0 @ d1)))))
                 turn.append(a_ if float(np.cross(d0, d1) @ nrm) >= 0 else -a_)    # (< 0: a corner going in)
@@ -3775,7 +3780,7 @@ class RtNet(object):
                 # a corner between two short curves (a little step) counts less than one between long ones
                 ln = [_rt_along(self.curves[e]["line"])[-1] for e, _ in face]
                 half = 0.125 * max(sum(ln), 1e-9)
-                score = [turn[j] * min(1.0, min(ln[j - 1], ln[j]) / half) if turn[j] > 0 else turn[j]
+                score = [turn[j] * min(1.0, max(ln[j - 1], ln[j]) / half) if turn[j] > 0 else turn[j]
                          for j in range(k)]
                 order = sorted(range(k), key=lambda j: -score[j])
                 corners = sorted(order[:4])
