@@ -595,7 +595,6 @@ pub struct Renderer {
     glass_front: wgpu::RenderPipeline,
     /// SDF objects raymarched: the pipeline, its object layout, the objects.
     sdf: wgpu::RenderPipeline,
-    sdf_glass: wgpu::RenderPipeline,
     sdf_layout: wgpu::BindGroupLayout,
     sdf_objs: Vec<SdfGpu>,
     sdf_bounds: Option<([f32; 3], [f32; 3])>,
@@ -742,17 +741,6 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let sdf_glass = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sdf-glass"),
-            layout: Some(&sdf_pl),
-            vertex: wgpu::VertexState { module: &sdf_module, entry_point: Some("vs_sdf"), buffers: &[], compilation_options: Default::default() },
-            fragment: Some(wgpu::FragmentState { module: &sdf_module, entry_point: Some("fs_sdf_glass"), targets: &[Some(wgpu::ColorTargetState { format, blend: pre, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: depth(false, wgpu::CompareFunction::LessEqual),
-            multisample: ms,
-            multiview_mask: None,
-            cache: None,
-        });
         Renderer {
             format,
             layout,
@@ -770,7 +758,6 @@ impl Renderer {
             glass_front,
             glass: false,
             sdf,
-            sdf_glass,
             sdf_layout,
             sdf_objs: vec![],
             sdf_bounds: None,
@@ -1003,13 +990,6 @@ impl Renderer {
                     pass.draw(0..n, 0..1);
                     pass.set_pipeline(&self.glass_front);
                     pass.draw(0..n, 0..1);
-                }
-            }
-            if !self.sdf_objs.is_empty() && self.glass {
-                pass.set_pipeline(&self.sdf_glass);
-                for o in &self.sdf_objs {
-                    pass.set_bind_group(1, &o.bind, &[]);
-                    pass.draw(0..36, 0..1);
                 }
             }
             if let (Some(buf), n) = (&self.edge_buf.buf, self.edge_buf.count) {

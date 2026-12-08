@@ -704,7 +704,9 @@ fn sdf_hit(i: SOut) -> SHit {
 // opaque materials
 @fragment fn fs_sdf(i: SOut) -> SFrag {
     let h = sdf_hit(i);
-    if (h.mask == 0u || faces[h.m.face].alpha < 0.995) {
+    // every material drawn opaque (Romain 8 Dec.: the see-through pass
+    // marched each object twice; "Supprime simplement la transparence")
+    if (h.mask == 0u) {
         discard;
     }
     var out: SFrag;
@@ -714,17 +716,3 @@ fn sdf_hit(i: SOut) -> SHit {
     return out;
 }
 
-// a transparent material (Romain 7 Dec.: "La transparence de shader ne
-// fonctionne pas"): its nearest surface blended over what is behind, as the
-// meshes' glass (no depth written)
-@fragment fn fs_sdf_glass(i: SOut) -> SFrag {
-    let h = sdf_hit(i);
-    if (h.mask == 0u || faces[h.m.face].alpha >= 0.995) {
-        discard;
-    }
-    var out: SFrag;
-    out.color = glass(h.m, true);
-    out.depth = clamp(h.m.clip.z / max(h.m.clip.w, 1e-6), 0.0, 1.0);
-    out.mask = h.mask;
-    return out;
-}
