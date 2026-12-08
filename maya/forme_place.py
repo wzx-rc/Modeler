@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.17.1"
+VERSION = "0.17.2"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -3124,7 +3124,8 @@ class RtNet(object):
             "nodes": {str(i): dict({"p": r(N["p"]), "n": r(N["n"])},
                                    **({"lin": 1} if N.get("lin") else {}),
                                    **({"r": round(float(N["r"]), 5)} if N.get("r") else {}),
-                                   **({"fs": int(N["fs"])} if N.get("fs") else {}))
+                                   **({"fs": int(N["fs"])} if N.get("fs") else {}),
+                                   **({"bv_of": int(N["bv_of"])} if N.get("bv_of") else {}))
                       for i, N in self.nodes.items()},
             "edges": {str(e): dict({"a": E["a"], "b": E["b"], "mid": [r(m) for m in E["mid"]], "n": E["n"],
                                     "planes": list(E["planes"])},
@@ -3143,8 +3144,9 @@ class RtNet(object):
         net = cls(d.get("size", RT_SIZE))
         net._id = int(d.get("id", 0))
         a = lambda v: np.array(v, float)
-        net.nodes = {int(i): {"p": a(N["p"]), "n": a(N["n"]), "lin": bool(N.get("lin")), "r": float(N.get("r", 0.0)),
-                         "fs": int(N.get("fs", 0))}
+        net.nodes = {int(i): dict({"p": a(N["p"]), "n": a(N["n"]), "lin": bool(N.get("lin")),
+                               "r": float(N.get("r", 0.0)), "fs": int(N.get("fs", 0))},
+                              **({"bv_of": int(N["bv_of"])} if N.get("bv_of") else {}))
                      for i, N in d.get("nodes", {}).items()}
         net.edges = {int(e): {"a": int(E["a"]), "b": int(E["b"]), "mid": [a(m) for m in E["mid"]],
                               "n": int(E["n"]), "planes": [int(k) for k in E.get("planes", [])],
@@ -3657,11 +3659,37 @@ class RtNet(object):
             return None
         if len(es) == 2:
             return es, []
+        b = self.nodes.get(i, {}).get("bv_of")
+        if b in es:
+            # the end of a bevelled curve: the two curves either side of it are rounded (the others end on the arc)
+            two = self._either_side(i, b)
+            if two is not None:
+                return two, [e for e in es if e not in two]
         uses = self._edge_uses()
         two = [e for e in es if uses.get(e, 0) <= 1]
         if len(two) != 2:
             return None
         return two, [e for e in es if e not in two]
+
+    def _either_side(self, i, e):
+        """The two curves next to curve e round point i (by their way out of
+        it, flat on the point's normal). None with fewer than three."""
+        es = [f for f in self.edges_at(i) if f in self.curves]
+        if len(es) < 3 or e not in es:
+            return None
+        n = _rt_unit(np.asarray(self.nodes[i]["n"], float))
+        ang = {}
+        for f in es:
+            F = self.edges[f]
+            L = self.curves[f]["line"] if F["a"] == i else self.curves[f]["line"][::-1]
+            d = L[min(len(L) - 1, max(1, (len(L) - 1) // 6))] - L[0]
+            d = d - (d @ n) * n
+            ang[f] = d
+        u = _rt_unit(ang[e])
+        v = np.cross(n, u)
+        a = {f: math.atan2(float(ang[f] @ v), float(ang[f] @ u)) % (2 * math.pi) for f in es if f != e}
+        order = sorted(a, key=lambda f: a[f])
+        return [order[0], order[-1]]
 
     def fillet_spans(self, i):
         """Room on a fillet point's curves for its segments: a curve with too
@@ -3709,9 +3737,9 @@ class RtNet(object):
     # ---- bevel edges (as Maya's): the curve's two ends made fillet points, the curve itself kept in the
     # middle; the mesh links the two arcs' points (rows along the curve), drawn thin and yellow
     def bevel_ends(self, e):
-        """The ends of curve e that a bevel rounds: those where e is inside
-        the net and the two curves of the border meet it (a T on the
-        border, its arc along the border). [] for a curve on the border."""
+        """The ends of curve e that a bevel rounds: those with three or four
+        curves (a T on the border, a point inside the net), the two curves
+        either side of e rounded. [] for a curve on the border."""
         E = self.edges.get(e)
         if E is None:
             return []
@@ -3719,8 +3747,7 @@ class RtNet(object):
             return []
         out = []
         for i in (E["a"], E["b"]):
-            got = self.fillet_pair(i)
-            if got is not None and e in got[1]:
+            if self._either_side(i, e) is not None and len(self.edges_at(i)) <= 4:
                 out.append(i)
         return out
 
@@ -3729,7 +3756,7 @@ class RtNet(object):
         curves at its ends."""
         sp = []
         for i in self.bevel_ends(e):
-            for f in self.fillet_pair(i)[0]:
+            for f in (self._either_side(i, e) or []):
                 if f in self.curves:
                     sp.append(_rt_along(self.curves[f]["line"])[-1] / max(self.edges[f]["n"], 1))
         return round(0.5 * min(sp), 3) if sp else 0.3 * self.size
@@ -3747,6 +3774,9 @@ class RtNet(object):
             N["r"] = E["bv"]
             if E["bv"] > 0:
                 N["fs"] = int(fs if fs is not None else (N.get("fs") or 2))
+                N["bv_of"] = e
+            else:
+                N.pop("bv_of", None)
         if E["bv"] > 0:
             for i in ends:
                 self.fillet_spans(i)
@@ -5861,7 +5891,7 @@ class Retopo(QtCore.QObject):
             E = self.net.edges[hot[1]]
             if not self.net.bevel_ends(hot[1]):
                 # (a curve on the net's border, or with no T on the border at its ends: no bevel)
-                self._say("Bevel edge: only on a curve inside the net, its ends on the border (a T)"
+                self._say("Bevel edge: its ends need three or four curves each"
                           if self.net._edge_uses().get(hot[1], 0) >= 2 else
                           "Bevel edge: not on a border curve")
                 self._draw(view)
@@ -7264,7 +7294,7 @@ class Window(QtWidgets.QWidget):
                                 "(the loop is not cut). Middle click / drag on it: its influence.\n"
                                 "Ctrl+Shift held over a grid: the knife loop shown (dashed green);\n"
                                 "click: cut it (straight linear curves, on through the grids).\n"
-                                "Middle click a curve inside the net (its ends T's on the border):\n"
+                                "Middle click a curve inside the net (not on its border):\n"
                                 "bevel edge, its ends rounded, thin yellow links between the arcs;\n"
                                 "middle drag: radius; Shift: segments; click again: off.\n"
                                 "Mask Paint: faces painted black are ignored (as if smooth).\n"
