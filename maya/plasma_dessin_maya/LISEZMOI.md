@@ -1,4 +1,6 @@
-# PLASMA · Force Lines (v0.41.17)
+# PLASMA · Force Lines (v0.41.18)
+
+Fait en v0.41.18 (Romain, 8 déc 6 h 22 : « l'axe défini on s'en fout, moi je veux juste click et il me fait un plan ») : en WZX Retopo, **Flat plane pris dans l'axe de la face cliquée** (sa normale, vers l'œil), plus celui de la vue ; si le plan ajusté s'en écarte de plus de 70°, il est refait dans son propre axe. Un clic sur le scan donne donc un plan, quelle que soit la vue ; la souris est lue sur le plan sous elle. WZX_Retopo_0.2.18.
 
 Fait en v0.41.17 (Romain, 8 déc 6 h 19 : « Le FastPlane le veut pas, quel est la cause ? », message « almost parallel to the projection axis (87 deg) ») : en WZX Retopo, **Flat plane pris dans l'axe de la vue** (`controller._pick_plane`) : il était comparé à l'axe du dernier dessin (son plan propre), et WZX n'a plus de côté de projection à changer. Une face vue presque par la tranche depuis la vue : message « turn the view to face it ». WZX_Retopo_0.2.17.
 

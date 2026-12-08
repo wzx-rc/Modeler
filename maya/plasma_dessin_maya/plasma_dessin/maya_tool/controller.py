@@ -1037,12 +1037,22 @@ class Controller:
             return None
         if self.side_free:
             # v0.41.17 (Romain, 8 déc 6 h 19: « Le FastPlane le veut pas, quel est la
-            # cause ? », « almost parallel to the projection axis (87 deg) »): WZX has
-            # no projection side to switch to; the axis was the one of the last
-            # drawing (its own plane), so a face seen well from the view could be
-            # edge-on to it. The plane is taken in the axis of the view, as a new
-            # drawing is.
-            side = surf_core.Frame.free_name((-direction.x, -direction.y, -direction.z))
+            # cause ? », « almost parallel to the projection axis (87 deg) ») then
+            # v0.41.18 (6 h 22: « l'axe défini on s'en fout, moi je veux juste click
+            # et il me fait un plan »): WZX has no projection side; the plane is
+            # taken in the axis of the clicked face itself (its normal, toward the
+            # eye), so a click always gives a plane, whatever the view or the last
+            # drawing. The mouse is read on the plane under it, any axis works.
+            n = None
+            if getattr(scan, "ray_hit", None) is not None:
+                got = scan.ray_hit((origin.x, origin.y, origin.z), (direction.x, direction.y, direction.z))
+                n = got[1] if got else None
+            d = (direction.x, direction.y, direction.z)
+            if n is None:
+                n = (-d[0], -d[1], -d[2])
+            elif n[0] * d[0] + n[1] * d[1] + n[2] * d[2] > 0:
+                n = (-n[0], -n[1], -n[2])
+            side = surf_core.Frame.free_name(n)
             if side != lifter.frame.name:
                 lifter.set_frame(side)
         frame = lifter.frame
@@ -1053,9 +1063,12 @@ class Controller:
             self.session._warn("Not enough scan around the click to fit a plane: enlarge the area")
             return None
         if info["tilt"] > 70 and self.side_free:
-            self.session._warn("This face is seen almost edge-on (%.0f deg): turn the view to face it, then "
-                               "click it again" % info["tilt"])
-            return None
+            # the fitted plane turned away from the clicked face: its own axis
+            lifter.set_frame(surf_core.Frame.free_name(plane.n))
+            plane, info = fit_plane(scan, lifter.frame, lifter.frame.to2d(hit), radius)
+            if plane is None:
+                self.session._warn("Not enough scan around the click to fit a plane: enlarge the area")
+                return None
         if info["tilt"] > 70:
             self.session._warn("This plane is almost parallel to the projection axis (%.0f deg): switch "
                                "projection to draw on it" % info["tilt"])
