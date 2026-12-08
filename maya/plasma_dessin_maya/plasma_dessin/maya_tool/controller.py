@@ -1035,12 +1035,26 @@ class Controller:
         if hit is None:
             self.session._warn("The click misses the scan: click a flat face")
             return None
+        if self.side_free:
+            # v0.41.17 (Romain, 8 déc 6 h 19: « Le FastPlane le veut pas, quel est la
+            # cause ? », « almost parallel to the projection axis (87 deg) »): WZX has
+            # no projection side to switch to; the axis was the one of the last
+            # drawing (its own plane), so a face seen well from the view could be
+            # edge-on to it. The plane is taken in the axis of the view, as a new
+            # drawing is.
+            side = surf_core.Frame.free_name((-direction.x, -direction.y, -direction.z))
+            if side != lifter.frame.name:
+                lifter.set_frame(side)
         frame = lifter.frame
         radius = self.plane_zone or getattr(scan, "size", 10.0) * 0.04
         plane, info = fit_plane(scan, frame, frame.to2d(hit), radius)
         self.picking_plane = False
         if plane is None:
             self.session._warn("Not enough scan around the click to fit a plane: enlarge the area")
+            return None
+        if info["tilt"] > 70 and self.side_free:
+            self.session._warn("This face is seen almost edge-on (%.0f deg): turn the view to face it, then "
+                               "click it again" % info["tilt"])
             return None
         if info["tilt"] > 70:
             self.session._warn("This plane is almost parallel to the projection axis (%.0f deg): switch "
