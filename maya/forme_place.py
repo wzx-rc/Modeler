@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.17.0"
+VERSION = "0.17.1"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -3706,147 +3706,56 @@ class RtNet(object):
                 self.fillet_spans(i)
         return any(self.edges[k]["n"] != n for k, n in before.items() if k in self.edges)
 
-    # ---- bevel edges: a curve held by a row on each side, at its radius
-    def bevel_cross(self, e):
-        """The curves that cross a bevelled curve's ends: [(curve, end
-        node)], its straight continuation (under 35 degrees) left out."""
+    # ---- bevel edges (as Maya's): the curve's two ends made fillet points, the curve itself kept in the
+    # middle; the mesh links the two arcs' points (rows along the curve), drawn thin and yellow
+    def bevel_ends(self, e):
+        """The ends of curve e that a bevel rounds: those where e is inside
+        the net and the two curves of the border meet it (a T on the
+        border, its arc along the border). [] for a curve on the border."""
         E = self.edges.get(e)
-        if E is None or e not in self.curves:
+        if E is None:
+            return []
+        if self._edge_uses().get(e, 0) < 2:
             return []
         out = []
-        for end in (E["a"], E["b"]):
-            L = self.curves[e]["line"] if E["a"] == end else self.curves[e]["line"][::-1]
-            te = _rt_unit(L[min(len(L) - 1, max(1, (len(L) - 1) // 6))] - L[0])
-            for f in self.edges_at(end):
-                if f == e or f not in self.curves:
-                    continue
-                F = self.edges[f]
-                M = self.curves[f]["line"] if F["a"] == end else self.curves[f]["line"][::-1]
-                tf = _rt_unit(M[min(len(M) - 1, max(1, (len(M) - 1) // 6))] - M[0])
-                if te @ tf < -math.cos(math.radians(35.0)):
-                    continue                          # (the bevelled curve going on)
-                out.append((f, end))
+        for i in (E["a"], E["b"]):
+            got = self.fillet_pair(i)
+            if got is not None and e in got[1]:
+                out.append(i)
         return out
-
-    def _bevels(self):
-        """Bevelled curves ("bv", a radius): on the curves crossing their
-        ends, the first point from the bevelled curve put at the radius (a
-        holding row along it, on each side; the rest of their spans even)."""
-        want = {}
-        for e, E in self.edges.items():
-            r = float(E.get("bv") or 0.0)
-            if r <= 0:
-                continue
-            for f, end in self.bevel_cross(e):
-                if self.nodes.get(end, {}).get("r"):
-                    continue                          # (a fillet point: its arc's points)
-                w = want.setdefault(f, {})
-                w[end] = max(w.get(end, 0.0), r)
-        for f, w in want.items():
-            F, c = self.edges[f], self.curves[f]
-            L = c["line"]
-            sL = _rt_along(L)
-            tot = sL[-1]
-            r0, r1 = min(w.get(F["a"], 0.0), 0.45 * tot), min(w.get(F["b"], 0.0), 0.45 * tot)
-            n = F["n"]
-            need = 1 + (r0 > 0) + (r1 > 0)
-            if n < need or tot <= 1e-9:
-                continue
-            a_, b_ = (r0 if r0 > 0 else 0.0), (tot - r1 if r1 > 0 else tot)
-            k = n - (r0 > 0) - (r1 > 0)
-            at = list(np.linspace(a_, b_, k + 1))
-            at = ([0.0] if r0 > 0 else []) + at + ([tot] if r1 > 0 else [])
-            pts = np.stack([np.interp(at, sL, L[:, q]) for q in range(3)], axis=1)
-            pts[0], pts[-1] = c["pts"][0], c["pts"][-1]
-            self.curves[f] = dict(c, pts=pts, bvp=True)
 
     def bevel_default(self, e):
-        """A bevel's first radius: a third of the crossing curves' shortest span."""
-        es = e if isinstance(e, (list, tuple)) else [e]
-        sp = [_rt_along(self.curves[f]["line"])[-1] / max(self.edges[f]["n"], 1)
-              for k in es for f, _ in self.bevel_cross(k) if f in self.curves and f not in es]
-        return round(0.3 * float(np.median(sp)), 3) if sp else 0.3 * self.size
+        """A bevel's first radius: half the shorter span of the border
+        curves at its ends."""
+        sp = []
+        for i in self.bevel_ends(e):
+            for f in self.fillet_pair(i)[0]:
+                if f in self.curves:
+                    sp.append(_rt_along(self.curves[f]["line"])[-1] / max(self.edges[f]["n"], 1))
+        return round(0.5 * min(sp), 3) if sp else 0.3 * self.size
 
-    def bevel_chain(self, e):
-        """A curve and the ones that carry it on straight (through a T or a
-        cross, under 35 degrees), both ways: the edge a bevel goes along."""
-        if e not in self.edges or e not in self.curves:
-            return [e] if e in self.edges else []
-        out, todo = [e], [e]
-        cos = math.cos(math.radians(35.0))
-        while todo:
-            f = todo.pop()
-            F = self.edges[f]
-            for end in (F["a"], F["b"]):
-                L = self.curves[f]["line"] if F["a"] == end else self.curves[f]["line"][::-1]
-                tf = _rt_unit(L[min(len(L) - 1, max(1, (len(L) - 1) // 6))] - L[0])
-                best = None
-                for g in self.edges_at(end):
-                    if g in out or g not in self.curves:
-                        continue
-                    G = self.edges[g]
-                    M = self.curves[g]["line"] if G["a"] == end else self.curves[g]["line"][::-1]
-                    tg = _rt_unit(M[min(len(M) - 1, max(1, (len(M) - 1) // 6))] - M[0])
-                    if tf @ tg < -cos and (best is None or tf @ tg < best[0]):
-                        best = (tf @ tg, g)
-                if best is not None:
-                    out.append(best[1])
-                    todo.append(best[1])
-        return out
-
-    def bevel_room(self, e, delta=1):
-        """A bevel's rows added to the mesh (or taken off): one span more on
-        the curves crossing the bevelled curves' ends, once per ring. `e`: a
-        curve or a list of them."""
-        es = [k for k in (e if isinstance(e, (list, tuple)) else [e]) if k in self.edges and k in self.curves]
-        if not es:
+    def set_bevel(self, e, r, fs=None):
+        """Curve e bevelled at radius r (0: off): its ends' fillets (same
+        radius, same segments, 2 by default), their spans made room for."""
+        ends = self.bevel_ends(e)
+        if not ends:
             return False
-        before = {k: E["n"] for k, E in self.edges.items()}
-        done = False
-        cross = []
-        for k in es:
-            cross += [f for f, _ in self.bevel_cross(k) if f not in es]
-        for f in cross:
-            if f in self.edges and self.edges[f]["n"] == before.get(f):
-                if delta < 0 and self.edges[f]["n"] <= 1:
-                    continue
-                done = self.spans(f, delta) or done
-        return done
-
-    def _bevel_grid(self, p, X):
-        """A grid's row next to a bevelled curve put at the bevel's radius
-        from it (along the grid's lines that leave the curve)."""
-        R_, C_ = X.shape[0], X.shape[1]
-        if R_ < 3 or C_ < 3:
-            return
-        for s_, side in enumerate(p["sides"]):
-            at = 0
-            for e, fwd in side:
-                n = self.edges[e]["n"]
-                r = float(self.edges[e].get("bv") or 0.0)
-                if r > 0:
-                    for k in range(at, at + n + 1):
-                        if s_ == 0 and 0 < k < C_ - 1:
-                            a_, b_ = (0, k), (1, k)
-                        elif s_ == 2 and 0 < C_ - 1 - k < C_ - 1:
-                            a_, b_ = (R_ - 1, C_ - 1 - k), (R_ - 2, C_ - 1 - k)
-                        elif s_ == 1 and 0 < k < R_ - 1:
-                            a_, b_ = (k, C_ - 1), (k, C_ - 2)
-                        elif s_ == 3 and 0 < R_ - 1 - k < R_ - 1:
-                            a_, b_ = (R_ - 1 - k, 0), (R_ - 1 - k, 1)
-                        else:
-                            continue
-                        d = X[b_] - X[a_]
-                        far = X[(b_[0] + (b_[0] - a_[0]), b_[1] + (b_[1] - a_[1]))] - X[a_] \
-                            if 0 <= b_[0] + (b_[0] - a_[0]) < R_ and 0 <= b_[1] + (b_[1] - a_[1]) < C_ else d
-                        rr = min(r, 0.8 * float(np.linalg.norm(far)))
-                        X[b_] = X[a_] + _rt_unit(d) * rr
-                at += n
+        E = self.edges[e]
+        E["bv"] = float(max(r, 0.0))
+        for i in ends:
+            N = self.nodes[i]
+            N["r"] = E["bv"]
+            if E["bv"] > 0:
+                N["fs"] = int(fs if fs is not None else (N.get("fs") or 2))
+        if E["bv"] > 0:
+            for i in ends:
+                self.fillet_spans(i)
+        return True
 
     def bevel_rows(self):
-        """The rows that hold the bevelled curves, as the mesh has them
-        (drawn thin and yellow): for each bevelled curve and each loop it
-        bounds, the grid's row next to it."""
+        """The links between a bevel's two arcs, as the mesh has them (drawn
+        thin and yellow): for each bevelled curve and each loop it bounds,
+        the grid's rows from it to its arcs' ends."""
         out = []
         for p in self.patches:
             X = p.get("grid")
@@ -3856,16 +3765,20 @@ class RtNet(object):
                 at = 0
                 for e, fwd in side:
                     n = self.edges[e]["n"]
-                    if self.edges[e].get("bv"):
+                    E = self.edges[e]
+                    if E.get("bv"):
+                        fs = max([int(self.nodes[i].get("fs") or RT_FILLET_SEGS) for i in (E["a"], E["b"])
+                                  if self.nodes.get(i, {}).get("r")] or [2])
                         idx = np.arange(at, at + n + 1)
-                        if s_ == 0 and X.shape[0] > 2:
-                            out.append(X[1, idx])
-                        elif s_ == 2 and X.shape[0] > 2:
-                            out.append(X[-2, X.shape[1] - 1 - idx])
-                        elif s_ == 1 and X.shape[1] > 2:
-                            out.append(X[idx, -2])
-                        elif s_ == 3 and X.shape[1] > 2:
-                            out.append(X[X.shape[0] - 1 - idx, 1])
+                        for h in range(1, max(1, fs // 2) + 1):
+                            if s_ == 0 and X.shape[0] > h + 1:
+                                out.append(X[h, idx])
+                            elif s_ == 2 and X.shape[0] > h + 1:
+                                out.append(X[-1 - h, X.shape[1] - 1 - idx])
+                            elif s_ == 1 and X.shape[1] > h + 1:
+                                out.append(X[idx, -1 - h])
+                            elif s_ == 3 and X.shape[1] > h + 1:
+                                out.append(X[X.shape[0] - 1 - idx, h])
                     at += n
         return out
 
@@ -3890,9 +3803,52 @@ class RtNet(object):
         """A knife loop through P: a new curve across the grid under it, at
         right angles to the grid's line nearest P (or to `edge`, a curve
         under the pointer), on through the grids round it (the ring), each
-        side curve cut where it crosses (a T). The curves made, [] when
-        there is no grid there."""
+        side curve cut where it crosses (a T). Its points and curves are
+        linear (straight). The curves made, [] when there is no grid there."""
         self.solve(surf)
+        got = self.knife_path(P, edge)
+        if got is None:
+            return []
+        seq, closed, cuts = got
+        # cut the curves (each in turn, the net solved again after each: a curve cut twice is found again)
+        made_nodes = []
+        for e, idx, Q in cuts:
+            if e not in self.edges:
+                cand = [f for f in self.edges if f in self.curves]
+                e = min(cand, key=lambda f: float(np.min(np.linalg.norm(self.curves[f]["line"] - Q, axis=1))))
+            n = self.edges[e]["n"]
+            split = None
+            if abs(idx - round(idx)) > 1e-3 and n >= 1:
+                split = (max(1, int(math.ceil(idx))), max(1, n - int(math.floor(idx))))
+            i = self.split_edge(e, Q, n1=split)
+            self.nodes[i]["lin"] = True                 # (the knife's points: linear, its curves straight)
+            made_nodes.append(i)
+            self.solve(surf)
+        if closed:
+            made_nodes.append(made_nodes[0])
+        made = []
+        for k_, (q, line, _, _) in enumerate(seq):
+            if k_ + 1 >= len(made_nodes):
+                break
+            f = self.add_edge(made_nodes[k_], made_nodes[k_ + 1], spans=len(line) - 1)
+            if f is not None:
+                made.append(f)
+        return made
+
+    def knife_preview(self, P, edge=None):
+        """The knife loop a click at P would cut: its straight lines (drawn
+        while Ctrl + Shift is held). [] when there is no grid there."""
+        got = self.knife_path(P, edge)
+        if got is None:
+            return []
+        return [np.array([line[0], line[-1]]) for _, line, _, _ in got[0]]
+
+    def knife_path(self, P, edge=None):
+        """The knife loop through P, on the net as solved: (its lines across
+        each grid in turn, closed, the cuts (curve, its spans before the
+        cut, point)); None when there is no grid there."""
+        if not self.patches:
+            return None
         grids = self._grids()
         P = np.asarray(P, float)
         best = None
@@ -3920,7 +3876,7 @@ class RtNet(object):
                     c = (k[1] if mode == "col" else k[0]) + float(t[k])
                     best = (float(d[k]), p, mode, c)
         if best is None or not np.isfinite(best[0]):
-            return []
+            return None
         _, p0, mode0, c0 = best
         X0 = p0["grid"]
         hi = (X0.shape[1] if mode0 == "col" else X0.shape[0]) - 1
@@ -4013,38 +3969,7 @@ class RtNet(object):
                 break
             e, idx = curve_at(q, s_, on_side(q, s_, Q))
             cuts.append((e, idx, Q))
-        # cut the curves (each in turn, the net solved again after each: a curve cut twice is found again)
-        made_nodes = []
-        for e, idx, Q in cuts:
-            if e not in self.edges:
-                cand = [f for f in self.edges if f in self.curves]
-                e = min(cand, key=lambda f: float(np.min(np.linalg.norm(self.curves[f]["line"] - Q, axis=1))))
-            n = self.edges[e]["n"]
-            split = None
-            if abs(idx - round(idx)) > 1e-3 and n >= 1:
-                split = (max(1, int(math.ceil(idx))), max(1, n - int(math.floor(idx))))
-            i = self.split_edge(e, Q, n1=split)
-            made_nodes.append(i)
-            self.solve(surf)
-        if closed:
-            made_nodes.append(made_nodes[0])
-        made = []
-        for k_, (q, line, _, _) in enumerate(seq):
-            if k_ + 1 >= len(made_nodes):
-                break
-            a, b = made_nodes[k_], made_nodes[k_ + 1]
-            # its middle points: the grid's line smoothed (the scan's small bumps left out), a few of them
-            S = np.array(line, float)
-            for _ in range(4):
-                S[1:-1] = 0.25 * S[:-2] + 0.5 * S[1:-1] + 0.25 * S[2:]
-            k = len(S) - 1
-            m = max(0, min(k - 1, 5))
-            mids = [S[int(round(j * k / (m + 1)))] for j in range(1, m + 1)]
-            f = self.add_edge(a, b, mid=mids, spans=len(line) - 1)
-            if f is not None:
-                self.edges[f]["soft"] = True
-                made.append(f)
-        return made
+        return seq, closed, cuts
 
     def _faces(self):
         """The net's loops: for every curve taken one way, the curves that
@@ -4104,7 +4029,6 @@ class RtNet(object):
         self.pos = {i: self.where(i) for i in self.nodes}
         self.curves = {e: self._curve(e, surf) for e in self.edges}
         self._fillets(surf)
-        self._bevels()
         for k in [k for k in self._kept if k[0] == "c" and k[1] not in self.edges]:
             del self._kept[k]
         self.patches, self.loops = [], []
@@ -4309,9 +4233,8 @@ class RtNet(object):
         X = ((1 - v) * B[None] + v * T[None] + (1 - u) * L[:, None] + u * R[:, None]
              - ((1 - u) * (1 - v) * B[0] + u * (1 - v) * B[-1] + (1 - u) * v * T[0] + u * v * T[-1]))
         X[0], X[-1], X[:, 0], X[:, -1] = B, T, L, R
-        self._bevel_grid(p, X)
-        if not any(self.curves[e].get("bvp") for e in p["key"] if e in self.curves):
-            X = rt_grid_better(X)                    # (not with a bevel's rows: they stay where they are put)
+        if not any(self.edges[e].get("bv") for e in p["key"] if e in self.edges):
+            X = rt_grid_better(X)                    # (not along a bevel: its links stay as the arcs give them)
         if X.shape[0] > 2 and X.shape[1] > 2 and not flat:
             inner = X[1:-1, 1:-1].reshape(-1, 3)
             if p["planes"]:
@@ -5164,7 +5087,8 @@ class NetOverlay(Overlay):
                "guide": QtGui.QPen(QtGui.QColor(0xFF, 0x5C, 0xD6), 2.5),
                "guide_hot": QtGui.QPen(QtGui.QColor(0xFF, 0xB8, 0xEE), 3.5),
                "guide_off": QtGui.QPen(QtGui.QColor(0xFF, 0x5C, 0xD6, 140), 1.5, QtCore.Qt.DashLine),
-               "bevel": QtGui.QPen(QtGui.QColor(0xFF, 0xE0, 0x3A), 1.0)}
+               "bevel": QtGui.QPen(QtGui.QColor(0xFF, 0xE0, 0x3A), 1.0),
+               "knife": QtGui.QPen(QtGui.QColor(0x6C, 0xFF, 0x8A), 1.5, QtCore.Qt.DashLine)}
         for pts, kind in self.lines:
             if len(pts) > 1:
                 p.setPen(pen[kind])
@@ -5739,10 +5663,16 @@ class Retopo(QtCore.QObject):
         return ok
 
     # ---- the gesture
-    def hover(self, view, x, y):
+    def hover(self, view, x, y, knife=False):
         self.hot = self._pick(view, x, y)
         self._snap = None if self.guide else self._catch(view, x, y)
         hit = self._hit(view, x, y)
+        # Ctrl + Shift held: the knife loop a click would cut, shown
+        self._knife = []
+        if knife and hit is not None:
+            hot = self.hot
+            edge = hot[1] if hot is not None and hot[0] in ("edge", "mid") and hot[1] in self.net.edges else None
+            self._knife = self.net.knife_preview(hit[0], edge)
         self._pointer = None
         pl = self.net.planes.get(self.chain_plane) if self.chain is not None else None
         same = pl is not None and hit is not None and self.net.plane_agrees(self.chain_plane, hit[0], hit[1])
@@ -5929,8 +5859,17 @@ class Retopo(QtCore.QObject):
             return True
         if hot is not None and hot[0] in ("edge", "mid") and hot[1] in self.net.edges:
             E = self.net.edges[hot[1]]
+            if not self.net.bevel_ends(hot[1]):
+                # (a curve on the net's border, or with no T on the border at its ends: no bevel)
+                self._say("Bevel edge: only on a curve inside the net, its ends on the border (a T)"
+                          if self.net._edge_uses().get(hot[1], 0) >= 2 else
+                          "Bevel edge: not on a border curve")
+                self._draw(view)
+                return True
+            ends = self.net.bevel_ends(hot[1])
             self._mmb = {"bevel": hot[1], "x": x, "y": y, "moved": False, "before": self.net.dump(),
-                         "had": bool(E.get("bv"))}
+                         "had": bool(E.get("bv")), "shift": bool(shift),
+                         "fs": max([int(self.net.nodes[i].get("fs") or 2) for i in ends] or [2])}
             return True
         if hot is None or hot[0] != "node" or hot[1] not in self.net.nodes:
             return False
@@ -5964,10 +5903,15 @@ class Retopo(QtCore.QObject):
                 return
             if not m["moved"]:
                 self.net.solve(self.surf)
-                m["chain"] = self.net.bevel_chain(e)
-                if not m["had"]:
-                    self.net.bevel_room(m["chain"], 1)  # (a new bevel: its rows added to the mesh)
             m["moved"] = True
+            if m["shift"]:
+                # Shift + middle drag: the bevel's segments (a step every 25 px to the right, fewer to the left)
+                fs = int(min(max(m["fs"] + int(round((x - m["x"]) / view.scale / 25.0)), 2), 24))
+                self.net.set_bevel(e, self.net.edges[e].get("bv") or self.net.bevel_default(e), fs)
+                self.net.solve(self.surf)
+                self._say("Bevel edge: %d segments" % fs)
+                self._draw(view)
+                return
             hit = self._hit(view, x, y)
             if hit is None or e not in self.net.curves:
                 return
@@ -5976,9 +5920,7 @@ class Retopo(QtCore.QObject):
             A, D = L[:-1], np.diff(L, axis=0)
             t = np.clip(((hit[0] - A) * D).sum(1) / np.maximum((D * D).sum(1), 1e-12), 0.0, 1.0)
             r = float(np.min(np.linalg.norm(A + t[:, None] * D - hit[0], axis=1)))
-            for k in m["chain"]:
-                if k in self.net.edges:
-                    self.net.edges[k]["bv"] = max(r, 0.05)
+            self.net.set_bevel(e, max(r, 0.05))
             self.net.solve(self.surf)
             self._say("Bevel edge: %.1f mm" % self.net.edges[e]["bv"])
             self._draw(view)
@@ -6025,25 +5967,23 @@ class Retopo(QtCore.QObject):
             if e not in self.net.edges:
                 return
             if not m["moved"]:
-                # middle click on a curve: a bevel edge (its rows added) or a plain curve again
                 self.net.solve(self.surf)
-                chain = self.net.bevel_chain(e)
-                if m["had"]:
-                    chain = [k for k in chain if self.net.edges[k].get("bv")]
-                    self.net.bevel_room(chain, -1)
-                    for k in chain:
-                        self.net.edges[k]["bv"] = 0.0
+                if m["shift"]:
+                    # Shift + middle click: one segment more (back to 2 after 12)
+                    self.net.set_bevel(e, self.net.edges[e].get("bv") or self.net.bevel_default(e),
+                                       m["fs"] + 1 if m["fs"] < 12 else 2)
+                elif m["had"]:
+                    # middle click on a bevelled curve: a plain curve again (its ends sharp)
+                    self.net.set_bevel(e, 0.0)
                 else:
-                    r = self.net.bevel_default(chain)
-                    self.net.bevel_room(chain, 1)
-                    for k in chain:
-                        self.net.edges[k]["bv"] = r
+                    self.net.set_bevel(e, self.net.bevel_default(e))
             self._undo.append(m["before"])
             del self._redo[:]
             self.net.settle(self.surf, split=False)
             self._commit(view)
             bv = self.net.edges[e].get("bv") if e in self.net.edges else 0.0
-            self._say("Bevel edge: %.1f mm" % bv if bv else "Bevel edge off")
+            fs = max([int(self.net.nodes[i].get("fs") or 2) for i in self.net.bevel_ends(e)] or [2])
+            self._say("Bevel edge: %.1f mm, %d segments" % (bv, fs) if bv else "Bevel edge off")
             return
         if m is not None and "guide" in m:
             g = m["guide"]
@@ -6249,6 +6189,7 @@ class Retopo(QtCore.QObject):
     def knife_at(self, view, x, y, pr):
         """Ctrl + Shift + click: a knife loop through the point clicked (at
         right angles to the curve under it, if any), on through the grids."""
+        self._knife = []
         hit = pr["hit"]
         hot = pr["hot"]
         edge = hot[1] if hot is not None and hot[0] in ("edge", "mid") and hot[1] in self.net.edges else None
@@ -6609,7 +6550,10 @@ class Retopo(QtCore.QObject):
                 last = self._vis[2] if self._vis is not None else {}
                 see = [last.get(i, True) and bool(np.isfinite(s).all()) for i, s in zip(ids, S)]
             else:
-                see = self._seen(view, P, S, set(k for k, i in enumerate(ids) if net.node_planes(i)))
+                # (deep: points on a plane, and linear points: their straight curves are chords that pass
+                # under a rounded scan, a point cut on one can lie well under its skin)
+                see = self._seen(view, P, S, set(k for k, i in enumerate(ids)
+                                                 if net.node_planes(i) or net.nodes[i].get("lin")))
                 self._vis[2].update({i: bool(ok) for i, ok in zip(ids, see)})
             for i, s, ok in zip(ids, S, see):
                 scr["nodes"][i] = (float(s[0]), float(s[1]), bool(ok))
@@ -6704,6 +6648,11 @@ class Retopo(QtCore.QObject):
             if is_hot or G["w"] < 1.0:
                 m = S[len(S) // 2]
                 ov.tags.append((float(m[0]), float(m[1]), "%d %%" % int(round(100 * G["w"])), "guide"))
+        for K in getattr(self, "_knife", []) or []:   # (Ctrl + Shift held: the knife loop to come)
+            S, _ = rt_screen(view, K)
+            S = S[np.isfinite(S).all(axis=1)]
+            if len(S) > 1:
+                ov.lines.append((S, "knife"))
         for R in net.bevel_rows():                # (a bevel's rows: thin yellow, each side of its curve)
             S, _ = rt_screen(view, R)
             S = S[np.isfinite(S).all(axis=1)]
@@ -6866,7 +6815,7 @@ class Retopo(QtCore.QObject):
                 self.drag(view, x, y, bool(mods & QtCore.Qt.ShiftModifier))
                 return True
             if ev.buttons() == QtCore.Qt.NoButton:
-                self.hover(view, x, y)
+                self.hover(view, x, y, bool(mods & QtCore.Qt.ControlModifier) and bool(mods & QtCore.Qt.ShiftModifier))
             return False
         if t in (E.MouseButtonPress, E.MouseButtonDblClick):
             if left:
@@ -7313,10 +7262,11 @@ class Window(QtWidgets.QWidget):
                                 "Shift+middle click / drag on it: its segments (dots).\n"
                                 "Guide: drag inside a filled loop, a pink guide its rows follow\n"
                                 "(the loop is not cut). Middle click / drag on it: its influence.\n"
-                                "Ctrl+Shift+click in a grid: knife loop (a new row of curves\n"
-                                "across it and the grids round it; on a curve: at right angles).\n"
-                                "Middle click a curve: bevel edge (thin yellow rows each side,\n"
-                                "along its straight run); middle drag: its radius; again: off.\n"
+                                "Ctrl+Shift held over a grid: the knife loop shown (dashed green);\n"
+                                "click: cut it (straight linear curves, on through the grids).\n"
+                                "Middle click a curve inside the net (its ends T's on the border):\n"
+                                "bevel edge, its ends rounded, thin yellow links between the arcs;\n"
+                                "middle drag: radius; Shift: segments; click again: off.\n"
                                 "Mask Paint: faces painted black are ignored (as if smooth).\n"
                                 "A closed loop fills with quads (its four sharpest corners).\n"
                                 "Wheel over a curve: its spans (the whole ring follows).\n"
@@ -8557,28 +8507,40 @@ def _selftest_retopo(step, shot):
     [b for b in w.rt_shapes.buttons() if b.property("shape") == ""][0].click()
     # a knife loop (Ctrl + Shift + click in the grid) and a bevel edge on it (middle click), then both undone
     nq, ne = rt.counts(), len(rt.net.edges)
+    e_before = set(rt.net.edges)
     kp = at(-4.0, 20.0, 1.3)
-    rt.hover(view, *kp)
+    rt.hover(view, *kp, knife=True)
+    step("retopo: Ctrl+Shift held over the grid: the knife loop shown", bool(rt._knife), lines=len(rt._knife))
     rt.press(view, *kp, True, True)
     rt.release(view, *kp, True)
-    soft = [e_ for e_, E_ in rt.net.edges.items() if E_.get("soft")]
-    step("retopo: Ctrl+Shift+click: knife loop, the grid cut in two, a row more", len(soft) >= 1
-         and rt.counts()[0] >= 2 and rt.counts()[1] > nq[1], q=rt.counts(), q0=nq, soft=len(soft))
+    new_e = [e_ for e_ in rt.net.edges if e_ not in e_before and rt.net.is_lin(e_)
+             and all(rt.net._edge_uses().get(e_, 0) >= 2 for _ in [0])]
+    step("retopo: Ctrl+Shift+click: knife loop, the grid cut in two, a row more, linear", len(new_e) >= 1
+         and rt.counts()[0] >= 2 and rt.counts()[1] > nq[1] and not rt._knife, q=rt.counts(), q0=nq, made=len(new_e))
     shot("rt-7c-knife")
-    bevelled = False
-    if soft:
-        L_ = rt.net.curves[soft[0]]["line"]
+    if new_e:
+        L_ = rt.net.curves[new_e[0]]["line"]
         bm = at(*L_[len(L_) // 2])
         rt.hover(view, *bm)
-        q1 = rt.counts()[1]
         took = rt.mmb_press(view, *bm)
         rt.mmb_release(view, *bm)
-        bevelled = took and rt.net.edges[soft[0]].get("bv", 0) > 0 and rt.counts()[1] > q1 \
-            and len(rt.net.bevel_rows()) >= 2
-        step("retopo: middle click on a curve: bevel edge, two yellow rows", bevelled,
-             bv=rt.net.edges[soft[0]].get("bv"), q=rt.counts(), rows=len(rt.net.bevel_rows()))
+        ends = rt.net.bevel_ends(new_e[0])
+        bevelled = took and rt.net.edges[new_e[0]].get("bv", 0) > 0 and len(ends) == 2 \
+            and all(rt.net.nodes[i].get("r") for i in ends) and len(rt.net.bevel_rows()) >= 2
+        step("retopo: middle click on a curve: bevel edge, its ends rounded, two yellow links", bevelled,
+             bv=rt.net.edges[new_e[0]].get("bv"), ends=len(ends), rows=len(rt.net.bevel_rows()))
         shot("rt-7d-bevel")
         rt.undo()
+    # a border curve: no bevel
+    bd = [e_ for e_ in rt.net.edges if rt.net._edge_uses().get(e_, 0) < 2]
+    if bd:
+        L_ = rt.net.curves[bd[0]]["line"]
+        bm = at(*L_[len(L_) // 2])
+        rt.hover(view, *bm)
+        before_ = rt.net.dump()
+        rt.mmb_press(view, *bm)
+        rt.mmb_release(view, *bm)
+        step("retopo: middle click on a border curve: no bevel, nothing changed", rt.net.dump() == before_)
     rt.undo()
     step("retopo: undo knife and bevel: as before", rt.counts() == nq and len(rt.net.edges) == ne, q=rt.counts(), q0=nq)
     # the mask: faces under the middle of the loop painted (as the Paint Selection tool would select them)
