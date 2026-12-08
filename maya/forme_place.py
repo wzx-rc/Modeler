@@ -55,7 +55,7 @@ except ImportError:  # Maya 2024 and before
     from PySide2 import QtCore, QtGui, QtWidgets
     from shiboken2 import wrapInstance
 
-VERSION = "0.17.2"
+VERSION = "0.17.3"
 # Screen distance (logical pixels) under which a point of interest catches.
 CATCH = 12.0
 # Lower wins when two points are as close on screen (Forme's snap.rs).
@@ -6582,8 +6582,17 @@ class Retopo(QtCore.QObject):
             else:
                 # (deep: points on a plane, and linear points: their straight curves are chords that pass
                 # under a rounded scan, a point cut on one can lie well under its skin)
-                see = self._seen(view, P, S, set(k for k, i in enumerate(ids)
-                                                 if net.node_planes(i) or net.nodes[i].get("lin")))
+                # (a linear point is seen as its nearest point on the scan: a straight curve's chord can take
+                # it far under a rounded scan, a knife's point on such a border most of all)
+                Pv = P.copy()
+                lk = [k for k, i in enumerate(ids) if net.nodes[i].get("lin")]
+                if lk and self.surf is not None:
+                    try:
+                        Pv[lk] = np.array(self.surf.closest(P[lk])[0], float)
+                    except Exception:
+                        pass
+                see = self._seen(view, Pv, S, set(k for k, i in enumerate(ids)
+                                                  if net.node_planes(i) or net.nodes[i].get("lin")))
                 self._vis[2].update({i: bool(ok) for i, ok in zip(ids, see)})
             for i, s, ok in zip(ids, S, see):
                 scr["nodes"][i] = (float(s[0]), float(s[1]), bool(ok))
