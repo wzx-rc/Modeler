@@ -4978,9 +4978,11 @@ fn tree_row(ui: &mut Ui, st: &mut AppState, f: &Feature, ops: usize, focused: bo
     // object et les sub"): a smaller name, a lighter selection
     let sub = member && st.doc.object_of(f.id).is_some();
     let (r, resp) = ui.allocate_exact_size(vec2(w, if sub { 24.0 } else { 28.0 }), if member { Sense::click_and_drag() } else { Sense::click() });
+    // the pass read before the lock: egui's context is not re-entrant
+    let pass = ui.ctx().cumulative_pass_nr();
     ui.ctx().data_mut(|d| {
         d.insert_temp(Id::new(("row", f.id)), r.center());
-        d.insert_temp(Id::new(("row-rect", f.id)), (r, ui.ctx().cumulative_pass_nr()));
+        d.insert_temp(Id::new(("row-rect", f.id)), (r, pass));
     });
     if member {
         // a shape of an Object dragged onto another Object (or one of its
