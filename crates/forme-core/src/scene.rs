@@ -32,6 +32,9 @@ pub enum PrimKind {
     Prism,
     Tube,
     Profile,
+    /// A convex polyhedron: the hull of its points (`Shape.points`), its
+    /// faces free planes (`poly.rs`).
+    Poly,
 }
 
 impl PrimKind {
@@ -58,6 +61,7 @@ impl PrimKind {
                 PrimKind::Prism => "Prism",
                 PrimKind::Tube => "Tube",
                 PrimKind::Profile => "Profile",
+                PrimKind::Poly => "Polyhedron",
             };
         }
         match self {
@@ -70,6 +74,7 @@ impl PrimKind {
             PrimKind::Prism => "Prisme",
             PrimKind::Tube => "Tube",
             PrimKind::Profile => "Profil",
+            PrimKind::Poly => "Polyèdre",
         }
     }
 
@@ -84,6 +89,7 @@ impl PrimKind {
             PrimKind::Prism => 6,
             PrimKind::Tube => 7,
             PrimKind::Profile => 8,
+            PrimKind::Poly => 9,
         }
     }
 }
@@ -99,6 +105,107 @@ pub struct ProfilePoint {
     pub pos: Vec2,
     /// Smooth points are rounded into curves, sharp points stay corners.
     pub smooth: bool,
+    /// A sharp point's own cut, mm: > 0 a fillet of that radius, < 0 a
+    /// chamfer that far along each side; at most half of each side (as the
+    /// Forme tab's sketch corners, `nurbs_kernel::doc::corner_cut`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub radius: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+impl ProfilePoint {
+    pub fn new(pos: Vec2) -> Self {
+        ProfilePoint { pos, smooth: false, radius: 0.0 }
+    }
+}
+
+/// One piece of a profile's outline, from `a` to `b`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SegKind {
+    Line,
+    /// The minor arc round `c` (its centre).
+    Arc,
+    /// The quadratic Bézier with `c` as its control point.
+    Quad,
+}
+
+impl SegKind {
+    pub fn code(self) -> u32 {
+        match self {
+            SegKind::Line => 0,
+            SegKind::Arc => 1,
+            SegKind::Quad => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seg {
+    pub kind: SegKind,
+    pub a: Vec2,
+    pub b: Vec2,
+    pub c: Vec2,
+}
+
+impl Seg {
+    pub fn line(a: Vec2, b: Vec2) -> Self {
+        Seg { kind: SegKind::Line, a, b, c: a }
+    }
+
+    /// Points along it, `a` first, `b` left out (`steps` for a curve).
+    pub fn sample(&self, steps: usize, out: &mut Vec<Vec2>) {
+        match self.kind {
+            SegKind::Line => out.push(self.a),
+            SegKind::Quad => {
+                for s in 0..steps {
+                    let t = s as f32 / steps as f32;
+                    out.push(self.a * (1.0 - t) * (1.0 - t) + self.c * 2.0 * (1.0 - t) * t + self.b * t * t);
+                }
+            }
+            SegKind::Arc => {
+                let (u, v) = (self.a - self.c, self.b - self.c);
+                let r = u.length();
+                let a0 = u.y.atan2(u.x);
+                let sweep = u.perp_dot(v).atan2(u.dot(v));
+                for s in 0..steps {
+                    let t = a0 + sweep * s as f32 / steps as f32;
+                    out.push(self.c + Vec2::new(t.cos(), t.sin()) * r);
+                }
+            }
+        }
+    }
+}
+
+/// The cut of a sharp corner `q` between `prev` and `next` (`radius` > 0 a
+/// fillet, < 0 a chamfer): its entry, exit and the piece between them.
+fn corner_seg(prev: Vec2, q: Vec2, next: Vec2, radius: f32) -> Option<Seg> {
+    if radius.abs() < 1e-6 {
+        return None;
+    }
+    let (u, w) = (prev - q, next - q);
+    let (lu, lw) = (u.length(), w.length());
+    if lu < 1e-6 || lw < 1e-6 {
+        return None;
+    }
+    let (du, dw) = (u / lu, w / lw);
+    let theta = du.dot(dw).clamp(-1.0, 1.0).acos();
+    if theta < 1e-3 || std::f32::consts::PI - theta < 1e-3 {
+        return None;
+    }
+    let tmax = 0.5 * lu.min(lw);
+    if radius < 0.0 {
+        let t = (-radius).min(tmax);
+        return Some(Seg::line(q + du * t, q + dw * t));
+    }
+    let half = (theta * 0.5).tan();
+    let t = (radius / half).min(tmax);
+    let r = t * half;
+    let bis = (du + dw).normalize_or_zero();
+    let centre = q + bis * (r / (theta * 0.5).sin());
+    Some(Seg { kind: SegKind::Arc, a: q + du * t, b: q + dw * t, c: centre })
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -108,14 +215,17 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// Closed polyline actually evaluated: smooth points are replaced by a
-    /// quadratic curve between the midpoints of their two edges.
-    pub fn polyline(&self) -> Vec<Vec2> {
+    /// The closed outline as exact pieces: a smooth point is the quadratic
+    /// between the middles of its two sides with the point as its control,
+    /// a sharp point with a radius its fillet (an arc) or chamfer (a line),
+    /// straight sides between them.
+    pub fn segments(&self) -> Vec<Seg> {
         let n = self.points.len();
         if n < 3 {
-            return self.points.iter().map(|p| p.pos).collect();
+            return vec![];
         }
-        let mut out = Vec::with_capacity(n * 6);
+        // per point: where the outline comes in and leaves, and its piece
+        let mut ends: Vec<(Vec2, Vec2, Option<Seg>)> = Vec::with_capacity(n);
         for i in 0..n {
             let prev = self.points[(i + n - 1) % n].pos;
             let cur = self.points[i];
@@ -123,17 +233,65 @@ impl Profile {
             if cur.smooth {
                 let a = (prev + cur.pos) * 0.5;
                 let b = (cur.pos + next) * 0.5;
-                const STEPS: usize = 6;
-                for s in 0..=STEPS {
-                    let t = s as f32 / STEPS as f32;
-                    let p = a * (1.0 - t) * (1.0 - t) + cur.pos * 2.0 * (1.0 - t) * t + b * t * t;
-                    out.push(p);
-                }
+                let bend = (cur.pos - a).perp_dot(b - a).abs();
+                let seg = if bend > 1e-6 * (b - a).length_squared().max(1e-12) { Seg { kind: SegKind::Quad, a, b, c: cur.pos } } else { Seg::line(a, b) };
+                ends.push((a, b, Some(seg)));
+            } else if let Some(seg) = corner_seg(prev, cur.pos, next, cur.radius) {
+                ends.push((seg.a, seg.b, Some(seg)));
             } else {
-                out.push(cur.pos);
+                ends.push((cur.pos, cur.pos, None));
             }
         }
+        let mut out = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            if let Some(s) = ends[i].2 {
+                if s.a.distance(s.b) > 1e-5 {
+                    out.push(s);
+                }
+            }
+            let (from, to) = (ends[i].1, ends[(i + 1) % n].0);
+            if from.distance(to) > 1e-5 {
+                out.push(Seg::line(from, to));
+            }
+        }
+        out
+    }
+
+    /// Closed polyline through the outline (curves sampled): the bake's.
+    pub fn polyline(&self) -> Vec<Vec2> {
+        let n = self.points.len();
+        if n < 3 {
+            return self.points.iter().map(|p| p.pos).collect();
+        }
+        let mut out = Vec::with_capacity(n * 6);
+        for s in self.segments() {
+            s.sample(6, &mut out);
+        }
         out.dedup_by(|a, b| a.distance(*b) < 1e-4);
+        out
+    }
+
+    /// Points whose hull holds the whole outline: each piece's start and,
+    /// for a curve, its control point or the corner its arc rounds.
+    pub fn hull_points(&self) -> Vec<Vec2> {
+        let mut out = vec![];
+        for s in self.segments() {
+            out.push(s.a);
+            match s.kind {
+                SegKind::Line => {}
+                SegKind::Quad => out.push(s.c),
+                SegKind::Arc => {
+                    // the tangents' crossing: the chord's middle pushed out
+                    let (u, v) = (s.a - s.c, s.b - s.c);
+                    let mid = (u + v).normalize_or_zero();
+                    let half = 0.5 * u.perp_dot(v).atan2(u.dot(v)).abs();
+                    out.push(s.c + mid * u.length() / half.cos().max(0.05));
+                }
+            }
+        }
+        if out.is_empty() {
+            out = self.points.iter().map(|p| p.pos).collect();
+        }
         out
     }
 }
@@ -162,6 +320,9 @@ pub struct Shape {
     /// (`cage.rs`). None: the plain box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cage: Option<crate::cage::Cage>,
+    /// A Polyhedron's points (local, mm): the shape is their hull.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<Vec3>,
 }
 
 impl Shape {
@@ -221,7 +382,9 @@ impl Shape {
             PrimKind::Prism => Vec3::new(10.0, 10.0, 0.0),
             PrimKind::Tube => Vec3::new(10.0, 10.0, 7.0),
             PrimKind::Profile => Vec3::new(0.0, 0.0, 4.0),
+            PrimKind::Poly => Vec3::splat(10.0),
         };
+        let points = if kind == PrimKind::Poly { crate::poly::cube_points(10.0) } else { vec![] };
         Shape {
             kind,
             size,
@@ -233,6 +396,7 @@ impl Shape {
             profile: None,
             edges: vec![],
             cage: None,
+            points,
         }
     }
 
@@ -257,7 +421,7 @@ impl Shape {
     /// Conservative local bounding box (min, max).
     pub fn local_bounds(&self) -> (Vec3, Vec3) {
         if let (PrimKind::Profile, Some(p)) = (self.kind, self.profile.as_ref()) {
-            let pts = p.polyline();
+            let pts = p.hull_points();
             let mut lo = Vec2::splat(f32::MAX);
             let mut hi = Vec2::splat(f32::MIN);
             for q in &pts {
@@ -277,6 +441,11 @@ impl Shape {
                     (Vec3::new(lo.x, lo.y, -self.size.z) - pad, Vec3::new(hi.x, hi.y, self.size.z) + pad)
                 }
             };
+        }
+        if self.kind == PrimKind::Poly && !self.points.is_empty() {
+            let (lo, hi) = self.points.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+            let pad = Vec3::splat(self.shell.max(0.0) + 0.5);
+            return (lo - pad, hi + pad);
         }
         let he = self.local_half_extents();
         (-he, he)
@@ -305,8 +474,9 @@ impl Shape {
                 let r = s.x.max(s.z);
                 Vec3::new(r, s.y, r)
             }
+            PrimKind::Poly => self.points.iter().fold(Vec3::ZERO, |m, p| m.max(p.abs())),
             PrimKind::Profile => {
-                let pts = self.profile.as_ref().map(|p| p.polyline()).unwrap_or_default();
+                let pts = self.profile.as_ref().map(|p| p.hull_points()).unwrap_or_default();
                 let mut m = Vec2::ZERO;
                 for p in &pts {
                     m = m.max(p.abs());
@@ -320,7 +490,7 @@ impl Shape {
         // a taper below 0 widens the top past `size.x` (a Cylinder's cap
         // scaled up, 8 Dec.)
         let wide = (1.0 - self.taper).max(1.0);
-        let base = if self.taper < 0.0 && self.kind != PrimKind::Profile { Vec3::new(base.x * wide, base.y, base.z * wide) } else { base };
+        let base = if self.taper < 0.0 && !matches!(self.kind, PrimKind::Profile | PrimKind::Poly) { Vec3::new(base.x * wide, base.y, base.z * wide) } else { base };
         base + Vec3::splat(self.shell.max(0.0) + 0.5)
     }
 }

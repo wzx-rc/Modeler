@@ -171,15 +171,31 @@ impl<'a> Builder<'a> {
         }
         let (aux_off, aux_count, mode) = match (&shape.kind, &shape.profile) {
             (PrimKind::Profile, Some(p)) => {
-                let pts = p.polyline();
-                let off = self.prog.aux.len() * 2;
-                for pair in pts.chunks(2) {
-                    let a = pair[0];
-                    let b = if pair.len() > 1 { pair[1] } else { Vec2::ZERO };
-                    self.prog.aux.push([a.x, a.y, b.x, b.y]);
+                // one row per piece [a, c] (its end is the next one's a),
+                // then their kinds packed four a row
+                let segs = p.segments();
+                let off = self.prog.aux.len();
+                for sg in &segs {
+                    self.prog.aux.push([sg.a.x, sg.a.y, sg.c.x, sg.c.y]);
+                }
+                for chunk in segs.chunks(4) {
+                    let mut v = [0.0f32; 4];
+                    for (k, sg) in chunk.iter().enumerate() {
+                        v[k] = sg.kind.code() as f32;
+                    }
+                    self.prog.aux.push(v);
                 }
                 let mode = if p.mode == ProfileMode::Revolve { 1.0 } else { 0.0 };
-                (off as f32, pts.len() as f32, mode)
+                (off as f32, segs.len() as f32, mode)
+            }
+            (PrimKind::Poly, _) => {
+                // its hull's planes, one a row
+                let off = self.prog.aux.len();
+                let planes = crate::poly::hull(&shape.points).map(|h| h.planes).unwrap_or_default();
+                for pl in &planes {
+                    self.prog.aux.push(*pl);
+                }
+                (off as f32, planes.len() as f32, 0.0)
             }
             _ => (0.0, 0.0, 0.0),
         };
@@ -272,6 +288,9 @@ impl<'a> Builder<'a> {
         match &n.kind {
             NodeKind::Shape(shape) => {
                 if shape.kind == PrimKind::Profile && shape.profile.as_ref().map(|p| p.points.len() < 3).unwrap_or(true) {
+                    return;
+                }
+                if shape.kind == PrimKind::Poly && crate::poly::hull(&shape.points).is_none() {
                     return;
                 }
                 // local fillets widen the bound of the shape (their blend reaches further)
@@ -371,36 +390,107 @@ fn extrude(d2: f32, h: f32) -> f32 {
     w.x.max(w.y).min(0.0) + w.max(Vec2::ZERO).length()
 }
 
-fn sd_polygon(aux: &[[f32; 4]], off: usize, count: usize, p: Vec2) -> f32 {
-    let pt = |i: usize| -> Vec2 {
-        let k = off + i;
-        let v = aux[k / 2];
-        if k % 2 == 0 {
-            Vec2::new(v[0], v[1])
-        } else {
-            Vec2::new(v[2], v[3])
+/// Distance to the segment a b, squared.
+#[inline]
+fn seg_d2(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let (e, w) = (b - a, p - a);
+    let q = w - e * (w.dot(e) / e.dot(e).max(1e-12)).clamp(0.0, 1.0);
+    q.dot(q)
+}
+
+/// Distance to the minor arc from a to b round c.
+#[inline]
+fn arc_dist(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> f32 {
+    let (u, v, w) = (a - c, b - c, p - c);
+    let sg = if u.perp_dot(v) >= 0.0 { 1.0 } else { -1.0 };
+    if u.perp_dot(w) * sg >= 0.0 && w.perp_dot(v) * sg >= 0.0 {
+        (w.length() - u.length()).abs()
+    } else {
+        (p - a).length().min((p - b).length())
+    }
+}
+
+/// Distance to the quadratic Bézier a (control c) b: the nearest of five
+/// samples, then four Newton steps on (P − p) · P' (a descent whatever its
+/// curvature there).
+#[inline]
+fn quad_dist(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> f32 {
+    let (k1, k2) = ((c - a) * 2.0, a - c * 2.0 + b);
+    let at = |t: f32| a + (k1 + k2 * t) * t;
+    let mut best = f32::MAX;
+    let mut t = 0.0f32;
+    for i in 0..5 {
+        let s = i as f32 * 0.25;
+        let q = at(s) - p;
+        let d = q.dot(q);
+        if d < best {
+            best = d;
+            t = s;
         }
-    };
-    let v0 = pt(0);
-    let mut d = (p - v0).dot(p - v0);
+    }
+    for _ in 0..4 {
+        let q = at(t) - p;
+        let dp = k1 + k2 * (2.0 * t);
+        let g = q.dot(dp);
+        let h = dp.dot(dp) + q.dot(k2 * 2.0);
+        t = (t - g / h.max(1e-9 + 0.1 * dp.dot(dp))).clamp(0.0, 1.0);
+    }
+    let q = at(t) - p;
+    best.min(q.dot(q)).sqrt()
+}
+
+/// Whether p lies between a curved piece and its chord.
+#[inline]
+fn in_sliver(kind: u32, p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    if kind == 1 {
+        let (e, w) = (b - a, p - a);
+        (p - c).length_squared() < (a - c).length_squared() && (e.perp_dot(w) > 0.0) != (e.perp_dot(c - a) > 0.0)
+    } else {
+        // the curve is u² = v in the coordinates where a = (0, 0),
+        // c = (½, 0), b = (1, 1) (Loop and Blinn)
+        let (e1, e2, w) = (c - a, b - a, p - a);
+        let det = e1.perp_dot(e2);
+        if det.abs() < 1e-12 {
+            return false;
+        }
+        let s = w.perp_dot(e2) / det;
+        let t = e1.perp_dot(w) / det;
+        let u = 0.5 * s + t;
+        s > 0.0 && u * u - t < 0.0
+    }
+}
+
+/// A profile's signed distance: its pieces (rows from `off`: [a, c], the
+/// kinds packed after them), the sign by the chords' crossings with each
+/// curved piece's sliver between it and its chord taken in or out.
+fn sd_profile(aux: &[[f32; 4]], off: usize, count: usize, p: Vec2) -> f32 {
+    let row = |i: usize| aux.get(off + i).copied().unwrap_or([0.0; 4]);
+    let kind = |i: usize| aux.get(off + count + i / 4).map(|v| v[i % 4]).unwrap_or(0.0) as u32;
+    let mut d2 = f32::MAX;
     let mut s = 1.0f32;
-    let mut j = count - 1;
     for i in 0..count {
-        let vi = pt(i);
-        let vj = pt(j);
-        let e = vj - vi;
-        let w = p - vi;
-        let b = w - e * (w.dot(e) / e.dot(e).max(1e-12)).clamp(0.0, 1.0);
-        d = d.min(b.dot(b));
-        let c1 = p.y >= vi.y;
-        let c2 = p.y < vj.y;
+        let r = row(i);
+        let rn = row((i + 1) % count);
+        let (a, c, b) = (Vec2::new(r[0], r[1]), Vec2::new(r[2], r[3]), Vec2::new(rn[0], rn[1]));
+        let (e, w) = (b - a, p - a);
+        let c1 = p.y >= a.y;
+        let c2 = p.y < b.y;
         let c3 = e.x * w.y > e.y * w.x;
         if (c1 && c2 && c3) || (!c1 && !c2 && !c3) {
             s = -s;
         }
-        j = i;
+        let k = kind(i);
+        if k == 0 {
+            d2 = d2.min(seg_d2(p, a, b));
+        } else {
+            let d = if k == 1 { arc_dist(p, a, b, c) } else { quad_dist(p, a, b, c) };
+            d2 = d2.min(d * d);
+            if in_sliver(k, p, a, b, c) {
+                s = -s;
+            }
+        }
     }
-    s * d.sqrt()
+    s * d2.sqrt()
 }
 
 fn sd_regular_polygon(p: Vec2, r: f32, n: f32) -> f32 {
@@ -476,7 +566,7 @@ pub fn eval_prim(w: &[[f32; 4]], aux: &[[f32; 4]], p_in: Vec3) -> f32 {
     let sides = w[2][3];
     let mut p = p_in;
     let mut lip = 1.0f32;
-    if taper.abs() > 1e-4 && kind != 8 {
+    if taper.abs() > 1e-4 && kind != 8 && kind != 9 {
         let hy = size.y.max(1e-3);
         let t = (p.y / (2.0 * hy) + 0.5).clamp(0.0, 1.0);
         let f = (1.0 - taper * t).max(0.05);
@@ -582,10 +672,24 @@ pub fn eval_prim(w: &[[f32; 4]], aux: &[[f32; 4]], p_in: Vec3) -> f32 {
                 EMPTY_DIST
             } else if mode > 0.5 {
                 let q = Vec2::new(Vec2::new(p.x, p.z).length(), p.y);
-                sd_polygon(aux, off, count, q) - round
+                sd_profile(aux, off, count, q) - round
             } else {
-                let d2 = sd_polygon(aux, off, count, Vec2::new(p.x, p.y));
+                let d2 = sd_profile(aux, off, count, Vec2::new(p.x, p.y));
                 extrude(d2 + round, p.z.abs() - size.z + round) - round
+            }
+        }
+        9 => {
+            // a Polyhedron: the largest of its planes' distances
+            let (off, count) = (w[3][0] as usize, w[3][1] as usize);
+            if count < 4 {
+                EMPTY_DIST
+            } else {
+                let mut d = f32::MIN;
+                for i in 0..count {
+                    let q = aux.get(off + i).copied().unwrap_or([0.0, 0.0, 0.0, 1e9]);
+                    d = d.max(q[0] * p.x + q[1] * p.y + q[2] * p.z - q[3]);
+                }
+                d - round
             }
         }
         _ => EMPTY_DIST,

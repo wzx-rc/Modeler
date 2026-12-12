@@ -109,7 +109,9 @@ pub const ELEMENTS: &[Element] = &[
     el("Linked surface", POLY, "a linked surface's Poly layer tools (SMOOTH, Extrude, Inset, Edge loop, Bevel, Cut)"),
     // SDF's own
     el("SDF controls", SDF, "ADD · CARVE · INTERSECT, BLEND, RAYMARCH (its resolution in a pop-up under it)"),
-    el("SDF tools", SDF, "the five shapes, the SDF object's card"),
+    el("SDF tools", SDF, "the six shapes (Polyhedron H), PROFILE (L), the SDF object's card"),
+    el("SDF profile", SDF, "the Profile drawn (L): its plane, points, fillets, closing; then its points in Vertex mode"),
+    el("SDF shapes picked", SDF, "several shapes of one SDF object (Shift / Ctrl + click, the rectangle): their card"),
 ];
 
 pub fn of(name: &str) -> Scope {

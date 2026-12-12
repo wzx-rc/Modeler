@@ -710,6 +710,8 @@ pub struct SelState {
     pub verts: Vec<DVec3>,
     /// The SDF tab's picked shape (its object, its node).
     pub shape: Option<(FeatureId, forme_core::NodeId)>,
+    /// The other SDF shapes picked with it (`sdf_multi.rs`).
+    pub more: Vec<(FeatureId, forme_core::NodeId)>,
 }
 
 /// One undo step: the document before it (None: a selection change only)
@@ -1052,6 +1054,13 @@ pub struct AppState {
     pub sdf_part_drag: Option<crate::sdf_cage::CageDrag>,
     /// A shape armed to be drawn on the scan (`sdf_draw.rs`).
     pub sdf_draw: Option<crate::sdf_draw::SdfDraw>,
+    /// A 2D profile being drawn (L, `sdf_profile.rs`).
+    pub sdf_profile: Option<crate::sdf_profile::ProfileDraw>,
+    /// The other shapes picked with `sdf_sel` (the lead) in the object
+    /// entered (`sdf_multi.rs`): Shift / Ctrl clicks and the rectangle.
+    pub sdf_more: Vec<(FeatureId, forme_core::NodeId)>,
+    /// The lead `sdf_more` was picked with (another lead drops them).
+    pub sdf_more_lead: Option<(FeatureId, forme_core::NodeId)>,
     pub sdf_chamfer: bool,
     pub sdf_meshed: std::collections::HashMap<FeatureId, (u64, bool)>,
     pub sdf_jobs: Vec<crate::sdf::SdfJob>,
@@ -1086,7 +1095,7 @@ impl AppState {
             redo: vec![],
             live_before: None,
             live_sel: None,
-            sel_seen: SelState { mode: SelMode::Object, selection: vec![], faces: vec![], edges: vec![], verts: vec![], shape: None },
+            sel_seen: SelState { mode: SelMode::Object, selection: vec![], faces: vec![], edges: vec![], verts: vec![], shape: None, more: vec![] },
             sel_version: u64::MAX,
             selection: vec![],
             sel_mode: SelMode::Object,
@@ -1242,6 +1251,9 @@ impl AppState {
             sdf_hover_part: None,
             sdf_part_drag: None,
             sdf_draw: None,
+            sdf_profile: None,
+            sdf_more: vec![],
+            sdf_more_lead: None,
             sdf_chamfer: false,
             sdf_meshed: Default::default(),
             sdf_jobs: vec![],
@@ -1483,8 +1495,8 @@ impl AppState {
             }
         }
         // the SDF tab's picked shape: its outline
-        if let Some((id, n)) = self.sdf_sel.filter(|_| self.sdf_comp()) {
-            let p = self.item_points(crate::common::Item::Shape(id, n));
+        if self.sdf_comp() {
+            let p: Vec<DVec3> = self.sdf_all().into_iter().flat_map(|(id, n)| self.item_points(crate::common::Item::Shape(id, n))).collect();
             if !p.is_empty() {
                 return bounds(&p.iter().map(|q| q.as_vec3()).collect::<Vec<_>>());
             }
@@ -1813,7 +1825,7 @@ impl AppState {
 
     /// The selection now, as an undo step keeps it.
     pub fn sel_state(&self) -> SelState {
-        SelState { mode: self.sel_mode, selection: self.selection.clone(), faces: self.face_sel.clone(), edges: self.edge_sel.clone(), verts: self.vert_sel.clone(), shape: self.sdf_sel }
+        SelState { mode: self.sel_mode, selection: self.selection.clone(), faces: self.face_sel.clone(), edges: self.edge_sel.clone(), verts: self.vert_sel.clone(), shape: self.sdf_sel, more: self.sdf_all().into_iter().skip(1).collect() }
     }
 
     fn set_sel_state(&mut self, s: &SelState) {
@@ -1823,6 +1835,8 @@ impl AppState {
         self.edge_sel = s.edges.clone();
         self.vert_sel = s.verts.clone();
         self.sdf_sel = s.shape;
+        self.sdf_more = s.more.clone();
+        self.sdf_more_lead = if s.more.is_empty() { None } else { s.shape };
         self.group_sel = None;
         self.clean_selection_ids();
     }
@@ -1856,6 +1870,7 @@ impl AppState {
                 self.open_object = None;
             }
         }
+        self.sdf_more_clean();
         let now = self.sel_state();
         if self.version != self.sel_version {
             self.sel_version = self.version;
@@ -2817,6 +2832,9 @@ impl AppState {
         }
         // the SDF tab's picked shape: its own material (as a face's in Face
         // mode: the object's other shapes keep theirs)
+        if self.sdf_material_many(m) {
+            return;
+        }
         if let Some((id, n)) = self.sdf_sel.filter(|_| self.sdf_comp()) {
             self.set_shape_material(id, n, m);
             return;

@@ -485,6 +485,10 @@ impl AppState {
     /// whose line crosses it its own; a closed group comes whole. Shift
     /// adds, Ctrl takes away, else they replace the selection.
     pub fn marquee_elements(&mut self, a: [f32; 2], b: [f32; 2], shift: bool, ctrl: bool) {
+        // an SDF object entered: its shapes (`sdf_multi.rs`)
+        if self.sdf_marquee(a, b, shift, ctrl) {
+            return;
+        }
         let (lo, hi) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
         let mut ids: Vec<FeatureId> = vec![];
         {

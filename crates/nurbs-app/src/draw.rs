@@ -424,14 +424,14 @@ impl Drawer {
         if st.workspace == crate::workspace::Workspace::Sdf {
             if let Some(f) = st.sdf_target().and_then(|id| st.doc.feature(id)).filter(|f| f.visible) {
                 if let Some(scene) = crate::sdf::scene_of(f) {
-                    let picked = st.sdf_sel.map(|(_, n)| n);
+                    let picked: Vec<forme_core::NodeId> = st.sdf_all().into_iter().map(|(_, n)| n).collect();
                     // the shapes built only (not those past the history
                     // marker, nor those turned off)
                     let built = crate::sdf::built_shapes(f);
                     for n in crate::sdf::shapes(scene).into_iter().filter(|n| built.contains(n) && scene.node(*n).map(|x| x.visible).unwrap_or(false)) {
                         let carve_mode = scene.node(n).map(|x| x.combine.mode != forme_core::CombineMode::Add).unwrap_or(false);
                         let c = if carve_mode { carve } else { accent };
-                        let on = picked == Some(n);
+                        let on = picked.contains(&n);
                         let (alpha, w) = if on { (240, 1.6) } else { (70, 1.0) };
                         line_vertices(&crate::sdf::node_lines(f, scene, n), [c.r(), c.g(), c.b(), alpha], w, &mut over);
                     }

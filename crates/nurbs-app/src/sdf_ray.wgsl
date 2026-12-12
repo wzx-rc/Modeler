@@ -52,35 +52,114 @@ fn extrude(d2: f32, h: f32) -> f32 {
     return min(max(w.x, w.y), 0.0) + length(max(w, vec2<f32>(0.0)));
 }
 
-fn aux_pt(k: u32) -> vec2<f32> {
-    let v = aux[k / 2u];
-    if ((k & 1u) == 0u) {
-        return v.xy;
-    }
-    return v.zw;
+fn seg_d2(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let e = b - a;
+    let w = p - a;
+    let q = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
+    return dot(q, q);
 }
 
-fn sd_polygon(off: u32, count: u32, p: vec2<f32>) -> f32 {
-    let v0 = aux_pt(off);
-    var d = dot(p - v0, p - v0);
+fn cross2(a: vec2<f32>, b: vec2<f32>) -> f32 {
+    return a.x * b.y - a.y * b.x;
+}
+
+// the minor arc from a to b round c (program.rs arc_dist)
+fn arc_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 {
+    let u = a - c;
+    let v = b - c;
+    let w = p - c;
+    var sg = 1.0;
+    if (cross2(u, v) < 0.0) {
+        sg = -1.0;
+    }
+    if (cross2(u, w) * sg >= 0.0 && cross2(w, v) * sg >= 0.0) {
+        return abs(length(w) - length(u));
+    }
+    return min(length(p - a), length(p - b));
+}
+
+// the quadratic Bezier a (control c) b (program.rs quad_dist)
+fn quad_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 {
+    let k1 = (c - a) * 2.0;
+    let k2 = a - c * 2.0 + b;
+    var best = 1e30;
+    var t = 0.0;
+    for (var i = 0u; i < 5u; i = i + 1u) {
+        let s = f32(i) * 0.25;
+        let q = a + (k1 + k2 * s) * s - p;
+        let d = dot(q, q);
+        if (d < best) {
+            best = d;
+            t = s;
+        }
+    }
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let q = a + (k1 + k2 * t) * t - p;
+        let dp = k1 + k2 * (2.0 * t);
+        let g = dot(q, dp);
+        let h = dot(dp, dp) + dot(q, k2 * 2.0);
+        t = clamp(t - g / max(h, 1e-9 + 0.1 * dot(dp, dp)), 0.0, 1.0);
+    }
+    let q = a + (k1 + k2 * t) * t - p;
+    return sqrt(min(best, dot(q, q)));
+}
+
+fn in_sliver(kind: u32, p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> bool {
+    if (kind == 1u) {
+        let e = b - a;
+        let w = p - a;
+        return dot(p - c, p - c) < dot(a - c, a - c) && ((cross2(e, w) > 0.0) != (cross2(e, c - a) > 0.0));
+    }
+    let e1 = c - a;
+    let e2 = b - a;
+    let w = p - a;
+    let det = cross2(e1, e2);
+    if (abs(det) < 1e-12) {
+        return false;
+    }
+    let s = cross2(w, e2) / det;
+    let t = cross2(e1, w) / det;
+    let u = 0.5 * s + t;
+    return s > 0.0 && u * u - t < 0.0;
+}
+
+// a profile's pieces (program.rs sd_profile): rows [a, c] from off, their
+// kinds packed four a row after them
+fn sd_profile(off: u32, count: u32, p: vec2<f32>) -> f32 {
+    var d2 = 1e30;
     var s = 1.0;
-    var j = count - 1u;
     for (var i = 0u; i < count; i = i + 1u) {
-        let vi = aux_pt(off + i);
-        let vj = aux_pt(off + j);
-        let e = vj - vi;
-        let w = p - vi;
-        let b = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
-        d = min(d, dot(b, b));
-        let c1 = p.y >= vi.y;
-        let c2 = p.y < vj.y;
+        let r = aux[off + i];
+        let rn = aux[off + (i + 1u) % count];
+        let a = r.xy;
+        let c = r.zw;
+        let b = rn.xy;
+        let e = b - a;
+        let w = p - a;
+        let c1 = p.y >= a.y;
+        let c2 = p.y < b.y;
         let c3 = e.x * w.y > e.y * w.x;
         if ((c1 && c2 && c3) || (!c1 && !c2 && !c3)) {
             s = -s;
         }
-        j = i;
+        let kv = aux[off + count + i / 4u];
+        let k = u32(kv[i % 4u]);
+        if (k == 0u) {
+            d2 = min(d2, seg_d2(p, a, b));
+        } else {
+            var d = 0.0;
+            if (k == 1u) {
+                d = arc_dist(p, a, b, c);
+            } else {
+                d = quad_dist(p, a, b, c);
+            }
+            d2 = min(d2, d * d);
+            if (in_sliver(k, p, a, b, c)) {
+                s = -s;
+            }
+        }
     }
-    return s * sqrt(d);
+    return s * sqrt(d2);
 }
 
 fn sd_regular_polygon(p: vec2<f32>, r: f32, n: f32) -> f32 {
@@ -198,7 +277,7 @@ fn eval_prim(pc: u32, p_in: vec3<f32>) -> f32 {
     let sides = w2.w;
     var p = p_in;
     var lip = 1.0;
-    if (abs(taper) > 1e-4 && kind != 8u) {
+    if (abs(taper) > 1e-4 && kind != 8u && kind != 9u) {
         let hy = max(size.y, 1e-3);
         let t = clamp(p.y / (2.0 * hy) + 0.5, 0.0, 1.0);
         let f = max(1.0 - taper * t, 0.05);
@@ -299,11 +378,24 @@ fn eval_prim(pc: u32, p_in: vec3<f32>) -> f32 {
             if (count >= 3u) {
                 if (w3.z > 0.5) {
                     let q = vec2<f32>(length(p.xz), p.y);
-                    d = sd_polygon(off, count, q) - rnd;
+                    d = sd_profile(off, count, q) - rnd;
                 } else {
-                    let d2 = sd_polygon(off, count, p.xy);
+                    let d2 = sd_profile(off, count, p.xy);
                     d = extrude(d2 + rnd, abs(p.z) - size.z + rnd) - rnd;
                 }
+            }
+        }
+        case 9u: {
+            // a Polyhedron: the largest of its planes' distances
+            let off = u32(w3.x);
+            let count = u32(w3.y);
+            if (count >= 4u) {
+                var m = -1e30;
+                for (var i = 0u; i < count; i = i + 1u) {
+                    let q = aux[off + i];
+                    m = max(m, dot(q.xyz, p) - q.w);
+                }
+                d = m - rnd;
             }
         }
         default: {}

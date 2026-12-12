@@ -102,6 +102,9 @@ pub enum Icon {
     SdfSphere,
     SdfCapsule,
     SdfTorus,
+    /// A profile drawn then extruded; a polyhedron's free faces.
+    SdfProfile,
+    SdfPoly,
     SdfIntersect,
     SdfBlend,
     /// The Sculpt brushes.
@@ -602,6 +605,28 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::SdfTorus => {
             pen.ellipse(10.0, 10.0, 7.5, 4.5);
             pen.ellipse(10.0, 9.4, 3.2, 1.5);
+        }
+        Icon::SdfProfile => {
+            // an outline with a rounded corner and a curve, pulled out
+            pen.line(&[(3.0, 16.5), (3.0, 7.0)]);
+            pen.arc(7.0, 7.0, 4.0, 4.0, PI, PI * 1.5);
+            pen.line(&[(7.0, 3.0), (11.0, 3.0)]);
+            pen.line(&[(11.0, 3.0), (13.5, 9.0), (11.0, 16.5), (3.0, 16.5)]);
+            pen.line(&[(11.0, 3.0), (16.5, 5.5)]);
+            pen.line(&[(13.5, 9.0), (17.0, 11.5)]);
+            pen.line(&[(11.0, 16.5), (16.5, 19.0)]);
+            for (x, y) in [(3.0, 16.5), (11.0, 3.0), (13.5, 9.0), (11.0, 16.5)] {
+                pen.dot(x, y, 1.0);
+            }
+        }
+        Icon::SdfPoly => {
+            // a cut gem: free flat faces
+            pen.closed(&[(10.0, 2.5), (16.5, 7.0), (14.5, 16.5), (5.5, 16.5), (3.5, 7.0)]);
+            pen.line(&[(3.5, 7.0), (8.0, 9.5), (10.0, 2.5)]);
+            pen.line(&[(8.0, 9.5), (13.0, 9.0), (16.5, 7.0)]);
+            pen.line(&[(13.0, 9.0), (10.0, 2.5)]);
+            pen.line(&[(8.0, 9.5), (5.5, 16.5)]);
+            pen.line(&[(13.0, 9.0), (14.5, 16.5)]);
         }
         Icon::SdfIntersect => {
             // two discs, their common part filled

@@ -72,7 +72,7 @@ pub fn lever_profile() -> Profile {
         (19.0, 128.0, false),
     ];
     Profile {
-        points: pts.iter().map(|(x, y, s)| ProfilePoint { pos: Vec2::new(*x, *y), smooth: *s }).collect(),
+        points: pts.iter().map(|(x, y, s)| ProfilePoint { pos: Vec2::new(*x, *y), smooth: *s, radius: 0.0 }).collect(),
         mode: ProfileMode::Extrude,
     }
 }

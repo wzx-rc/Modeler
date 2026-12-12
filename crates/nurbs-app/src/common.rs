@@ -263,7 +263,7 @@ impl AppState {
     pub fn item_selected(&self, it: Item) -> bool {
         match it {
             Item::Feature(id) => self.is_selected(id),
-            Item::Shape(id, n) => self.sdf_sel == Some((id, n)),
+            Item::Shape(id, n) => self.sdf_sel == Some((id, n)) || self.sdf_all().contains(&(id, n)),
             Item::Step(..) => false,
         }
     }

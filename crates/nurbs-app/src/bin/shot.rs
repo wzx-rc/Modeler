@@ -2057,6 +2057,15 @@ fn main() {
     if want("sdf-pop") {
         sdf_pop(&mut h);
     }
+    if want("sdf-profile") {
+        sdf_profile_scn(&mut h);
+    }
+    if want("sdf-poly") {
+        sdf_poly_scn(&mut h);
+    }
+    if want("sdf-multi") {
+        sdf_multi_scn(&mut h);
+    }
     if want("sdf-scan") {
         sdf_scan(&mut h);
     }
@@ -11249,6 +11258,504 @@ fn sdf_pop(h: &mut Harness) {
     assert!(get(h, Id::new("raymarch-pop")).is_none(), "the pop-up stayed open");
     h.shot("sdf-pop-03-away");
     eprintln!("sdf-pop: chip {chip:?}, 1:4 at {four:?}, resolution {}", h.st.settings.sdf_ray_scale);
+}
+
+/// Prints what the SDF object worked on holds: its shapes, each one's
+/// kind, operation and points.
+fn sdf_dump(h: &Harness, what: &str) {
+    let Some(f) = h.st.sdf_target().and_then(|id| h.st.doc.feature(id)) else {
+        eprintln!("{what}: no SDF object");
+        return;
+    };
+    let s = nurbs_app::sdf::scene_of(f).unwrap();
+    let mut out = vec![];
+    for n in nurbs_app::sdf::shapes(s) {
+        let nd = s.node(n).unwrap();
+        let sh = nd.shape().unwrap();
+        let pts = sh.profile.as_ref().map(|p| p.points.len()).unwrap_or(sh.points.len());
+        out.push(format!("{} {:?} {:?} {} pts", nd.name, sh.kind, nd.combine.mode, pts));
+    }
+    let tris = f.mesh.as_ref().map(|m| m.faces.len()).unwrap_or(0);
+    eprintln!("{what}: {} · {tris} triangles · picked {:?} · readout {:?}", out.join(" | "), h.st.sdf_all(), h.st.gizmo_readout);
+}
+
+/// A handle of the gizmo found along the line from `a` to `b` on screen.
+fn find_handle(h: &Harness, a: Pos2, b: Pos2, want: impl Fn(nurbs_app::state::Handle) -> bool) -> Option<Pos2> {
+    (0..=40).map(|i| a + (b - a) * (i as f32 / 40.0)).find(|p| nurbs_app::viewport::handle_at(&h.st, *p).map(&want).unwrap_or(false))
+}
+
+/// A 2D profile drawn and extruded (Romain 12 Dec., 11 h 55: "tracer un
+/// contour (polygone à congés, Bézier) puis Extrude ou Revolve"): an L on
+/// the ground with a filleted inner corner and a curve point, closed on
+/// its first point; a second one drawn on its top as a Carve (a pocket);
+/// its points moved in Vertex mode; a third one in the Front view
+/// revolved round its left side; raymarched.
+fn sdf_profile_scn(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF profile");
+    h.key(Key::F4);
+    h.steps(3);
+    h.st.camera.target = Vec3::new(20.0, 0.0, 16.0);
+    h.st.camera.yaw = 0.45;
+    h.st.camera.pitch = 1.0;
+    h.st.camera.dist = 120.0;
+    h.steps(2);
+    h.key(Key::L);
+    h.steps(2);
+    let g = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+    let l = [g(0.0, 0.0), g(40.0, 0.0), g(40.0, 14.0), g(16.0, 14.0), g(16.0, 32.0), g(0.0, 32.0)];
+    h.move_to(h.screen_of(l[0]));
+    h.steps(2);
+    h.shot("sdf-profile-01-plane");
+    for (i, q) in l.iter().enumerate() {
+        let p = h.screen_of(*q);
+        h.move_to(p);
+        // the point at the top's middle a curve point (Shift + click on it)
+        h.click(p);
+        if i == 4 {
+            h.hold(Modifiers::SHIFT);
+            h.click(p);
+            h.hold(Modifiers::NONE);
+        }
+    }
+    // the inner corner rounded: Ctrl + drag from it
+    let c = h.screen_of(l[3]);
+    h.hold(Modifiers::CTRL);
+    h.drag(c, h.screen_of(g(16.0 + 7.0, 14.0)), 8, false);
+    h.shot("sdf-profile-02-fillet");
+    h.press(h.screen_of(g(23.0, 14.0)), false);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    let first = h.screen_of(l[0]);
+    h.move_to(first);
+    h.steps(2);
+    h.shot("sdf-profile-03-close");
+    eprintln!("drawn: {:?}", h.st.sdf_profile.as_ref().map(|d| d.pts.iter().map(|p| (p.pos, p.smooth, p.radius)).collect::<Vec<_>>()));
+    h.click(first);
+    h.st.sdf_settle();
+    h.steps(3);
+    sdf_dump(h, "closed");
+    h.shot("sdf-profile-04-extruded");
+    // a pocket drawn on its top: Carve, then a rectangle on the face
+    h.key(Key::Escape);
+    h.st.selection.clear();
+    h.st.camera.target = Vec3::new(20.0, 14.0, 16.0);
+    h.key(Key::X);
+    h.key(Key::L);
+    h.steps(2);
+    let top = h.st.doc.features.iter().find(|f| nurbs_app::sdf::is_sdf(f)).map(|f| nurbs_app::meshes::world_bounds(f).unwrap().1.y).unwrap_or(6.0);
+    let t = |x: f32, z: f32| Vec3::new(x, top, z);
+    let pocket = [t(4.0, 4.0), t(12.0, 4.0), t(12.0, 26.0), t(4.0, 26.0)];
+    eprintln!("top {top}, mode {:?}, armed {}", h.st.sdf.mode, h.st.sdf_profile.is_some());
+    for q in pocket {
+        let p = h.screen_of(q);
+        h.move_to(p);
+        h.click(p);
+        eprintln!("  click {q} at {p:?}: {:?}", h.st.sdf_profile.as_ref().map(|d| (d.pts.iter().map(|x| x.pos).collect::<Vec<_>>(), d.plane.map(|pl| (pl.base.origin, pl.base.n, pl.on)))));
+    }
+    h.move_to(h.screen_of(pocket[0]));
+    h.steps(2);
+    h.shot("sdf-profile-05-on-the-top");
+    h.click(h.screen_of(pocket[0]));
+    h.st.sdf_settle();
+    h.steps(3);
+    sdf_dump(h, "pocket");
+    h.shot("sdf-profile-06-pocket");
+    // the L's points: Vertex mode, a corner dragged out by its X arrow
+    h.st.sdf.mode = forme_core::CombineMode::Add;
+    let l_node = h.st.sdf_target().and_then(|id| h.st.doc.feature(id)).and_then(|f| nurbs_app::sdf::scene_of(f)).map(|s| nurbs_app::sdf::shapes(s)[0]);
+    if let (Some(id), Some(n)) = (h.st.sdf_target(), l_node) {
+        h.st.sdf_sel = Some((id, n));
+    }
+    h.key_now(Key::Num1);
+    h.steps(2);
+    let corner = h.screen_of(Vec3::new(40.0, top, 0.0));
+    h.click(corner);
+    h.steps(2);
+    eprintln!("points picked: {:?}", h.st.sdf_verts);
+    let hs = h.st.pts_handles();
+    eprintln!("handles: {:?}", hs.iter().map(|x| x.0).collect::<Vec<_>>());
+    h.shot("sdf-profile-07-points");
+    if let Some((_, base, tip)) = hs.iter().find(|x| x.0 == Handle::SdfCorner(0)).copied() {
+        let (a, b) = (h.screen_of(base.as_vec3()), h.screen_of(tip.as_vec3()));
+        if let Some(at) = find_handle(h, a, b, |x| x == Handle::SdfCorner(0)) {
+            let to = at + (b - a).normalized() * 70.0;
+            h.drag(at, to, 10, false);
+            h.steps(2);
+            h.shot("sdf-profile-08-point-moved");
+            h.press(to, false);
+            h.step();
+        } else {
+            eprintln!("!! no X arrow under the pointer");
+        }
+    }
+    h.st.sdf_settle();
+    h.steps(2);
+    sdf_dump(h, "point moved");
+    // a vase: drawn in the Front view, revolved round its left side
+    h.key_now(Key::Num4);
+    h.key(Key::Escape);
+    h.st.selection.clear();
+    h.st.sdf_sel = None;
+    h.st.camera.target = Vec3::new(80.0, 20.0, 0.0);
+    h.st.camera.yaw = 0.0;
+    h.st.camera.pitch = 0.0;
+    h.st.camera.dist = 140.0;
+    h.steps(2);
+    h.key(Key::L);
+    let f = |x: f32, y: f32| Vec3::new(x, y, 0.0);
+    let vase = [f(70.0, 0.0), f(84.0, 0.0), f(86.0, 4.0), f(92.0, 18.0), f(82.0, 34.0), f(86.0, 42.0), f(70.0, 42.0)];
+    for (i, q) in vase.iter().enumerate() {
+        let p = h.screen_of(*q);
+        h.move_to(p);
+        h.click(p);
+        if i == 3 || i == 4 {
+            h.hold(Modifiers::SHIFT);
+            h.click(p);
+            h.hold(Modifiers::NONE);
+        }
+    }
+    h.move_to(h.screen_of(vase[0]));
+    h.steps(2);
+    h.shot("sdf-profile-09-vase-drawn");
+    h.click(h.screen_of(vase[0]));
+    h.st.sdf_settle();
+    h.steps(2);
+    // the window's Revolve (round its left side: the points shifted, the
+    // transform the other way, as `sdf_pts_shape_rows` does)
+    let lo = h.st.sdf_pts().and_then(|x| x.2.profile.map(|p| p.hull_points().iter().fold(f32::MAX, |m, q| m.min(q.x)))).unwrap_or(0.0);
+    h.st.sdf_edit_node("Revolve profile", move |x| {
+        if let Some(p) = x.shape_mut().and_then(|s| s.profile.as_mut()) {
+            p.mode = forme_core::ProfileMode::Revolve;
+            for q in p.points.iter_mut() {
+                q.pos.x -= lo;
+            }
+        }
+        x.transform.pos += x.transform.rot * (Vec3::X * lo * x.transform.scale);
+    });
+    h.st.sdf_settle();
+    h.st.camera.yaw = 0.5;
+    h.st.camera.pitch = 0.45;
+    h.steps(2);
+    sdf_dump(h, "revolved");
+    h.shot("sdf-profile-10-vase");
+    // all of it, then raymarched
+    h.st.selection.clear();
+    h.st.sdf_sel = None;
+    h.st.frame_all();
+    h.settle();
+    h.st.camera.dist *= 1.1;
+    h.steps(2);
+    h.shot("sdf-profile-11-all");
+    h.st.settings.sdf_raymarch = true;
+    h.steps(3);
+    h.shot("sdf-profile-12-raymarched");
+    h.st.settings.sdf_raymarch = false;
+}
+
+/// The Polyhedron (H): a block of 8 free points whose hull is the shape;
+/// a corner pulled up, a point pulled inward (refused: it would sink), an
+/// edge chamfered, a face pushed out by its arrow; raymarched.
+fn sdf_poly_scn(h: &mut Harness) {
+    use egui::Key;
+    use forme_core::poly;
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF polyhedron");
+    h.key(Key::F4);
+    h.steps(3);
+    h.key(Key::H);
+    h.st.sdf_settle();
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.yaw = 0.6;
+    h.st.camera.pitch = 0.45;
+    h.st.camera.dist *= 1.6;
+    h.steps(2);
+    sdf_dump(h, "made");
+    h.shot("sdf-poly-01-made");
+    let m = h.st.sdf_pts().map(|x| x.3).unwrap();
+    let pts = h.st.sdf_pts().map(|x| x.2.points.clone()).unwrap();
+    // Vertex mode: the top corner nearest the eye
+    h.key_now(Key::Num1);
+    h.steps(2);
+    let eye = h.st.view().eye;
+    let (i, _) = pts.iter().enumerate().filter(|(_, p)| p.y > 0.0).map(|(i, p)| (i, m.transform_point3(*p).distance(eye))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+    let at = h.screen_of(m.transform_point3(pts[i]));
+    h.click(at);
+    h.steps(2);
+    eprintln!("corner {i} picked: {:?}", h.st.sdf_verts);
+    h.shot("sdf-poly-02-corner");
+    // its Y arrow pulled up
+    let hs = h.st.pts_handles();
+    if let Some((_, base, tip)) = hs.iter().find(|x| x.0 == Handle::SdfCorner(1)).copied() {
+        let (a, b) = (h.screen_of(base.as_vec3()), h.screen_of(tip.as_vec3()));
+        if let Some(p) = find_handle(h, a, b, |x| x == Handle::SdfCorner(1)) {
+            let to = p + (b - a).normalized() * 60.0;
+            h.drag(p, to, 10, false);
+            h.steps(2);
+            h.shot("sdf-poly-03-corner-up");
+            h.press(to, false);
+            h.step();
+        } else {
+            eprintln!("!! no Y arrow under the pointer");
+        }
+    }
+    h.st.sdf_settle();
+    sdf_dump(h, "corner up");
+    eprintln!("corner {i} at {:?}", h.st.sdf_pts().map(|x| x.2.points[i]));
+    // the same corner pulled along −Z over the back top corner (which
+    // would sink into the shape): refused, it stops at the last place taken
+    let hs = h.st.pts_handles();
+    if let Some((_, base, tip)) = hs.iter().find(|x| x.0 == Handle::SdfCorner(2)).copied() {
+        let (a, b) = (h.screen_of(base.as_vec3()), h.screen_of(tip.as_vec3()));
+        if let Some(p) = find_handle(h, a, b, |x| x == Handle::SdfCorner(2)) {
+            // step by step until a move is refused, then let go there
+            let dir = (b - a).normalized();
+            h.press(p, true);
+            let mut to = p;
+            for k in 1..=40 {
+                to = p - dir * (8.0 * k as f32);
+                h.move_to(to);
+                if h.st.gizmo_readout.as_deref().is_some_and(|r| r.contains("sink")) {
+                    break;
+                }
+            }
+            h.steps(2);
+            eprintln!("pulled in: readout {:?}", h.st.gizmo_readout);
+            h.shot("sdf-poly-04-sinks-refused");
+            h.press(to, false);
+            h.step();
+        }
+    }
+    h.st.sdf_settle();
+    sdf_dump(h, "after the refusal");
+    eprintln!("corner {i} at {:?}", h.st.sdf_pts().map(|x| x.2.points[i]));
+    // Edge mode: an edge chamfered (the window's Chamfer edge)
+    h.key_now(Key::Num2);
+    h.steps(2);
+    let (_, _, sh, m) = h.st.sdf_pts().unwrap();
+    let hull = poly::hull(&sh.points).unwrap();
+    let e = *hull.edges.iter().filter(|e| sh.points[e[0]].y > 0.0 && sh.points[e[1]].y > 0.0).min_by(|a, b| {
+        let d = |e: &[usize; 2]| m.transform_point3((sh.points[e[0]] + sh.points[e[1]]) * 0.5).distance(h.st.view().eye);
+        d(a).total_cmp(&d(b))
+    }).unwrap();
+    let mid = h.screen_of(m.transform_point3((sh.points[e[0]] + sh.points[e[1]]) * 0.5));
+    h.click(mid);
+    h.steps(2);
+    eprintln!("edge picked: {:?}", h.st.sdf_edges);
+    h.shot("sdf-poly-05-edge");
+    let t = sh.points[e[0]].distance(sh.points[e[1]]) * 0.18;
+    let ok = h.st.sdf_pts_edit("Chamfer edge", false, |s| match poly::chamfer_edge(&s.points, e, t) {
+        Some(p) => {
+            s.points = p;
+            true
+        }
+        None => false,
+    });
+    h.st.sdf_edges.clear();
+    h.st.sdf_settle();
+    h.steps(2);
+    eprintln!("chamfered: {ok}");
+    sdf_dump(h, "edge chamfered");
+    h.shot("sdf-poly-06-chamfered");
+    // Face mode: the face towards +X pushed out by its arrow
+    h.key_now(Key::Num3);
+    h.steps(2);
+    let (_, _, sh, m) = h.st.sdf_pts().unwrap();
+    let hull = poly::hull(&sh.points).unwrap();
+    let fi = (0..hull.faces.len()).max_by(|a, b| hull.planes[*a][0].total_cmp(&hull.planes[*b][0])).unwrap();
+    let fc = hull.face_middle(&sh.points, fi);
+    h.click(h.screen_of(m.transform_point3(fc)));
+    h.steps(2);
+    eprintln!("face picked: {:?}", h.st.sdf_faces);
+    let hs = h.st.pts_handles();
+    if let Some((_, base, tip)) = hs.iter().find(|x| x.0 == Handle::SdfMove).copied() {
+        let (a, b) = (h.screen_of(base.as_vec3()), h.screen_of(tip.as_vec3()));
+        if let Some(p) = find_handle(h, a, b, |x| x == Handle::SdfMove) {
+            let to = p + (b - a).normalized() * 50.0;
+            h.drag(p, to, 10, false);
+            h.steps(2);
+            h.shot("sdf-poly-07-face-out");
+            h.press(to, false);
+            h.step();
+        } else {
+            eprintln!("!! no face arrow under the pointer");
+        }
+    }
+    h.st.sdf_settle();
+    sdf_dump(h, "face out");
+    h.key_now(Key::Num4);
+    h.steps(2);
+    h.shot("sdf-poly-08-object");
+    h.st.settings.sdf_raymarch = true;
+    h.steps(3);
+    h.shot("sdf-poly-09-raymarched");
+    h.st.settings.sdf_raymarch = false;
+}
+
+/// Several shapes picked in one SDF object: entered by a double-click,
+/// Shift + click, a Ctrl + Shift rectangle, Ctrl + click; moved by the
+/// arrow, turned by the ring, scaled by the white cube, all about their
+/// middle; Carve and a material on all; Ctrl + D; Del; Ctrl + Z.
+fn sdf_multi_scn(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF multi");
+    h.key(Key::F4);
+    h.steps(3);
+    for k in [Key::B, Key::C, Key::O, Key::T] {
+        h.key(k);
+        h.st.sdf_settle();
+        h.steps(1);
+    }
+    // laid out apart: a row of four
+    let id = h.st.sdf_target().unwrap();
+    let ns = nurbs_app::sdf::shapes(nurbs_app::sdf::scene_of(h.st.doc.feature(id).unwrap()).unwrap());
+    for (k, n) in ns.iter().enumerate() {
+        h.st.sdf_sel = Some((id, *n));
+        let x = k as f32 * 26.0 - 39.0;
+        h.st.sdf_edit_node("Place", move |nd| nd.transform.pos = Vec3::new(x, 10.0, 0.0));
+    }
+    h.st.sdf_settle();
+    h.key(Key::Escape);
+    h.st.sdf_leave();
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.yaw = 0.3;
+    h.st.camera.pitch = 0.5;
+    h.st.camera.dist *= 1.25;
+    h.steps(2);
+    let f = h.st.doc.feature(id).unwrap().clone();
+    let s = nurbs_app::sdf::scene_of(&f).unwrap().clone();
+    let at = |h: &Harness, n| h.screen_of(nurbs_app::sdf::node_world(&f, &s, n).transform_point3(Vec3::ZERO));
+    // entered on the cube, the sphere added by Shift + click
+    let (p0, p1, p2, p3) = (at(h, ns[0]), at(h, ns[1]), at(h, ns[2]), at(h, ns[3]));
+    h.steps(40);
+    h.press(p0, true);
+    h.press(p0, false);
+    h.steps(1);
+    h.press(p0, true);
+    h.press(p0, false);
+    h.steps(3);
+    eprintln!("entered: {:?}", h.st.sdf_all());
+    h.hold(Modifiers::SHIFT);
+    h.steps(30);
+    h.click(p2);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("Shift + click: {:?}", h.st.sdf_all());
+    h.shot("sdf-multi-01-two");
+    // a rectangle round the cylinder and the torus, Ctrl + Shift: added
+    h.hold(Modifiers::CTRL | Modifiers::SHIFT);
+    let (a, b) = (pos2(p1.x - 18.0, p1.y - 60.0), pos2(p3.x + 40.0, p3.y + 40.0));
+    h.drag(a, b, 12, false);
+    h.shot("sdf-multi-02-rectangle");
+    h.press(b, false);
+    h.step();
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("rectangle: {:?}", h.st.sdf_all());
+    h.shot("sdf-multi-03-four");
+    // Ctrl + click on the torus's ring (its middle is its hole): taken away
+    let ring = h.screen_of(nurbs_app::sdf::node_world(&f, &s, ns[3]).transform_point3(Vec3::X * 8.0));
+    h.hold(Modifiers::CTRL);
+    h.steps(30);
+    h.click(ring);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("Ctrl + click: {:?}", h.st.sdf_all());
+    let w = |h: &Harness, n| nurbs_app::sdf::node_world(h.st.doc.feature(id).unwrap(), nurbs_app::sdf::scene_of(h.st.doc.feature(id).unwrap()).unwrap(), n).transform_point3(Vec3::ZERO);
+    let before: Vec<Vec3> = ns.iter().map(|n| w(h, *n)).collect();
+    // W: the Y arrow pulled up
+    h.key(Key::W);
+    h.steps(2);
+    let pivot = h.st.pivot().unwrap();
+    let (a, b) = (h.screen_of(pivot.as_vec3()), h.screen_of(pivot.as_vec3() + Vec3::Y * 60.0));
+    if let Some(p) = find_handle(h, a, b, |x| x == Handle::Axis(1)) {
+        h.drag(p, p - egui::vec2(0.0, 80.0), 10, false);
+        h.steps(2);
+        h.shot("sdf-multi-04-moved");
+        h.press(p - egui::vec2(0.0, 80.0), false);
+        h.step();
+    } else {
+        eprintln!("!! no Y arrow");
+    }
+    h.st.sdf_settle();
+    let after: Vec<Vec3> = ns.iter().map(|n| w(h, *n)).collect();
+    eprintln!("moved by: {:?}", before.iter().zip(&after).map(|(a, b)| *b - *a).collect::<Vec<_>>());
+    // E: a quarter turn round Y about their middle
+    h.key(Key::E);
+    h.steps(2);
+    let pivot = h.st.pivot().unwrap();
+    let c = h.screen_of(pivot.as_vec3());
+    let ring = (0..72).map(|i| i as f32 * 5.0f32.to_radians()).flat_map(|t| (30..160).step_by(4).map(move |r| c + egui::vec2(t.cos(), t.sin()) * r as f32)).find(|p| nurbs_app::viewport::handle_at(&h.st, *p) == Some(Handle::Rot(1)));
+    if let Some(p) = ring {
+        let r = p - c;
+        let to = c + egui::vec2(-r.y, r.x);
+        let mid = c + (r + egui::vec2(-r.y, r.x)) * 0.6;
+        h.press(p, true);
+        for k in 1..=8 {
+            let t = k as f32 / 8.0;
+            let q = if t < 0.5 { p + (mid - p) * (t * 2.0) } else { mid + (to - mid) * (t * 2.0 - 1.0) };
+            h.move_to(q);
+        }
+        h.steps(2);
+        h.shot("sdf-multi-05-turned");
+        eprintln!("turn readout: {:?}", h.st.gizmo_readout);
+        h.press(to, false);
+        h.step();
+    } else {
+        eprintln!("!! no Y ring");
+    }
+    h.st.sdf_settle();
+    // R: the white cube dragged right (bigger about their middle)
+    h.key(Key::R);
+    h.steps(2);
+    let c = h.screen_of(h.st.pivot().unwrap().as_vec3());
+    if nurbs_app::viewport::handle_at(&h.st, c) == Some(Handle::ScaleAll) {
+        h.drag(c, c + egui::vec2(60.0, 0.0), 10, false);
+        h.steps(2);
+        eprintln!("scale readout: {:?}", h.st.gizmo_readout);
+        h.shot("sdf-multi-06-scaled");
+        h.press(c + egui::vec2(60.0, 0.0), false);
+        h.step();
+    } else {
+        eprintln!("!! the white cube is not under the pivot: {:?}", nurbs_app::viewport::handle_at(&h.st, c));
+    }
+    h.st.sdf_settle();
+    // Carve on all three, a material on all three
+    h.key(Key::X);
+    h.st.sdf_settle();
+    h.st.apply_material(3);
+    h.st.sdf_settle();
+    h.key(Key::W);
+    h.steps(2);
+    sdf_dump(h, "carved");
+    h.shot("sdf-multi-07-carved");
+    h.key(Key::A);
+    h.st.sdf_settle();
+    // Ctrl + D: three copies, picked
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::D);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    sdf_dump(h, "copied");
+    // Del: the copies go, Ctrl + Z: back
+    h.key_now(Key::Delete);
+    h.st.sdf_settle();
+    sdf_dump(h, "deleted");
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::Z);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(2);
+    sdf_dump(h, "undone");
+    h.shot("sdf-multi-08-undone");
+    h.st.settings.sdf_raymarch = true;
+    h.steps(3);
+    h.shot("sdf-multi-09-raymarched");
+    h.st.settings.sdf_raymarch = false;
 }
 
 fn sdf_cube(h: &mut Harness) {

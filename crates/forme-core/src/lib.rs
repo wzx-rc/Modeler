@@ -9,6 +9,7 @@ pub mod edges;
 pub mod export;
 pub mod history;
 pub mod mesh;
+pub mod poly;
 pub mod program;
 pub mod scene;
 pub mod tape;
@@ -235,7 +236,7 @@ mod tests {
         sh.profile = Some(Profile {
             points: [(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 10.0)]
                 .iter()
-                .map(|(x, y)| ProfilePoint { pos: glam::Vec2::new(*x, *y), smooth: false })
+                .map(|(x, y)| ProfilePoint::new(glam::Vec2::new(*x, *y)))
                 .collect(),
             mode: ProfileMode::Extrude,
         });
@@ -243,6 +244,97 @@ mod tests {
         assert!(p.dist(Vec3::new(10.0, 5.0, 0.0)) < -2.9);
         assert!((p.dist(Vec3::new(10.0, 5.0, 5.0)) - 2.0).abs() < 1e-3);
         assert!(p.dist(Vec3::new(25.0, 5.0, 0.0)) > 4.9);
+    }
+
+    fn profile_of(pts: &[(f32, f32, bool, f32)], mode: ProfileMode, half: f32) -> Shape {
+        let mut sh = Shape::new(PrimKind::Profile);
+        sh.size = Vec3::new(0.0, 0.0, half);
+        sh.profile = Some(Profile {
+            points: pts.iter().map(|(x, y, s, r)| ProfilePoint { pos: glam::Vec2::new(*x, *y), smooth: *s, radius: *r }).collect(),
+            mode,
+        });
+        sh
+    }
+
+    #[test]
+    fn profile_corners_filleted_and_chamfered_exactly() {
+        // a 20 × 20 square: corner (10, 10) rounded r 4, (−10, 10)
+        // chamfered 3, the other two sharp
+        let sq = [(-10.0, -10.0, false, 0.0), (10.0, -10.0, false, 0.0), (10.0, 10.0, false, 4.0), (-10.0, 10.0, false, -3.0)];
+        let p = compile(&one(profile_of(&sq, ProfileMode::Extrude, 50.0), Vec3::ZERO));
+        // the fillet's centre (6, 6): a point out on its diagonal is
+        // (dist to centre − 4) away
+        let q = Vec3::new(10.0, 10.0, 0.0);
+        let want = (q.truncate() - glam::Vec2::new(6.0, 6.0)).length() - 4.0;
+        assert!((p.dist(q) - want).abs() < 1e-3, "{} vs {want}", p.dist(q));
+        // inside, near the arc
+        let q = Vec3::new(8.0, 8.0, 0.0);
+        let want = (q.truncate() - glam::Vec2::new(6.0, 6.0)).length() - 4.0;
+        assert!((p.dist(q) - want).abs() < 1e-3, "{} vs {want}", p.dist(q));
+        // between the arc and its chord: outside
+        assert!(p.dist(Vec3::new(9.5, 9.5, 0.0)) > 0.0);
+        assert!(p.dist(Vec3::new(8.5, 8.5, 0.0)) < 0.0);
+        // the chamfer: the line from (−7, 10) to (−10, 7)
+        let q = Vec3::new(-10.0, 10.0, 0.0);
+        assert!((p.dist(q) - 3.0 * std::f32::consts::FRAC_1_SQRT_2 * 1.0).abs() < 1e-3, "{}", p.dist(q));
+        // a sharp corner stays sharp
+        assert!((p.dist(Vec3::new(10.0, -10.0, 0.0))).abs() < 1e-4);
+        // at the side's middle, exactly on it
+        assert!(p.dist(Vec3::new(0.0, -10.0, 0.0)).abs() < 1e-4);
+        assert!((p.dist(Vec3::ZERO) + 10.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn profile_curve_points_follow_their_bezier() {
+        // a triangle whose top is a curve point: the curve from (−5, 5) to
+        // (5, 5) through (0, 7.5) (the Bézier's middle)
+        let tri = [(-10.0, 0.0, false, 0.0), (10.0, 0.0, false, 0.0), (0.0, 10.0, true, 0.0)];
+        let p = compile(&one(profile_of(&tri, ProfileMode::Extrude, 50.0), Vec3::ZERO));
+        assert!(p.dist(Vec3::new(0.0, 7.5, 0.0)).abs() < 1e-3, "{}", p.dist(Vec3::new(0.0, 7.5, 0.0)));
+        assert!(p.dist(Vec3::new(0.0, 7.4, 0.0)) < 0.0);
+        assert!(p.dist(Vec3::new(0.0, 7.6, 0.0)) > 0.0);
+        assert!((p.dist(Vec3::new(0.0, 9.5, 0.0)) - 2.0).abs() < 1e-3, "{}", p.dist(Vec3::new(0.0, 9.5, 0.0)));
+        // the curve's other points against a fine sampling of it
+        for q in [glam::Vec2::new(-3.0, 8.0), glam::Vec2::new(4.0, 4.0), glam::Vec2::new(7.0, 9.0), glam::Vec2::new(-2.0, 6.0)] {
+            let (a, c, b) = (glam::Vec2::new(-5.0, 5.0), glam::Vec2::new(0.0, 10.0), glam::Vec2::new(5.0, 5.0));
+            let near = (0..=2000).map(|i| { let t = i as f32 / 2000.0; (a * (1.0 - t) * (1.0 - t) + c * 2.0 * t * (1.0 - t) + b * t * t - q).length() }).fold(f32::MAX, f32::min);
+            let d = p.dist(q.extend(0.0)).abs();
+            // the straight sides may be nearer
+            assert!(d <= near + 1e-3, "{q}: {d} vs {near}");
+        }
+    }
+
+    #[test]
+    fn profile_revolved_round_its_axis() {
+        // a 20 × 20 square beside the axis, its two outer corners rounded
+        // at their most (half of each side): a half disc of radius 10
+        // round (10, 0) on the outside, turned round Y
+        let half = [(0.0, -10.0, false, 0.0), (20.0, -10.0, false, 10.0), (20.0, 10.0, false, 10.0), (0.0, 10.0, false, 0.0)];
+        let p = compile(&one(profile_of(&half, ProfileMode::Revolve, 0.0), Vec3::ZERO));
+        for (a, turn) in [(0.0f32, 0.0f32), (0.7, 1.0), (-1.1, 2.5)] {
+            let q = glam::Vec2::new(10.0, 0.0) + glam::Vec2::new(a.cos(), a.sin()) * 14.0;
+            let w = Vec3::new(q.x * turn.cos(), q.y, q.x * turn.sin());
+            assert!((p.dist(w) - 4.0).abs() < 1e-3, "{a} {turn}: {}", p.dist(w));
+        }
+    }
+
+    #[test]
+    fn polyhedron_is_its_hull() {
+        let mut sh = Shape::new(PrimKind::Poly);
+        let p = compile(&one(sh.clone(), Vec3::ZERO));
+        assert!((p.dist(Vec3::new(13.0, 0.0, 0.0)) - 3.0).abs() < 1e-4);
+        assert!((p.dist(Vec3::ZERO) + 10.0).abs() < 1e-4);
+        // a top corner pulled up: the top leans
+        sh.points[0] = Vec3::new(10.0, 20.0, 10.0);
+        let p = compile(&one(sh.clone(), Vec3::ZERO));
+        assert!(p.dist(Vec3::new(8.0, 15.0, 8.0)) < 0.0);
+        assert!(p.dist(Vec3::new(-8.0, 15.0, -8.0)) > 0.0);
+        let (lo, hi) = sh.local_bounds();
+        assert!(hi.y >= 20.0 && lo.y <= -10.0);
+        // flat points: nothing drawn
+        sh.points = vec![Vec3::ZERO, Vec3::X, Vec3::Z];
+        let p = compile(&one(sh, Vec3::ZERO));
+        assert!(p.dist(Vec3::ZERO) > 1e3);
     }
 
     #[test]

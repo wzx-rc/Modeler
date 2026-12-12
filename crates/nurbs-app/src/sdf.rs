@@ -26,8 +26,9 @@ use nurbs_kernel::{Feature, FeatureId, Prim};
 use std::sync::mpsc::{channel, Receiver};
 
 /// The shapes the tab offers (Romain, 10 nov.: Cube, Cylinder + Sphere,
-/// Capsule, Torus; the engine keeps the others).
-pub const SDF_PRIMS: [PrimKind; 5] = [PrimKind::Box, PrimKind::Cylinder, PrimKind::Sphere, PrimKind::Capsule, PrimKind::Torus];
+/// Capsule, Torus; 12 Dec.: the Polyhedron; the engine keeps the others).
+/// The Profile is drawn (`sdf_profile.rs`), not added here.
+pub const SDF_PRIMS: [PrimKind; 6] = [PrimKind::Box, PrimKind::Cylinder, PrimKind::Sphere, PrimKind::Capsule, PrimKind::Torus, PrimKind::Poly];
 
 /// The operations the tab offers for a shape.
 pub const SDF_MODES: [CombineMode; 3] = [CombineMode::Add, CombineMode::Carve, CombineMode::Intersect];
@@ -39,6 +40,8 @@ pub fn prim_label(k: PrimKind) -> &'static str {
         PrimKind::Sphere => "Sphere",
         PrimKind::Capsule => "Capsule",
         PrimKind::Torus => "Torus",
+        PrimKind::Profile => "Profile",
+        PrimKind::Poly => "Polyhedron",
         _ => "Shape",
     }
 }
@@ -50,6 +53,8 @@ pub fn prim_key(k: PrimKind) -> &'static str {
         PrimKind::Sphere => "O",
         PrimKind::Capsule => "P",
         PrimKind::Torus => "T",
+        PrimKind::Profile => "L",
+        PrimKind::Poly => "H",
         _ => "",
     }
 }
@@ -61,6 +66,8 @@ pub fn prim_icon(k: PrimKind) -> crate::icons::Icon {
         PrimKind::Cylinder => Icon::Cylinder,
         PrimKind::Sphere => Icon::SdfSphere,
         PrimKind::Capsule => Icon::SdfCapsule,
+        PrimKind::Profile => Icon::SdfProfile,
+        PrimKind::Poly => Icon::SdfPoly,
         _ => Icon::SdfTorus,
     }
 }
@@ -90,6 +97,8 @@ pub struct SdfDrag {
     /// The object and the shape's world frame when the drag began.
     pub before: Feature,
     pub cage: Option<crate::cage::CageBox>,
+    /// The other shapes picked with it (`sdf_multi.rs`), moved with it.
+    pub others: Vec<NodeId>,
 }
 
 /// A fine meshing under way in a thread.
@@ -363,6 +372,50 @@ pub fn node_lines(f: &Feature, scene: &Scene, id: NodeId) -> Vec<Vec<[f32; 3]>> 
             out
         }
         PrimKind::Torus => vec![ring(s.x + s.z, 0.0), ring(s.x - s.z, 0.0), ring(s.x, s.z), ring(s.x, -s.z)],
+        PrimKind::Profile if sh.profile.is_some() => {
+            // its outline (curves sampled): at both faces of an extrusion
+            // and its corners' lines across; turned round Y at a quarter's
+            // steps for a revolve
+            let pr = sh.profile.as_ref().unwrap();
+            let mut line = vec![];
+            for sg in pr.segments() {
+                sg.sample(12, &mut line);
+            }
+            if line.is_empty() {
+                return vec![];
+            }
+            let closed = |v: Vec<[f32; 3]>| -> Vec<[f32; 3]> {
+                let mut v = v;
+                if let Some(f) = v.first().copied() {
+                    v.push(f);
+                }
+                v
+            };
+            match pr.mode {
+                forme_core::ProfileMode::Extrude => {
+                    let z = s.z;
+                    let mut out = vec![closed(line.iter().map(|q| p(Vec3::new(q.x, q.y, z))).collect()), closed(line.iter().map(|q| p(Vec3::new(q.x, q.y, -z))).collect())];
+                    for pt in &pr.points {
+                        if !pt.smooth && pt.radius.abs() < 1e-6 {
+                            out.push(vec![p(Vec3::new(pt.pos.x, pt.pos.y, z)), p(Vec3::new(pt.pos.x, pt.pos.y, -z))]);
+                        }
+                    }
+                    out
+                }
+                forme_core::ProfileMode::Revolve => {
+                    let mut out = vec![];
+                    for k in 0..4 {
+                        let a = k as f32 * std::f32::consts::FRAC_PI_2;
+                        out.push(closed(line.iter().map(|q| p(Vec3::new(q.x.max(0.0) * a.cos(), q.y, q.x.max(0.0) * a.sin()))).collect()));
+                    }
+                    out
+                }
+            }
+        }
+        PrimKind::Poly => match forme_core::poly::hull(&sh.points) {
+            Some(h) => h.edges.iter().map(|e| vec![p(sh.points[e[0]]), p(sh.points[e[1]])]).collect(),
+            None => vec![],
+        },
         _ => {
             let (lo, hi) = sh.local_bounds();
             let c = |i: usize| Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
@@ -380,6 +433,14 @@ pub(crate) fn new_shape(k: PrimKind) -> Shape {
         PrimKind::Sphere => s.size = Vec3::splat(10.0),
         PrimKind::Capsule => s.size = Vec3::new(5.0, 6.0, 0.0),
         PrimKind::Torus => s.size = Vec3::new(8.0, 0.0, 3.0),
+        // a block whose top is narrower along X: its faces lean at once
+        PrimKind::Poly => {
+            for q in s.points.iter_mut() {
+                if q.y > 0.0 {
+                    q.x *= 0.5;
+                }
+            }
+        }
         _ => {}
     }
     s
@@ -418,6 +479,9 @@ impl AppState {
 
     /// The picked shape's centre in the world (the gizmo's place).
     pub fn sdf_pivot(&self) -> Option<DVec3> {
+        if self.sdf_many() {
+            return self.sdf_many_pivot();
+        }
         let (f, n) = self.sdf_picked()?;
         let m = node_world(f, scene_of(f)?, n);
         Some(m.transform_point3(Vec3::ZERO).as_dvec3())
@@ -425,6 +489,9 @@ impl AppState {
 
     /// The picked shape's cage: its box in its own frame.
     pub fn sdf_cage(&self) -> Option<crate::cage::CageBox> {
+        if self.sdf_many() {
+            return self.sdf_many_cage();
+        }
         let (f, n) = self.sdf_picked()?;
         let scene = scene_of(f)?;
         let sh = scene.node(n)?.shape()?;
@@ -471,16 +538,25 @@ impl AppState {
     pub fn sdf_click(&mut self, p: [f32; 2], shift: bool, ctrl: bool, double: bool) {
         let open = self.sdf_sel.map(|s| s.0);
         if let Some((id, n)) = self.sdf_pick_at(p) {
+            // in the object entered: Maya's combos on its shapes
+            // (`sdf_multi.rs`)
+            if open == Some(id) && (shift || ctrl) && !double {
+                self.sdf_pick_combo(id, n, shift, ctrl);
+                return;
+            }
             if double || (open == Some(id) && !shift && !ctrl) {
                 if open != Some(id) {
                     let name = self.doc.feature(id).map(|f| f.name.clone()).unwrap_or_default();
                     self.toast(&format!("In {name}: its shapes one by one · Esc: the whole object"), false);
                 }
-                self.sdf_sel = Some((id, n));
-                self.selection = vec![id];
-                self.group_sel = None;
+                self.sdf_set_picked(id, &[n]);
                 return;
             }
+        }
+        // Shift / Ctrl + click on nothing with an object entered: the
+        // shapes picked stay (Maya)
+        if open.is_some() && (shift || ctrl) && self.pick_object(p).is_none() {
+            return;
         }
         self.sdf_sel = None;
         let got = self.pick_object(p).map(|id| self.pick_ids(id)).unwrap_or_default();
@@ -581,29 +657,28 @@ impl AppState {
         self.set_gizmo(crate::state::GizmoMode::Move);
     }
 
-    /// Changes the picked shape (its node), one undo step.
-    pub fn sdf_edit_node(&mut self, label: &str, f: impl FnOnce(&mut forme_core::Node)) {
-        let Some((id, n)) = self.sdf_sel else { return };
-        self.edit(label, |d| {
-            if let Some(node) = d.feature_mut(id).and_then(|ft| ft.mesh.as_mut()).and_then(|m| m.make_mut().sdf.as_mut()).and_then(|md| md.scene.node_mut(n)) {
-                f(node);
-            }
-        });
+    /// Changes the picked shape (its node), one undo step; several picked
+    /// (`sdf_multi.rs`): each of them.
+    pub fn sdf_edit_node(&mut self, label: &str, f: impl Fn(&mut forme_core::Node)) {
+        if self.sdf_sel.is_none() {
+            return;
+        }
+        self.sdf_edit_all(label, false, f);
     }
 
     /// The same as a live edit (a slider): one undo step when it ends.
-    pub fn sdf_live_node(&mut self, label: &str, f: impl FnOnce(&mut forme_core::Node)) {
-        let Some((id, n)) = self.sdf_sel else { return };
-        self.begin_live(label);
-        self.live(|d| {
-            if let Some(node) = d.feature_mut(id).and_then(|ft| ft.mesh.as_mut()).and_then(|m| m.make_mut().sdf.as_mut()).and_then(|md| md.scene.node_mut(n)) {
-                f(node);
-            }
-        });
+    pub fn sdf_live_node(&mut self, label: &str, f: impl Fn(&mut forme_core::Node)) {
+        if self.sdf_sel.is_none() {
+            return;
+        }
+        self.sdf_edit_all(label, true, f);
     }
 
     /// Del on a picked shape: it leaves its object (the last one: the object).
     pub fn sdf_delete(&mut self) -> bool {
+        if self.sdf_delete_many() {
+            return true;
+        }
         let Some((f, n)) = self.sdf_picked() else { return false };
         let id = f.id;
         let left = scene_of(f).map(|s| shapes(s).len()).unwrap_or(0);
@@ -622,6 +697,9 @@ impl AppState {
         let Some((id, n)) = self.sdf_sel else { return false };
         if !self.sdf_comp() {
             return false;
+        }
+        if self.sdf_duplicate_many() {
+            return true;
         }
         let mut made = None;
         self.edit("Duplicate shape", |d| {
@@ -741,11 +819,16 @@ impl AppState {
             Handle::Cage(_) | Handle::ScaleAll => "Size shape",
             _ => "Move shape",
         });
-        self.sdf_drag = Some(SdfDrag { handle: h, id: before.id, node: n, grab, pivot, before, cage });
+        let others = self.sdf_drag_others();
+        self.sdf_drag = Some(SdfDrag { handle: h, id: before.id, node: n, grab, pivot, before, cage, others });
     }
 
     pub fn update_sdf_drag(&mut self, p: [f32; 2]) {
         let Some(d) = self.sdf_drag.clone() else { return };
+        if !d.others.is_empty() {
+            self.update_sdf_drag_many(&d, p);
+            return;
+        }
         let Some(now) = self.handle_param(d.handle, d.pivot, p) else { return };
         let Some(scene0) = scene_of(&d.before).cloned() else { return };
         let Some(node0) = scene0.node(d.node).cloned() else { return };
@@ -940,7 +1023,26 @@ pub fn scale_shape(sh: &mut Shape, k: Vec3) {
         PrimKind::Torus => {
             sh.size = Vec3::new(sh.size.x * across, sh.size.y, sh.size.z * k.y);
         }
-        _ => sh.size *= mean,
+        // its points along its own axes
+        PrimKind::Poly => {
+            for q in sh.points.iter_mut() {
+                *q *= k;
+            }
+            sh.size *= k;
+        }
+        // its outline in its plane (x, y), its thickness along z
+        PrimKind::Profile => {
+            if let Some(pr) = sh.profile.as_mut() {
+                let rk = if pr.mode == forme_core::ProfileMode::Revolve { Vec3::new(across, k.y, across) } else { k };
+                for q in pr.points.iter_mut() {
+                    q.pos *= glam::Vec2::new(rk.x, rk.y);
+                    q.radius *= (rk.x * rk.y).sqrt();
+                }
+                if pr.mode == forme_core::ProfileMode::Extrude {
+                    sh.size.z *= k.z;
+                }
+            }
+        }
     }
 }
 

@@ -1281,6 +1281,10 @@ fn sdf_rail(ui: &mut Ui, st: &mut AppState) {
             }
         });
     }
+    // a 2D profile drawn, then extruded or revolved (`sdf_profile.rs`)
+    if card(ui, Some(Icon::SdfProfile), "PROFILE", "DRAW · EXTRUDE · REVOLVE · L", st.sdf_profile.is_some(), accent(), "Profile (L): click its points on a face or the plane facing the view, then Extrude or Revolve").clicked() {
+        st.arm_sdf_profile();
+    }
     divider(ui);
     let picked = st.sdf_picked().and_then(|(f, n)| crate::sdf::scene_of(f).and_then(|s| s.node(n)).map(|nd| nd.combine.mode));
     let mode = picked.unwrap_or(st.sdf.mode);
@@ -1329,6 +1333,14 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
                 }
                 return;
             }
+            if let Some(sh) = nd.shape().filter(|s| crate::sdf_pts::is_pts(s)).cloned() {
+                section(ui, &nd.name);
+                let live = sdf_pts_rows(ui, st, &sh);
+                if !any_down && !live && st.is_live() && st.sdf_part_drag.is_none() {
+                    st.end_live();
+                }
+                return;
+            }
         }
     }
     // the shapes' list is the Sub Outliner's alone (Romain 8 Dec.: "deux
@@ -1350,6 +1362,12 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     };
     let Some(nd) = scene.node(n).cloned() else { return };
     let Some(sh) = nd.shape().cloned() else { return };
+    // several shapes picked (`sdf_multi.rs`): what they share only
+    let all = st.sdf_all();
+    if all.len() > 1 {
+        sdf_many_rows(ui, st, &scene, &all, &nd);
+        return;
+    }
     section(ui, &nd.name);
     let mut mode_pick = segmented(ui, &[(CombineMode::Add, "Add", accent()), (CombineMode::Carve, "Carve", carve()), (CombineMode::Intersect, "Intersect", TEXT())], nd.combine.mode, 28.0);
     // Groove and Tongue (Forme SDF's): a line cut in, or raised, where the
@@ -1387,6 +1405,8 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
         PrimKind::Cylinder | PrimKind::Capsule => vec![("Diameter", 0), ("Height", 1)],
         PrimKind::Sphere => vec![("Diameter", 0)],
         PrimKind::Torus => vec![("Diameter", 0), ("Thickness", 2)],
+        // their own rows below (`sdf_pts.rs`)
+        PrimKind::Profile | PrimKind::Poly => vec![],
         _ => vec![("Size", 0)],
     };
     for (label, a) in rows {
@@ -1423,6 +1443,10 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     // a Cube's own faces and edges (Face / Edge mode, `sdf_cage.rs`)
     if sh.kind == PrimKind::Box {
         live |= sdf_cube_rows(ui, st, &sh);
+    }
+    // a Profile's Extrude / Revolve, a Polyhedron's points (`sdf_pts.rs`)
+    if crate::sdf_pts::is_pts(&sh) {
+        live |= sdf_pts_shape_rows(ui, st, &sh);
     }
     // the blend's profile: round, or a flat chamfer between the shapes
     if nd.combine.blend > 0.0 {
@@ -1462,6 +1486,353 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             }
         }
     });
+}
+
+/// A Profile's rows in Object mode: Extrude or Revolve, its thickness or
+/// the side its axis is on, the round of its edges; a Polyhedron's: its
+/// counts, the round, back to a block. True while a slider is live.
+fn sdf_pts_shape_rows(ui: &mut Ui, st: &mut AppState, sh: &forme_core::Shape) -> bool {
+    use forme_core::{PrimKind, ProfileMode};
+    let note = |ui: &mut Ui, txt: &str| {
+        let g = ui.painter().layout_no_wrap(txt.to_string(), regular(11.5), TEXT2());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+    };
+    let mut live = false;
+    let edge_round = |ui: &mut Ui, st: &mut AppState, live: &mut bool| {
+        let mut v = sh.round;
+        if slider_row(ui, "Edge round", &mut v, 0.0..=20.0, 0.05, "mm").0 && (v - sh.round).abs() > 1e-5 {
+            st.sdf_live_node("Edge round", |x| {
+                if let Some(s) = x.shape_mut() {
+                    s.round = v;
+                }
+            });
+            *live = true;
+        }
+    };
+    if sh.kind == PrimKind::Profile {
+        let Some(pr) = sh.profile.as_ref() else { return false };
+        let hp = pr.hull_points();
+        let (lo, hi) = hp.iter().fold((f32::MAX, f32::MIN), |(lo, hi), q| (lo.min(q.x), hi.max(q.x)));
+        // shifts the points along X (the transform takes the opposite way,
+        // so the outline stays where it is)
+        let shift_edit = |st: &mut AppState, label: &str, m: ProfileMode, dx: f32| {
+            st.sdf_edit_node(label, move |x| {
+                if let Some(p) = x.shape_mut().and_then(|s| s.profile.as_mut()) {
+                    p.mode = m;
+                    for q in p.points.iter_mut() {
+                        q.pos.x -= dx;
+                    }
+                }
+                x.transform.pos += x.transform.rot * (glam::Vec3::X * dx * x.transform.scale);
+            });
+        };
+        if let Some(m) = segmented(ui, &[(ProfileMode::Extrude, "Extrude", accent()), (ProfileMode::Revolve, "Revolve", accent())], pr.mode, 28.0) {
+            if m != pr.mode {
+                // revolved round its left side, the lathe's way
+                let dx = if m == ProfileMode::Revolve { lo } else { 0.0 };
+                shift_edit(st, if m == ProfileMode::Revolve { "Revolve profile" } else { "Extrude profile" }, m, dx);
+            }
+        }
+        match pr.mode {
+            ProfileMode::Extrude => {
+                let was = sh.size.z * 2.0;
+                let mut v = was;
+                if slider_row(ui, "Thickness", &mut v, 0.2..=500.0, 0.1, "mm").0 && (v - was).abs() > 1e-5 {
+                    st.sdf_live_node("Thickness", |x| {
+                        if let Some(s) = x.shape_mut() {
+                            s.size.z = v * 0.5;
+                        }
+                    });
+                    live = true;
+                }
+            }
+            ProfileMode::Revolve => {
+                let side = if lo.abs() < 1e-3 { 0 } else if hi.abs() < 1e-3 { 2 } else if (lo + hi).abs() < 1e-3 { 1 } else { 3 };
+                if let Some(k) = ui.push_id("profile-axis", |ui| segmented(ui, &[(0, "Axis left", accent()), (1, "Centre", accent()), (2, "Right", accent())], side, 26.0)).inner {
+                    let dx = match k {
+                        0 => lo,
+                        2 => hi,
+                        _ => (lo + hi) * 0.5,
+                    };
+                    if dx.abs() > 1e-5 {
+                        shift_edit(st, "Profile axis", ProfileMode::Revolve, dx);
+                    }
+                }
+            }
+        }
+        edge_round(ui, st, &mut live);
+        note(ui, &format!("{} points", pr.points.len()));
+        note(ui, "1: move them, round or curve their corners");
+    } else {
+        let h = crate::sdf_pts::hull_of(sh);
+        let (nv, nf) = h.as_ref().map(|h| (h.vertices().len(), h.faces.len())).unwrap_or((0, 0));
+        edge_round(ui, st, &mut live);
+        note(ui, &format!("{nv} points · {nf} faces"));
+        note(ui, "1 2 3: its points, edges, faces");
+        if secondary_btn(ui, "Back to a block", 120.0).clicked() {
+            let (lo, hi) = sh.points.iter().fold((glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+            let (c, half) = ((lo + hi) * 0.5, ((hi - lo) * 0.5).max(glam::Vec3::splat(0.5)));
+            st.sdf_edit_node("Polyhedron back to a block", move |x| {
+                if let Some(s) = x.shape_mut() {
+                    s.points = forme_core::poly::cube_points(1.0).into_iter().map(|q| c + q * half).collect();
+                }
+            });
+        }
+    }
+    live
+}
+
+/// Several shapes of one SDF object picked (Romain 12 Dec., 11 h 55:
+/// "Plusieurs formes prises en même temps dans un objet SDF"): their names,
+/// then what is set on all of them at once (Add / Carve / Intersect, the
+/// blend and its profile, Mirror and repeat), Duplicate and Delete.
+fn sdf_many_rows(ui: &mut Ui, st: &mut AppState, scene: &forme_core::Scene, all: &[(FeatureId, forme_core::NodeId)], lead: &forme_core::Node) {
+    use forme_core::CombineMode;
+    let any_down = ui.input(|i| i.pointer.any_down());
+    let top = ui.cursor().min;
+    section(ui, &format!("{} shapes", all.len()));
+    crate::scope::mark(ui.ctx(), Rect::from_min_size(top, vec2(ui.available_width(), 22.0)), "SDF shapes picked");
+    let names: Vec<String> = all.iter().filter_map(|(_, n)| scene.node(*n).map(|x| x.name.clone())).collect();
+    let line = names.join(" · ");
+    let g = ui.painter().layout(line, regular(11.5), TEXT2(), ui.available_width());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y + 4.0), Sense::hover());
+    ui.painter().galley(pos2(r.min.x, r.min.y + 2.0), g, TEXT2());
+    // the lead's values shown; a change goes to all of them
+    let same = all.iter().all(|(_, n)| scene.node(*n).map(|x| x.combine.mode == lead.combine.mode).unwrap_or(true));
+    let shown = if same { lead.combine.mode } else { CombineMode::Groove };
+    if let Some(m) = segmented(ui, &[(CombineMode::Add, "Add", accent()), (CombineMode::Carve, "Carve", carve()), (CombineMode::Intersect, "Intersect", TEXT())], shown, 28.0) {
+        st.sdf.mode = m;
+        st.sdf_edit_node(&format!("Make {} shapes {}", all.len(), m.label()), |x| x.combine.mode = m);
+    }
+    let mut live = false;
+    let mut b = lead.combine.blend;
+    if slider_row(ui, "Blend", &mut b, 0.0..=30.0, 0.1, "mm").0 && (b - lead.combine.blend).abs() > 1e-5 {
+        st.sdf_live_node("Blend", |x| x.combine.blend = b);
+        live = true;
+    }
+    if lead.combine.blend > 0.0 {
+        use forme_core::BlendKind;
+        if let Some(k) = segmented(ui, &[(BlendKind::Smooth, "Round blend", accent()), (BlendKind::Chamfer, "Chamfer blend", accent())], lead.combine.kind, 26.0) {
+            st.sdf_edit_node("Blend kind", |x| x.combine.kind = k);
+        }
+    }
+    if fold_section(ui, "Mirror and repeat", "sdf-rep") {
+        live |= sdf_rep_rows(ui, st);
+    }
+    let g = ui.painter().layout_no_wrap("W E R: all of them about their middle · Shift / Ctrl + click".to_string(), regular(11.0), TEXT2());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+    if !any_down && !live && st.is_live() && st.sdf_drag.is_none() && st.sdf_part_drag.is_none() {
+        st.end_live();
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if secondary_btn(ui, "Duplicate", 96.0).clicked() {
+            st.sdf_duplicate();
+        }
+        if secondary_btn(ui, &format!("Delete {}", all.len()), 96.0).clicked() {
+            st.sdf_delete();
+        }
+    });
+}
+
+/// A Profile's or a Polyhedron's picked parts (Vertex, Edge, Face mode):
+/// the lead point's place, a Profile corner's kind and size, a
+/// Polyhedron's corner cut or edge chamfered. True while a field is live.
+fn sdf_pts_rows(ui: &mut Ui, st: &mut AppState, sh: &forme_core::Shape) -> bool {
+    use forme_core::poly::{self, Hull};
+    use forme_core::PrimKind;
+    let note = |ui: &mut Ui, txt: &str| {
+        let g = ui.painter().layout_no_wrap(txt.to_string(), regular(11.5), TEXT2());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+    };
+    let mut live = false;
+    let picked_note = |n: usize, what: &str| if n > 1 { format!("{n} {what}s") } else { format!("1 {what}") };
+    if sh.kind == PrimKind::Profile {
+        let Some(pr) = sh.profile.as_ref() else { return false };
+        if st.sel_mode != SelMode::Vertex {
+            note(ui, "A profile is edited by its points: 1");
+            return false;
+        }
+        let Some(i) = st.sdf_vert().filter(|i| *i < pr.points.len()) else {
+            note(ui, "Click its points (Shift: more) · drag one: move · Ctrl + drag: fillet");
+            return false;
+        };
+        let q = pr.points[i];
+        section(ui, &if st.sdf_verts.len() > 1 { format!("{} · point {} leads", picked_note(st.sdf_verts.len(), "point"), i + 1) } else { format!("Point {}", i + 1) });
+        if let Some(v) = xyz_fields(ui, ["X", "Y", "Z"], [q.pos.x, q.pos.y, 0.0], "") {
+            let d = glam::Vec2::new(v[0], v[1]) - q.pos;
+            let picked = st.sdf_verts.clone();
+            live |= st.sdf_pts_edit("Move points", true, |s| {
+                crate::sdf_pts::move_points(s, &picked, |p| p + glam::Vec3::new(d.x, d.y, 0.0));
+                true
+            });
+        }
+        // its corner: sharp, rounded, cut straight, or a curve point
+        let kind = if q.smooth { 3 } else if q.radius > 0.0 { 1 } else if q.radius < 0.0 { 2 } else { 0 };
+        if let Some(k) = segmented(ui, &[(0, "Sharp", accent()), (1, "Fillet", accent()), (2, "Chamfer", accent()), (3, "Curve", accent())], kind, 26.0) {
+            let picked = st.sdf_verts.clone();
+            let size = if q.radius != 0.0 { q.radius.abs() } else { 2.0 };
+            st.sdf_pts_edit("Corner kind", false, |s| {
+                if let Some(p) = s.profile.as_mut() {
+                    for j in &picked {
+                        if let Some(x) = p.points.get_mut(*j) {
+                            x.smooth = k == 3;
+                            x.radius = match k {
+                                1 => size,
+                                2 => -size,
+                                _ => 0.0,
+                            };
+                        }
+                    }
+                }
+                true
+            });
+        }
+        if q.radius != 0.0 {
+            let was = q.radius.abs();
+            let mut v = was;
+            if slider_row(ui, "Size", &mut v, 0.0..=100.0, 0.05, "mm").0 && (v - was).abs() > 1e-5 {
+                let picked = st.sdf_verts.clone();
+                let sign = q.radius.signum();
+                live |= st.sdf_pts_edit("Corner size", true, |s| {
+                    if let Some(p) = s.profile.as_mut() {
+                        for j in &picked {
+                            if let Some(x) = p.points.get_mut(*j) {
+                                if !x.smooth {
+                                    x.radius = v * sign;
+                                }
+                            }
+                        }
+                    }
+                    true
+                });
+            }
+        }
+        ui.horizontal(|ui| {
+            if secondary_btn(ui, "Add point after", 120.0).clicked() {
+                let n = pr.points.len();
+                let mid = (pr.points[i].pos + pr.points[(i + 1) % n].pos) * 0.5;
+                if st.sdf_pts_edit("Add point", false, |s| {
+                    if let Some(p) = s.profile.as_mut() {
+                        p.points.insert(i + 1, forme_core::ProfilePoint::new(mid));
+                    }
+                    true
+                }) {
+                    st.sdf_verts = vec![i + 1];
+                }
+            }
+            if secondary_btn(ui, "Delete point", 104.0).clicked() {
+                let mut picked = st.sdf_verts.clone();
+                picked.sort_unstable();
+                picked.dedup();
+                if pr.points.len() - picked.len() < 3 {
+                    st.toast("A profile keeps three points at least", true);
+                } else if st.sdf_pts_edit("Delete points", false, |s| {
+                    if let Some(p) = s.profile.as_mut() {
+                        for j in picked.iter().rev() {
+                            if *j < p.points.len() {
+                                p.points.remove(*j);
+                            }
+                        }
+                    }
+                    true
+                }) {
+                    st.sdf_verts.clear();
+                }
+            }
+        });
+        return live;
+    }
+    // a Polyhedron
+    let Some(h) = crate::sdf_pts::hull_of(sh) else { return false };
+    let shortest = |i: usize| h.edges.iter().filter(|e| e.contains(&i)).map(|e| sh.points[e[0]].distance(sh.points[e[1]])).fold(f32::MAX, f32::min);
+    match st.sel_mode {
+        SelMode::Vertex => {
+            let Some(i) = st.sdf_vert().filter(|i| *i < sh.points.len()) else {
+                note(ui, "Click its points (Shift: more) · drag one: move it");
+                return false;
+            };
+            section(ui, &if st.sdf_verts.len() > 1 { format!("{} · point {} leads", picked_note(st.sdf_verts.len(), "point"), i + 1) } else { format!("Point {}", i + 1) });
+            let q = sh.points[i];
+            if let Some(v) = xyz_fields(ui, ["X", "Y", "Z"], q.to_array(), "") {
+                let d = glam::Vec3::from(v) - q;
+                let picked = st.sdf_verts.clone();
+                live |= st.sdf_pts_edit("Move points", true, |s| {
+                    crate::sdf_pts::move_points(s, &picked, |p| p + d);
+                    true
+                });
+            }
+            ui.horizontal(|ui| {
+                if secondary_btn(ui, "Cut corner", 96.0).clicked() {
+                    let t = shortest(i) * 0.25;
+                    if st.sdf_pts_edit("Cut corner", false, |s| match poly::cut_corner(&s.points, i, t) {
+                        Some(p) => {
+                            s.points = p;
+                            true
+                        }
+                        None => false,
+                    }) {
+                        st.sdf_verts.clear();
+                    } else {
+                        st.toast("This corner cannot be cut (64 points at most)", true);
+                    }
+                }
+                if secondary_btn(ui, "Delete point", 104.0).clicked() {
+                    let mut picked = st.sdf_verts.clone();
+                    picked.sort_unstable();
+                    picked.dedup();
+                    if st.sdf_pts_edit("Delete points", false, |s| {
+                        for j in picked.iter().rev() {
+                            if *j < s.points.len() {
+                                s.points.remove(*j);
+                            }
+                        }
+                        s.points.len() >= 4
+                    }) {
+                        st.sdf_verts.clear();
+                    }
+                }
+            });
+        }
+        SelMode::Edge => {
+            let Some(k) = st.sdf_edge() else {
+                note(ui, "Click its edges (Shift: more) · drag one: move it");
+                return false;
+            };
+            let e = Hull::edge_of_key(k);
+            if e[1] >= sh.points.len() {
+                return false;
+            }
+            section(ui, &if st.sdf_edges.len() > 1 { picked_note(st.sdf_edges.len(), "edge") } else { "Edge".to_string() });
+            note(ui, &format!("Length {} mm · arrows: move it", fmt_mm(sh.points[e[0]].distance(sh.points[e[1]]))));
+            if secondary_btn(ui, "Chamfer edge", 110.0).clicked() {
+                let t = shortest(e[0]).min(shortest(e[1])) * 0.25;
+                if st.sdf_pts_edit("Chamfer edge", false, |s| match poly::chamfer_edge(&s.points, e, t) {
+                    Some(p) => {
+                        s.points = p;
+                        true
+                    }
+                    None => false,
+                }) {
+                    st.sdf_edges.clear();
+                } else {
+                    st.toast("This edge cannot be chamfered (64 points at most)", true);
+                }
+            }
+        }
+        _ => {
+            let Some(f) = st.sdf_face().and_then(|k| h.face_by_key(k)) else {
+                note(ui, "Click its faces (Shift: more)");
+                return false;
+            };
+            section(ui, &if st.sdf_faces.len() > 1 { picked_note(st.sdf_faces.len(), "face") } else { format!("Face · {} points", h.faces[f].len()) });
+            note(ui, "Arrow: along its normal · square: scale it in its plane");
+        }
+    }
+    live
 }
 
 /// Mirror and repeat of the SDF shapes worked on (the picked one, else
@@ -7402,6 +7773,27 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
         return;
     }
     let pointer = ctx.input(|i| i.pointer.hover_pos()).map(|p| [p.x, p.y]).unwrap_or(st.principal());
+    // a 2D profile being drawn in the SDF tab (`sdf_profile.rs`): its own
+    // keys (Enter closes, Backspace or Ctrl + Z takes the last point off,
+    // Esc drops it, L again too)
+    if st.sdf_profile.is_some() {
+        if space != Workspace::Sdf || pressed(Key::Escape) {
+            st.sdf_profile = None;
+            return;
+        }
+        if pressed(Key::Enter) {
+            st.sdf_profile_enter();
+            return;
+        }
+        if pressed(Key::Backspace) || pressed(Key::Delete) || (ctrl && !shift && pressed(Key::Z)) {
+            st.sdf_profile_back();
+            return;
+        }
+        if !ctrl && pressed(Key::L) {
+            st.sdf_profile = None;
+            return;
+        }
+    }
     // a bevel made earlier whose mesh changed since: its window goes
     if st.poly_bevel.is_some() && !st.poly_bevel_valid() {
         st.poly_bevel = None;
@@ -7857,11 +8249,17 @@ fn tab_keys(ctx: &egui::Context, st: &mut AppState, space: Workspace, shift: boo
                     "C" => Key::C,
                     "O" => Key::O,
                     "P" => Key::P,
-                    _ => Key::T,
+                    "H" => Key::H,
+                    "T" => Key::T,
+                    _ => continue,
                 };
                 if pressed(key) && !alt {
                     st.sdf_arm_or_add(k);
                 }
+            }
+            // L: a 2D profile drawn then extruded (`sdf_profile.rs`)
+            if pressed(Key::L) && !alt && st.sdf_profile.is_none() {
+                st.arm_sdf_profile();
             }
             for (key, m) in [(Key::A, forme_core::CombineMode::Add), (Key::X, forme_core::CombineMode::Carve), (Key::I, forme_core::CombineMode::Intersect)] {
                 if pressed(key) && !alt {

@@ -122,14 +122,23 @@ impl AppState {
     /// the SDF object worked on, else a new one there.
     pub fn sdf_place(&mut self, k: PrimKind, sh: forme_core::Shape, at: DVec3, n: DVec3) {
         let mode = self.sdf.mode;
-        let blend = self.sdf.blend;
-        let name = prim_label(k);
         let hh = crate::sdf::half_height(&sh);
         let up = n.normalize_or(DVec3::Y);
         // an Add stands on the scan, a Carve or an Intersect sits across it
         let centre = if mode == CombineMode::Add { at + up * hh as f64 } else { at };
         let rot = DQuat::from_rotation_arc(DVec3::Y, up);
-        if let Some(id) = self.sdf_target() {
+        let into = self.sdf_target();
+        self.sdf_put(prim_label(k), sh, centre, rot, at, into);
+    }
+
+    /// A shape put with its centre at `centre` turned by `rot` (world):
+    /// into the SDF object `into`, else a new SDF object whose frame's base
+    /// is `base`. The shape is picked (one undo step).
+    pub fn sdf_put(&mut self, name: &str, sh: forme_core::Shape, centre: DVec3, rot: DQuat, base: DVec3, into: Option<nurbs_kernel::FeatureId>) {
+        let mode = self.sdf.mode;
+        let blend = self.sdf.blend;
+        let at = base;
+        if let Some(id) = into {
             let mut made = 0;
             self.edit(&format!("Draw {name}"), |d| {
                 let Some(f) = d.feature_mut(id) else { return };

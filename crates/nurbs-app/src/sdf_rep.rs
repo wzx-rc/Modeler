@@ -18,8 +18,8 @@ impl AppState {
     /// The SDF shapes the common Mirror and Array work on: the picked shape,
     /// else every shape of the SDF objects selected whole.
     pub fn sdf_rep_targets(&self) -> Vec<(FeatureId, NodeId)> {
-        if let Some((f, n)) = self.sdf_picked() {
-            return vec![(f.id, n)];
+        if self.sdf_picked().is_some() {
+            return self.sdf_all();
         }
         let mut out = vec![];
         for id in &self.selection {

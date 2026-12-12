@@ -36,6 +36,7 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
         draw_push(p, st);
         draw_sdf_parts(p, st);
         draw_sdf_draw(p, st);
+        draw_sdf_profile(p, st);
         draw_sdf_knife(p, st);
         draw_shell(p, st);
         draw_mirror(p, st);
@@ -823,6 +824,37 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
         }
         return;
     }
+    // a 2D profile being drawn (L, `sdf_profile.rs`): clicks put its
+    // points, a drag moves one (Ctrl: rounds its corner), a right click
+    // closes it
+    if st.workspace == crate::workspace::Workspace::Sdf && st.sdf_profile.is_some() {
+        if resp.clicked_by(PointerButton::Secondary) {
+            st.sdf_profile_enter();
+            return;
+        }
+        let grabbing = st.sdf_profile.as_ref().map(|d| d.grab.is_some()).unwrap_or(false);
+        if !grabbing {
+            st.sdf_profile_hover(hover.map(p2));
+        }
+        if resp.drag_started_by(PointerButton::Primary) {
+            let origin = ctx.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
+            st.sdf_profile_press(p2(origin), ctrl);
+        }
+        if resp.dragged_by(PointerButton::Primary) {
+            if let Some(p) = hover.or(resp.interact_pointer_pos()) {
+                st.sdf_profile_drag(p2(p));
+            }
+        }
+        if resp.drag_stopped() {
+            st.sdf_profile_release();
+        }
+        if resp.clicked_by(PointerButton::Primary) {
+            if let Some(p) = resp.interact_pointer_pos().or(hover) {
+                st.sdf_profile_click(p2(p), shift);
+            }
+        }
+        return;
+    }
     // the SDF tab's Knife (K): a loop round a Cube across the edge clicked
     if st.workspace == crate::workspace::Workspace::Sdf && st.tool == Tool::Select && st.sdf_knife {
         st.sdf_knife_hover(hover.map(p2), ctrl);
@@ -845,6 +877,9 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
             let origin = ctx.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
             if let Some(h) = sdf_part_handle_at(st, origin) {
                 st.begin_sdf_part_drag(h, p2(origin));
+            } else if st.begin_pts_direct(p2(origin), shift, ctrl) {
+                // a Profile's or a Polyhedron's point (or edge) dragged at
+                // once, Ctrl: a Profile's corner rounded (`sdf_pts.rs`)
             } else if shift || ctrl || !st.begin_sdf_edge_direct(p2(origin), shift) {
                 // a drag on an edge bevels it at once (Romain 7 Dec.: "le
                 // bevel direct mode sur une arête comme dans l'espace
@@ -887,9 +922,10 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
                 if let Some(h) = handle_at(st, origin) {
                     st.begin_drag(h, p2(origin));
                 } else {
-                    // off the shape's gizmo: a rectangle over whole objects
-                    // (the object entered is left)
-                    st.sdf_sel = None;
+                    // off the shape's gizmo: a rectangle over the entered
+                    // object's shapes (Maya's combos); one that meets none of
+                    // them, plain, takes whole objects and leaves it
+                    // (`sdf_marquee`, `marquee_elements`)
                     st.marquee = Some((p2(origin), p2(origin)));
                     return;
                 }
@@ -918,7 +954,7 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
             }
             return;
         }
-        if st.sdf_comp() || st.sdf_drag.is_some() {
+        if (st.sdf_comp() || st.sdf_drag.is_some()) && st.marquee.is_none() {
             return;
         }
     }
@@ -2371,6 +2407,11 @@ fn draw_sdf_parts(p: &Painter, st: &AppState) {
     if st.sdf_cyl().is_some() {
         return;
     }
+    // a Profile's or a Polyhedron's (`sdf_pts.rs`)
+    draw_sdf_pts(p, st);
+    if st.sdf_pts().is_some() {
+        return;
+    }
     let Some((id, n, sh, _)) = st.sdf_cube() else { return };
     let Some((faces, edges, corners, seen)) = cube(id, n) else { return };
     // the picked Cube's 12 edges, faint (the cage, even under a bevel)
@@ -2484,6 +2525,163 @@ fn draw_sdf_parts(p: &Painter, st: &AppState) {
                     crate::gizmo::draw_push(p, x, y, col, chip_bg(), lit(Handle::SdfCorner(a)));
                 }
             }
+        }
+    }
+    if let (Some(txt), Some(h)) = (&st.gizmo_readout, st.sdf_part_drag.as_ref().and(p.ctx().input(|i| i.pointer.latest_pos()))) {
+        chip(p, h + vec2(16.0, 16.0), Align2::LEFT_TOP, txt, HOT, HOT);
+    }
+}
+
+/// A Profile's points or a Polyhedron's points, edges and faces in the
+/// SDF tab's component modes: the part under the pointer, the picked shape's
+/// outline or edges, its points, the picked parts (XSI's colours), the lead
+/// one's arrows and square.
+fn draw_sdf_pts(p: &Painter, st: &AppState) {
+    use crate::fpoly::draw::{XSI_HOT, XSI_SEL};
+    use crate::sdf_pts::{hull_of, points_of};
+    use forme_core::poly::Hull;
+    let mode = st.sel_mode;
+    let shape = |id: nurbs_kernel::FeatureId, n: forme_core::NodeId| -> Option<(forme_core::Shape, glam::Mat4)> {
+        let f = st.doc.feature(id)?;
+        let scene = crate::sdf::scene_of(f)?;
+        let sh = scene.node(n)?.shape()?.clone();
+        crate::sdf_pts::is_pts(&sh).then(|| (sh, crate::sdf::node_world(f, scene, n)))
+    };
+    let dot = |c: Pos2, r: f32, col: Color32| {
+        p.circle_filled(c, r, col);
+        p.circle_stroke(c, r, Stroke::new(1.0, chip_bg()));
+    };
+    // a part in the world: a point, an edge, a face's outline
+    let part = |sh: &forme_core::Shape, m: &glam::Mat4, k: usize| -> Option<Vec<Pos2>> {
+        let eye = m.inverse().transform_point3(st.view().eye);
+        let pts = points_of(sh, eye);
+        let w = |q: glam::Vec3| world(st, m.transform_point3(q).as_dvec3());
+        match mode {
+            SelMode::Vertex => Some(vec![w(*pts.get(k)?)?]),
+            SelMode::Edge => {
+                let e = Hull::edge_of_key(k);
+                Some(vec![w(*pts.get(e[0])?)?, w(*pts.get(e[1])?)?])
+            }
+            _ => {
+                let h = hull_of(sh)?;
+                let f = h.face_by_key(k)?;
+                h.faces[f].iter().map(|i| w(pts[*i])).collect()
+            }
+        }
+    };
+    let paint = |q: &[Pos2], col: Color32, picked: bool| match q.len() {
+        1 => dot(q[0], if picked { 5.0 } else { 4.5 }, col),
+        2 => {
+            p.line_segment([q[0], q[1]], Stroke::new(3.0, col));
+        }
+        _ => {
+            p.add(Shape::convex_polygon(q.to_vec(), tint(col, if picked { 0.22 } else { 0.16 }), Stroke::NONE));
+            p.add(Shape::closed_line(q.to_vec(), Stroke::new(if picked { 2.0 } else { 1.4 }, col)));
+        }
+    };
+    let set: &[usize] = match mode {
+        SelMode::Vertex => &st.sdf_verts,
+        SelMode::Edge => &st.sdf_edges,
+        _ => &st.sdf_faces,
+    };
+    if let Some((id, n, k)) = st.sdf_hover_part {
+        let picked = st.sdf_sel == Some((id, n)) && set.contains(&k);
+        if let (Some((sh, m)), false) = (shape(id, n), picked || st.sdf_part_drag.is_some()) {
+            if let Some(q) = part(&sh, &m, k) {
+                paint(&q, XSI_HOT, false);
+            }
+        }
+    }
+    let Some((_, _, sh, m)) = st.sdf_pts() else { return };
+    let eye = m.inverse().transform_point3(st.view().eye);
+    let pts = points_of(&sh, eye);
+    let w = |q: glam::Vec3| world(st, m.transform_point3(q).as_dvec3());
+    let faint = Color32::from_rgba_unmultiplied(235, 238, 242, 110);
+    let hull = hull_of(&sh);
+    // the outline (a Profile's on its face towards the eye) or the hull's
+    // edges, those seen brighter
+    match &hull {
+        Some(h) => {
+            for e in &h.edges {
+                let seen = (0..h.faces.len()).any(|f| {
+                    let q = h.planes[f];
+                    h.faces[f].contains(&e[0]) && h.faces[f].contains(&e[1]) && glam::Vec3::new(q[0], q[1], q[2]).dot(eye) > q[3]
+                });
+                if let (Some(a), Some(b)) = (w(pts[e[0]]), w(pts[e[1]])) {
+                    p.line_segment([a, b], Stroke::new(1.0, if seen { faint } else { Color32::from_rgba_unmultiplied(235, 238, 242, 40) }));
+                }
+            }
+        }
+        None => {
+            if let Some(pr) = sh.profile.as_ref() {
+                let z = pts.first().map(|q| q.z).unwrap_or(0.0);
+                let line: Option<Vec<Pos2>> = pr.polyline().iter().map(|q| w(glam::Vec3::new(q.x, q.y, z))).collect();
+                if let Some(line) = line {
+                    p.add(Shape::closed_line(line, Stroke::new(1.2, faint)));
+                }
+                // the points' own polygon, dashed: where the curves and
+                // corners are pulled from
+                for i in 0..pts.len() {
+                    if let (Some(a), Some(b)) = (w(pts[i]), w(pts[(i + 1) % pts.len()])) {
+                        p.add(Shape::dashed_line(&[a, b], Stroke::new(0.8, Color32::from_rgba_unmultiplied(235, 238, 242, 70)), 4.0, 4.0));
+                    }
+                }
+            }
+        }
+    }
+    // the points in Vertex mode (a Polyhedron's seen ones)
+    if mode == SelMode::Vertex {
+        let ids: Vec<usize> = match &hull {
+            Some(h) => h.vertices().into_iter().filter(|i| h.faces_of(*i).iter().any(|f| {
+                let q = h.planes[*f];
+                glam::Vec3::new(q[0], q[1], q[2]).dot(eye) > q[3]
+            })).collect(),
+            None => (0..pts.len()).collect(),
+        };
+        let curve = |i: usize| sh.profile.as_ref().and_then(|pr| pr.points.get(i)).map(|q| (q.smooth, q.radius)).unwrap_or((false, 0.0));
+        for i in ids {
+            let Some(q) = w(pts[i]) else { continue };
+            let (smooth, r) = curve(i);
+            let picked = set.contains(&i);
+            if smooth {
+                dot(q, if picked { 5.0 } else { 3.6 }, if picked { XSI_SEL } else { Color32::from_rgb(0x1A, 0x1C, 0x20) });
+                if !picked {
+                    p.circle_stroke(q, 3.6, Stroke::new(1.0, Color32::from_rgb(0xD8, 0xDC, 0xE2)));
+                }
+            } else {
+                let s = if picked { 9.0 } else { 6.5 };
+                p.rect(Rect::from_center_size(q, vec2(s, s)), 1.0, if picked { XSI_SEL } else { Color32::from_rgb(0x1A, 0x1C, 0x20) }, Stroke::new(1.0, if picked { chip_bg() } else { Color32::from_rgb(0xD8, 0xDC, 0xE2) }), egui::StrokeKind::Middle);
+            }
+            if r != 0.0 {
+                p.circle_stroke(q, 8.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xF2, 0xC9, 0x4C, 170)));
+            }
+        }
+    }
+    // the picked parts
+    for k in set {
+        if mode == SelMode::Vertex {
+            continue;
+        }
+        if let Some(q) = part(&sh, &m, *k) {
+            paint(&q, XSI_SEL, true);
+        }
+    }
+    // the lead part's handles
+    let hot = st.hot_handle;
+    let dragging = st.sdf_part_drag.as_ref().map(|d| d.handle);
+    let lit = |h: Handle| hot == Some(h) || dragging == Some(h);
+    for (h, a, b) in st.sdf_part_handles() {
+        let (Some(a), Some(b)) = (world(st, a), world(st, b)) else { continue };
+        match h {
+            Handle::SdfCorner(ax) => crate::gizmo::draw_push(p, a, b, [AXIS_X, AXIS_Y, AXIS_Z][ax as usize % 3], chip_bg(), lit(h)),
+            Handle::SdfMove => crate::gizmo::draw_push(p, a, b, XSI_SEL, chip_bg(), lit(h)),
+            Handle::SdfScale => {
+                let on = lit(h);
+                p.line_segment([a, b], Stroke::new(1.0, Color32::from_rgba_unmultiplied(235, 238, 242, 170)));
+                let r = if on { 5.5 } else { 4.5 };
+                p.rect(Rect::from_center_size(b, vec2(r, r) * 2.0), 1.0, if on { HOT } else { chip_bg() }, Stroke::new(1.3, Color32::from_rgb(0xEB, 0xEE, 0xF2)), egui::StrokeKind::Middle);
+            }
+            _ => {}
         }
     }
     if let (Some(txt), Some(h)) = (&st.gizmo_readout, st.sdf_part_drag.as_ref().and(p.ctx().input(|i| i.pointer.latest_pos()))) {
@@ -2660,6 +2858,88 @@ fn draw_sdf_draw(p: &Painter, st: &AppState) {
             }
         }
         _ => {}
+    }
+}
+
+/// A profile being drawn: the plane under the pointer before the first
+/// point, then its outline as it would close (the side back to the first
+/// point faint), the line to the pointer, its points (squares sharp, discs
+/// curve points, a ring round the first when the pointer closes it).
+fn draw_sdf_profile(p: &Painter, st: &AppState) {
+    let Some(d) = st.sdf_profile.as_ref() else { return };
+    if st.workspace != crate::workspace::Workspace::Sdf {
+        return;
+    }
+    let col = Color32::from_rgb(0x9B, 0xE0, 0x8A);
+    let Some(plane) = d.plane.or(d.preview) else { return };
+    let w = |q: glam::Vec2| world(st, plane.at(q));
+    if d.pts.is_empty() {
+        // the plane: a small square round the pointer and its normal
+        if let Some(h) = d.hover {
+            let at = plane.at(h);
+            let r = st.view().pixel_size_at((at.as_vec3() - st.view().eye).length()) as f64 * 14.0;
+            let (u, v) = (plane.base.u, plane.base.v);
+            let sq: Option<Vec<Pos2>> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].iter().map(|(a, b)| world(st, at + u * r * a + v * r * b)).collect();
+            if let Some(sq) = sq {
+                p.add(Shape::closed_line(sq, Stroke::new(1.4, col)));
+            }
+            if let (Some(a), Some(b)) = (world(st, at), world(st, at + plane.base.n * r * 2.0)) {
+                p.line_segment([a, b], Stroke::new(1.2, col));
+                let label = if plane.on.is_some() { "on the face" } else if plane.stand { "on the ground" } else { "facing the view" };
+                let r = chip(p, a + vec2(14.0, 10.0), Align2::LEFT_TOP, &format!("Profile · {label}"), col, col);
+                crate::scope::mark(p.ctx(), r, "SDF profile");
+            }
+        }
+        return;
+    }
+    // the outline as it would be, the pointer's point taken in
+    let mut pts = d.pts.clone();
+    if let (Some(h), false, None) = (d.hover, d.close, d.grab) {
+        pts.push(forme_core::ProfilePoint::new(h));
+    }
+    if pts.len() >= 3 {
+        let prof = forme_core::Profile { points: pts.clone(), mode: forme_core::ProfileMode::Extrude };
+        let line = prof.polyline();
+        let shown: Option<Vec<Pos2>> = line.iter().map(|q| w(*q)).collect();
+        if let Some(shown) = shown {
+            p.add(Shape::closed_line(shown, Stroke::new(1.8, col)));
+        }
+    } else {
+        for k in 1..pts.len() {
+            if let (Some(a), Some(b)) = (w(pts[k - 1].pos), w(pts[k].pos)) {
+                p.line_segment([a, b], Stroke::new(1.8, col));
+            }
+        }
+    }
+    // the points placed and the control lines of curve points
+    for (i, q) in d.pts.iter().enumerate() {
+        let Some(s) = w(q.pos) else { continue };
+        let fill = if d.grab.map(|g| g.0) == Some(i) { HOT } else { col };
+        if q.smooth {
+            p.circle_filled(s, 4.2, fill);
+        } else {
+            p.rect_filled(egui::Rect::from_center_size(s, vec2(7.5, 7.5)), 1.0, fill);
+        }
+        if q.radius > 0.0 {
+            p.circle_stroke(s, 7.0, Stroke::new(1.0, tint(col, 0.6)));
+        }
+        if i == 0 && d.close {
+            p.circle_stroke(s, 11.0, Stroke::new(1.8, HOT));
+        }
+    }
+    if let (Some(h), None) = (d.hover, d.grab) {
+        if let Some(s) = w(h) {
+            p.circle_stroke(s, 4.0, Stroke::new(1.2, col));
+            if d.close {
+                chip(p, s + vec2(14.0, 10.0), Align2::LEFT_TOP, "Close", HOT, HOT);
+            } else if let Some(last) = d.pts.last() {
+                let len = (h - last.pos).length();
+                chip(p, s + vec2(14.0, 10.0), Align2::LEFT_TOP, &format!("{} mm", crate::widgets::fmt_mm(len)), col, col);
+            }
+        }
+    }
+    if let (Some(txt), Some(at)) = (&st.gizmo_readout, p.ctx().input(|i| i.pointer.latest_pos())) {
+        chip(p, at + vec2(16.0, 16.0), Align2::LEFT_TOP, txt, col, col);
     }
 }
 
@@ -3339,7 +3619,10 @@ fn sculpt_poly_hint(st: &AppState) -> Option<String> {
     if st.sdf_drag.is_some() {
         return Some("Release: keep it · the blend follows live · Ctrl: no snapping".into());
     }
-    if st.sdf_part_drag.is_some() {
+    if let Some(d) = st.sdf_part_drag.as_ref() {
+        if d.pts.is_some() {
+            return Some("Release: keep it · Ctrl: no snapping · a Polyhedron's points stay its corners (a move that would sink one stops)".into());
+        }
         return Some("Release: keep it · Ctrl: Chamfer instead of Bevel (an edge) · the faces stay flat".into());
     }
     if st.sdf_knife && st.workspace == Workspace::Sdf {
@@ -3347,6 +3630,14 @@ fn sculpt_poly_hint(st: &AppState) -> Option<String> {
     }
     if st.sdf_extrude.is_some() && st.workspace == Workspace::Sdf {
         return Some("Arrow: the depth (in: a pocket) · Ctrl + E: again from its end · Esc or a click: done".into());
+    }
+    if st.workspace == Workspace::Sdf && st.sdf_profile.is_some() {
+        let n = st.sdf_profile.as_ref().map(|d| d.pts.len()).unwrap_or(0);
+        return Some(if n == 0 {
+            "Click: the first point (on an SDF object's face, or the plane facing the view) · Esc: stop".to_string()
+        } else {
+            "Click: a point · Shift: 45° · First point, Enter or right click: close · Shift + click a point: curve / sharp · Drag a point: move it · Ctrl + drag a point: fillet · Backspace: last point off · Esc: drop it".to_string()
+        });
     }
     if st.workspace == Workspace::Sdf && st.sdf_draw.is_some() {
         return Some("Press on the scan at the shape's middle, drag out: its size · A click: its usual size · Add stands on the scan, Carve / Intersect sit across it · Esc, right click or the same key: stop".into());
@@ -3358,6 +3649,17 @@ fn sculpt_poly_hint(st: &AppState) -> Option<String> {
             _ => "A Cylinder has no corners · 2: its rims · 3: its faces · 4: whole shapes".to_string(),
         });
     }
+    if st.sdf_parts_mode() && st.tool == Tool::Select && st.sdf_pts().is_some() {
+        let profile = st.sdf_pts().map(|x| x.2.kind == forme_core::PrimKind::Profile).unwrap_or(false);
+        let combos = "Shift: toggle · Ctrl: take away · Ctrl + Shift: add · Rectangle: several";
+        return Some(match (profile, st.sel_mode) {
+            (true, SelMode::Vertex) => format!("Click a point of the Profile · Drag it: move it in its plane · Ctrl + drag: round its corner · Arrows: X / Y of its plane · {combos} · its window: Sharp / Fillet / Chamfer / Curve, Add point · 4: whole shapes"),
+            (true, _) => "A Profile is worked on by its points · 1: its points · 4: whole shapes".to_string(),
+            (false, SelMode::Vertex) => format!("Click a corner of the Polyhedron · Drag it, or its arrows: move it (a point that would sink inside is refused) · {combos} · its window: Cut corner, Delete point · 2: edges · 3: faces · 4: whole shapes"),
+            (false, SelMode::Edge) => format!("Click an edge · Drag it, or its arrows: move its two points · {combos} · its window: Chamfer edge · 1: corners · 3: faces · 4: whole shapes"),
+            (false, _) => format!("Click a face · Arrow: push it along its normal · Square: scale it · {combos} · 1: corners · 2: edges · 4: whole shapes"),
+        });
+    }
     if st.sdf_parts_mode() && st.tool == Tool::Select {
         let combos = "Shift: toggle · Ctrl: take away · Ctrl + Shift: add · Ctrl + 2 3 4 or Ctrl + click a mode: convert · Right button: modes · Shift + right: tools";
         return Some(match st.sel_mode {
@@ -3367,10 +3669,13 @@ fn sculpt_poly_hint(st: &AppState) -> Option<String> {
         });
     }
     if st.workspace == Workspace::Sdf && st.tool == Tool::Select {
-        return Some(if st.sdf_comp() {
-            "Click: another shape · W E R: move, turn, size the shape · A X I: Add, Carve, Intersect · [ ]: blend · B C O P T: a shape more · Ctrl + D: copy · Del: delete".into()
+        let n = st.sdf_all().len();
+        return Some(if n > 1 {
+            format!("{n} shapes · W E R: move, turn, size them about their middle · Shift + click: one more or one less · Ctrl + click: one less · Rectangle: its shapes · A X I: Add, Carve, Intersect on all · [ ]: their blend · Ctrl + D: copies · Del: delete them")
+        } else if st.sdf_comp() {
+            "Click: another shape · Shift / Ctrl + click or a rectangle: several · W E R: move, turn, size the shape · A X I: Add, Carve, Intersect · [ ]: blend · B C O P T H: a shape more · L: a profile · Ctrl + D: copy · Del: delete".into()
         } else {
-            (if st.reference.is_some() && st.ref_shown { "B C O P T: cube, cylinder, sphere, capsule, torus, drawn on the scan · Click an SDF object: its shape under the pointer" } else { "B C O P T: cube, cylinder, sphere, capsule, torus (a new SDF object, or into the selected one) · Click an SDF object: its shape under the pointer" }).into()
+            (if st.reference.is_some() && st.ref_shown { "B C O P T H: cube, cylinder, sphere, capsule, torus, polyhedron, drawn on the scan · L: a profile · Click an SDF object: its shape under the pointer" } else { "B C O P T H: cube, cylinder, sphere, capsule, torus, polyhedron (a new SDF object, or into the selected one) · L: a profile, drawn then extruded · Click an SDF object: its shape under the pointer" }).into()
         });
     }
     if st.workspace == Workspace::Sculpt && st.tool == Tool::Select && st.drag.is_none() {

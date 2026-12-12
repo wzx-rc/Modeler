@@ -250,6 +250,7 @@ impl AppState {
             sdir: None,
             mm_pt: 0.0,
             cyl: Some((sh.clone(), xf)),
+            pts: None,
         };
         let d = match h {
             Handle::SdfMove => {

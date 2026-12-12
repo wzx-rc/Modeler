@@ -57,6 +57,8 @@ pub struct CageDrag {
     pub mm_pt: f32,
     /// A Cylinder's drag (`sdf_cyl.rs`): its shape and place at the start.
     pub cyl: Option<(Shape, forme_core::Transform)>,
+    /// A Profile's or a Polyhedron's (`sdf_pts.rs`).
+    pub pts: Option<crate::sdf_pts::PtsDrag>,
 }
 
 /// The pointer's ray in a shape's own frame.
@@ -232,7 +234,14 @@ impl AppState {
 
     /// The part of the mode under the pointer.
     pub fn sdf_part_under(&self, p: [f32; 2]) -> Option<(FeatureId, NodeId, usize)> {
-        match self.sel_mode {
+        // a Profile's or a Polyhedron's parts (`sdf_pts.rs`): the picked
+        // one's first, any one's when no Cube or Cylinder part is there
+        if self.sdf_pts().is_some() {
+            if let Some(r) = self.pts_part_under(p) {
+                return Some(r);
+            }
+        }
+        let r = match self.sel_mode {
             SelMode::Vertex => self.corner_under(p),
             // the picked Cylinder's rims first, then a Cube's, then any
             // Cylinder's (`sdf_cyl.rs`)
@@ -240,7 +249,8 @@ impl AppState {
             SelMode::Edge => self.edge_under(p).or_else(|| self.cyl_edge_under(p)),
             SelMode::Face => self.face_under(p).or_else(|| self.cyl_face_under(p)),
             SelMode::Object => None,
-        }
+        };
+        r.or_else(|| self.pts_part_under(p))
     }
 
     /// A click in Vertex, Face or Edge mode (Maya's combos): the part under
@@ -248,6 +258,7 @@ impl AppState {
     pub fn sdf_part_click(&mut self, p: [f32; 2], shift: bool, ctrl: bool) {
         match self.sdf_part_under(p) {
             Some((id, n, k)) if self.is_cyl(id, n) => self.cyl_part_pick(id, n, k, shift, ctrl),
+            Some((id, n, k)) if self.is_pts_node(id, n) => self.pts_part_pick(id, n, k, shift, ctrl),
             Some((id, n, k)) => {
                 if self.sdf_sel != Some((id, n)) {
                     // another Cube: its own parts
@@ -280,7 +291,8 @@ impl AppState {
                     // a shape with no faces or edges of its own here
                     self.sdf_sel = Some((id, n));
                     self.selection = vec![id];
-                    self.toast(if self.sel_mode == SelMode::Vertex { "Corners: on a Cube only" } else { "Faces and edges: on a Cube or a Cylinder" }, false);
+                    self.sdf_more.clear();
+                    self.toast(if self.sel_mode == SelMode::Vertex { "Points: on a Cube, a Profile or a Polyhedron" } else { "Faces and edges: on a Cube, a Cylinder or a Polyhedron" }, false);
                 }
                 if !shift && !ctrl {
                     self.sdf_set().clear();
@@ -319,6 +331,8 @@ impl AppState {
                 SelMode::Edge => got = (0..12).filter(|e| inside(((edges[*e][0] + edges[*e][1]) * 0.5).as_vec3())).collect(),
                 _ => got = (0..6).filter(|f| inside((faces[*f].iter().copied().sum::<DVec3>() * 0.25).as_vec3())).collect(),
             }
+        } else if self.sdf_pts().is_some() {
+            got = self.pts_marquee(&inside);
         } else if let Some((_, _, sh, _, m)) = self.sdf_cyl() {
             let any = |pts: Vec<Vec3>| pts.into_iter().any(|q| inside(m.transform_point3(q)));
             match self.sel_mode {
@@ -363,6 +377,20 @@ impl AppState {
         let from = self.sel_mode;
         if from == to || self.workspace != Workspace::Sdf {
             self.set_sel_mode(to);
+            return;
+        }
+        if self.sdf_pts().is_some() {
+            let got = self.pts_convert(from, to);
+            let n = got.len();
+            self.set_sel_mode(to);
+            if to != SelMode::Object {
+                *self.sdf_set() = got;
+                self.toast(&format!("Converted to {n} {}", match to {
+                    SelMode::Vertex => if n == 1 { "point" } else { "points" },
+                    SelMode::Edge => if n == 1 { "edge" } else { "edges" },
+                    _ => if n == 1 { "face" } else { "faces" },
+                }), false);
+            }
             return;
         }
         if self.sdf_cyl().is_some() {
@@ -421,6 +449,9 @@ impl AppState {
         let mut out = vec![];
         if !self.sdf_parts_mode() {
             return out;
+        }
+        if self.sdf_pts().is_some() {
+            return self.pts_handles();
         }
         if self.sdf_cyl().is_some() {
             return self.cyl_handles();
@@ -497,6 +528,9 @@ impl AppState {
     }
 
     pub fn begin_sdf_part_drag(&mut self, h: Handle, p: [f32; 2]) {
+        if self.sdf_pts().is_some() {
+            return self.begin_pts_drag(h, p);
+        }
         if self.sdf_cyl().is_some() {
             return self.begin_cyl_drag(h, p);
         }
@@ -505,7 +539,7 @@ impl AppState {
         let (ro, rd) = local_ray(self, &m, p);
         let c = sh.cage.unwrap_or_default();
         let edges0: [f32; 12] = std::array::from_fn(|k| sh.edge_radius(k));
-        let base = |what: usize, origin: Vec3, dir: Vec3, t0: f32, v0: f32| CageDrag { handle: h, id, node: n, what, m, origin, dir, t0, v0, cage0: c, edges0, chamfer: false, p0: p, sdir: None, mm_pt: 0.0, cyl: None };
+        let base = |what: usize, origin: Vec3, dir: Vec3, t0: f32, v0: f32| CageDrag { handle: h, id, node: n, what, m, origin, dir, t0, v0, cage0: c, edges0, chamfer: false, p0: p, sdir: None, mm_pt: 0.0, cyl: None, pts: None };
         let d = match h {
             Handle::SdfMove => {
                 let Some(f) = self.sdf_face() else { return };
@@ -593,6 +627,9 @@ impl AppState {
 
     pub fn update_sdf_part_drag(&mut self, p: [f32; 2], ctrl: bool) {
         let Some(d) = self.sdf_part_drag.clone() else { return };
+        if d.pts.is_some() {
+            return self.update_pts_drag(p, ctrl);
+        }
         if d.cyl.is_some() {
             return self.update_cyl_drag(p, ctrl);
         }
