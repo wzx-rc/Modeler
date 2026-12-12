@@ -108,7 +108,7 @@ pub const ELEMENTS: &[Element] = &[
     el("Poly status", POLY, "objects, faces, evaluation time"),
     el("Linked surface", POLY, "a linked surface's Poly layer tools (SMOOTH, Extrude, Inset, Edge loop, Bevel, Cut)"),
     // SDF's own
-    el("SDF controls", SDF, "ADD · CARVE · INTERSECT, BLEND"),
+    el("SDF controls", SDF, "ADD · CARVE · INTERSECT, BLEND, RAYMARCH (its resolution in a pop-up under it)"),
     el("SDF tools", SDF, "the five shapes, the SDF object's card"),
 ];
 

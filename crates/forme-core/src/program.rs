@@ -160,11 +160,13 @@ impl<'a> Builder<'a> {
             let r = (hi - lo).length() * 0.5;
             let skip = variants * (2 + chain.len()) + (variants - 1);
             let pad = combine.blend.max(0.0) + combine.depth.max(0.0) + combine.width.max(0.0);
+            // w2 / w3: the box itself (unused by the interpreters; the
+            // raymarcher's tiles read it, `Tape`)
             self.instr([
                 [OP_BOUND as f32, combine.mode.code() as f32, pad, skip as f32],
                 [c.x, c.y, c.z, r],
-                [0.0; 4],
-                [0.0; 4],
+                [lo.x, lo.y, lo.z, 0.0],
+                [hi.x, hi.y, hi.z, 0.0],
             ]);
         }
         let (aux_off, aux_count, mode) = match (&shape.kind, &shape.profile) {

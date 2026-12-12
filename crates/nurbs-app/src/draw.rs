@@ -178,7 +178,7 @@ impl Drawer {
                     // raymarched: its face slots kept for its materials and
                     // state, its mesh only picked
                     let n = crate::meshes::SDF_SLOTS;
-                    if let Some(d) = crate::sdf::ray_draw(f, slot, n as u32) {
+                    if let Some(d) = crate::sdf::ray_draw(f, slot, n as u32, st.bricks_of(f)) {
                         sdf_draws.push(d);
                     }
                     self.mesh_slots.push((f.id, slot, n));
@@ -207,7 +207,7 @@ impl Drawer {
                 crate::fpoly::draw::part(p, slot, &mut verts, &mut edges, &mut self.fpoly_slots);
             }
             self.r.upload_part(device, queue, &verts, &edges);
-            self.r.upload_sdf(device, &sdf_draws);
+            self.r.upload_sdf(device, sdf_draws);
             self.flags.clear();
         }
         // the faces' material and state: in Face mode (and with the Inset /

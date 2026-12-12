@@ -1055,6 +1055,10 @@ pub struct AppState {
     pub sdf_chamfer: bool,
     pub sdf_meshed: std::collections::HashMap<FeatureId, (u64, bool)>,
     pub sdf_jobs: Vec<crate::sdf::SdfJob>,
+    /// Each SDF object's grid of bricks for the raymarcher, by its meshing
+    /// key (`sdf::key_of`), and those being made.
+    pub sdf_bricks: std::collections::HashMap<FeatureId, (u64, std::sync::Arc<forme_core::bricks::Bricks>)>,
+    pub sdf_brick_jobs: Vec<(FeatureId, u64, std::sync::mpsc::Receiver<forme_core::bricks::Bricks>)>,
     /// Each SDF object's triangles' materials as last meshed: the engine's,
     /// so a shape's material shows on its part of the surface and a Carve's
     /// on the walls it cuts.
@@ -1241,6 +1245,8 @@ impl AppState {
             sdf_chamfer: false,
             sdf_meshed: Default::default(),
             sdf_jobs: vec![],
+            sdf_bricks: Default::default(),
+            sdf_brick_jobs: vec![],
             sdf_mats: Default::default(),
             fpoly: None,
             fpoly_host: Default::default(),

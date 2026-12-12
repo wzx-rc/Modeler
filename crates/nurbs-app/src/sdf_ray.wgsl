@@ -12,12 +12,25 @@ struct ObjU {
     m: mat4x4<f32>,      // scene -> world (the feature's frame, its stretch)
     inv: mat4x4<f32>,    // world -> scene
     lo: vec4<f32>,       // scene box min, w = the frame's smallest scale
-    hi: vec4<f32>,       // scene box max
-    info: vec4<f32>,     // x = first face slot, y = slot count, z = max steps
+    hi: vec4<f32>,       // scene box max, w = 1: the count of field evaluations drawn (harness)
+    info: vec4<f32>,     // x = first face slot, y = slot count, z = max field evaluations a ray
+    tiles: vec4<f32>,    // x = a tile's side (view px; 0: no tiles), y = tiles across, z = down
+    glo: vec4<f32>,      // the grid of bricks: its corner, w = a cell's side (0: no grid)
+    gdim: vec4<f32>,     // its cells along x, y, z, w = samples along a brick's edge
 };
 @group(1) @binding(0) var<uniform> o: ObjU;
 @group(1) @binding(1) var<storage, read> code: array<vec4<f32>>;
 @group(1) @binding(2) var<storage, read> aux: array<vec4<f32>>;
+// per tile of the view: where its program starts in `code` (−1: nothing
+// meets it), the stretch of the rays it can meet anything in (world mm)
+@group(1) @binding(3) var<storage, read> tiles: array<vec4<f32>>;
+// the grid: per cell its centre's value and its brick (−1: none); the bricks
+@group(1) @binding(4) var<storage, read> cells: array<vec2<f32>>;
+@group(1) @binding(5) var<storage, read> bricks: array<f32>;
+
+// the program this pixel runs (its tile's), the field evaluations made
+var<private> tape: u32;
+var<private> evals: u32;
 
 const OP_END: u32 = 0u;
 const OP_EMPTY: u32 = 1u;
@@ -397,6 +410,7 @@ fn run(start: u32, pw: vec3<f32>) -> vec2<f32> {
     var p = pw;
     var sc = 1.0;
     var pc = start;
+    evals = evals + 1u;
     let n = arrayLength(&code);
     for (var guard = 0u; guard < 4096u; guard = guard + 1u) {
         if (pc + 4u > n) {
@@ -575,25 +589,112 @@ struct SFrag {
     @builtin(sample_mask) mask: u32,
 };
 
-// one ray marched in the scene's space from t0: x = t, y = 1 when it hit,
-// z = the ray's closest approach to the surface in pixels
-fn sdf_march(ro: vec3<f32>, rd: vec3<f32>, t0: f32, t1: f32, px: f32, steps: u32) -> vec3<f32> {
+// the tile of the view a world point is seen in: (its program's start,
+// −1 when nothing meets it; the rays' stretch from, to)
+fn tile_at(wp: vec3<f32>) -> vec4<f32> {
+    if (o.tiles.x <= 0.0) {
+        return vec4<f32>(0.0, 0.0, 1e30, 0.0);
+    }
+    let d = wp - u.eye.xyz;
+    let z = max(dot(d, u.fwd.xyz), 1e-6);
+    let k = u.view.y * 0.5 / (z * u.eye.w);
+    let px = vec2<f32>(u.view.z + dot(d, u.right.xyz) * k, u.view.w - dot(d, u.up.xyz) * k);
+    let tx = clamp(i32(floor(px.x / o.tiles.x)), 0, i32(o.tiles.y) - 1);
+    let ty = clamp(i32(floor(px.y / o.tiles.x)), 0, i32(o.tiles.z) - 1);
+    return tiles[u32(ty) * u32(o.tiles.y) + u32(tx)];
+}
+
+// a lower bound of the field at p (the scene's space) read on the grid of
+// bricks (`forme_core::bricks::Bricks::bound`); −1 where only the program
+// can tell (inside the surface, off the grid, no grid)
+fn grid_bound(p: vec3<f32>) -> f32 {
+    let h = o.glo.w;
+    if (h <= 0.0) {
+        return -1.0;
+    }
+    let q = (p - o.glo.xyz) / h;
+    let dims = o.gdim.xyz;
+    if (any(q < vec3<f32>(0.0)) || any(q >= dims)) {
+        return -1.0;
+    }
+    let c = floor(q);
+    let cv = cells[u32(c.x + dims.x * (c.y + dims.y * c.z))];
+    if (cv.y < 0.0) {
+        if (cv.x <= 0.0) {
+            return -1.0;
+        }
+        return cv.x - length(p - (o.glo.xyz + (c + vec3<f32>(0.5)) * h));
+    }
+    let n = o.gdim.w;
+    let f = (q - c) * (n - 1.0);
+    let i0 = min(floor(f), vec3<f32>(n - 2.0));
+    let w = f - i0;
+    let ni = u32(n);
+    let k = u32(cv.y) * ni * ni * ni + u32(i0.x) + ni * (u32(i0.y) + ni * u32(i0.z));
+    let x00 = mix(bricks[k], bricks[k + 1u], w.x);
+    let x10 = mix(bricks[k + ni], bricks[k + ni + 1u], w.x);
+    let x01 = mix(bricks[k + ni * ni], bricks[k + ni * ni + 1u], w.x);
+    let x11 = mix(bricks[k + ni * ni + ni], bricks[k + ni * ni + ni + 1u], w.x);
+    let v = mix(mix(x00, x10, w.y), mix(x01, x11, w.y), w.z) - h / (n - 1.0);
+    return select(-1.0, v, v > 0.0);
+}
+
+// one ray marched in the scene's space from t0 to t1 (world mm along it):
+// x = t, y = 1 when it hit, z = its closest approach to the surface in
+// pixels, w = where a ray next to it can start (the last place it was well
+// clear of the surface before that approach). Far from the surface the grid
+// gives the steps; near it the program, over-relaxed (Keinert et al. 2014,
+// « Enhanced Sphere Tracing »): steps of 1.5 d, the step taken back to a
+// plain one when the next sphere does not reach the last.
+fn sdf_march(ro: vec3<f32>, rd: vec3<f32>, t0: f32, t1: f32, px: f32, steps: u32) -> vec4<f32> {
     let smin = max(o.lo.w, 1e-4);
     var t = t0;
     var close = 1e9;
-    for (var k = 0u; k < steps; k = k + 1u) {
-        let d = run(0u, ro + rd * t).x * smin;
-        let foot = max(t * px, 1e-4);
-        close = min(close, d / foot);
-        if (d < max(0.002, foot * 0.2)) {
-            return vec3<f32>(t, 1.0, close);
-        }
-        t = t + d * 0.95;
-        if (t > t1) {
+    var clear = t0;
+    var safe = t0;
+    var omega = 1.5;
+    var tp = t0;        // the last point the program was read at
+    var dp = 0.0;       // what it read there
+    var runs = 0u;
+    for (var k = 0u; k < 512u; k = k + 1u) {
+        if (t > t1 || runs >= steps) {
             break;
         }
+        let p = ro + rd * t;
+        let foot = max(t * px, 1e-4);
+        let g = grid_bound(p) * smin;
+        if (g > foot * 2.0) {
+            clear = t;
+            tp = t;
+            dp = 0.0;
+            t = t + g;
+            continue;
+        }
+        let d = run(tape, p).x * smin;
+        runs = runs + 1u;
+        // the relaxed step went past the surface, or its sphere leaves a
+        // gap: back to the plain step from the point before
+        if (omega > 1.0 && dp > 0.0 && (d < 0.0 || d + dp < t - tp)) {
+            omega = 1.0;
+            t = tp + dp * 0.95;
+            dp = 0.0;
+            continue;
+        }
+        if (d / foot < close) {
+            close = d / foot;
+            safe = clear;
+        }
+        if (d < max(0.002, foot * 0.3)) {
+            return vec4<f32>(t, 1.0, close, safe);
+        }
+        if (d > foot * 2.0) {
+            clear = t;
+        }
+        tp = t;
+        dp = d;
+        t = t + d * select(0.95, omega, omega > 1.0);
     }
-    return vec3<f32>(t, 0.0, close);
+    return vec4<f32>(t, 0.0, close, safe);
 }
 
 // MSAA 4x standard sample places, from the pixel's centre (y down)
@@ -608,6 +709,8 @@ struct SHit {
 };
 
 fn sdf_hit(i: SOut) -> SHit {
+    var none: SHit;
+    none.mask = 0u;
     let eye = u.eye.xyz;
     let rdw = normalize(i.wpos - eye);
     let ro = (o.inv * vec4<f32>(eye, 1.0)).xyz;
@@ -617,17 +720,23 @@ fn sdf_hit(i: SOut) -> SHit {
     let tw = length(i.wpos - eye);
     // the box's far side only: each pixel marched once, the eye inside too
     if (span.x > 0.0 && abs(tw - span.x) < abs(tw - span.y)) {
-        var none0: SHit;
-        none0.mask = 0u;
-        return none0;
+        return none;
     }
+    // the tile's program: only the shapes whose boxes its rays meet, from
+    // where the nearest of them begins to where the last ends
+    let tl = tile_at(i.wpos);
+    if (tl.x < 0.0) {
+        return none;
+    }
+    tape = u32(tl.x);
     let px = u.eye.w / (u.view.y * 0.5);
     let smin = max(o.lo.w, 1e-4);
     let steps = u32(o.info.z);
-    let c = sdf_march(ro, rd, span.x, span.y, px, steps);
+    let c = sdf_march(ro, rd, max(span.x, tl.y), min(span.y, tl.z), px, steps);
     // the silhouette anti-aliased: each MSAA sample of a pixel near the
     // surface's outline is covered only when its own ray meets the surface
-    // (a 1-pixel-wide band; inside it one march per sample)
+    // (a 1-pixel-wide band; inside it one march per sample, begun where the
+    // pixel's ray was still well clear)
     var mask = 0u;
     var t = c.x;
     var rdh = rdw;
@@ -639,12 +748,12 @@ fn sdf_hit(i: SOut) -> SHit {
         for (var k = 0u; k < 4u; k = k + 1u) {
             let off = sample_off(k);
             let sw = eye + rdw * t + (u.right.xyz * off.x - u.up.xyz * off.y) * (z * px);
-            let sd = run(0u, (o.inv * vec4<f32>(sw, 1.0)).xyz).x * smin;
+            let sd = run(tape, (o.inv * vec4<f32>(sw, 1.0)).xyz).x * smin;
             if (sd > z * px * 0.3) {
                 let srw = normalize(sw - eye);
                 let srd = (o.inv * vec4<f32>(srw, 0.0)).xyz;
                 let ss = sdf_box_hit(ro, srd, o.lo.xyz, o.hi.xyz);
-                let h = sdf_march(ro, srd, ss.x, ss.y, px, steps);
+                let h = sdf_march(ro, srd, max(max(ss.x, tl.y), c.w), min(ss.y, tl.z), px, steps);
                 if (h.y < 0.5) {
                     mask = mask & ~(1u << k);
                 }
@@ -660,7 +769,7 @@ fn sdf_hit(i: SOut) -> SHit {
             let srw = normalize(sw - eye);
             let srd = (o.inv * vec4<f32>(srw, 0.0)).xyz;
             let ss = sdf_box_hit(ro, srd, o.lo.xyz, o.hi.xyz);
-            let h = sdf_march(ro, srd, ss.x, ss.y, px, steps);
+            let h = sdf_march(ro, srd, max(max(ss.x, tl.y), c.w), min(ss.y, tl.z), px, steps);
             if (h.y > 0.5) {
                 mask = mask | (1u << k);
                 if (first) {
@@ -671,22 +780,23 @@ fn sdf_hit(i: SOut) -> SHit {
             }
         }
     }
-    var none: SHit;
-    none.mask = 0u;
     if (mask == 0u) {
         return none;
     }
     let rdl = (o.inv * vec4<f32>(rdh, 0.0)).xyz;
     let pl = ro + rdl * t;
-    let r = run(0u, pl);
+    let r = run(tape, pl);
     let e = max(0.004, t * px * 0.5) / smin;
     let k1 = vec3<f32>(1.0, -1.0, -1.0);
     let k2 = vec3<f32>(-1.0, -1.0, 1.0);
     let k3 = vec3<f32>(-1.0, 1.0, -1.0);
     let k4 = vec3<f32>(1.0, 1.0, 1.0);
-    let nl = k1 * run(0u, pl + k1 * e).x + k2 * run(0u, pl + k2 * e).x + k3 * run(0u, pl + k3 * e).x + k4 * run(0u, pl + k4 * e).x;
-    // normals go to the world by the inverse transpose
-    let nw = normalize((transpose(o.inv) * vec4<f32>(nl, 0.0)).xyz);
+    let nl = k1 * run(tape, pl + k1 * e).x + k2 * run(tape, pl + k2 * e).x + k3 * run(tape, pl + k3 * e).x + k4 * run(tape, pl + k4 * e).x;
+    // normals go to the world by the inverse transpose (a gradient that
+    // cancels out or is not a number, at a sharp rim: the ray's way back,
+    // not a black pixel)
+    let ng = (transpose(o.inv) * vec4<f32>(nl, 0.0)).xyz;
+    let nw = select(-rdh, normalize(ng), dot(ng, ng) > 1e-20);
     let wp = eye + rdh * t;
     let slot = min(u32(r.y + 0.5), u32(o.info.y) - 1u);
     var m: MOut;
@@ -701,16 +811,47 @@ fn sdf_hit(i: SOut) -> SHit {
     return h;
 }
 
+// the harness's heat view: the field evaluations of a pixel, blue (few) to
+// green, yellow and red (120 and more)
+fn heat(n: u32) -> vec3<f32> {
+    let x = clamp(f32(n) / 120.0, 0.0, 1.0);
+    let a = vec3<f32>(0.02, 0.05, 0.6);
+    let b = vec3<f32>(0.05, 0.7, 0.1);
+    let c = vec3<f32>(0.9, 0.8, 0.05);
+    let d = vec3<f32>(0.9, 0.05, 0.02);
+    if (x < 0.25) {
+        return mix(a, b, x / 0.25);
+    }
+    if (x < 0.5) {
+        return mix(b, c, (x - 0.25) / 0.25);
+    }
+    return mix(c, d, (x - 0.5) / 0.5);
+}
+
+fn sdf_color(h: SHit) -> vec4<f32> {
+    if (o.hi.w > 0.5) {
+        return vec4<f32>(heat(evals), 1.0);
+    }
+    return vec4<f32>(shade(h.m), 1.0);
+}
+
 // opaque materials
 @fragment fn fs_sdf(i: SOut) -> SFrag {
     let h = sdf_hit(i);
+    var out: SFrag;
     // every material drawn opaque (Romain 8 Dec.: the see-through pass
     // marched each object twice; "Supprime simplement la transparence")
     if (h.mask == 0u) {
-        discard;
+        // the heat view shows the rays that met nothing too
+        if (o.hi.w < 0.5 || evals == 0u) {
+            discard;
+        }
+        out.color = vec4<f32>(heat(evals), 1.0);
+        out.depth = 0.99999;
+        out.mask = 15u;
+        return out;
     }
-    var out: SFrag;
-    out.color = vec4<f32>(shade(h.m), 1.0);
+    out.color = sdf_color(h);
     out.depth = clamp(h.m.clip.z / max(h.m.clip.w, 1e-6), 0.0, 1.0);
     out.mask = h.mask;
     return out;
@@ -727,12 +868,18 @@ struct SLow {
 
 @fragment fn fs_sdf_low(i: SOut) -> SLow {
     let h = sdf_hit(i);
+    var out: SLow;
     if (h.mask == 0u) {
-        discard;
+        if (o.hi.w < 0.5 || evals == 0u) {
+            discard;
+        }
+        out.color = vec4<f32>(heat(evals), 1.0);
+        out.z = vec4<f32>(0.99999, 0.0, 0.0, 1.0);
+        out.depth = 0.99999;
+        return out;
     }
     let d = clamp(h.m.clip.z / max(h.m.clip.w, 1e-6), 0.0, 1.0);
-    var out: SLow;
-    out.color = vec4<f32>(shade(h.m), 1.0);
+    out.color = sdf_color(h);
     out.z = vec4<f32>(d, 0.0, 0.0, 1.0);
     out.depth = d;
     return out;

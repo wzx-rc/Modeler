@@ -486,6 +486,9 @@ pub struct SdfDraw {
     pub hi: [f32; 3],
     pub slot: u32,
     pub slots: u32,
+    /// Its grid of bricks (`forme_core::bricks`), when one was made for
+    /// this program.
+    pub bricks: Option<std::sync::Arc<forme_core::bricks::Bricks>>,
 }
 
 #[repr(C)]
@@ -496,15 +499,167 @@ struct ObjUniforms {
     lo: [f32; 4],
     hi: [f32; 4],
     info: [f32; 4],
+    tiles: [f32; 4],
+    glo: [f32; 4],
+    gdim: [f32; 4],
 }
 
-/// One SDF object on the GPU: its bind group (uniforms, code, aux).
+/// One SDF object on the GPU: its uniforms, its program (the whole one,
+/// then each tile's), its tiles, its grid of bricks, their bind group.
 struct SdfGpu {
+    world: glam::Mat4,
+    tape: Option<forme_core::tape::Tape>,
+    code: Vec<[f32; 4]>,
+    u: ObjUniforms,
+    ub: wgpu::Buffer,
+    code_buf: wgpu::Buffer,
+    aux_buf: wgpu::Buffer,
+    tile_buf: wgpu::Buffer,
+    cells_buf: wgpu::Buffer,
+    bricks_buf: wgpu::Buffer,
     bind: wgpu::BindGroup,
+    /// The view and settings its tiles were made for.
+    key: Option<u64>,
 }
 
-/// The raymarcher's march length, in steps.
+/// A tile's side, in the view's pixels.
+const SDF_TILE: f32 = 32.0;
+/// At most this many different programs for the tiles of one object (the
+/// others run the whole program).
+const SDF_VARIANTS: usize = 1024;
+
+/// The view cut in tiles of `side` pixels (`nx` × `ny`), and for each the
+/// shapes of the program whose boxes, grown by their reach, its rays can
+/// meet (Keeter's tape simplification, with boxes for intervals): the
+/// programs that leave the others out, written after `code` (`extra`), and
+/// per tile `[its program's start in vec4 rows (−1: nothing there), from,
+/// to]`, the stretch of its rays (world mm from the eye) the kept shapes
+/// lie in. `pad`: pixels added round each shape (a ray's samples).
+pub fn sdf_tiles(tape: &forme_core::tape::Tape, code: &[[f32; 4]], world: glam::Mat4, view: &View, side: f32, pad: f32) -> (Vec<[f32; 4]>, Vec<[f32; 4]>, u32, u32) {
+    use glam::Vec3;
+    let (fwd, right, up) = view.basis();
+    let nx = (view.size[0] / side).ceil().max(1.0) as u32;
+    let ny = (view.size[1] / side).ceil().max(1.0) as u32;
+    let n = (nx * ny) as usize;
+    let nb = tape.bounds.len();
+    let words = nb.div_ceil(64).max(1);
+    let mut bits = vec![0u64; n * words];
+    let mut near = vec![f32::MAX; n];
+    let mut far = vec![0.0f32; n];
+    let t = (view.fov_y * 0.5).tan();
+    let half_h = view.size[1] * 0.5;
+    for (k, b) in tape.bounds.iter().enumerate() {
+        let g = Vec3::splat(b.pad + tape.reach + 0.5);
+        let (lo, hi) = (b.lo - g, b.hi + g);
+        let mut wlo = Vec3::splat(f32::MAX);
+        let mut whi = Vec3::splat(f32::MIN);
+        let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        let mut whole = false;
+        for i in 0..8 {
+            let c = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+            let w = world.transform_point3(c);
+            wlo = wlo.min(w);
+            whi = whi.max(w);
+            let d = w - view.eye;
+            let z = d.dot(fwd);
+            if z <= 1e-3 {
+                whole = true;
+                continue;
+            }
+            let x = view.principal[0] + d.dot(right) / (z * t) * half_h;
+            let y = view.principal[1] - d.dot(up) / (z * t) * half_h;
+            r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
+        }
+        if whole {
+            r = [0.0, 0.0, view.size[0], view.size[1]];
+        }
+        let r = [r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad];
+        if r[2] < 0.0 || r[3] < 0.0 || r[0] > view.size[0] || r[1] > view.size[1] {
+            continue;
+        }
+        let tx = |x: f32| ((x / side).floor().max(0.0) as u32).min(nx - 1);
+        let ty = |y: f32| ((y / side).floor().max(0.0) as u32).min(ny - 1);
+        // the stretch of any ray from the eye that can be in its box
+        let q = view.eye.clamp(wlo, whi);
+        let dn = (q - view.eye).length();
+        let mut df = 0.0f32;
+        for i in 0..8 {
+            let c = Vec3::new(if i & 1 == 0 { wlo.x } else { whi.x }, if i & 2 == 0 { wlo.y } else { whi.y }, if i & 4 == 0 { wlo.z } else { whi.z });
+            df = df.max((c - view.eye).length());
+        }
+        for y in ty(r[1])..=ty(r[3]) {
+            for x in tx(r[0])..=tx(r[2]) {
+                let i = (y * nx + x) as usize;
+                bits[i * words + k / 64] |= 1 << (k % 64);
+                near[i] = near[i].min(dn);
+                far[i] = far[i].max(df);
+            }
+        }
+    }
+    let all: Vec<u64> = (0..words).map(|w| if (w + 1) * 64 <= nb { u64::MAX } else if w * 64 < nb { (1u64 << (nb - w * 64)) - 1 } else { 0 }).collect();
+    let mut extra: Vec<[f32; 4]> = vec![];
+    let mut seen: std::collections::HashMap<&[u64], f32> = std::collections::HashMap::new();
+    let mut tiles = Vec::with_capacity(n);
+    for i in 0..n {
+        let set = &bits[i * words..(i + 1) * words];
+        let (from, to) = if tape.unbounded { (0.0, 1e30) } else { (near[i], far[i]) };
+        let start = if set == all.as_slice() {
+            0.0
+        } else if let Some(s) = seen.get(set) {
+            *s
+        } else {
+            let keep = |k: usize| set[k / 64] >> (k % 64) & 1 == 1;
+            let s = if tape.is_empty(&keep) {
+                -1.0
+            } else if seen.len() >= SDF_VARIANTS || extra.len() > 1 << 20 {
+                0.0
+            } else {
+                let s = (code.len() + extra.len()) as f32;
+                tape.emit(code, &keep, &mut extra);
+                s
+            };
+            seen.insert(set, s);
+            s
+        };
+        // (a tile left with the whole program still meets only its shapes)
+        tiles.push(if start < 0.0 { [-1.0, 0.0, 0.0, 0.0] } else { [start, from, to, 0.0] });
+    }
+    (extra, tiles, nx, ny)
+}
+
+/// The capture harness: the raymarched SDF objects drawn as their count of
+/// field evaluations per pixel (blue few, red many).
+pub static SDF_HEAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The capture harness: every tile runs the whole program (to compare).
+pub static SDF_NO_TILES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The capture harness: the grids of bricks left out (to compare).
+pub static SDF_NO_BRICKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The raymarcher's march length, in field evaluations.
 const SDF_STEPS: f32 = 160.0;
+
+/// An SDF object's bind group: its uniforms, program, aux, tiles, grid.
+fn sdf_bind(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, b: [&wgpu::Buffer; 6]) -> wgpu::BindGroup {
+    let entries: Vec<wgpu::BindGroupEntry> = b.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("sdf-object-bg"), layout, entries: &entries })
+}
+
+/// `bytes` written at the start of `buf`; a bigger buffer made first when it
+/// does not fit (true: the bind group must be made again). What follows the
+/// bytes in the buffer is left: zeros or older rows no tile points to.
+fn write_grow(device: &wgpu::Device, queue: &wgpu::Queue, buf: &mut wgpu::Buffer, label: &str, bytes: &[u8]) -> bool {
+    let mut grown = false;
+    if (bytes.len() as u64) > buf.size() {
+        let size = (bytes.len() as u64 * 3 / 2).next_multiple_of(256);
+        *buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        grown = true;
+    }
+    if !bytes.is_empty() {
+        queue.write_buffer(buf, 0, bytes);
+    }
+    grown
+}
 
 /// Edge line width in points (`Frame::points_to_px` makes pixels of it).
 const LINE_PT: f32 = 1.1;
@@ -683,6 +838,12 @@ impl Renderer {
             ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
             count: None,
         };
+        let frag_storage = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
         let sdf_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sdf-object-layout"),
             entries: &[
@@ -694,6 +855,9 @@ impl Renderer {
                 },
                 storage(1),
                 storage(2),
+                frag_storage(3),
+                frag_storage(4),
+                frag_storage(5),
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("view-pl"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
@@ -883,7 +1047,7 @@ impl Renderer {
     }
 
     /// The SDF objects raymarched (empty: none).
-    pub fn upload_sdf(&mut self, device: &wgpu::Device, objs: &[SdfDraw]) {
+    pub fn upload_sdf(&mut self, device: &wgpu::Device, objs: Vec<SdfDraw>) {
         use wgpu::util::DeviceExt;
         self.sdf_objs.clear();
         let mut lo = [f32::MAX; 3];
@@ -893,25 +1057,35 @@ impl Renderer {
             // the frame's smallest scale: a step in the scene's space is at
             // least that much in the world
             let smin = m.x_axis.truncate().length().min(m.y_axis.truncate().length()).min(m.z_axis.truncate().length());
+            let bricks = d.bricks.filter(|_| !SDF_NO_BRICKS.load(std::sync::atomic::Ordering::Relaxed));
+            let (glo, gdim) = match &bricks {
+                Some(b) => ([b.lo.x, b.lo.y, b.lo.z, b.cell], [b.dims[0] as f32, b.dims[1] as f32, b.dims[2] as f32, b.n as f32]),
+                None => ([0.0; 4], [0.0; 4]),
+            };
             let u = ObjUniforms {
                 m: m.to_cols_array_2d(),
                 inv: m.inverse().to_cols_array_2d(),
                 lo: [d.lo[0], d.lo[1], d.lo[2], smin],
                 hi: [d.hi[0], d.hi[1], d.hi[2], 0.0],
                 info: [d.slot as f32, d.slots.max(1) as f32, SDF_STEPS, 0.0],
+                tiles: [0.0; 4],
+                glo,
+                gdim,
             };
             let buf = |label: &str, bytes: &[u8], usage: wgpu::BufferUsages| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage });
-            let ub = buf("sdf-object", bytemuck::bytes_of(&u), wgpu::BufferUsages::UNIFORM);
+            let ub = buf("sdf-object", bytemuck::bytes_of(&u), wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
             // a storage buffer may not be empty
             let pad = |v: &[[f32; 4]]| if v.is_empty() { vec![[0.0f32; 4]] } else { v.to_vec() };
-            let cb = buf("sdf-code", bytemuck::cast_slice(&pad(&d.code)), wgpu::BufferUsages::STORAGE);
-            let ab = buf("sdf-aux", bytemuck::cast_slice(&pad(&d.aux)), wgpu::BufferUsages::STORAGE);
-            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("sdf-object-bg"),
-                layout: &self.sdf_layout,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: cb.as_entire_binding() }, wgpu::BindGroupEntry { binding: 2, resource: ab.as_entire_binding() }],
-            });
-            self.sdf_objs.push(SdfGpu { bind });
+            let code_buf = buf("sdf-code", bytemuck::cast_slice(&pad(&d.code)), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+            let aux_buf = buf("sdf-aux", bytemuck::cast_slice(&pad(&d.aux)), wgpu::BufferUsages::STORAGE);
+            let tile_buf = buf("sdf-tiles", bytemuck::cast_slice(&[[0.0f32; 4]]), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+            let (cells_buf, bricks_buf) = match &bricks {
+                Some(b) => (buf("sdf-cells", bytemuck::cast_slice(&b.cells), wgpu::BufferUsages::STORAGE), buf("sdf-bricks", bytemuck::cast_slice(&b.data), wgpu::BufferUsages::STORAGE)),
+                None => (buf("sdf-cells", bytemuck::cast_slice(&[[0.0f32; 2]]), wgpu::BufferUsages::STORAGE), buf("sdf-bricks", bytemuck::cast_slice(&[0.0f32]), wgpu::BufferUsages::STORAGE)),
+            };
+            let tape = forme_core::tape::Tape::parse(&forme_core::Program { code: d.code.clone(), aux: d.aux.clone(), prim_count: 0 });
+            let bind = sdf_bind(device, &self.sdf_layout, [&ub, &code_buf, &aux_buf, &tile_buf, &cells_buf, &bricks_buf]);
+            self.sdf_objs.push(SdfGpu { world: m, tape, code: d.code, u, ub, code_buf, aux_buf, tile_buf, cells_buf, bricks_buf, bind, key: None });
             for i in 0..8 {
                 let c = glam::Vec3::new(if i & 1 == 0 { d.lo[0] } else { d.hi[0] }, if i & 2 == 0 { d.lo[1] } else { d.hi[1] }, if i & 4 == 0 { d.lo[2] } else { d.hi[2] });
                 let w = m.transform_point3(c);
@@ -921,7 +1095,44 @@ impl Renderer {
                 }
             }
         }
-        self.sdf_bounds = (!objs.is_empty()).then_some((lo, hi));
+        self.sdf_bounds = (!self.sdf_objs.is_empty()).then_some((lo, hi));
+    }
+
+    /// Each SDF object's tiles for this view (made again when the view, the
+    /// raymarch's resolution or the heat view change), its uniforms.
+    fn update_sdf(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &View, scale: u32) {
+        use std::hash::{Hash, Hasher};
+        let heat = SDF_HEAT.load(std::sync::atomic::Ordering::Relaxed);
+        let tiled = !SDF_NO_TILES.load(std::sync::atomic::Ordering::Relaxed);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for v in [view.eye.x, view.eye.y, view.eye.z, view.target.x, view.target.y, view.target.z, view.fov_y, view.size[0], view.size[1], view.principal[0], view.principal[1]] {
+            v.to_bits().hash(&mut h);
+        }
+        (scale, heat, tiled).hash(&mut h);
+        let key = h.finish();
+        for o in &mut self.sdf_objs {
+            if o.key == Some(key) {
+                continue;
+            }
+            o.key = Some(key);
+            o.u.hi[3] = heat as u32 as f32;
+            let tiles = o.tape.as_ref().filter(|_| tiled).map(|t| sdf_tiles(t, &o.code, o.world, view, SDF_TILE, 2.0 + 2.0 * scale as f32));
+            let mut rebind = false;
+            match tiles {
+                Some((extra, tiles, nx, ny)) => {
+                    o.u.tiles = [SDF_TILE, nx as f32, ny as f32, 0.0];
+                    let mut all = o.code.clone();
+                    all.extend(extra);
+                    rebind |= write_grow(device, queue, &mut o.code_buf, "sdf-code", bytemuck::cast_slice(&all));
+                    rebind |= write_grow(device, queue, &mut o.tile_buf, "sdf-tiles", bytemuck::cast_slice(&tiles));
+                }
+                None => o.u.tiles = [0.0; 4],
+            }
+            queue.write_buffer(&o.ub, 0, bytemuck::bytes_of(&o.u));
+            if rebind {
+                o.bind = sdf_bind(device, &self.sdf_layout, [&o.ub, &o.code_buf, &o.aux_buf, &o.tile_buf, &o.cells_buf, &o.bricks_buf]);
+            }
+        }
     }
 
     /// Outlines drawn over the part (empty: none).
@@ -1042,6 +1253,7 @@ impl Renderer {
         // the SDF objects at a lower resolution first (1:2, 1:4), into
         // their own colour and depth, scaled up in the view's pass
         let scale = f.sdf_scale.max(1);
+        self.update_sdf(device, queue, &view, scale);
         let low = scale > 1 && !self.sdf_objs.is_empty();
         if low {
             let ls = [size[0].div_ceil(scale).max(1), size[1].div_ceil(scale).max(1)];
@@ -1166,5 +1378,84 @@ impl Renderer {
             self.egui.free_texture(id);
         }
         f.textures.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::{Mat4, Quat, Vec3};
+
+    /// A plate with holes, bosses and rivets round it (as the bench's).
+    fn plate() -> forme_core::Scene {
+        use forme_core::{CombineMode, NodeSpec, PrimKind, Shape};
+        let sh = |k: PrimKind, s: Vec3| {
+            let mut x = Shape::new(k);
+            x.size = s;
+            x
+        };
+        let mut s = forme_core::Scene::new();
+        let root = s.root;
+        s.add(root, NodeSpec::shape("Plate", sh(PrimKind::Box, Vec3::new(40.0, 3.0, 25.0))));
+        for i in 0..4 {
+            let x = -30.0 + i as f32 * 20.0;
+            s.add(root, NodeSpec::shape("Hole", sh(PrimKind::Cylinder, Vec3::new(3.0, 6.0, 0.0))).at(Vec3::new(x, 0.0, -12.0)).mode(CombineMode::Carve).blend(0.8));
+            s.add(root, NodeSpec::shape("Boss", sh(PrimKind::Cylinder, Vec3::new(4.0, 5.0, 0.0))).at(Vec3::new(x, 6.0, 10.0)).blend(1.5));
+        }
+        for i in 0..10 {
+            let a = i as f32 / 10.0 * std::f32::consts::TAU;
+            s.add(root, NodeSpec::shape("Rivet", sh(PrimKind::Sphere, Vec3::splat(1.5))).at(Vec3::new(a.cos() * 38.0, 4.0, a.sin() * 22.0)).blend(0.5));
+        }
+        s
+    }
+
+    /// Each tile's program gives the whole program's surface on the stretch
+    /// of its rays it keeps (the same value, or the same side by more than
+    /// half a mm), and off that stretch, or in a tile left empty, the rays
+    /// meet nothing.
+    #[test]
+    fn tiles_run_what_their_rays_meet() {
+        for (name, scene) in [("plate", plate()), ("grenade", forme_core::demo::grenade())] {
+            let prog = forme_core::compile(&scene);
+            let tape = forme_core::tape::Tape::parse(&prog).expect("a program read as an expression");
+            let world = Mat4::from_scale_rotation_translation(Vec3::splat(1.3), Quat::from_rotation_y(0.4), Vec3::new(5.0, 0.0, -3.0));
+            let (lo, hi) = scene.bounds();
+            let c = world.transform_point3((lo + hi) * 0.5);
+            let r = world.transform_vector3(hi - lo).length();
+            let view = View { eye: c + Vec3::new(0.5, 0.35, 1.0).normalize() * r * 1.1, target: c, fov_y: 0.7, size: [640.0, 400.0], principal: [320.0, 200.0] };
+            let (extra, tiles, nx, ny) = sdf_tiles(&tape, &prog.code, world, &view, 32.0, 2.0);
+            assert_eq!(tiles.len() as u32, nx * ny);
+            let mut code = prog.code.clone();
+            code.extend(extra);
+            let inv = world.inverse();
+            let (mut checked, mut empty, mut kinds) = (0, 0, std::collections::HashSet::new());
+            for py in (0..400).step_by(5) {
+                for px in (0..640).step_by(5) {
+                    let tile = tiles[(py / 32 * nx + px / 32) as usize];
+                    kinds.insert(tile[0] as i64);
+                    let small = (tile[0] >= 0.0).then(|| forme_core::Program { code: code[tile[0] as usize..].to_vec(), aux: prog.aux.clone(), prim_count: prog.prim_count });
+                    let (o, d) = view.ray(px as f32 + 0.5, py as f32 + 0.5);
+                    let (ro, rd) = (inv.transform_point3(o), inv.transform_vector3(d));
+                    for k in 0..300 {
+                        let t = k as f32 * r * 2.4 / 300.0;
+                        let p = ro + rd * t;
+                        let full = prog.eval(p).0;
+                        match &small {
+                            Some(s) if t >= tile[1] && t <= tile[2] => {
+                                let v = s.eval(p).0;
+                                assert!((v - full).abs() < 1e-3 || (v.signum() == full.signum() && v.abs() > 0.5 && full.abs() > 0.5), "{name}: pixel {px},{py} t {t}: tile {v}, whole {full}");
+                                checked += 1;
+                            }
+                            _ => {
+                                assert!(full > 0.0, "{name}: pixel {px},{py} t {t} ({tile:?}): the whole program is inside ({full}) where the tile meets nothing");
+                                empty += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            eprintln!("{name}: {} tiles, {} programs, {checked} points compared, {empty} off the tiles' stretches", tiles.len(), kinds.len());
+            assert!(kinds.len() > 3, "{name}: the tiles run {} programs", kinds.len());
+        }
     }
 }

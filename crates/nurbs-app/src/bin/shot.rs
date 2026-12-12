@@ -315,6 +315,26 @@ impl Harness {
         [(t1 - t0).as_secs_f64() * 1e3, (t2 - t1).as_secs_f64() * 1e3, (t3 - t2).as_secs_f64() * 1e3]
     }
 
+    /// One image drawn and the GPU waited for: its time in ms.
+    fn gpu_frame(&mut self) -> f64 {
+        self.t += 1.0 / 60.0;
+        let raw = self.raw();
+        self.st.tick(self.t);
+        let st = &mut self.st;
+        let mut out = self.ctx.run_pass(raw, |ctx| nurbs_app::run(ctx, st));
+        let paint = self.ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+        let mut tex = std::mem::take(&mut self.pending_tex);
+        tex.append(out.textures_delta);
+        let (w, h) = ((self.size[0] * self.ppp) as u32, (self.size[1] * self.ppp) as u32);
+        let target = self.gpu.target(w, h);
+        let view = target.create_view(&Default::default());
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let t0 = Instant::now();
+        self.drawer.render(&self.gpu.device, &self.gpu.queue, &view, [w, h], out.pixels_per_point, &self.st, &paint, &mut tex);
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        t0.elapsed().as_secs_f64() * 1e3
+    }
+
     fn screen_of(&self, w: Vec3) -> Pos2 {
         let p = self.st.view().project(w).expect("in front");
         pos2(p[0], p[1])
@@ -2030,6 +2050,12 @@ fn main() {
     }
     if want("sdf-rep") {
         sdf_rep(&mut h);
+    }
+    if want("sdf-perf") {
+        sdf_perf(&mut h);
+    }
+    if want("sdf-pop") {
+        sdf_pop(&mut h);
     }
     if want("sdf-scan") {
         sdf_scan(&mut h);
@@ -11078,6 +11104,151 @@ fn sdf_rep(h: &mut Harness) {
     h.st.frame_current();
     h.settle();
     h.shot("sdf-rep-05-group");
+}
+
+/// A plate of 50 shapes (holes, bosses, ribs, rivets), each its own node.
+fn perf_plate() -> forme_core::Scene {
+    use forme_core::{CombineMode, NodeSpec, PrimKind, Shape};
+    let sh = |k: PrimKind, s: Vec3, round: f32| {
+        let mut x = Shape::new(k);
+        x.size = s;
+        x.round = round;
+        x
+    };
+    let mut s = forme_core::Scene::new();
+    let root = s.root;
+    s.add(root, NodeSpec::shape("Plate", sh(PrimKind::Box, Vec3::new(60.0, 4.0, 40.0), 2.0)).at(Vec3::new(0.0, 4.0, 0.0)));
+    for i in 0..5 {
+        for j in 0..4 {
+            let p = Vec3::new(-48.0 + i as f32 * 24.0, 4.0, -30.0 + j as f32 * 20.0);
+            s.add(root, NodeSpec::shape("Hole", sh(PrimKind::Cylinder, Vec3::new(3.5, 8.0, 0.0), 0.0)).at(p).mode(CombineMode::Carve).blend(0.8));
+        }
+    }
+    for i in 0..4 {
+        for j in 0..3 {
+            let p = Vec3::new(-36.0 + i as f32 * 24.0, 11.0, -20.0 + j as f32 * 20.0);
+            s.add(root, NodeSpec::shape("Boss", sh(PrimKind::Cylinder, Vec3::new(5.0, 4.0, 0.0), 1.0)).at(p).blend(1.5));
+        }
+    }
+    for k in 0..3 {
+        s.add(root, NodeSpec::shape("Rib", sh(PrimKind::Box, Vec3::new(56.0, 2.0, 1.5), 0.5)).at(Vec3::new(0.0, 9.0, -10.0 + k as f32 * 20.0)).blend(1.0));
+    }
+    for i in 0..14 {
+        let a = i as f32 / 14.0 * std::f32::consts::TAU;
+        s.add(root, NodeSpec::shape("Rivet", sh(PrimKind::Sphere, Vec3::splat(1.6), 0.0)).at(Vec3::new(a.cos() * 56.0, 8.0, a.sin() * 36.0)).blend(0.6));
+    }
+    s
+}
+
+/// `sdf-perf`: the raymarcher timed. Forme SDF's grenade and a plate of 50
+/// shapes, raymarched at 1:1 from four views: each view's frame time (the
+/// GPU waited for; the least of 3) in sdf-perf.txt, its shot, and with
+/// FORME_SDF_HEAT its count of field evaluations per pixel.
+fn sdf_perf(h: &mut Harness) {
+    let mut d = Doc::default();
+    for (name, scene, at) in [("Grenade", forme_core::demo::grenade(), DVec3::new(-70.0, 0.0, 0.0)), ("Plate", perf_plate(), DVec3::new(50.0, 0.0, 0.0))] {
+        let fid = d.add_mesh(nurbs_kernel::mesh::MeshKind::Sdf, &[], vec![], at, DQuat::IDENTITY, name);
+        let f = d.feature_mut(fid).unwrap();
+        f.origin = at;
+        if let Some(m) = f.mesh.as_mut() {
+            let mut model = nurbs_kernel::mesh::SdfModel::new();
+            model.scene = scene;
+            m.make_mut().sdf = Some(model);
+        }
+    }
+    // FORME_SDF_NO_TILES / FORME_SDF_NO_BRICKS: without them, to compare
+    nurbs_app::render::SDF_NO_TILES.store(std::env::var("FORME_SDF_NO_TILES").is_ok(), std::sync::atomic::Ordering::Relaxed);
+    nurbs_app::render::SDF_NO_BRICKS.store(std::env::var("FORME_SDF_NO_BRICKS").is_ok(), std::sync::atomic::Ordering::Relaxed);
+    h.reset(d, "SDF perf");
+    h.key(egui::Key::F4);
+    h.st.sdf_settle();
+    h.steps(3);
+    h.st.settings.sdf_raymarch = true;
+    h.st.settings.sdf_ray_scale = std::env::var("FORME_SDF_RAY_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    h.st.frame_all();
+    h.settle();
+    h.st.sdf_settle();
+    h.steps(3);
+    let all = (h.st.camera.target, h.st.camera.dist, h.st.camera.yaw, h.st.camera.pitch);
+    let views: [(&str, Vec3, f32, f32, f32); 4] = [
+        ("both", all.0, all.1, all.2, all.3),
+        ("plate", Vec3::new(50.0, 8.0, 0.0), 120.0, 0.5, 0.6),
+        ("grenade", Vec3::new(-70.0, 60.0, 0.0), 110.0, -0.4, 0.15),
+        ("grazing", Vec3::new(50.0, 8.0, 0.0), 150.0, 0.2, 0.06),
+    ];
+    let mut log = String::new();
+    for (name, target, dist, yaw, pitch) in views {
+        h.st.camera.target = target;
+        h.st.camera.dist = dist;
+        h.st.camera.yaw = yaw;
+        h.st.camera.pitch = pitch;
+        h.steps(2);
+        let ms = (0..3).map(|_| h.gpu_frame()).fold(f64::MAX, f64::min);
+        let line = format!("{name:8} {ms:8.1} ms");
+        eprintln!("{line}");
+        log.push_str(&line);
+        log.push('\n');
+        h.shot(&format!("sdf-perf/{name}"));
+        if std::env::var("FORME_SDF_HEAT").is_ok() {
+            nurbs_app::render::SDF_HEAT.store(true, std::sync::atomic::Ordering::Relaxed);
+            h.shot(&format!("sdf-perf/{name}-heat"));
+            nurbs_app::render::SDF_HEAT.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    for f in h.st.doc.features.iter().filter(|f| nurbs_app::sdf::is_sdf(f)) {
+        let b = h.st.bricks_of(f);
+        let line = format!("{}: {}", f.name, b.map(|b| format!("grid {:?}, {} bricks of {} cells", b.dims, b.brick_count(), b.cells.len())).unwrap_or("no grid of bricks".into()));
+        eprintln!("{line}");
+        log.push_str(&line);
+        log.push('\n');
+    }
+    std::fs::write(format!("{}/sdf-perf.txt", h.out), log).ok();
+}
+
+/// `sdf-pop`: the raymarch's resolution in a pop-up under RAYMARCH (Romain
+/// 12 Dec., 10 h 02): hovered, its three chips; the pointer down into it
+/// and 1:4 clicked; away from both, it closes.
+fn sdf_pop(h: &mut Harness) {
+    use egui::{Id, Rect};
+    let mut d = Doc::default();
+    let fid = d.add_mesh(nurbs_kernel::mesh::MeshKind::Sdf, &[], vec![], DVec3::ZERO, DQuat::IDENTITY, "Grenade");
+    if let Some(m) = d.feature_mut(fid).unwrap().mesh.as_mut() {
+        let mut model = nurbs_kernel::mesh::SdfModel::new();
+        model.scene = forme_core::demo::grenade();
+        m.make_mut().sdf = Some(model);
+    }
+    h.reset(d, "SDF pop");
+    h.key(egui::Key::F4);
+    h.st.sdf_settle();
+    h.st.settings.sdf_raymarch = true;
+    h.st.settings.sdf_ray_scale = 2;
+    h.st.frame_all();
+    h.settle();
+    h.st.sdf_settle();
+    h.steps(3);
+    let get = |h: &Harness, id: Id| h.ctx.data(|d| d.get_temp::<Rect>(id));
+    let chip = get(h, Id::new("raymarch-chip")).expect("the RAYMARCH chip drawn");
+    assert!(get(h, Id::new("raymarch-pop")).is_none(), "the pop-up open before the pointer came");
+    h.move_to(chip.center());
+    h.steps(2);
+    assert!(get(h, Id::new("raymarch-pop")).is_some(), "no pop-up under RAYMARCH hovered");
+    h.shot("sdf-pop-01-hover");
+    // down through the gap onto its 1:4
+    let four = get(h, Id::new("raymarch-pop").with(4u32)).expect("its 1:4 chip");
+    for k in 1..=6 {
+        h.move_to(chip.center() + (four.center() - chip.center()) * (k as f32 / 6.0));
+    }
+    assert!(get(h, Id::new("raymarch-pop")).is_some(), "the pop-up closed on the way down into it");
+    h.click(four.center());
+    assert_eq!(h.st.settings.sdf_ray_scale, 4, "1:4 not taken");
+    assert!(h.st.settings.sdf_raymarch, "the click went to RAYMARCH");
+    h.shot("sdf-pop-02-quarter");
+    let away = pos2(chip.center().x, chip.center().y + 260.0);
+    h.move_to(away);
+    h.steps(2);
+    assert!(get(h, Id::new("raymarch-pop")).is_none(), "the pop-up stayed open");
+    h.shot("sdf-pop-03-away");
+    eprintln!("sdf-pop: chip {chip:?}, 1:4 at {four:?}, resolution {}", h.st.settings.sdf_ray_scale);
 }
 
 fn sdf_cube(h: &mut Harness) {

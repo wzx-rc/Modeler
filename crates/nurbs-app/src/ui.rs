@@ -879,17 +879,48 @@ fn sdf_controls(ui: &mut Ui, st: &mut AppState) {
     island_sep(ui);
     let on = st.settings.sdf_raymarch;
     let label = if on { "RAYMARCH ON" } else { "RAYMARCH OFF" };
-    if chip(ui, None, label, on, "SDF objects raymarched (on) or drawn from their mesh (off)").clicked() {
+    let r = chip(ui, None, label, on, "SDF objects raymarched (on) or drawn from their mesh (off) · its resolution under it");
+    if r.clicked() {
         st.settings.sdf_raymarch = !on;
         st.save_settings();
     }
-    // its resolution (Romain 8 Dec., 11 h 19): every pixel, one in 2, one in 4
-    for (k, label) in [(1u32, "1:1"), (2, "1:2"), (4, "1:4")] {
-        let lit = st.settings.sdf_ray_scale == k;
-        if chip(ui, None, label, lit, "The raymarch's resolution: lower is faster, softer").clicked() && !lit {
-            st.settings.sdf_ray_scale = k;
-            st.save_settings();
-        }
+    // its resolution (Romain 8 Dec., 11 h 19: every pixel, one in 2, one in
+    // 4) in a small pop-up under it while it or the pop-up is hovered
+    // (12 Dec., 10 h 02)
+    let key = Id::new("raymarch-pop");
+    let ctx = ui.ctx().clone();
+    ctx.data_mut(|d| d.insert_temp(Id::new("raymarch-chip"), r.rect));
+    let last = ctx.data(|d| d.get_temp::<Rect>(key));
+    let at = ctx.pointer_hover_pos();
+    let over = last.zip(at).map(|(p, a)| p.expand(4.0).contains(a)).unwrap_or(false);
+    if r.hovered() || over {
+        let shown = egui::Area::new(key.with("area")).order(egui::Order::Foreground).fixed_pos(pos2(r.rect.min.x, r.rect.max.y + 6.0)).show(&ctx, |ui| {
+            egui::Frame::new()
+                .fill(PANEL())
+                .stroke(Stroke::new(1.0, DIVIDER()))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(Margin::same(6))
+                .shadow(egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(90) })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (k, label) in [(1u32, "1:1"), (2, "1:2"), (4, "1:4")] {
+                            let lit = st.settings.sdf_ray_scale == k;
+                            let c = chip(ui, None, label, lit, "The raymarch's resolution: every pixel, one in 2, one in 4 (faster, softer)");
+                            ui.ctx().data_mut(|d| d.insert_temp(key.with(k), c.rect));
+                            if c.clicked() && !lit {
+                                st.settings.sdf_ray_scale = k;
+                                st.save_settings();
+                            }
+                        }
+                    });
+                });
+        });
+        crate::scope::mark(&ctx, shown.response.rect, "SDF controls");
+        // the chip, the gap and the pop-up: the pointer can go down into it
+        ctx.data_mut(|d| d.insert_temp(key, shown.response.rect.union(r.rect)));
+    } else if last.is_some() {
+        ctx.data_mut(|d| d.remove::<Rect>(key));
     }
 }
 

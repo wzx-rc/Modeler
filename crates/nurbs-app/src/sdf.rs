@@ -197,7 +197,14 @@ pub fn frame_matrix(f: &Feature) -> Mat4 {
 /// An SDF object as the raymarcher draws it: its built scene compiled, the
 /// scene's box (a little grown) and its frame to the world; None when
 /// nothing is built.
-pub fn ray_draw(f: &Feature, slot: u32, slots: u32) -> Option<crate::render::SdfDraw> {
+pub fn ray_draw(f: &Feature, slot: u32, slots: u32, bricks: Option<std::sync::Arc<forme_core::bricks::Bricks>>) -> Option<crate::render::SdfDraw> {
+    let (prog, lo, hi) = ray_program(f)?;
+    Some(crate::render::SdfDraw { world: frame_matrix(f), code: prog.code, aux: prog.aux, lo: lo.to_array(), hi: hi.to_array(), slot, slots, bricks })
+}
+
+/// What the raymarcher runs for an object: its built scene's program and
+/// the box it marches in (the scene's, padded).
+pub fn ray_program(f: &Feature) -> Option<(forme_core::Program, Vec3, Vec3)> {
     let md = model_of(f)?;
     let built = md.built_scene();
     let (lo, hi) = built.bounds();
@@ -209,7 +216,59 @@ pub fn ray_draw(f: &Feature, slot: u32, slots: u32) -> Option<crate::render::Sdf
         return None;
     }
     let pad = Vec3::splat(0.5 + (hi - lo).length() * 0.02);
-    Some(crate::render::SdfDraw { world: frame_matrix(f), code: prog.code, aux: prog.aux, lo: (lo - pad).to_array(), hi: (hi + pad).to_array(), slot, slots })
+    Some((prog, lo - pad, hi + pad))
+}
+
+/// The cells of a grid of bricks along its longest side, at most this many.
+const BRICK_CELLS: u32 = 64;
+const BRICK_MAX: u32 = 200_000;
+
+impl AppState {
+    /// The raymarcher's grids of bricks: made in a thread for each SDF object
+    /// whose scene changed, once nothing moves; the one for its current
+    /// scene is drawn (`draw.rs`), none while it changes.
+    fn brick_tick(&mut self, live: bool) {
+        let mut done = vec![];
+        self.sdf_brick_jobs.retain(|(id, key, rx)| match rx.try_recv() {
+            Ok(b) => {
+                done.push((*id, *key, b));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        for (id, key, b) in done {
+            if self.doc.feature(id).and_then(key_of) == Some(key) {
+                self.sdf_bricks.insert(id, (key, std::sync::Arc::new(b)));
+                self.mesh_gen += 1;
+            }
+        }
+        self.sdf_bricks.retain(|id, _| self.doc.feature(*id).is_some());
+        if live || !self.settings.sdf_raymarch {
+            return;
+        }
+        let ids: Vec<FeatureId> = self.doc.features.iter().filter(|f| is_sdf(f)).map(|f| f.id).collect();
+        for id in ids {
+            let Some(f) = self.doc.feature(id) else { continue };
+            let Some(key) = key_of(f) else { continue };
+            if self.sdf_bricks.get(&id).map(|b| b.0) == Some(key) || self.sdf_brick_jobs.iter().any(|j| j.0 == id && j.1 == key) {
+                continue;
+            }
+            let Some((prog, lo, hi)) = ray_program(f) else { continue };
+            let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).div_ceil(2);
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(forme_core::bricks::Bricks::build(&prog, lo, hi, BRICK_CELLS, BRICK_MAX, threads));
+            });
+            self.sdf_brick_jobs.push((id, key, rx));
+        }
+    }
+
+    /// The bricks made for this object's current scene.
+    pub fn bricks_of(&self, f: &Feature) -> Option<std::sync::Arc<forme_core::bricks::Bricks>> {
+        let (k, b) = self.sdf_bricks.get(&f.id)?;
+        (Some(*k) == key_of(f)).then(|| b.clone())
+    }
 }
 
 /// A shape's frame in the world (its centre, its turn).
@@ -834,6 +893,7 @@ impl AppState {
             });
             self.sdf_jobs.push(SdfJob { id, key, rx });
         }
+        self.brick_tick(live);
         self.sdf_meshed.retain(|id, _| self.doc.feature(*id).is_some());
         let alive: std::collections::HashSet<FeatureId> = self.sdf_meshed.keys().copied().collect();
         self.sdf_mats.retain(|id, _| alive.contains(id));
@@ -842,11 +902,18 @@ impl AppState {
         }
     }
 
-    /// Waits for the fine meshings under way (the capture harness).
+    /// Meshings or grids of bricks under way (the window keeps drawing to
+    /// take them).
+    pub fn sdf_busy(&self) -> bool {
+        !self.sdf_jobs.is_empty() || !self.sdf_brick_jobs.is_empty()
+    }
+
+    /// Waits for the fine meshings and grids of bricks under way (the
+    /// capture harness).
     pub fn sdf_settle(&mut self) {
-        for _ in 0..400 {
+        for _ in 0..1000 {
             self.sdf_tick();
-            if self.sdf_jobs.is_empty() && self.doc.features.iter().filter(|f| is_sdf(f)).all(|f| self.sdf_meshed.get(&f.id).map(|s| s.1 && Some(s.0) == key_of(f)).unwrap_or(false)) {
+            if self.sdf_jobs.is_empty() && self.sdf_brick_jobs.is_empty() && self.doc.features.iter().filter(|f| is_sdf(f)).all(|f| self.sdf_meshed.get(&f.id).map(|s| s.1 && Some(s.0) == key_of(f)).unwrap_or(false)) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
