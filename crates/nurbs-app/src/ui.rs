@@ -396,11 +396,13 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                         }
                     }
                 });
-                if st.workspace != Workspace::Forme {
+                // (common: the Forme tab's scene Mirror, the SDF tab's
+                // shapes', `sdf_rep.rs`)
+                if !matches!(st.workspace, Workspace::Forme | Workspace::Sdf) {
                     return;
                 }
                 // the Mirror bar under it (lit while the scene's Mirror is on)
-                let on = st.scene_mirror_on();
+                let on = if st.workspace == Workspace::Sdf { st.sdf_mirror_axes().map(|a| a.iter().any(|x| *x)).unwrap_or(false) } else { st.scene_mirror_on() };
                 let tip = if on { "Mirror on: its bar under the top bar (click)" } else { "Mirror: its bar under the top bar (click)" };
                 let r = icon_btn(ui, Icon::Mirror, st.settings.mirror_bar || on, tip, 28.0);
                 if on {
@@ -416,7 +418,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
         });
     });
     ctx.data_mut(|d| d.insert_temp(Id::new("isl-modes-w"), modes.response.rect.width()));
-    if st.settings.mirror_bar && st.workspace == Workspace::Forme {
+    if st.settings.mirror_bar && matches!(st.workspace, Workspace::Forme | Workspace::Sdf) {
         mirror_bar(ctx, st, pos2(cx, screen.min.y + TOP + ISLAND_H + 6.0));
     }
 
@@ -1305,6 +1307,14 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
         let g = ui.painter().layout_no_wrap("Click a shape (in the view or the Sub Outliner) to edit it".to_string(), regular(11.5), TEXT2());
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
         ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+        // the whole object: every shape mirrored or repeated (the common
+        // Mirror and Array, `sdf_rep.rs`)
+        if fold_section(ui, "Mirror and repeat", "sdf-rep") {
+            let live = sdf_rep_rows(ui, st);
+            if !any_down && !live && st.is_live() && st.drag.is_none() {
+                st.end_live();
+            }
+        }
         return;
     };
     let Some(nd) = scene.node(n).cloned() else { return };
@@ -1405,60 +1415,7 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     // mirror across the object's own planes, repeat round or along an axis
     // (Forme SDF's engine does both; the copies blend like the shape)
     if fold_section(ui, "Mirror and repeat", "sdf-rep") {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(egui::RichText::new("Mirror").font(regular(12.5)).color(LABEL()));
-            for (a, label) in ["X", "Y", "Z"].into_iter().enumerate() {
-                let on = [nd.mirror.x, nd.mirror.y, nd.mirror.z][a];
-                if chip(ui, None, label, on, &format!("Mirrored across the object's {label} plane")).clicked() {
-                    st.sdf_edit_node(&format!("Mirror {label}"), |x| match a {
-                        0 => x.mirror.x = !on,
-                        1 => x.mirror.y = !on,
-                        _ => x.mirror.z = !on,
-                    });
-                }
-            }
-        });
-        use forme_core::{Axis, Repeat};
-        let kind = match nd.repeat {
-            Repeat::None => 0,
-            Repeat::Radial { .. } => 1,
-            Repeat::Linear { .. } => 2,
-        };
-        if let Some(k) = segmented(ui, &[(0, "No repeat", TEXT()), (1, "Round", accent()), (2, "Along", accent())], kind, 26.0) {
-            let r = match k {
-                1 => Repeat::Radial { count: 6, axis: Axis::Y },
-                2 => Repeat::Linear { count: 3, step: glam::Vec3::new((sh.local_half_extents().x * 2.0 + 2.0).max(4.0), 0.0, 0.0) },
-                _ => Repeat::None,
-            };
-            st.sdf_edit_node("Repeat", |x| x.repeat = r);
-        }
-        match nd.repeat {
-            Repeat::Radial { count, axis } => {
-                let mut c = count as f32;
-                if slider_row(ui, "Copies", &mut c, 2.0..=48.0, 1.0, "").0 && c.round() as u32 != count {
-                    let c = c.round().max(2.0) as u32;
-                    st.sdf_live_node("Repeat", |x| x.repeat = Repeat::Radial { count: c, axis });
-                    live = true;
-                }
-                if let Some(ax) = segmented(ui, &[(Axis::X, "Round X", AXIS_X), (Axis::Y, "Round Y", AXIS_Y), (Axis::Z, "Round Z", AXIS_Z)], axis, 24.0) {
-                    st.sdf_edit_node("Repeat", |x| x.repeat = Repeat::Radial { count, axis: ax });
-                }
-            }
-            Repeat::Linear { count, step } => {
-                let mut c = count as f32;
-                if slider_row(ui, "Copies", &mut c, 2.0..=48.0, 1.0, "").0 && c.round() as u32 != count {
-                    let c = c.round().max(2.0) as u32;
-                    st.sdf_live_node("Repeat", |x| x.repeat = Repeat::Linear { count: c, step });
-                    live = true;
-                }
-                if let Some(s) = xyz_fields(ui, ["X", "Y", "Z"], step.to_array(), "") {
-                    st.sdf_live_node("Repeat", |x| x.repeat = Repeat::Linear { count, step: glam::Vec3::from(s) });
-                    live = true;
-                }
-            }
-            Repeat::None => {}
-        }
+        live |= sdf_rep_rows(ui, st);
     }
     if !any_down && !live && st.is_live() && st.sdf_drag.is_none() && st.sdf_part_drag.is_none() {
         st.end_live();
@@ -1474,6 +1431,62 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             }
         }
     });
+}
+
+/// Mirror and repeat of the SDF shapes worked on (the picked one, else
+/// every shape of the object): the Mirror bar's axes, the Array's kind,
+/// count, step or axis. True while a slider is live.
+fn sdf_rep_rows(ui: &mut Ui, st: &mut AppState) -> bool {
+    use forme_core::{Axis, Repeat};
+    let mut live = false;
+    let Some(on) = st.sdf_mirror_axes() else { return false };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(egui::RichText::new("Mirror").font(regular(12.5)).color(LABEL()));
+        for (a, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+            if chip(ui, None, label, on[a], &format!("Mirrored across the object's {label} plane (Alt + M; the Mirror bar)")).clicked() {
+                st.sdf_toggle_mirror(a);
+            }
+        }
+    });
+    let rep = st.sdf_repeat().unwrap_or(Repeat::None);
+    let kind = match rep {
+        Repeat::None => 0,
+        Repeat::Radial { .. } => 1,
+        Repeat::Linear { .. } => 2,
+    };
+    if let Some(k) = segmented(ui, &[(0, "No array", TEXT()), (1, "Round", accent()), (2, "Along", accent())], kind, 26.0) {
+        if k == 2 && kind != 2 {
+            st.sdf_array();
+        } else if k != kind {
+            st.sdf_set_repeat("Array", false, if k == 1 { Repeat::Radial { count: 6, axis: Axis::Y } } else { Repeat::None });
+        }
+    }
+    match rep {
+        Repeat::Radial { count, axis } => {
+            let mut c = count as f32;
+            if slider_row(ui, "Count", &mut c, 2.0..=48.0, 1.0, "").0 && c.round() as u32 != count {
+                st.sdf_set_repeat("Array", true, Repeat::Radial { count: c.round().max(2.0) as u32, axis });
+                live = true;
+            }
+            if let Some(ax) = segmented(ui, &[(Axis::X, "Round X", AXIS_X), (Axis::Y, "Round Y", AXIS_Y), (Axis::Z, "Round Z", AXIS_Z)], axis, 24.0) {
+                st.sdf_set_repeat("Array", false, Repeat::Radial { count, axis: ax });
+            }
+        }
+        Repeat::Linear { count, step } => {
+            let mut c = count as f32;
+            if slider_row(ui, "Count", &mut c, 2.0..=48.0, 1.0, "").0 && c.round() as u32 != count {
+                st.sdf_set_repeat("Array", true, Repeat::Linear { count: c.round().max(2.0) as u32, step });
+                live = true;
+            }
+            if let Some(s) = xyz_fields(ui, ["X", "Y", "Z"], step.to_array(), "") {
+                st.sdf_set_repeat("Array", true, Repeat::Linear { count, step: glam::Vec3::from(s) });
+                live = true;
+            }
+        }
+        Repeat::None => {}
+    }
+    live
 }
 
 /// The picked Cylinder's faces (Face mode) or rims (Edge mode): its
@@ -2962,6 +2975,11 @@ fn mirror_bar(ctx: &egui::Context, st: &mut AppState, at: egui::Pos2) {
             ui.set_height(ISLAND_H - 10.0);
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                // the SDF tab: the shapes worked on (`sdf_rep.rs`)
+                if st.workspace == Workspace::Sdf {
+                    sdf_mirror_row(ui, st);
+                    return;
+                }
                 // a shape selected: its own symmetry (Romain 23 nov., 21 h 03)
                 let targets = st.sym_targets();
                 if !targets.is_empty() {
@@ -3041,6 +3059,47 @@ fn mirror_bar(ctx: &egui::Context, st: &mut AppState, at: egui::Pos2) {
             });
         });
     });
+}
+
+/// The Mirror bar in the SDF tab: the picked shape's mirror, else every
+/// shape of the objects selected, across their object's own planes (each
+/// axis on or off, as the engine makes them).
+fn sdf_mirror_row(ui: &mut egui::Ui, st: &mut AppState) {
+    let on = st.sdf_mirror_axes();
+    let any = on.map(|a| a.iter().any(|x| *x)).unwrap_or(false);
+    let (r, _) = ui.allocate_exact_size(vec2(22.0, 28.0), Sense::hover());
+    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), Icon::Mirror, if any { TEXT() } else { TEXT2() });
+    let Some(on) = on else {
+        ui.label(egui::RichText::new("Mirror: select an SDF object, or enter it and pick a shape").font(regular(11.5)).color(TEXT2()));
+        return;
+    };
+    let name = match st.sdf_picked() {
+        Some((f, n)) => crate::sdf::scene_of(f).and_then(|s| s.node(n)).map(|x| x.name.clone()).unwrap_or_default(),
+        None => {
+            let ids: Vec<String> = st.selection.iter().filter_map(|id| st.doc.feature(*id)).filter(|f| crate::sdf::is_sdf(f)).map(|f| f.name.clone()).collect();
+            if ids.len() > 1 { format!("{} +{}", ids[0], ids.len() - 1) } else { ids.first().cloned().unwrap_or_default() }
+        }
+    };
+    ui.label(egui::RichText::new(name).font(medium(12.0)).color(TEXT()));
+    ui.label(egui::RichText::new("across its object's planes").font(regular(11.5)).color(TEXT2()));
+    island_sep(ui);
+    for (a, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+        let col = [AXIS_X, AXIS_Y, AXIS_Z][a];
+        let (rr, resp) = ui.allocate_exact_size(vec2(30.0, 24.0), Sense::click());
+        let p = ui.painter();
+        p.rect(rr, 6.0, if on[a] { tint(col, 0.28) } else if resp.hovered() { RAISED() } else { Color32::TRANSPARENT }, Stroke::new(1.0, if on[a] { tint(col, 0.8) } else { DIVIDER() }), StrokeKind::Inside);
+        p.text(rr.center(), Align2::CENTER_CENTER, label, semibold(12.0), if on[a] { TEXT_STRONG() } else { TEXT2() });
+        if resp.on_hover_text(format!("Mirrored across its object's {label} plane: on / off")).clicked() {
+            st.sdf_toggle_mirror(a);
+        }
+    }
+    if any {
+        island_sep(ui);
+        if chip(ui, Some(Icon::Eye), "Plane", st.settings.mirror_plane, "Show the planes of symmetry while it is selected").clicked() {
+            st.settings.mirror_plane = !st.settings.mirror_plane;
+            st.save_settings();
+        }
+    }
 }
 
 /// The Mirror bar on a selected shape: its own symmetry, on its own axes,
@@ -3218,6 +3277,18 @@ fn poly_bar(ui: &mut egui::Ui, st: &mut AppState) {
         ui.ctx().data_mut(|d| d.insert_temp(Id::new("ctx-group"), r.rect.center()));
         if r.clicked() {
             st.group_selection();
+        }
+    }
+    // SDF objects: the common Mirror and Array on their shapes (`sdf_rep.rs`)
+    if !poly && !st.sdf_rep_targets().is_empty() {
+        let on = st.sdf_mirror_axes().map(|a| a.iter().any(|x| *x)).unwrap_or(false);
+        if icon_btn(ui, Icon::Mirror, on, "Mirror (Alt+M): across the object's X plane; the Mirror bar: Y, Z", 28.0).clicked() {
+            st.sdf_mirror();
+        }
+        let r = icon_btn(ui, Icon::Array, st.sdf_array_marks().is_some(), "Array (Ctrl+Shift+D): repeated along the object's X; its square: the step, its arrow: the count", 28.0);
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("ctx-array"), r.rect.center()));
+        if r.clicked() {
+            st.sdf_array();
         }
     }
     if poly {
@@ -4512,6 +4583,7 @@ fn tree(ui: &mut Ui, st: &mut AppState, height: f32) {
                 // its items: a shape's operations, an SDF object's shapes
                 let n = if kind.is_some() { st.element_items(f.id).len() } else { 0 };
                 tree_row(ui, st, f, n, focus == Some(f.id));
+                sdf_shape_rows(ui, st, f, 0.0);
                 if f.shape_bool.is_some() {
                     operand_rows(ui, st, f, 1);
                 }
@@ -4663,6 +4735,7 @@ fn group_rows(ui: &mut Ui, st: &mut AppState, ops_of: &dyn Fn(&AppState, Feature
                 ui.add_space(14.0);
                 ui.vertical(|ui| tree_row(ui, st, &f, n, focus == Some(f.id)));
             });
+            sdf_shape_rows(ui, st, &f, 14.0);
             if f.shape_bool.is_some() {
                 operand_rows(ui, st, &f, 2);
             }
@@ -5401,6 +5474,43 @@ pub fn item_look(st: &AppState, it: crate::common::Item) -> (Icon, Color32) {
 /// One row of an element's items (the Sub Outliner): a feature's row, or
 /// an SDF shape's with the same look, switch and menu.
 fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
+    item_row_in(ui, st, it, 0);
+}
+
+/// An SDF object's shapes in the outliner, under its row (Romain 12 Dec.:
+/// "Formes liste outliner"): the common item rows, indented, folded by a
+/// slim line "n shapes" (unfolded by default).
+fn sdf_shape_rows(ui: &mut Ui, st: &mut AppState, f: &Feature, pad: f32) {
+    if !crate::sdf::is_sdf(f) {
+        return;
+    }
+    let items = st.element_items(f.id);
+    if items.is_empty() {
+        return;
+    }
+    let fid = Id::new(("sdf-fold", f.id));
+    let folded = ui.data(|d| d.get_temp::<bool>(fid)).unwrap_or(false);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::click());
+    let p = ui.painter();
+    let x = r.min.x + pad + 14.0;
+    icons::paint(p, Rect::from_center_size(pos2(x + 5.0, r.center().y), vec2(9.0, 9.0)), if folded { Icon::ChevronRight } else { Icon::Chevron }, TEXT2());
+    let n = items.len();
+    p.text(pos2(x + 14.0, r.center().y), Align2::LEFT_CENTER, format!("{n} shape{}", if n == 1 { "" } else { "s" }), regular(11.0), if resp.hovered() { TEXT() } else { TEXT2() });
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(fid, !folded));
+    }
+    if folded {
+        return;
+    }
+    for it in items {
+        ui.horizontal(|ui| {
+            ui.add_space(pad + 14.0);
+            ui.vertical(|ui| item_row_in(ui, st, it, 1));
+        });
+    }
+}
+
+fn item_row_in(ui: &mut Ui, st: &mut AppState, it: crate::common::Item, salt: u8) {
     use crate::common::Item;
     let id = match it {
         Item::Feature(id) => {
@@ -5416,10 +5526,12 @@ fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
     let shape = if let Item::Shape(f, n) = it { Some((f, n)) } else { None };
     // the row's own press area stops short of its eye / tick (Romain 8
     // Dec.: a click there could start the row's drag and lose the click)
-    let (r, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(w, if salt == 0 { 28.0 } else { 24.0 }), Sense::hover());
     let row = Rect::from_min_max(r.min, pos2(r.max.x - 34.0, r.max.y));
-    let resp = ui.interact(row, Id::new(("item-row", it)), if shape.is_some() { Sense::click_and_drag() } else { Sense::click() });
-    ui.ctx().data_mut(|d| d.insert_temp(Id::new(("item-rect", it)), r));
+    let resp = ui.interact(row, Id::new(("item-row", it, salt)), if shape.is_some() { Sense::click_and_drag() } else { Sense::click() });
+    if salt == 0 {
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("item-rect", it)), r));
+    }
     if let Some((from, node)) = shape {
         // an SDF shape dragged onto another SDF object's row moves there
         resp.dnd_set_drag_payload(SdfShapeDrag { from, node });
@@ -5452,7 +5564,7 @@ fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
     ui.painter().galley(pos2(x0 + 24.0, r.center().y - name_g.size().y * 0.5), name_g, name_color);
     // on / off, as an operation's
     let er = Rect::from_center_size(pos2(r.max.x - 18.0, r.center().y), vec2(16.0, 16.0));
-    let eresp = ui.interact(er.expand(6.0), Id::new(("item-on", it)), Sense::click());
+    let eresp = ui.interact(er.expand(6.0), Id::new(("item-on", it, salt)), Sense::click());
     let b = Rect::from_center_size(er.center(), vec2(13.0, 13.0));
     let p = ui.painter();
     if shape.is_some() {
@@ -7206,6 +7318,13 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
         st.mirror_selected();
         return;
     }
+    // the same on SDF shapes (common, `sdf_rep.rs`)
+    if st.workspace == Workspace::Sdf && ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) && pressed(Key::M) {
+        if !st.sdf_mirror() {
+            st.toast("Mirror: select an SDF object, or pick one of its shapes", true);
+        }
+        return;
+    }
     // Freeze Transform (Alt + Shift + F): a stretched Object's scale put
     // into its features
     if forme && ctx.input(|i| i.modifiers.alt && i.modifiers.shift && !i.modifiers.ctrl) && pressed(Key::F) {
@@ -7335,8 +7454,11 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
             st.redo();
         }
         if pressed(Key::D) {
-            // Ctrl + Shift + D: Pattern / Array (Maya's Duplicate Special)
-            if shift {
+            // Ctrl + Shift + D: Pattern / Array (Maya's Duplicate Special);
+            // on SDF shapes their repeat (common, `sdf_rep.rs`)
+            if shift && st.workspace == Workspace::Sdf && !st.sdf_rep_targets().is_empty() {
+                st.sdf_array();
+            } else if shift {
                 st.add_array();
             } else {
                 st.duplicate_selected();

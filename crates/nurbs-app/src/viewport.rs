@@ -899,9 +899,17 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
                     st.update_sdf_drag(p2(p));
                     st.interacting = true;
                 }
+            } else if resp.dragged_by(PointerButton::Primary) && st.drag.is_some() {
+                // an Array's grip (the shape's repeat, `sdf_rep.rs`)
+                if let Some(p) = hover.or(resp.interact_pointer_pos()) {
+                    st.update_drag(p2(p));
+                    st.interacting = true;
+                }
             }
             if resp.drag_stopped() && st.sdf_drag.is_some() {
                 st.end_sdf_drag();
+            } else if resp.drag_stopped() && st.drag.is_some() {
+                st.end_drag();
             }
         }
         if st.sdf_drag.is_none() && st.drag.is_none() && resp.clicked_by(PointerButton::Primary) {
@@ -2804,6 +2812,31 @@ fn draw_shell(p: &Painter, st: &AppState) {
 /// The selected Mirror's plane: a faint pane round the part, its border
 /// dashed, its axis and the side kept.
 fn draw_mirror(p: &Painter, st: &AppState) {
+    // SDF shapes mirrored (`sdf_rep.rs`): their object's planes, while the
+    // Mirror bar's Plane is on
+    if st.workspace == crate::workspace::Workspace::Sdf && st.settings.mirror_plane {
+        let panes = st.sdf_mirror_panes();
+        for (a, q, n) in &panes {
+            let col = [AXIS_X, AXIS_Y, AXIS_Z][(*a).min(2) as usize];
+            let pts: Vec<Pos2> = q.iter().filter_map(|w| world(st, *w)).collect();
+            if pts.len() != 4 {
+                continue;
+            }
+            p.add(egui::Shape::convex_polygon(pts.clone(), tint(col, 0.07), Stroke::NONE));
+            for i in 0..4 {
+                p.add(egui::Shape::dashed_line(&[pts[i], pts[(i + 1) % 4]], Stroke::new(1.2, tint(col, 0.75)), 6.0, 4.0));
+            }
+            let c = (q[0] + q[1] + q[2] + q[3]) * 0.25;
+            let reach = (q[0] - q[2]).length() * 0.12;
+            if let (Some(a0), Some(b)) = (world(st, c), world(st, c + *n * reach)) {
+                arrow(p, a0, b, col, 2.0);
+                chip(p, b + vec2(10.0, -4.0), Align2::LEFT_BOTTOM, &format!("Mirror · its object's {}", ["X", "Y", "Z"][(*a).min(2) as usize]), col, col);
+            }
+        }
+        if !panes.is_empty() {
+            return;
+        }
+    }
     // a selected shape's own plane (it turns with it)
     if let Some((s, q, n)) = st.local_sym_plane().filter(|_| st.settings.mirror_plane) {
         let col = [AXIS_X, AXIS_Y, AXIS_Z][s.axis.min(2) as usize];

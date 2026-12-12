@@ -4914,12 +4914,12 @@ impl AppState {
             self.begin_poly_drag(h, p);
             return;
         }
-        if self.sdf_comp() {
-            self.begin_sdf_drag(h, p);
-            return;
-        }
         if matches!(h, Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle) {
             self.begin_array_drag(h, p);
+            return;
+        }
+        if self.sdf_comp() {
+            self.begin_sdf_drag(h, p);
             return;
         }
         if h == Handle::ShellThick {

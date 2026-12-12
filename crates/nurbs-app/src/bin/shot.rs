@@ -2028,6 +2028,9 @@ fn main() {
     if want("sdf-cyl") {
         sdf_cyl(&mut h);
     }
+    if want("sdf-rep") {
+        sdf_rep(&mut h);
+    }
     if want("sdf-scan") {
         sdf_scan(&mut h);
     }
@@ -10999,6 +11002,82 @@ fn sdf_scan(h: &mut Harness) {
     h.st.camera.yaw += 0.7;
     h.steps(3);
     h.shot("sdf-scan-05-turned");
+}
+
+/// The SDF tab's common Mirror, Array, groups and outliner rows (Romain 12
+/// Dec.): a Cube and a Cylinder in one object, the Cylinder mirrored by
+/// Alt + M, repeated by Ctrl + Shift + D, its count pulled by the common
+/// grip, a second object grouped with the first by Ctrl + G.
+fn sdf_rep(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF repeat");
+    h.key(Key::F4);
+    h.steps(3);
+    h.key(Key::B);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.key(Key::C);
+    h.st.sdf_settle();
+    h.steps(2);
+    // the cylinder off to one side, so its mirror shows
+    h.st.sdf_edit_node("Move", |n| n.transform.pos += Vec3::new(9.0, -6.0, 0.0));
+    h.st.sdf_settle();
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.dist *= 2.4;
+    h.steps(3);
+    h.shot("sdf-rep-01-outliner");
+    h.hold(Modifiers::ALT);
+    h.key_now(Key::M);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(3);
+    eprintln!("mirror: {:?}", h.st.sdf_mirror_axes());
+    h.shot("sdf-rep-02-mirror");
+    h.hold(Modifiers::CTRL | Modifiers::SHIFT);
+    h.key_now(Key::D);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(3);
+    let grips = h.st.array_grips();
+    eprintln!("array grips: {}", grips.len());
+    h.shot("sdf-rep-03-array");
+    if let Some(g) = grips.iter().find(|g| matches!(g.handle, Handle::ArrayCount(_))) {
+        let a = h.screen_of(g.at.as_vec3());
+        let from = g.from.map(|f| h.screen_of(f.as_vec3())).unwrap_or(a - egui::vec2(40.0, 0.0));
+        let dir = (a - from).normalized();
+        h.move_to(a);
+        h.steps(2);
+        eprintln!("handle under the grip: {:?}", nurbs_app::viewport::handle_at(&h.st, a));
+        h.drag(a, a + dir * 260.0, 16, false);
+        eprintln!("drag live: {:?}", h.st.drag.as_ref().map(|d| d.handle));
+        h.press(a + dir * 260.0, false);
+        h.step();
+        h.st.sdf_settle();
+        h.steps(3);
+        eprintln!("after the count grip: {:?}", h.st.sdf_rep_targets().first().and_then(|t| h.st.doc.feature(t.0).and_then(|f| nurbs_app::sdf::scene_of(f)).and_then(|s| s.node(t.1).map(|n| n.repeat.clone()))));
+        h.shot("sdf-rep-04-count");
+    }
+    // a second object, both grouped
+    h.key(Key::Escape);
+    h.st.sdf_leave();
+    h.st.selection.clear();
+    h.st.sdf_sel = None;
+    h.key(Key::O);
+    h.st.sdf_settle();
+    h.steps(2);
+    let ids: Vec<_> = h.st.doc.features.iter().filter(|f| nurbs_app::sdf::is_sdf(f)).map(|f| f.id).collect();
+    h.st.selection = ids.clone();
+    h.st.sdf_sel = None;
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::G);
+    h.hold(Modifiers::NONE);
+    h.steps(3);
+    eprintln!("groups: {:?}", h.st.doc.groups.iter().map(|g| g.members.len()).collect::<Vec<_>>());
+    h.st.frame_current();
+    h.settle();
+    h.shot("sdf-rep-05-group");
 }
 
 fn sdf_cube(h: &mut Harness) {

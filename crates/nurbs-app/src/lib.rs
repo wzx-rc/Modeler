@@ -53,6 +53,7 @@ pub mod sdf;
 pub mod sdf_cage;
 pub mod sdf_cyl;
 pub mod sdf_draw;
+pub mod sdf_rep;
 pub mod common;
 pub mod select;
 pub mod scope;

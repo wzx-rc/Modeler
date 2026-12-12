@@ -168,7 +168,10 @@ impl AppState {
                 let k = 1.0 + px(on) * 26.0 / r0.length();
                 let foot = c + q * r0 * k;
                 let along = n.cross(q * r0).normalize_or_zero();
-                out.push(ArrayGrip { handle: Handle::ArrayAngle, at: foot + along * px(foot) * 34.0, from: Some(foot) });
+                // (an SDF repeat goes all round: no angle)
+                if self.selected_array().is_some() {
+                    out.push(ArrayGrip { handle: Handle::ArrayAngle, at: foot + along * px(foot) * 34.0, from: Some(foot) });
+                }
             }
         }
         out
@@ -178,8 +181,16 @@ impl AppState {
     /// the grip moves (`Drag.grab`: x where it began, y and z an angle's
     /// last value and its turn so far).
     pub(crate) fn begin_array_drag(&mut self, h: Handle, p: [f32; 2]) {
-        let Some(f) = self.selected_array().cloned() else { return };
         let Some((a, pts)) = self.array_marks() else { return };
+        // an SDF repeat: its object, the Array read from it (`sdf_rep.rs`)
+        let f = match self.selected_array().cloned() {
+            Some(f) => f,
+            None => {
+                let Some(mut f) = a.sources.first().and_then(|id| self.doc.feature(*id)).cloned() else { return };
+                f.array = Some(a.clone());
+                f
+            }
+        };
         let o = pts[0];
         let grab = match h {
             Handle::ArrayStep(w) | Handle::ArrayCount(w) if a.kind != ArrayKind::Circle => {
@@ -271,6 +282,10 @@ impl AppState {
             _ => return,
         }
         self.gizmo_readout = Some(readout);
+        if crate::sdf::is_sdf(f0) {
+            self.sdf_set_array(&a);
+            return;
+        }
         if self.doc.feature(id).and_then(|f| f.array.as_ref()) == Some(&a) {
             return;
         }
@@ -295,6 +310,10 @@ impl AppState {
     /// The selected Array's places to draw: the original's middle first,
     /// then each copy's, in order.
     pub fn array_marks(&self) -> Option<(Array, Vec<DVec3>)> {
+        // SDF shapes repeated: the same marks and grips (common, `sdf_rep.rs`)
+        if self.selected_array().is_none() {
+            return self.sdf_array_marks();
+        }
         let a = self.selected_array()?.array.clone()?;
         let (lo, hi) = self.boxes_of(&a.sources)?;
         let c = (lo + hi) * 0.5;
