@@ -7,6 +7,7 @@ pub mod cage;
 pub mod demo;
 pub mod edges;
 pub mod export;
+pub mod fingerprint;
 pub mod history;
 pub mod mesh;
 pub mod poly;

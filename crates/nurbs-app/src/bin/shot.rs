@@ -2051,6 +2051,9 @@ fn main() {
     if want("sdf-rep") {
         sdf_rep(&mut h);
     }
+    if want("sdf-stress") {
+        sdf_stress(&mut h);
+    }
     if want("sdf-perf") {
         sdf_perf(&mut h);
     }
@@ -11212,6 +11215,149 @@ fn sdf_perf(h: &mut Harness) {
         log.push('\n');
     }
     std::fs::write(format!("{}/sdf-perf.txt", h.out), log).ok();
+}
+
+/// `sdf-stress`: a big asset in one SDF object (Romain 14 Dec.: "un gros
+/// tank… est-ce que ça tient le coup… par rapport au nombre de SDF"):
+/// `forme_core::demo::tank(n)` (`FORME_STRESS_N`, 400 by default), its
+/// frames timed idle, hovered, entered with a shape picked, a shape's arrow
+/// dragged, Ctrl + Z; the raymarch whole and close, by regions and by the
+/// tiles' programs (`sdf-stress.txt`).
+fn sdf_stress(h: &mut Harness) {
+    use egui::Key;
+    use nurbs_app::state::Handle;
+    let n: usize = std::env::var("FORME_STRESS_N").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
+    let mut d = Doc::default();
+    let fid = d.add_mesh(nurbs_kernel::mesh::MeshKind::Sdf, &[], vec![], DVec3::ZERO, DQuat::IDENTITY, "Tank");
+    if let Some(m) = d.feature_mut(fid).unwrap().mesh.as_mut() {
+        let mut model = nurbs_kernel::mesh::SdfModel::new();
+        model.scene = forme_core::demo::tank(n);
+        m.make_mut().sdf = Some(model);
+    }
+    let mut log = String::new();
+    let say = |log: &mut String, line: String| {
+        eprintln!("{line}");
+        log.push_str(&line);
+        log.push('\n');
+    };
+    let t0 = Instant::now();
+    h.reset(d, "SDF stress");
+    h.key(Key::F4);
+    h.st.sdf_settle();
+    h.st.settings.sdf_raymarch = true;
+    h.st.settings.sdf_ray_scale = 2;
+    h.st.frame_all();
+    h.settle();
+    h.st.sdf_settle();
+    h.steps(3);
+    say(&mut log, format!("tank of {n} shapes: opened and meshed in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3));
+    let med = |mut v: Vec<[f64; 3]>| {
+        let mut out = [0.0; 3];
+        for k in 0..3 {
+            v.sort_by(|a, b| a[k].total_cmp(&b[k]));
+            out[k] = v[v.len() / 2][k];
+        }
+        out
+    };
+    let frames = |h: &mut Harness, k: usize| med((0..k).map(|_| h.frame_timed()).collect());
+    let line = |what: &str, t: [f64; 3]| format!("{what:28} tick {:7.1}  ui {:7.1}  draw {:7.1} ms", t[0], t[1], t[2]);
+    let framed = (h.st.camera.target, h.st.camera.dist, h.st.camera.yaw, h.st.camera.pitch);
+    let t = frames(h, 9);
+    say(&mut log, line("idle", t));
+    h.shot("sdf-stress/01-whole");
+    // hovered: the pointer on the hull
+    let centre = h.screen_of(Vec3::new(0.0, 150.0, 0.0));
+    h.move_to(centre);
+    let t = frames(h, 9);
+    say(&mut log, line("hovered", t));
+    // entered by a double-click, a shape picked
+    h.steps(40);
+    h.press(centre, true);
+    h.press(centre, false);
+    h.steps(1);
+    h.press(centre, true);
+    h.press(centre, false);
+    h.steps(3);
+    say(&mut log, format!("double-click: picked {:?}", h.st.sdf_sel.map(|(_, n)| n)));
+    let t = frames(h, 9);
+    say(&mut log, line("a shape picked", t));
+    h.shot("sdf-stress/02-picked");
+    // W: its Y arrow pulled up, step by step
+    h.key(Key::W);
+    h.steps(2);
+    if let Some(pivot) = h.st.pivot() {
+        // the shape low in the view, clear of the docked window over its top
+        h.st.camera.target = pivot.as_vec3() + Vec3::Y * h.st.camera.dist * 0.22;
+        h.steps(2);
+        let (a, b) = (h.screen_of(pivot.as_vec3()), h.screen_of(pivot.as_vec3() + Vec3::Y * 80.0));
+        match find_handle(h, a, b, |x| x == Handle::Axis(1)) {
+            Some(p) => {
+                h.move_to(p);
+                h.steps(2);
+                h.press(p, true);
+                h.step();
+                let mut v = vec![];
+                for k in 1..=10 {
+                    // the frame that takes the move timed
+                    h.pending.push(Event::PointerMoved(p - egui::vec2(0.0, 6.0 * k as f32)));
+                    v.push(h.frame_timed());
+                }
+                h.press(p - egui::vec2(0.0, 60.0), false);
+                let t = med(v);
+                say(&mut log, line("drag step", t));
+                let t1 = Instant::now();
+                h.st.sdf_settle();
+                say(&mut log, format!("{:28} {:.0} ms", "fine mesh after the drag", t1.elapsed().as_secs_f64() * 1e3));
+                h.steps(2);
+                h.shot("sdf-stress/03-dragged");
+                h.hold(egui::Modifiers::CTRL);
+                h.key(Key::Z);
+                h.hold(egui::Modifiers::NONE);
+                let t = h.frame_timed();
+                say(&mut log, line("Ctrl + Z", t));
+                h.st.sdf_settle();
+            }
+            None => say(&mut log, "no Y arrow found".into()),
+        }
+    }
+    h.key(Key::Escape);
+    h.st.sdf_leave();
+    h.steps(3);
+    // the raymarch: whole and close, by regions then by tiles
+    let all = framed;
+    let views: [(&str, Vec3, f32, f32, f32); 2] = [("whole", all.0, all.1, all.2, all.3), ("close", all.0, all.1 * 0.22, 0.6, 0.35)];
+    for regions in [true, false] {
+        nurbs_app::render::SDF_NO_REGIONS.store(!regions, std::sync::atomic::Ordering::Relaxed);
+        // the objects uploaded again (the raymarch off and on)
+        h.st.settings.sdf_raymarch = false;
+        h.frame_timed();
+        h.st.settings.sdf_raymarch = true;
+        h.frame_timed();
+        for (name, target, dist, yaw, pitch) in views {
+            h.st.camera.target = target;
+            h.st.camera.dist = dist;
+            h.st.camera.yaw = yaw;
+            h.st.camera.pitch = pitch;
+            h.steps(2);
+            let tv = h.frame_timed();
+            let ms = (0..2).map(|_| h.gpu_frame()).fold(f64::MAX, f64::min);
+            let how = if regions { "regions" } else { "tiles" };
+            say(&mut log, format!("raymarch {name:6} {how:8} {ms:8.0} ms (view change: draw {:.1} ms)", tv[2]));
+            h.shot(&format!("sdf-stress/ray-{name}-{how}"));
+            if std::env::var("FORME_SDF_HEAT").is_ok() {
+                nurbs_app::render::SDF_HEAT.store(true, std::sync::atomic::Ordering::Relaxed);
+                h.shot(&format!("sdf-stress/ray-{name}-{how}-heat"));
+                nurbs_app::render::SDF_HEAT.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        h.st.camera.target = all.0;
+        h.st.camera.dist = all.1;
+        h.st.camera.yaw = all.2;
+        h.st.camera.pitch = all.3;
+    }
+    nurbs_app::render::SDF_NO_REGIONS.store(false, std::sync::atomic::Ordering::Relaxed);
+    std::fs::create_dir_all(format!("{}/sdf-stress", h.out)).ok();
+    std::fs::write(format!("{}/sdf-stress/sdf-stress-{n}.txt", h.out), log).ok();
 }
 
 /// `sdf-pop`: the raymarch's resolution in a pop-up under RAYMARCH (Romain

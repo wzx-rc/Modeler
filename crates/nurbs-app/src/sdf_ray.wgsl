@@ -17,6 +17,9 @@ struct ObjU {
     tiles: vec4<f32>,    // x = a tile's side (view px; 0: no tiles), y = tiles across, z = down
     glo: vec4<f32>,      // the grid of bricks: its corner, w = a cell's side (0: no grid)
     gdim: vec4<f32>,     // its cells along x, y, z, w = samples along a brick's edge
+    rlo: vec4<f32>,      // the regions (`forme_core::tape::Regions`): their corner, w = a region's side
+    rdim: vec4<f32>,     // regions along x, y, z (x 0: none, the tile's program), w = the margin
+    roff: vec4<f32>,     // x = where the links' [start, end] rows begin in `rdata`
 };
 @group(1) @binding(0) var<uniform> o: ObjU;
 @group(1) @binding(1) var<storage, read> code: array<vec4<f32>>;
@@ -27,6 +30,9 @@ struct ObjU {
 // the grid: per cell its centre's value and its brick (−1: none); the bricks
 @group(1) @binding(4) var<storage, read> cells: array<vec2<f32>>;
 @group(1) @binding(5) var<storage, read> bricks: array<f32>;
+// the regions: per region [first, count] (count 0: the bits of a lower
+// bound of the field there), the lists of links, the links' [start, end]
+@group(1) @binding(6) var<storage, read> rdata: array<u32>;
 
 // the program this pixel runs (its tile's), the field evaluations made
 var<private> tape: u32;
@@ -497,6 +503,14 @@ fn combine(a: vec2<f32>, b: vec2<f32>, w0: vec4<f32>, w1: vec4<f32>) -> vec2<f32
 
 // Runs the program starting at vec4 index `start`. Returns (distance, material).
 fn run(start: u32, pw: vec3<f32>) -> vec2<f32> {
+    return exec(start, 0u, 0u, pw);
+}
+
+// the interpreter: from `start` to the program's END, or (count > 0) the
+// `count` links listed in `rdata` from `first`, one after the other on one
+// stack begun with the empty set (`Program::eval_links`), the result the
+// stack's top
+fn exec(start: u32, first: u32, count: u32, pw: vec3<f32>) -> vec2<f32> {
     var stack: array<vec2<f32>, 16>;
     var sp = 0u;
     var p = pw;
@@ -504,8 +518,28 @@ fn run(start: u32, pw: vec3<f32>) -> vec2<f32> {
     var pc = start;
     evals = evals + 1u;
     let n = arrayLength(&code);
-    for (var guard = 0u; guard < 4096u; guard = guard + 1u) {
-        if (pc + 4u > n) {
+    var end = n;
+    var li = 0u;
+    if (count > 0u) {
+        stack[0] = vec2<f32>(EMPTY_DIST, 0.0);
+        sp = 1u;
+        end = 0u;
+    }
+    // pc only moves on: at most one turn per instruction of the buffer and
+    // one per link (a fixed cap of 4096 left the shapes past about 800 out
+    // of a big object's whole program)
+    let turns = n / 4u + count + 1u;
+    for (var guard = 0u; guard < turns; guard = guard + 1u) {
+        if (pc + 4u > end) {
+            if (li < count) {
+                let l = u32(o.roff.x) + rdata[first + li] * 2u;
+                pc = rdata[l];
+                end = min(rdata[l + 1u], n);
+                li = li + 1u;
+                p = pw;
+                sc = 1.0;
+                continue;
+            }
             break;
         }
         let w0 = code[pc];
@@ -638,7 +672,31 @@ fn run(start: u32, pw: vec3<f32>) -> vec2<f32> {
     if (sp == 0u) {
         return vec2<f32>(EMPTY_DIST, 0.0);
     }
+    if (count > 0u) {
+        return stack[sp - 1u];
+    }
     return stack[0];
+}
+
+// the field at p (the scene's space) as this pixel reads it: its region's
+// links, no higher than the margin, or the region's lower bound when no
+// link reaches it (`Regions::eval`); without regions, the tile's program
+fn run_at(p: vec3<f32>) -> vec2<f32> {
+    if (o.rdim.x < 0.5) {
+        return run(tape, p);
+    }
+    let q = (p - o.rlo.xyz) / o.rlo.w;
+    let c = vec3<u32>(clamp(floor(q), vec3<f32>(0.0), o.rdim.xyz - vec3<f32>(1.0)));
+    let r = (c.z * u32(o.rdim.y) + c.y) * u32(o.rdim.x) + c.x;
+    let first = rdata[r * 2u];
+    let count = rdata[r * 2u + 1u];
+    if (count == 0u) {
+        evals = evals + 1u;
+        return vec2<f32>(bitcast<f32>(first), 0.0);
+    }
+    var v = exec(0u, first, count, p);
+    v.x = min(v.x, o.rdim.w);
+    return v;
 }
 
 
@@ -762,7 +820,7 @@ fn sdf_march(ro: vec3<f32>, rd: vec3<f32>, t0: f32, t1: f32, px: f32, steps: u32
             t = t + g;
             continue;
         }
-        let d = run(tape, p).x * smin;
+        let d = run_at(p).x * smin;
         runs = runs + 1u;
         // the relaxed step went past the surface, or its sphere leaves a
         // gap: back to the plain step from the point before
@@ -840,7 +898,7 @@ fn sdf_hit(i: SOut) -> SHit {
         for (var k = 0u; k < 4u; k = k + 1u) {
             let off = sample_off(k);
             let sw = eye + rdw * t + (u.right.xyz * off.x - u.up.xyz * off.y) * (z * px);
-            let sd = run(tape, (o.inv * vec4<f32>(sw, 1.0)).xyz).x * smin;
+            let sd = run_at((o.inv * vec4<f32>(sw, 1.0)).xyz).x * smin;
             if (sd > z * px * 0.3) {
                 let srw = normalize(sw - eye);
                 let srd = (o.inv * vec4<f32>(srw, 0.0)).xyz;
@@ -877,13 +935,13 @@ fn sdf_hit(i: SOut) -> SHit {
     }
     let rdl = (o.inv * vec4<f32>(rdh, 0.0)).xyz;
     let pl = ro + rdl * t;
-    let r = run(tape, pl);
+    let r = run_at(pl);
     let e = max(0.004, t * px * 0.5) / smin;
     let k1 = vec3<f32>(1.0, -1.0, -1.0);
     let k2 = vec3<f32>(-1.0, -1.0, 1.0);
     let k3 = vec3<f32>(-1.0, 1.0, -1.0);
     let k4 = vec3<f32>(1.0, 1.0, 1.0);
-    let nl = k1 * run(tape, pl + k1 * e).x + k2 * run(tape, pl + k2 * e).x + k3 * run(tape, pl + k3 * e).x + k4 * run(tape, pl + k4 * e).x;
+    let nl = k1 * run_at(pl + k1 * e).x + k2 * run_at(pl + k2 * e).x + k3 * run_at(pl + k3 * e).x + k4 * run_at(pl + k4 * e).x;
     // normals go to the world by the inverse transpose (a gradient that
     // cancels out or is not a number, at a sharp rim: the ray's way back,
     // not a black pixel)

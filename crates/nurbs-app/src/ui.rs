@@ -5875,8 +5875,8 @@ pub fn item_look(st: &AppState, it: crate::common::Item) -> (Icon, Color32) {
 
 /// One row of an element's items (the Sub Outliner): a feature's row, or
 /// an SDF shape's with the same look, switch and menu.
-fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
-    item_row_in(ui, st, it, 0);
+fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item, past: bool) {
+    item_row_in(ui, st, it, 0, past);
 }
 
 /// An SDF object's shapes in the outliner, under its row (Romain 12 Dec.:
@@ -5904,25 +5904,26 @@ fn sdf_shape_rows(ui: &mut Ui, st: &mut AppState, f: &Feature, pad: f32) {
     if folded {
         return;
     }
-    for it in items {
+    // (the marker read once: per row it went through every shape, so an
+    // object of 1 600 shapes took 250 ms a frame on Romain's PC)
+    let marker = st.item_marker(f.id);
+    for (k, it) in items.into_iter().enumerate() {
         ui.horizontal(|ui| {
             ui.add_space(pad + 14.0);
-            ui.vertical(|ui| item_row_in(ui, st, it, 1));
+            ui.vertical(|ui| item_row_in(ui, st, it, 1, marker <= k));
         });
     }
 }
 
-fn item_row_in(ui: &mut Ui, st: &mut AppState, it: crate::common::Item, salt: u8) {
+/// An item's row; `past`: it lies past its element's history marker.
+fn item_row_in(ui: &mut Ui, st: &mut AppState, it: crate::common::Item, salt: u8, past: bool) {
     use crate::common::Item;
-    let id = match it {
-        Item::Feature(id) => {
-            if let Some(g) = st.doc.feature(id).cloned() {
-                tree_row(ui, st, &g, 0, false);
-            }
-            return;
+    if let Item::Feature(id) = it {
+        if let Some(g) = st.doc.feature(id).cloned() {
+            tree_row(ui, st, &g, 0, false);
         }
-        Item::Shape(id, _) | Item::Step(id, _) => id,
-    };
+        return;
+    }
     let error = st.item_error(it);
     let w = ui.available_width();
     let shape = if let Item::Shape(f, n) = it { Some((f, n)) } else { None };
@@ -5934,6 +5935,11 @@ fn item_row_in(ui: &mut Ui, st: &mut AppState, it: crate::common::Item, salt: u8
     if salt == 0 {
         ui.ctx().data_mut(|d| d.insert_temp(Id::new(("item-rect", it)), r));
     }
+    // a row scrolled out of sight: its place only (a big SDF object lists
+    // hundreds of shapes)
+    if !ui.is_rect_visible(r) {
+        return;
+    }
     if let Some((from, node)) = shape {
         // an SDF shape dragged onto another SDF object's row moves there
         resp.dnd_set_drag_payload(SdfShapeDrag { from, node });
@@ -5941,7 +5947,6 @@ fn item_row_in(ui: &mut Ui, st: &mut AppState, it: crate::common::Item, salt: u8
     }
     let selected = st.item_selected(it);
     let on = st.item_on(it);
-    let past = st.item_marker(id) <= st.element_items(id).iter().position(|x| *x == it).unwrap_or(0);
     let p = ui.painter();
     if selected {
         p.rect(r, 6.0, accent_bg(), Stroke::new(1.0, accent_border()), StrokeKind::Inside);
@@ -6120,7 +6125,7 @@ fn sub_outliner_body(ui: &mut Ui, st: &mut AppState, el: Option<FeatureId>, max_
             history_marker_line(ui);
         }
         for (k, g) in ops.iter().enumerate().rev() {
-            item_row(ui, st, *g);
+            item_row(ui, st, *g, marker <= k);
             if k == marker && k > 0 {
                 history_marker_line(ui);
             }

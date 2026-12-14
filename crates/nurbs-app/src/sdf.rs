@@ -124,7 +124,7 @@ pub fn key_of(f: &Feature) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let md = f.mesh.as_ref()?.sdf.as_ref()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(&md.scene).unwrap_or_default().hash(&mut h);
+    forme_core::fingerprint::fingerprint(&md.scene).hash(&mut h);
     md.marker.hash(&mut h);
     for v in size(f).to_array() {
         v.to_bits().hash(&mut h);
@@ -155,14 +155,7 @@ pub fn mesh_model(model: &SdfModel, now: Vec3, fine: bool) -> Meshed {
     }
     let prog = forme_core::compile(&built);
     let m = forme_core::mesh::dual_contour(&prog, lo, hi, cell_for(lo, hi, fine));
-    let mats = m
-        .indices
-        .chunks(3)
-        .map(|t| {
-            let c = t.iter().map(|i| m.positions[*i as usize]).fold(Vec3::ZERO, |a, b| a + b) / 3.0;
-            prog.eval(c).1
-        })
-        .collect();
+    let mats = forme_core::mesh::materials(&prog, &m.positions, &m.indices);
     let pts = m.positions.iter().map(|p| model.to_frame(*p)).collect();
     let faces = m.indices.chunks(3).map(|t| t.to_vec()).collect();
     Meshed { model, pts, faces, mats }
@@ -955,6 +948,16 @@ impl AppState {
             let Some(key) = key_of(f) else { continue };
             let state = self.sdf_meshed.get(&id).copied();
             if state.map(|s| s.0) != Some(key) {
+                if live && self.settings.sdf_raymarch && !self.xray && state.is_some() {
+                    // raymarched while a gesture lasts (a shape dragged):
+                    // the scene is drawn as it is, so its mesh (picking,
+                    // snapping) waits for the fine one made once it ends;
+                    // remeshed at each step it took 230 ms a step for 400
+                    // shapes on the interface's thread (Romain's PC, 14 Dec.)
+                    self.sdf_meshed.insert(id, (key, false));
+                    self.mesh_gen += 1;
+                    continue;
+                }
                 // changed (or never meshed here): coarse now
                 let m = mesh_model(f.mesh.as_ref().unwrap().sdf.as_ref().unwrap(), size(f), false);
                 let f = self.doc.feature_mut(id).unwrap();

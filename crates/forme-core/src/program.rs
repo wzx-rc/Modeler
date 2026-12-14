@@ -781,15 +781,82 @@ impl Program {
 
     /// Runs the program at world point `pw`. Returns (distance, material id).
     pub fn eval(&self, pw: Vec3) -> (f32, u32) {
+        self.run::<false>(&self.code, pw, &mut 0)
+    }
+
+    /// `code` run in place of the program's own (a pruned copy of it,
+    /// `tape::Tape::emit`: it reads this program's aux rows).
+    pub fn eval_code(&self, code: &[[f32; 4]], pw: Vec3) -> (f32, u32) {
+        self.run::<false>(code, pw, &mut 0)
+    }
+
+    pub fn dist_code(&self, code: &[[f32; 4]], p: Vec3) -> f32 {
+        self.eval_code(code, p).0
+    }
+
+    pub fn normal_code(&self, code: &[[f32; 4]], p: Vec3, eps: f32) -> Vec3 {
+        let k1 = Vec3::new(1.0, -1.0, -1.0);
+        let k2 = Vec3::new(-1.0, -1.0, 1.0);
+        let k3 = Vec3::new(-1.0, 1.0, -1.0);
+        let k4 = Vec3::new(1.0, 1.0, 1.0);
+        let n = k1 * self.dist_code(code, p + k1 * eps)
+            + k2 * self.dist_code(code, p + k2 * eps)
+            + k3 * self.dist_code(code, p + k3 * eps)
+            + k4 * self.dist_code(code, p + k4 * eps);
+        n.normalize_or(Vec3::Y)
+    }
+
+    /// How many instructions the interpreter runs at `pw` (the stress
+    /// probe: what one evaluation costs).
+    pub fn steps(&self, pw: Vec3) -> usize {
+        let mut n = 0;
+        self.run::<true>(&self.code, pw, &mut n);
+        n
+    }
+
+    fn run<const COUNT: bool>(&self, code: &[[f32; 4]], pw: Vec3, steps: &mut usize) -> (f32, u32) {
+        self.exec::<COUNT>(code, None, pw, steps)
+    }
+
+    /// The program's stretches `segs` (rows `from..to` of `code`) run in
+    /// turn on one stack begun with the empty set: a region's links
+    /// (`tape::Regions`), as the raymarcher runs them.
+    pub fn eval_links(&self, segs: &[(usize, usize)], pw: Vec3) -> (f32, u32) {
+        self.exec::<false>(&self.code, Some(segs), pw, &mut 0)
+    }
+
+    /// The interpreter: the whole of `code` to its END, or (`segs`) those
+    /// stretches of it one after the other, the result the stack's top.
+    fn exec<const COUNT: bool>(&self, code: &[[f32; 4]], segs: Option<&[(usize, usize)]>, pw: Vec3, steps: &mut usize) -> (f32, u32) {
         let mut stack = [(EMPTY_DIST, 0.0f32); STACK_SIZE];
         let mut sp = 0usize;
         let mut p = pw;
         let mut sc = 1.0f32;
         let mut pc = 0usize;
-        let code = &self.code;
-        while pc + INSTR_WORDS <= code.len() {
+        let mut end = code.len();
+        let mut seg = 0usize;
+        if segs.is_some() {
+            sp = 1;
+            end = 0;
+        }
+        loop {
+            if pc + INSTR_WORDS > end {
+                match segs {
+                    Some(s) if seg < s.len() => {
+                        (pc, end) = (s[seg].0, s[seg].1.min(code.len()));
+                        seg += 1;
+                        p = pw;
+                        sc = 1.0;
+                        continue;
+                    }
+                    _ => break,
+                }
+            }
             let w = &code[pc..pc + INSTR_WORDS];
             let op = w[0][0] as u32;
+            if COUNT {
+                *steps += 1;
+            }
             match op {
                 OP_END => break,
                 OP_EMPTY => {
@@ -906,7 +973,8 @@ impl Program {
         if sp == 0 {
             return (EMPTY_DIST, 0);
         }
-        (stack[0].0, stack[0].1 as u32)
+        let top = if segs.is_some() { stack[sp - 1] } else { stack[0] };
+        (top.0, top.1 as u32)
     }
 
     pub fn dist(&self, p: Vec3) -> f32 {
