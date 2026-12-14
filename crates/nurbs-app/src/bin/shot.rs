@@ -2060,6 +2060,9 @@ fn main() {
     if want("sdf-car") {
         sdf_car(&mut h);
     }
+    if want("nurbs-car") {
+        nurbs_car(&mut h);
+    }
     if want("sdf-pop") {
         sdf_pop(&mut h);
     }
@@ -16994,6 +16997,70 @@ fn sdf_car(h: &mut Harness) {
             Err(e) => eprintln!("sdf-car: saved {p}, NOT read back: {e}"),
         }
     }
+    car_views(h, "sdf-car");
+}
+
+/// `nurbs-car`: a document of the Forme tab (`FORME_DOC`, a .fnurbs made
+/// by a script) opened and built by the kernel, its errors printed, saved
+/// as the app has it (`FORME_SAVE`), its edges written with their faces'
+/// tags (`FORME_CAR_DUMP`, to name an edge in a fillet), then the views of
+/// `sdf-car` (`FORME_CAR_VIEWS`, `FORME_CAR_SIZE`, `FORME_CAR_UI`). Made to
+/// model the front of Romain's police car in NURBS (14 Dec., 20 h 59:
+/// "fait le meme exercice mais avec NURBS").
+fn nurbs_car(h: &mut Harness) {
+    let Ok(path) = std::env::var("FORME_DOC") else {
+        eprintln!("nurbs-car: set FORME_DOC to the document (.fnurbs)");
+        return;
+    };
+    let t0 = Instant::now();
+    let mut d = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Doc::from_json(&s)) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("nurbs-car: {path}: {e}");
+            return;
+        }
+    };
+    d.regen_curves();
+    let name = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or("Car".into());
+    h.reset(d, &name);
+    // a first build may take minutes (the harness waits 20 s at a time)
+    let wait: f64 = std::env::var("FORME_CAR_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(600.0);
+    while h.st.building() && t0.elapsed().as_secs_f64() < wait {
+        h.settle();
+    }
+    h.st.settings.grid = std::env::var("FORME_CAR_GRID").is_ok();
+    h.st.frame_all();
+    h.settle();
+    let (faces, edges, tris, ms, errors) = h.st.model.as_ref().map(|m| (m.faces.len(), m.edges.len(), m.triangles.len(), m.ms, m.errors.clone())).unwrap_or_default();
+    eprintln!("nurbs-car: {} features, {} objects, {faces} faces, {edges} edges, {tris} triangles, built in {:.1} s (kernel {:.0} ms){}", h.st.doc.features.len(), h.st.doc.objects.len(), t0.elapsed().as_secs_f64(), ms, if h.st.building() { ", STILL BUILDING" } else { "" });
+    for e in &errors {
+        eprintln!("nurbs-car: error: {e}");
+    }
+    if let Ok(p) = std::env::var("FORME_CAR_DUMP") {
+        // each edge: its two faces' packed tags (-1: none), its middle
+        let mut out = vec![];
+        if let Some(m) = h.st.model.as_ref() {
+            let tag = |i: i32| if i < 0 { -1 } else { m.faces.get(i as usize).and_then(|f| f.tag).map(|t| t.pack()).unwrap_or(-1) };
+            for e in m.edges.iter().filter(|e| !e.seam && !e.pts.is_empty()) {
+                let q = e.pts[e.pts.len() / 2];
+                out.push(serde_json::json!({ "faces": [tag(e.faces[0]), tag(e.faces[1])], "at": [q[0], q[1], q[2]], "from": e.pts[0], "to": e.pts[e.pts.len() - 1] }));
+            }
+        }
+        std::fs::write(&p, serde_json::Value::Array(out).to_string()).ok();
+    }
+    if let Ok(p) = std::env::var("FORME_SAVE") {
+        std::fs::write(&p, h.st.doc.to_json()).ok();
+        match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| Doc::from_json(&s)) {
+            Ok(d) => eprintln!("nurbs-car: saved {p}, read back: {} features", d.features.len()),
+            Err(e) => eprintln!("nurbs-car: saved {p}, NOT read back: {e}"),
+        }
+    }
+    car_views(h, "nurbs-car");
+}
+
+/// The views of a car scenario: bare ones from `FORME_CAR_VIEWS` at
+/// `FORME_CAR_SIZE`, then one with the interface (`FORME_CAR_UI`).
+fn car_views(h: &mut Harness, prefix: &str) {
     // the pointer away from the part: nothing hovered
     h.move_to(pos2(2.0, 2.0));
     h.steps(2);
@@ -17015,8 +17082,8 @@ fn sdf_car(h: &mut Harness) {
         }
         h.steps(2);
         let t = Instant::now();
-        car_bare(h, &format!("sdf-car/{}", name.trim()), w, hh);
-        eprintln!("sdf-car: {} in {:.0} ms", name.trim(), t.elapsed().as_secs_f64() * 1e3);
+        car_bare(h, &format!("{prefix}/{}", name.trim()), w, hh);
+        eprintln!("{prefix}: {} in {:.0} ms", name.trim(), t.elapsed().as_secs_f64() * 1e3);
     }
     if let Ok(ui) = std::env::var("FORME_CAR_UI") {
         // "tx,ty,tz,dist,yaw,pitch[,fov]" for the camera, else framed on all
@@ -17033,7 +17100,7 @@ fn sdf_car(h: &mut Harness) {
             h.st.frame_all();
         }
         h.settle();
-        h.shot("sdf-car/ui");
+        h.shot(&format!("{prefix}/ui"));
     }
 }
 
