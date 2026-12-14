@@ -16585,6 +16585,9 @@ fn sdf_knife(h: &mut Harness) {
     h.st.frame_current();
     h.settle();
     h.st.camera.dist *= 2.2;
+    // the Cube lower on screen, clear of the docked window (its extrusion's
+    // arrow sat under it, so the drag moved nothing)
+    h.st.camera.target += Vec3::Y * h.st.camera.dist * 0.12;
     h.steps(3);
     let world = |h: &Harness, v: Vec3| {
         let (_, _, _, m) = h.st.sdf_cube().unwrap();
