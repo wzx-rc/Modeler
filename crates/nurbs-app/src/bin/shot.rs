@@ -2057,6 +2057,9 @@ fn main() {
     if want("sdf-perf") {
         sdf_perf(&mut h);
     }
+    if want("sdf-car") {
+        sdf_car(&mut h);
+    }
     if want("sdf-pop") {
         sdf_pop(&mut h);
     }
@@ -16922,4 +16925,132 @@ fn sdf_7dec(h: &mut Harness) {
     h.st.selection.clear();
     h.steps(4);
     h.shot("sdf7-22-outliner-bottom");
+}
+
+/// `sdf-car`: an SDF asset read from a JSON file (`FORME_CAR`: `objects`,
+/// each its `name`, `material` and forme_core `scene`; `looks`, the balls'
+/// colours), saved as a document (`FORME_SAVE`), then raymarched without
+/// the interface from the views of `FORME_CAR_VIEWS`
+/// ("name:tx,ty,tz,dist,yaw,pitch[,fov];…", at `FORME_CAR_SIZE` "w,h"
+/// pixels, 1:1) and once with the interface (`sdf-car/ui`). Made to model
+/// the front of Romain's police car (14 Dec.) against his picture.
+fn sdf_car(h: &mut Harness) {
+    let Ok(path) = std::env::var("FORME_CAR") else {
+        eprintln!("sdf-car: set FORME_CAR to the asset's JSON file");
+        return;
+    };
+    let t0 = Instant::now();
+    let v: serde_json::Value = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string())) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("sdf-car: {path}: {e}");
+            return;
+        }
+    };
+    let mut d = Doc::default();
+    let mut shapes = 0;
+    for o in v["objects"].as_array().cloned().unwrap_or_default() {
+        let name = o["name"].as_str().unwrap_or("SDF").to_string();
+        let scene: forme_core::Scene = match serde_json::from_value(o["scene"].clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("sdf-car: {name}: {e}");
+                return;
+            }
+        };
+        shapes += scene.nodes.len().saturating_sub(1);
+        let fid = d.add_mesh(nurbs_kernel::mesh::MeshKind::Sdf, &[], vec![], DVec3::ZERO, DQuat::IDENTITY, &name);
+        let f = d.feature_mut(fid).unwrap();
+        f.material = o["material"].as_u64().unwrap_or(0) as u32;
+        if let Some(m) = f.mesh.as_mut() {
+            let mut model = nurbs_kernel::mesh::SdfModel::new();
+            model.scene = scene;
+            m.make_mut().sdf = Some(model);
+        }
+    }
+    for l in v["looks"].as_array().cloned().unwrap_or_default() {
+        let c: Vec<f32> = l["color"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default();
+        if c.len() == 3 {
+            nurbs_app::materials::set_look(&mut d, l["material"].as_u64().unwrap_or(0) as u32, [c[0], c[1], c[2]], l["specular"].as_f64().unwrap_or(0.5) as f32, 0.0);
+        }
+    }
+    h.reset(d, "Police car");
+    h.key(egui::Key::F4);
+    h.st.settings.sdf_raymarch = true;
+    h.st.settings.sdf_ray_scale = 1;
+    h.st.settings.grid = std::env::var("FORME_CAR_GRID").is_ok();
+    h.st.sdf_settle();
+    h.st.frame_all();
+    h.settle();
+    h.st.sdf_settle();
+    h.steps(3);
+    eprintln!("sdf-car: {} objects, {shapes} shapes, opened and meshed in {:.0} ms", h.st.doc.features.len(), t0.elapsed().as_secs_f64() * 1e3);
+    if let Ok(p) = std::env::var("FORME_SAVE") {
+        // the app's own format, read back as the app opens it
+        std::fs::write(&p, h.st.doc.to_json()).ok();
+        let back = std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| Doc::from_json(&s));
+        match back {
+            Ok(d) => eprintln!("sdf-car: saved {p}, read back: {} features", d.features.len()),
+            Err(e) => eprintln!("sdf-car: saved {p}, NOT read back: {e}"),
+        }
+    }
+    // the pointer away from the part: nothing hovered
+    h.move_to(pos2(2.0, 2.0));
+    h.steps(2);
+    let size: Vec<u32> = std::env::var("FORME_CAR_SIZE").unwrap_or("1401,653".into()).split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let (w, hh) = (size.first().copied().unwrap_or(1401), size.get(1).copied().unwrap_or(653));
+    let views = std::env::var("FORME_CAR_VIEWS").unwrap_or_default();
+    for item in views.split(';').filter(|x| !x.trim().is_empty()) {
+        let Some((name, nums)) = item.split_once(':') else { continue };
+        let n: Vec<f32> = nums.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if n.len() < 6 {
+            continue;
+        }
+        h.st.camera.target = Vec3::new(n[0], n[1], n[2]);
+        h.st.camera.dist = n[3];
+        h.st.camera.yaw = n[4];
+        h.st.camera.pitch = n[5];
+        if let Some(f) = n.get(6) {
+            h.st.camera.fov_y = *f;
+        }
+        h.steps(2);
+        let t = Instant::now();
+        car_bare(h, &format!("sdf-car/{}", name.trim()), w, hh);
+        eprintln!("sdf-car: {} in {:.0} ms", name.trim(), t.elapsed().as_secs_f64() * 1e3);
+    }
+    if let Ok(ui) = std::env::var("FORME_CAR_UI") {
+        // "tx,ty,tz,dist,yaw,pitch[,fov]" for the camera, else framed on all
+        let n: Vec<f32> = ui.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        if n.len() >= 6 {
+            h.st.camera.target = Vec3::new(n[0], n[1], n[2]);
+            h.st.camera.dist = n[3];
+            h.st.camera.yaw = n[4];
+            h.st.camera.pitch = n[5];
+            if let Some(f) = n.get(6) {
+                h.st.camera.fov_y = *f;
+            }
+        } else {
+            h.st.frame_all();
+        }
+        h.settle();
+        h.shot("sdf-car/ui");
+    }
+}
+
+/// The 3D view alone, `w` × `hh` pixels, with the camera as it is (the
+/// interface left out, as the link's captures are).
+fn car_bare(h: &mut Harness, name: &str, w: u32, hh: u32) {
+    let keep = (h.st.screen, h.st.view_rect);
+    h.st.screen = [w as f32, hh as f32];
+    h.st.view_rect = [0.0, 0.0, w as f32, hh as f32];
+    let tex = h.gpu.target(w, hh);
+    let view = tex.create_view(&Default::default());
+    h.drawer.render(&h.gpu.device, &h.gpu.queue, &view, [w, hh], 1.0, &h.st, &[], &mut egui::TexturesDelta::default());
+    let px = h.gpu.read_rgba(&tex);
+    (h.st.screen, h.st.view_rect) = keep;
+    let path = format!("{}/{}.png", h.out, name);
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
+    image::save_buffer(&path, &px, w, hh, image::ExtendedColorType::Rgba8).expect("png");
 }
