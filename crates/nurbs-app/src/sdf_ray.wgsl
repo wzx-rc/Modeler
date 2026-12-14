@@ -19,7 +19,7 @@ struct ObjU {
     gdim: vec4<f32>,     // its cells along x, y, z, w = samples along a brick's edge
     rlo: vec4<f32>,      // the regions (`forme_core::tape::Regions`): their corner, w = a region's side
     rdim: vec4<f32>,     // regions along x, y, z (x 0: none, the tile's program), w = the margin
-    roff: vec4<f32>,     // x = where the links' [start, end] rows begin in `rdata`
+    roff: vec4<f32>,     // x = where the links' [start, end] rows begin in `rdata`; y = 0 always (`once`)
 };
 @group(1) @binding(0) var<uniform> o: ObjU;
 @group(1) @binding(1) var<storage, read> code: array<vec4<f32>>;
@@ -501,9 +501,13 @@ fn combine(a: vec2<f32>, b: vec2<f32>, w0: vec4<f32>, w1: vec4<f32>) -> vec2<f32
     return a;
 }
 
-// Runs the program starting at vec4 index `start`. Returns (distance, material).
-fn run(start: u32, pw: vec3<f32>) -> vec2<f32> {
-    return exec(start, 0u, 0u, pw);
+// A loop bound the shader compiler cannot see through (`roff.y` is always
+// 0): the loops over the samples and the normal's points stay loops, so the
+// interpreter they call is compiled once there, not once per turn (each copy
+// is the whole program interpreter: with 18 of them the raymarch ran 1.7 to
+// 2 times slower on Romain's GPU)
+fn once(n: u32) -> u32 {
+    return n + u32(o.roff.y);
 }
 
 // the interpreter: from `start` to the program's END, or (count > 0) the
@@ -682,20 +686,27 @@ fn exec(start: u32, first: u32, count: u32, pw: vec3<f32>) -> vec2<f32> {
 // links, no higher than the margin, or the region's lower bound when no
 // link reaches it (`Regions::eval`); without regions, the tile's program
 fn run_at(p: vec3<f32>) -> vec2<f32> {
-    if (o.rdim.x < 0.5) {
-        return run(tape, p);
+    // one call of the interpreter whichever way (two calls inlined it twice
+    // at each place the field is read)
+    var start = tape;
+    var first = 0u;
+    var count = 0u;
+    if (o.rdim.x > 0.5) {
+        let q = (p - o.rlo.xyz) / o.rlo.w;
+        let c = vec3<u32>(clamp(floor(q), vec3<f32>(0.0), o.rdim.xyz - vec3<f32>(1.0)));
+        let r = (c.z * u32(o.rdim.y) + c.y) * u32(o.rdim.x) + c.x;
+        first = rdata[r * 2u];
+        count = rdata[r * 2u + 1u];
+        if (count == 0u) {
+            evals = evals + 1u;
+            return vec2<f32>(bitcast<f32>(first), 0.0);
+        }
+        start = 0u;
     }
-    let q = (p - o.rlo.xyz) / o.rlo.w;
-    let c = vec3<u32>(clamp(floor(q), vec3<f32>(0.0), o.rdim.xyz - vec3<f32>(1.0)));
-    let r = (c.z * u32(o.rdim.y) + c.y) * u32(o.rdim.x) + c.x;
-    let first = rdata[r * 2u];
-    let count = rdata[r * 2u + 1u];
-    if (count == 0u) {
-        evals = evals + 1u;
-        return vec2<f32>(bitcast<f32>(first), 0.0);
+    var v = exec(start, first, count, p);
+    if (count > 0u) {
+        v.x = min(v.x, o.rdim.w);
     }
-    var v = exec(0u, first, count, p);
-    v.x = min(v.x, o.rdim.w);
     return v;
 }
 
@@ -890,42 +901,41 @@ fn sdf_hit(i: SOut) -> SHit {
     var mask = 0u;
     var t = c.x;
     var rdh = rdw;
-    if (c.y > 0.5) {
-        mask = 15u;
-        // a sample whose point at that depth lies off the surface by more
-        // than a third of a pixel is marched on its own
-        let z = dot(rdw * t, u.fwd.xyz);
-        for (var k = 0u; k < 4u; k = k + 1u) {
+    // a hit: a sample whose point at that depth lies off the surface by more
+    // than a third of a pixel is marched on its own; missed by less than a
+    // pixel and a half: its samples may meet it. One loop for both, one
+    // march and one read of the field in it (`once`)
+    let hit = c.y > 0.5;
+    if (hit || c.z < 1.5) {
+        if (hit) {
+            mask = 15u;
+        }
+        let z = select(max(dot(rdw * c.x, u.fwd.xyz), 1e-3), dot(rdw * c.x, u.fwd.xyz), hit);
+        var first = true;
+        for (var k = 0u; k < once(4u); k = k + 1u) {
             let off = sample_off(k);
-            let sw = eye + rdw * t + (u.right.xyz * off.x - u.up.xyz * off.y) * (z * px);
-            let sd = run_at((o.inv * vec4<f32>(sw, 1.0)).xyz).x * smin;
-            if (sd > z * px * 0.3) {
+            let sw = eye + rdw * c.x + (u.right.xyz * off.x - u.up.xyz * off.y) * (z * px);
+            var go = !hit;
+            if (hit) {
+                let sd = run_at((o.inv * vec4<f32>(sw, 1.0)).xyz).x * smin;
+                go = sd > z * px * 0.3;
+            }
+            if (go) {
                 let srw = normalize(sw - eye);
                 let srd = (o.inv * vec4<f32>(srw, 0.0)).xyz;
                 let ss = sdf_box_hit(ro, srd, o.lo.xyz, o.hi.xyz);
                 let h = sdf_march(ro, srd, max(max(ss.x, tl.y), c.w), min(ss.y, tl.z), px, steps);
-                if (h.y < 0.5) {
-                    mask = mask & ~(1u << k);
-                }
-            }
-        }
-    } else if (c.z < 1.5) {
-        // missed by less than a pixel and a half: its samples may meet it
-        let z = max(dot(rdw * c.x, u.fwd.xyz), 1e-3);
-        var first = true;
-        for (var k = 0u; k < 4u; k = k + 1u) {
-            let off = sample_off(k);
-            let sw = eye + rdw * c.x + (u.right.xyz * off.x - u.up.xyz * off.y) * (z * px);
-            let srw = normalize(sw - eye);
-            let srd = (o.inv * vec4<f32>(srw, 0.0)).xyz;
-            let ss = sdf_box_hit(ro, srd, o.lo.xyz, o.hi.xyz);
-            let h = sdf_march(ro, srd, max(max(ss.x, tl.y), c.w), min(ss.y, tl.z), px, steps);
-            if (h.y > 0.5) {
-                mask = mask | (1u << k);
-                if (first) {
-                    first = false;
-                    t = h.x;
-                    rdh = srw;
+                if (hit) {
+                    if (h.y < 0.5) {
+                        mask = mask & ~(1u << k);
+                    }
+                } else if (h.y > 0.5) {
+                    mask = mask | (1u << k);
+                    if (first) {
+                        first = false;
+                        t = h.x;
+                        rdh = srw;
+                    }
                 }
             }
         }
@@ -935,13 +945,21 @@ fn sdf_hit(i: SOut) -> SHit {
     }
     let rdl = (o.inv * vec4<f32>(rdh, 0.0)).xyz;
     let pl = ro + rdl * t;
-    let r = run_at(pl);
     let e = max(0.004, t * px * 0.5) / smin;
-    let k1 = vec3<f32>(1.0, -1.0, -1.0);
-    let k2 = vec3<f32>(-1.0, -1.0, 1.0);
-    let k3 = vec3<f32>(-1.0, 1.0, -1.0);
-    let k4 = vec3<f32>(1.0, 1.0, 1.0);
-    let nl = k1 * run_at(pl + k1 * e).x + k2 * run_at(pl + k2 * e).x + k3 * run_at(pl + k3 * e).x + k4 * run_at(pl + k4 * e).x;
+    // the point itself (its material), then the tetrahedron's four for the
+    // normal, in one loop (`once`)
+    var tet = array<vec3<f32>, 5>(vec3<f32>(0.0), vec3<f32>(1.0, -1.0, -1.0), vec3<f32>(-1.0, -1.0, 1.0), vec3<f32>(-1.0, 1.0, -1.0), vec3<f32>(1.0, 1.0, 1.0));
+    var r = vec2<f32>(0.0);
+    var nl = vec3<f32>(0.0);
+    for (var k = 0u; k < once(5u); k = k + 1u) {
+        let kk = tet[min(k, 4u)];
+        let v = run_at(pl + kk * e);
+        if (k == 0u) {
+            r = v;
+        } else {
+            nl = nl + kk * v.x;
+        }
+    }
     // normals go to the world by the inverse transpose (a gradient that
     // cancels out or is not a number, at a sharp rim: the ray's way back,
     // not a black pixel)

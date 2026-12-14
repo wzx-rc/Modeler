@@ -11334,6 +11334,13 @@ fn sdf_stress(h: &mut Harness) {
         h.st.settings.sdf_raymarch = true;
         h.frame_timed();
         for (name, target, dist, yaw, pitch) in views {
+            // the old way close up past 800 shapes: seconds a frame, the
+            // GPU lost on Romain's PC at 1 600 (the app never takes it for
+            // an object of 32 shapes or more)
+            if !regions && name == "close" && n > 800 {
+                say(&mut log, format!("raymarch {name:6} tiles    skipped (past 800 shapes the old way loses the GPU)"));
+                continue;
+            }
             h.st.camera.target = target;
             h.st.camera.dist = dist;
             h.st.camera.yaw = yaw;
