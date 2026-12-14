@@ -16,7 +16,8 @@ pub enum ChainOp {
     Affine { m: DMat3, c: DVec3, scale: f64 },
     Radial { n: u32, axis: u32, second: bool },
     Linear { n: u32, step: DVec3, origin: DVec3, second: bool },
-    Mirror { x: bool, y: bool, z: bool },
+    /// `neg`: the axes folded onto their − side (the program's -1).
+    Mirror { x: bool, y: bool, z: bool, neg: [bool; 3] },
 }
 
 impl ChainOp {
@@ -236,7 +237,8 @@ impl Field {
                     Instr::Op(o)
                 }
                 OP_MIRROR => {
-                    let o = ChainOp::Mirror { x: w[0][1] > 0.5, y: w[0][2] > 0.5, z: w[0][3] > 0.5 };
+                    let on = |v: f32| v.abs() > 0.5;
+                    let o = ChainOp::Mirror { x: on(w[0][1]), y: on(w[0][2]), z: on(w[0][3]), neg: [w[0][1] < -0.5, w[0][2] < -0.5, w[0][3] < -0.5] };
                     chain.push(o);
                     Instr::Op(o)
                 }
@@ -415,28 +417,29 @@ impl Field {
                         }
                         code = code * n + t as u32;
                     }
-                    ChainOp::Mirror { x, y, z } => {
+                    ChainOp::Mirror { x, y, z, neg } => {
+                        // a point on the side folded away is the image's
                         let mut bits = 0;
                         if x {
                             fold = fold.min(p.x.abs() * sc);
-                            if p.x < 0.0 {
+                            if (p.x < 0.0) != neg[0] {
                                 bits |= 1;
                             }
-                            p.x = p.x.abs();
+                            p.x = if neg[0] { -p.x.abs() } else { p.x.abs() };
                         }
                         if y {
                             fold = fold.min(p.y.abs() * sc);
-                            if p.y < 0.0 {
+                            if (p.y < 0.0) != neg[1] {
                                 bits |= 2;
                             }
-                            p.y = p.y.abs();
+                            p.y = if neg[1] { -p.y.abs() } else { p.y.abs() };
                         }
                         if z {
                             fold = fold.min(p.z.abs() * sc);
-                            if p.z < 0.0 {
+                            if (p.z < 0.0) != neg[2] {
                                 bits |= 4;
                             }
-                            p.z = p.z.abs();
+                            p.z = if neg[2] { -p.z.abs() } else { p.z.abs() };
                         }
                         code = code * 8 + bits;
                     }
@@ -561,7 +564,7 @@ impl Field {
                         rec(ops, i + 1, code * radix + t, fwd * inv, prim, out);
                     }
                 }
-                ChainOp::Mirror { x, y, z } => {
+                ChainOp::Mirror { x, y, z, .. } => {
                     for bits in 0..8u32 {
                         if (bits & 1 != 0 && !x) || (bits & 2 != 0 && !y) || (bits & 4 != 0 && !z) {
                             continue;

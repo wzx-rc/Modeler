@@ -32,7 +32,9 @@ enum PointOp {
     /// (copies that overlap their sector are unioned with their neighbour).
     Radial { count: u32, axis: u32, second: bool },
     Linear { count: u32, step: Vec3, origin: Vec3, second: bool },
-    Mirror { x: bool, y: bool, z: bool },
+    /// Per axis: 0 none, 1 the space folded onto the + side, -1 onto the − side
+    /// (the side the node's content is on).
+    Mirror { x: f32, y: f32, z: f32 },
 }
 
 impl PointOp {
@@ -58,6 +60,20 @@ pub struct Program {
 
 fn node_ops(scene: &Scene, n: &Node) -> Vec<PointOp> {
     let mut ops = vec![];
+    // The mirror folds the space onto the side its content is on (a shape on
+    // the − side of its plane was folded away, onto the + side where nothing
+    // is). A row is mirrored whole: the fold comes before the row's, else the
+    // copies were numbered from the far side and only the first had an image.
+    let mirror = |ops: &mut Vec<PointOp>, towards: Vec3| {
+        if n.mirror.any() {
+            let side = |on: bool, v: f32| if !on { 0.0 } else if v < 0.0 { -1.0 } else { 1.0 };
+            ops.push(PointOp::Mirror { x: side(n.mirror.x, towards.x), y: side(n.mirror.y, towards.y), z: side(n.mirror.z, towards.z) });
+        }
+    };
+    let linear = matches!(n.repeat, Repeat::Linear { count, .. } if count > 1);
+    if let (true, Repeat::Linear { count, step }) = (linear && n.mirror.any(), n.repeat) {
+        mirror(&mut ops, scene.content_center_parent(n.id) + step * ((count - 1) as f32 * 0.5));
+    }
     match n.repeat {
         Repeat::Radial { count, axis } if count > 1 => {
             // the fold keeps the sector centred on the first in-plane axis: turn
@@ -97,8 +113,8 @@ fn node_ops(scene: &Scene, n: &Node) -> Vec<PointOp> {
         Repeat::Linear { count, step } if count > 1 => ops.push(PointOp::Linear { count, step, origin: scene.content_center_parent(n.id), second: false }),
         _ => {}
     }
-    if n.mirror.any() {
-        ops.push(PointOp::Mirror { x: n.mirror.x, y: n.mirror.y, z: n.mirror.z });
+    if !linear && n.mirror.any() {
+        mirror(&mut ops, scene.content_center_parent(n.id));
     }
     if !n.transform.is_identity() {
         let t = &n.transform;
@@ -145,7 +161,7 @@ impl<'a> Builder<'a> {
                 [origin.x, origin.y, origin.z, 0.0],
                 [0.0; 4],
             ]),
-            PointOp::Mirror { x, y, z } => self.op(OP_MIRROR, x as u32 as f32, y as u32 as f32, z as u32 as f32),
+            PointOp::Mirror { x, y, z } => self.op(OP_MIRROR, x, y, z),
         }
     }
 
@@ -939,14 +955,21 @@ impl Program {
                     }
                 }
                 OP_MIRROR => {
+                    // 1: folded onto the + side, -1: onto the − side
                     if w[0][1] > 0.5 {
                         p.x = p.x.abs();
+                    } else if w[0][1] < -0.5 {
+                        p.x = -p.x.abs();
                     }
                     if w[0][2] > 0.5 {
                         p.y = p.y.abs();
+                    } else if w[0][2] < -0.5 {
+                        p.y = -p.y.abs();
                     }
                     if w[0][3] > 0.5 {
                         p.z = p.z.abs();
+                    } else if w[0][3] < -0.5 {
+                        p.z = -p.z.abs();
                     }
                 }
                 OP_PRIM => {

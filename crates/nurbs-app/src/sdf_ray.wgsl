@@ -638,14 +638,21 @@ fn exec(start: u32, first: u32, count: u32, pw: vec3<f32>) -> vec2<f32> {
                 }
             }
             case 6u: {
+                // 1: folded onto the + side, -1: onto the − side
                 if (w0.y > 0.5) {
                     p.x = abs(p.x);
+                } else if (w0.y < -0.5) {
+                    p.x = -abs(p.x);
                 }
                 if (w0.z > 0.5) {
                     p.y = abs(p.y);
+                } else if (w0.z < -0.5) {
+                    p.y = -abs(p.y);
                 }
                 if (w0.w > 0.5) {
                     p.z = abs(p.z);
+                } else if (w0.w < -0.5) {
+                    p.z = -abs(p.z);
                 }
             }
             case 7u: {

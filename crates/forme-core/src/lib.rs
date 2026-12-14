@@ -215,6 +215,42 @@ mod tests {
     }
 
     #[test]
+    fn a_mirrored_row_has_every_copy_on_both_sides() {
+        // a row along the mirror's own axis: all four copies on each side
+        let mut s = Scene::new();
+        let r = s.root;
+        let mut sh = Shape::new(PrimKind::Sphere);
+        sh.size = Vec3::splat(3.0);
+        s.add(
+            r,
+            NodeSpec::shape("s", sh)
+                .at(Vec3::new(100.0, 0.0, 0.0))
+                .repeat(Repeat::Linear { count: 4, step: Vec3::new(20.0, 0.0, 0.0) })
+                .mirror(Mirror { x: true, y: false, z: false }),
+        );
+        let p = compile(&s);
+        for k in 0..4 {
+            let x = 100.0 + 20.0 * k as f32;
+            assert!(p.dist(Vec3::new(x, 0.0, 0.0)) < -2.9, "copy {k}");
+            assert!(p.dist(Vec3::new(-x, 0.0, 0.0)) < -2.9, "mirrored copy {k}");
+        }
+        assert!(p.dist(Vec3::new(-190.0, 0.0, 0.0)) > 0.0);
+        assert!(p.dist(Vec3::new(-80.0, 0.0, 0.0)) > 0.0);
+    }
+
+    #[test]
+    fn a_shape_on_the_far_side_of_its_mirror() {
+        let mut s = Scene::new();
+        let r = s.root;
+        let mut sh = Shape::new(PrimKind::Sphere);
+        sh.size = Vec3::splat(3.0);
+        s.add(r, NodeSpec::shape("s", sh).at(Vec3::new(-10.0, 0.0, 0.0)).mirror(Mirror { x: true, y: false, z: false }));
+        let p = compile(&s);
+        assert!(p.dist(Vec3::new(-10.0, 0.0, 0.0)) < -2.9, "itself");
+        assert!(p.dist(Vec3::new(10.0, 0.0, 0.0)) < -2.9, "its image");
+    }
+
+    #[test]
     fn groove_cuts_a_line() {
         let mut s = Scene::new();
         let r = s.root;
