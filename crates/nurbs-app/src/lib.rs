@@ -91,6 +91,15 @@ pub fn run(ctx: &egui::Context, st: &mut AppState) {
     if let Some(p) = dropped.iter().find(|p| p.extension().map(|e| e.eq_ignore_ascii_case("obj")).unwrap_or(false)) {
         st.import_reference(&p.to_string_lossy());
     }
+    // a document dropped on the window is opened (one undo step, as from
+    // the Documents dialog)
+    if let Some(p) = dropped.iter().find(|p| p.extension().map(|e| e.eq_ignore_ascii_case(files::EXT)).unwrap_or(false)) {
+        let name = files::name_of(p);
+        match files::load(p) {
+            Ok(d) => st.open(&name, d),
+            Err(e) => st.toast(&format!("Cannot open {name}: {e}"), true),
+        }
+    }
     // an .obj chosen with the scene's Import scan button
     if let Some(p) = files::picked_scan() {
         st.import_reference(&p);

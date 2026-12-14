@@ -49,6 +49,11 @@ pub fn load(path: &Path) -> Result<Doc, String> {
     Doc::from_json(&s)
 }
 
+/// A document's name: its file's, without the extension.
+pub fn name_of(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Untitled".into())
+}
+
 /// Saved documents, most recent first (the session autosave left out).
 pub fn list() -> Vec<(String, PathBuf)> {
     let mut out = vec![];

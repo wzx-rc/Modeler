@@ -44,13 +44,36 @@ impl App {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let kernel = Kernel::start(kernel_exe());
-        // the last session if there is one
+        // a document named on the command line (a shortcut to a scene),
+        // else the last session if there is one
+        let named = std::env::args().nth(1).filter(|a| a.to_lowercase().ends_with(&format!(".{}", files::EXT))).map(std::path::PathBuf::from);
+        let asked = named.as_ref().map(|p| (files::name_of(p), files::load(p)));
         let session = files::path_of(files::SESSION);
-        let mut st = match files::load(&session) {
-            Ok(doc) => AppState::new(doc, "Untitled", kernel),
-            Err(_) => AppState::new(Default::default(), "Untitled", kernel),
+        let mut refused = None;
+        let mut st = match asked {
+            Some((name, Ok(doc))) => {
+                // in the SDF tab when it holds SDF objects only
+                let sdf = !doc.features.is_empty() && doc.features.iter().all(nurbs_app::sdf::is_sdf);
+                let mut st = AppState::new(doc, &name, kernel);
+                if sdf {
+                    st.set_workspace(nurbs_app::workspace::Workspace::Sdf);
+                }
+                st
+            }
+            other => {
+                if let Some((name, Err(e))) = other {
+                    refused = Some(format!("Cannot open {name}: {e}"));
+                }
+                match files::load(&session) {
+                    Ok(doc) => AppState::new(doc, "Untitled", kernel),
+                    Err(_) => AppState::new(Default::default(), "Untitled", kernel),
+                }
+            }
         };
         st.settings = nurbs_app::settings::Settings::load();
+        if let Some(e) = refused {
+            st.toast(&e, true);
+        }
         // its model from the last time, shown while the kernel builds it
         st.show_saved_model();
         // the debug journal written as it goes (the last run's kept beside)
