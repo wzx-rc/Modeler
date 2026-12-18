@@ -6552,11 +6552,15 @@ fn shapes_card(ui: &mut Ui, st: &mut AppState) {
     // a row whose values differ says so by its value (painted over the
     // row: the row's label, so its slider's id, stays while it is dragged)
     let row = |ui: &mut Ui, label: &str, val: &mut f32, range: std::ops::RangeInclusive<f32>, of: &dyn Fn(&Feature) -> f64| {
-        let (top, w) = (ui.cursor().min, ui.available_width());
         let out = slider_row(ui, label, val, range, 0.1, "mm");
         let v = of(&lead);
         if feats.iter().any(|f| (of(f) - v).abs() > 1e-6) {
-            ui.painter().text(pos2(top.x + w - 78.0 - 12.0, top.y + 13.0), Align2::RIGHT_CENTER, "mixed", regular(11.0), TEXT2());
+            // where the row was laid out (the strip's columns wrap: the
+            // cursor before the row may be the foot of the column before)
+            let at = ui.data(|d| d.get_temp::<Rect>(Id::new((crate::widgets::SLIDER_ROW, label.to_string()))));
+            if let Some(r) = at {
+                ui.painter().text(pos2(r.max.x - 78.0 - 12.0, r.min.y + 15.5), Align2::RIGHT_CENTER, "mixed", regular(11.0), TEXT2());
+            }
         }
         out
     };
