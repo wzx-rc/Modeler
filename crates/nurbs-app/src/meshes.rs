@@ -294,7 +294,7 @@ pub fn linked_lines(f: &Feature, solids: &[Solid], out: &mut Vec<LineVertex>) {
 
 /// An SDF object's face slots: its own material, then one per material
 /// (a shape's `material` is its index + 1).
-pub const SDF_SLOTS: usize = crate::materials::MATERIALS.len() + 1;
+pub const SDF_SLOTS: usize = crate::materials::MAX + 1;
 
 /// A mesh's triangles, its face slots starting at `base` (a linked
 /// surface's after the Carves that cut it).

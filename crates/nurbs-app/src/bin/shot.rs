@@ -5939,6 +5939,69 @@ fn main() {
         eprintln!("  undo steps: {:?}", h.st.undo_labels());
     }
 
+    if want("materials-own") {
+        // a document's own balls (18 Dec.): "+" copies the current ball, the
+        // copy given to the picked shape and dragged onto another, a second
+        // one, the last taken away by its right-click menu, undo
+        h.reset(test_part(), "Test part");
+        h.st.select(Some(3), false);
+        h.steps(3);
+        let ball = |h: &Harness, i: usize| h.ctx.data(|d| d.get_temp::<Pos2>(egui::Id::new(("mat-ball", i)))).expect("ball drawn");
+        let add = |h: &Harness| h.ctx.data(|d| d.get_temp::<Pos2>(egui::Id::new("mat-add"))).expect("+ drawn");
+        let count = |h: &Harness| nurbs_app::materials::count(&h.st.doc);
+        h.click(ball(&h, 2));
+        h.settle();
+        h.move_to(add(&h));
+        h.steps(3);
+        h.shot("zero-materials-own-1-plus");
+        h.click(add(&h));
+        h.settle();
+        eprintln!("  after +: {} balls, new shapes' material {}, looks {:?}", count(&h), h.st.material, h.st.doc.looks);
+        // its colour set as the slots under the balls do
+        h.st.edit_look(6, "Material colour", |l| l.color = [0.07, 0.80, 0.82]);
+        h.st.end_look();
+        h.click(ball(&h, 6));
+        h.settle();
+        let front = h.screen_of(Vec3::new(-12.0, 8.0, 15.0));
+        h.drag(ball(&h, 6), front, 14, false);
+        h.steps(2);
+        h.press(front, false);
+        h.settle();
+        h.move_to(pos2(800.0, 120.0));
+        h.steps(2);
+        h.shot("zero-materials-own-2-given");
+        eprintln!("  materials of the features {:?}", h.st.doc.features.iter().map(|f| f.material).collect::<Vec<_>>());
+        h.click(add(&h));
+        h.settle();
+        h.click(add(&h));
+        h.settle();
+        eprintln!("  after two more: {} balls", count(&h));
+        h.move_to(ball(&h, 8));
+        h.steps(3);
+        h.shot("zero-materials-own-3-rows");
+        // the last one goes by its menu
+        let last = ball(&h, 8);
+        h.rpress(last, true);
+        h.rpress(last, false);
+        h.steps(4);
+        h.shot("zero-materials-own-4-menu");
+        let remove = h.ctx.data(|d| d.get_temp::<Pos2>(egui::Id::new("mat-remove"))).expect("menu shown");
+        h.click(remove);
+        h.settle();
+        eprintln!("  after Remove: {} balls, toast {:?}", count(&h), h.st.toast.as_ref().map(|t| t.text.clone()));
+        h.move_to(pos2(800.0, 120.0));
+        h.steps(2);
+        h.shot("zero-materials-own-5-removed");
+        h.st.undo();
+        h.settle();
+        eprintln!("  after undo: {} balls", count(&h));
+        eprintln!("  undo steps: {:?}", h.st.undo_labels());
+        // saved and read again
+        let json = serde_json::to_string(&h.st.doc).unwrap();
+        let back: nurbs_kernel::Doc = serde_json::from_str(&json).unwrap();
+        eprintln!("  read again: {} balls, ball 6 {:?}", nurbs_app::materials::count(&back), nurbs_app::materials::look(&back, 6).color);
+    }
+
     if want("looks") {
         // the slots under the balls (Romain 20 nov., 15 h 42): a colour
         // picked, the specular up, a material made see-through

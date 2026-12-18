@@ -2455,6 +2455,10 @@ pub struct MaterialLook {
     pub specular: f32,
     /// 0 opaque .. 1 clear.
     pub transparency: f32,
+    /// One of the document's own balls (past the six the app comes with):
+    /// the ball it was copied from, whose metal and roughness it keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub like: Option<u32>,
 }
 
 /// The reference mesh: its file (.obj).

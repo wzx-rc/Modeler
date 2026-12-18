@@ -2536,13 +2536,16 @@ fn materials_island(ctx: &egui::Context, st: &mut AppState) {
             let cur = current_material(st);
             let w = CARDS_W - 12.0;
             let (hr, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
-            let (br, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-            let mats = &materials::MATERIALS;
-            let n = mats.len();
-            let gap = (w - 4.0 - 22.0 * n as f32) / (n - 1) as f32;
+            // the six balls in a row, the document's own in rows under them
+            const ROW: usize = materials::MATERIALS.len();
+            let n = materials::count(&st.doc);
+            let rows = n.div_ceil(ROW);
+            let (br, _) = ui.allocate_exact_size(vec2(w, 24.0 * rows as f32), Sense::hover());
+            let gap = (w - 4.0 - 22.0 * ROW as f32) / (ROW - 1) as f32;
             let mut hovered: Option<usize> = None;
-            for (i, m) in mats.iter().enumerate() {
-                let c = pos2(br.min.x + 2.0 + 11.0 + i as f32 * (22.0 + gap), br.center().y);
+            for i in 0..n {
+                let m = materials::get(i as u32);
+                let c = pos2(br.min.x + 2.0 + 11.0 + (i % ROW) as f32 * (22.0 + gap), br.min.y + 12.0 + (i / ROW) as f32 * 24.0);
                 let r = Rect::from_center_size(c, vec2(22.0, 22.0));
                 ui.ctx().data_mut(|d| d.insert_temp(Id::new(("mat-ball", i)), c));
                 let resp = ui.interact(r, Id::new(("mat-ball", i)), Sense::click_and_drag());
@@ -2579,10 +2582,35 @@ fn materials_island(ctx: &egui::Context, st: &mut AppState) {
                 } else if resp.clicked() {
                     st.apply_material(i as u32);
                 }
-                resp.on_hover_text(format!("{}: click to give it to what is picked (Face mode: the picked faces; SDF tab: the picked shape), or drag it onto a shape; its colour, specular and transparency below", m.name));
+                // the document's last own ball can go
+                let last_own = materials::own(i as u32) && i + 1 == n;
+                if last_own {
+                    resp.context_menu(|ui| {
+                        let b = ui.button("Remove this material");
+                        // where it is, for the capture harness
+                        let at = b.rect.center();
+                        ui.ctx().data_mut(|d| d.insert_temp(Id::new("mat-remove"), at));
+                        if b.clicked() {
+                            st.remove_last_material();
+                            ui.close();
+                        }
+                    });
+                }
+                resp.on_hover_text(format!("{}: click to give it to what is picked (Face mode: the picked faces; SDF tab: the picked shape), or drag it onto a shape; its colour, specular and transparency below{}", m.name, if last_own { "; right click: remove it" } else { "" }));
             }
             let p = ui.painter();
-            p.text(pos2(hr.min.x + 2.0, hr.center().y), Align2::LEFT_CENTER, "MATERIAL", mono(10.0), LABEL());
+            let title = p.text(pos2(hr.min.x + 2.0, hr.center().y), Align2::LEFT_CENTER, "MATERIAL", mono(10.0), LABEL());
+            // a ball more, a copy of the current one (a document's own)
+            if n < materials::MAX {
+                let ar = Rect::from_center_size(pos2(title.max.x + 11.0, hr.center().y), vec2(14.0, 14.0));
+                ui.ctx().data_mut(|d| d.insert_temp(Id::new("mat-add"), ar.center()));
+                let resp = ui.interact(ar, Id::new("mat-add"), Sense::click());
+                ui.painter().text(ar.center(), Align2::CENTER_CENTER, "+", regular(13.0), if resp.hovered() { TEXT_STRONG() } else { LABEL() });
+                if resp.on_hover_text("New material: a copy of the current one, kept in this document").clicked() {
+                    st.add_material(cur.unwrap_or(st.material));
+                }
+            }
+            let p = ui.painter();
             let name = hovered.or(cur.map(|c| c as usize)).map(|i| materials::get(i as u32).name).unwrap_or("–");
             // a ball changed: a small reset by its name
             let mi = cur.unwrap_or(st.material);

@@ -776,13 +776,26 @@ FShape* focc_cable(const double* pts, int n, double r) {
             gp_Circ circ(gp_Ax2(p0, gp_Dir(t0)), r);
             TopoDS_Wire ring = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire();
             TopoDS_Shape out;
-            // the pipe shell (corrected Frenet), made a solid with its caps
-            {
+            // The pipe shell, made a solid with its caps. Its frame is the
+            // discrete trihedron, which turns as little as the curve allows:
+            // the corrected Frenet frame (18 Dec.: the truck's pipes) spins
+            // round the curve wherever it runs straight or bends in one
+            // plane (no curvature, so no normal to hold on to), the
+            // surface's lines then wind round the tube and its mesh takes
+            // 144 000 triangles and 30 s, or never ends (38 000 and 0.5 s
+            // with this frame). A round section
+            // makes the same tube whatever the frame; FORME_CABLE_FRENET=1
+            // sweeps it as before.
+            static const bool frenet = getenv("FORME_CABLE_FRENET") != nullptr;
+            for (int way = frenet ? 1 : 0; way < 2 && out.IsNull(); way++) {
                 BRepOffsetAPI_MakePipeShell ps(spine);
-                ps.SetMode(Standard_False);
+                if (way == 0)
+                    ps.SetDiscreteMode();
+                else
+                    ps.SetMode(Standard_False);
                 ps.Add(ring);
                 ps.Build();
-                if (ps.IsDone() && ps.MakeSolid()) out = ps.Shape();
+                if (ps.IsDone() && ps.MakeSolid() && valid(ps.Shape())) out = ps.Shape();
             }
             if (out.IsNull() || !valid(out)) {
                 TopoDS_Face disc = BRepBuilderAPI_MakeFace(ring, Standard_True).Face();
