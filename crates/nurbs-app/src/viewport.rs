@@ -1051,25 +1051,25 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
                         st.edge_sel.clear();
                         st.select(Some(id), false);
                     }
-                    _ => st.click_edge(edge, shift || ctrl),
+                    _ => st.click_edge(edge, shift, ctrl),
                 }
             }
             // a double-click: the edges linked to it (Maya's edge loop)
             if resp.double_clicked_by(PointerButton::Primary) {
                 if let Some(e) = resp.interact_pointer_pos().or(hover).map(p2).and_then(|p| st.pick_edge(p)) {
-                    st.pick_linked_edges(e, shift || ctrl);
+                    st.pick_linked_edges(e, shift, ctrl);
                 }
             }
         }
         Tool::Select if st.sel_mode == SelMode::Face => {
             if resp.clicked_by(PointerButton::Primary) {
                 let at = resp.interact_pointer_pos().or(hover).map(p2);
-                st.click_face(at, shift || ctrl);
+                st.click_face(at, shift, ctrl);
             }
             // a double-click: the faces linked to it (Maya's shell)
             if resp.double_clicked_by(PointerButton::Primary) {
                 if let Some(p) = resp.interact_pointer_pos().or(hover).map(p2) {
-                    st.pick_linked_faces(p, shift || ctrl);
+                    st.pick_linked_faces(p, shift, ctrl);
                 }
             }
         }
@@ -1077,11 +1077,11 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
             if resp.clicked_by(PointerButton::Primary) {
                 let at = resp.interact_pointer_pos().or(hover).map(p2);
                 let v = at.and_then(|p| st.pick_vertex(p));
-                st.click_vertex(v, shift || ctrl);
+                st.click_vertex(v, shift, ctrl);
             }
             if resp.double_clicked_by(PointerButton::Primary) {
                 if let Some(v) = resp.interact_pointer_pos().or(hover).map(p2).and_then(|p| st.pick_vertex(p)) {
-                    st.pick_linked_vertices(v, shift || ctrl);
+                    st.pick_linked_vertices(v, shift, ctrl);
                 }
             }
         }
@@ -1275,7 +1275,7 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
                 // the element, not the operation whose face was clicked
                 let id = id.map(|id| st.element_of(id));
                 // (a closed group's shape: the whole group)
-                st.click_shape(id, shift || ctrl);
+                st.click_shape(id, shift, ctrl);
             }
             // a double-click: into its Object, that shape alone
             if resp.double_clicked_by(PointerButton::Primary) && !(shift || ctrl) {
@@ -3472,11 +3472,11 @@ fn hint_of(st: &AppState) -> String {
         (None, Tool::Select) if st.round_drag.is_some() => "Away from the press: bigger · Ctrl held: chamfer · Shift held: tension (up fuller, down flatter)".into(),
         (None, Tool::Select) if st.sel_mode == SelMode::Vertex => {
             if st.vert_sel.is_empty() {
-                "Click: a vertex · Double-click: those of its piece · Drag on empty: a rectangle · Drag a sketch corner: its fillet · Shift + click: add".into()
+                "Click: a vertex · Double-click: those of its piece · Drag on empty: a rectangle · Drag a sketch corner: its fillet · Shift: toggle · Ctrl: take away · Ctrl + Shift: add · Shift + right: tools · Ctrl + right: convert".into()
             } else if !st.picked_profile_corners().is_empty() {
                 "Drag the corner: its fillet · Ctrl held: chamfer · Shift held: tension · Arrows: move it · Esc: deselect".into()
             } else {
-                "Arrows: move it · Centre square: on all three axes · D + click: pivot on a point · Shift + click or rectangle: add · Ctrl + rectangle: take away · Esc: deselect".into()
+                "Arrows: move it · Centre square: on all three axes · D + click: pivot on a point · Shift: toggle · Ctrl: take away · Ctrl + Shift: add · Shift + right: tools · Ctrl + right: convert · Esc: deselect".into()
             }
         }
         (None, Tool::Select) if st.sel_mode == SelMode::Face => {
@@ -3487,7 +3487,7 @@ fn hint_of(st: &AppState) -> String {
                     "Arrow: out adds, in carves · Del: delete it".into()
                 }
             } else if st.face_sel.is_empty() {
-                "Click: a face · Double-click: its linked faces · Drag on empty: a rectangle · Shift + click: add · I: inset · Ctrl + E: extrude".into()
+                "Click: a face · Double-click: its linked faces · Drag on empty: a rectangle · Shift: toggle · Ctrl: take away · Ctrl + Shift: add · Shift + right: tools · Ctrl + right: convert · I: inset · Ctrl + E: extrude".into()
             } else {
                 "Double-click: its linked faces · Shift + drag the face: extrude · Ctrl + drag: inset · Arrows: move it · Centre square: on all three axes · D + click: pivot on a point · I: inset · Ctrl + E: extrude · Ctrl + B: bridge two faces · Esc: deselect".into()
             }
@@ -3496,7 +3496,7 @@ fn hint_of(st: &AppState) -> String {
             if st.selected_round().is_some() {
                 "Drag on it: its size · Shift held: tension · Shift + click an edge: add it · Del: delete it".into()
             } else if st.edge_sel.is_empty() {
-                "Click: an edge · Double-click: its loop · Drag on one: a fillet · Ctrl held: chamfer · Shift held: tension · Drag on empty: a rectangle · Ctrl + B: chamfer".into()
+                "Click: an edge · Double-click: its loop · Shift: toggle · Ctrl: take away · Ctrl + Shift: add · Shift + right: tools · Ctrl + right: convert · Drag on one: a fillet · Ctrl held: chamfer · Shift held: tension · Drag on empty: a rectangle · Ctrl + B: chamfer".into()
             } else {
                 "Drag an edge: a fillet · Shift + drag a picked edge: pull it · Arrows: move it · Centre square: on all three axes · D + click: pivot on a point · Ctrl + B: chamfer · Esc: deselect".into()
             }
@@ -3539,7 +3539,7 @@ fn hint_of(st: &AppState) -> String {
                 if st.doc.features.is_empty() {
                     "B: a cube · C: a cylinder · L: a sketch · Then: drag in the view".into()
                 } else {
-                    "Click: a shape · Drag: a rectangle · Right button: menu · Alt + drag: orbit, with Shift pan, with Ctrl zoom · 1 2 3: vertex, edge, face".into()
+                    "Click: a shape · Shift: toggle · Ctrl: take away · Ctrl + Shift: add · Drag: a rectangle · Right button: modes · Shift + right: tools · Ctrl + right: convert · Alt + drag: orbit, with Shift pan, with Ctrl zoom · 1 2 3: vertex, edge, face".into()
                 }
             } else {
                 match st.gizmo {

@@ -6662,6 +6662,407 @@ fn main() {
         eprintln!("  undo steps: {:?}", h.st.undo_labels());
     }
 
+    if want("combos") {
+        // Maya's selection combos on clicks and the three marking menus in
+        // the Forme tab (Romain 18 Dec.: what SDF and Poly had on the
+        // common base and Forme lacked): plain replaces, Shift toggles,
+        // Ctrl takes away, Ctrl + Shift adds; the right button alone the
+        // modes, Shift + right the mode's tools, Ctrl + right convert.
+        // Each line says what is picked; "!!" when it is not what is meant.
+        let mut doc = test_part();
+        let cube = named(&mut doc, Op::Add, Prim::Box { x: 14.0, y: 14.0, z: 14.0 }, DVec3::new(44.0, 0.0, 0.0), DQuat::IDENTITY, "Cube");
+        h.reset(doc, "Test part");
+        let none = Modifiers::NONE;
+        let (shift, ctrl) = (Modifiers::SHIFT, Modifiers::CTRL);
+        let both = Modifiers::SHIFT | Modifiers::CTRL;
+        fn say(what: &str, got: usize, want: usize) {
+            eprintln!("  {} {what}: {got} picked (meant {want})", if got == want { "ok" } else { "!!" });
+        }
+        let click = |h: &mut Harness, m: Modifiers, p: Pos2| {
+            h.hold(m);
+            h.click(p);
+            h.hold(Modifiers::NONE);
+            // (not a double-click with the next one)
+            h.steps(30);
+        };
+        // ---- Face mode
+        h.key_now(egui::Key::Num3);
+        let top = h.screen_of(Vec3::new(-12.0, 20.0, 10.0));
+        let front = h.screen_of(Vec3::new(-12.0, 7.0, 15.0));
+        let boss = h.screen_of(Vec3::new(10.0, 30.0, 0.0));
+        let empty = pos2(1180.0, 250.0);
+        click(&mut h, none, top);
+        say("face, click", h.st.face_sel.len(), 1);
+        click(&mut h, shift, front);
+        say("face, Shift + click another", h.st.face_sel.len(), 2);
+        click(&mut h, shift, top);
+        say("face, Shift + click a picked one", h.st.face_sel.len(), 1);
+        click(&mut h, both, top);
+        click(&mut h, both, top);
+        say("face, Ctrl + Shift + click twice", h.st.face_sel.len(), 2);
+        click(&mut h, ctrl, boss);
+        say("face, Ctrl + click one not picked", h.st.face_sel.len(), 2);
+        click(&mut h, both, boss);
+        say("face, Ctrl + Shift + click a third", h.st.face_sel.len(), 3);
+        h.move_to(empty);
+        h.shot("combos/01-faces");
+        click(&mut h, ctrl, front);
+        say("face, Ctrl + click a picked one", h.st.face_sel.len(), 2);
+        click(&mut h, shift, empty);
+        say("face, Shift + click on nothing", h.st.face_sel.len(), 2);
+        click(&mut h, none, empty);
+        say("face, click on nothing", h.st.face_sel.len(), 0);
+        // ---- Edge mode: clicks, a loop by a double-click, taken away
+        h.key_now(egui::Key::Num2);
+        let e1 = h.screen_of(Vec3::new(-12.0, 20.0, 15.0));
+        let e2 = h.screen_of(Vec3::new(-20.0, 10.0, 15.0));
+        click(&mut h, none, e1);
+        click(&mut h, shift, e2);
+        say("edge, click and Shift + click", h.st.edge_sel.len(), 2);
+        click(&mut h, ctrl, e1);
+        say("edge, Ctrl + click the first", h.st.edge_sel.len(), 1);
+        click(&mut h, both, e1);
+        say("edge, Ctrl + Shift + click it back", h.st.edge_sel.len(), 2);
+        let rim = h.screen_of(Vec3::new(10.0, 30.0, 7.0));
+        h.hold(shift);
+        h.click(rim);
+        h.click(rim);
+        h.hold(none);
+        h.steps(30);
+        let with_loop = h.st.edge_sel.len();
+        eprintln!("  {} edge, Shift + double-click the boss's rim: {with_loop} picked (meant more than 2)", if with_loop > 2 { "ok" } else { "!!" });
+        h.move_to(empty);
+        h.shot("combos/02-edges-loop");
+        h.hold(ctrl);
+        h.click(rim);
+        h.click(rim);
+        h.hold(none);
+        h.steps(30);
+        say("edge, Ctrl + double-click the rim", h.st.edge_sel.len(), 2);
+        // ---- Vertex mode
+        h.key_now(egui::Key::Num1);
+        let v1 = h.screen_of(Vec3::new(-20.0, 20.0, 15.0));
+        let v2 = h.screen_of(Vec3::new(20.0, 20.0, 15.0));
+        click(&mut h, none, v1);
+        click(&mut h, shift, v2);
+        say("vertex, click and Shift + click", h.st.vert_sel.len(), 2);
+        click(&mut h, ctrl, v1);
+        say("vertex, Ctrl + click the first", h.st.vert_sel.len(), 1);
+        click(&mut h, both, v1);
+        click(&mut h, both, v1);
+        say("vertex, Ctrl + Shift + click it twice", h.st.vert_sel.len(), 2);
+        // ---- Object mode: the part (one Object of four shapes), the cube
+        h.key_now(egui::Key::Num4);
+        let part = h.screen_of(Vec3::new(-12.0, 20.0, 10.0));
+        let cube_at = h.screen_of(Vec3::new(44.0, 14.0, 0.0));
+        click(&mut h, none, part);
+        let one = h.st.selection.len();
+        click(&mut h, shift, cube_at);
+        say("object, click the part and Shift + click the cube", h.st.selection.len(), one + 1);
+        click(&mut h, shift, part);
+        say("object, Shift + click the part again", h.st.selection.len(), 1);
+        click(&mut h, both, part);
+        click(&mut h, both, part);
+        say("object, Ctrl + Shift + click the part twice", h.st.selection.len(), one + 1);
+        click(&mut h, ctrl, cube_at);
+        say("object, Ctrl + click the cube", h.st.selection.len(), one);
+        click(&mut h, ctrl, cube_at);
+        say("object, Ctrl + click the cube again", h.st.selection.len(), one);
+        click(&mut h, shift, cube_at);
+        h.move_to(empty);
+        h.shot("combos/03-objects");
+        // ---- the three menus
+        // the right button alone: the modes, as before
+        click(&mut h, none, empty);
+        h.rpress(cube_at, true);
+        h.steps(15);
+        h.move_to(cube_at + vec2(0.0, 30.0));
+        h.steps(2);
+        eprintln!("  right alone: {:?}", h.st.marking.menu.as_ref().map(|m| m.ctx));
+        h.shot("combos/04-menu-modes");
+        h.key(egui::Key::Escape);
+        h.rpress(cube_at, false);
+        h.steps(2);
+        // Shift + right on the cube in Object mode: its tools, Sub
+        h.hold(shift);
+        h.rpress(cube_at, true);
+        h.steps(15);
+        h.move_to(cube_at + vec2(0.0, 70.0));
+        h.steps(2);
+        eprintln!("  Shift + right on the cube: {:?}", h.st.marking.menu.as_ref().map(|m| m.ctx));
+        h.shot("combos/05-menu-object-tools");
+        h.rpress(cube_at + vec2(0.0, 70.0), false);
+        h.hold(none);
+        h.settle();
+        let op = h.st.doc.feature(cube).map(|f| f.op);
+        eprintln!("  {} Sub from the menu: the cube is {op:?}", if op == Some(Op::Carve) { "ok" } else { "!!" });
+        h.st.undo_doc();
+        h.settle();
+        // Face mode: two faces picked, Shift + right on one: Inset on both
+        h.key_now(egui::Key::Num3);
+        click(&mut h, none, top);
+        click(&mut h, shift, front);
+        let before = h.st.doc.features.len();
+        h.hold(shift);
+        h.rpress(front, true);
+        h.steps(15);
+        h.move_to(front + vec2(70.0, 0.0));
+        h.steps(2);
+        eprintln!("  Shift + right on a picked face: {:?}, {} faces kept", h.st.marking.menu.as_ref().map(|m| m.ctx), h.st.face_sel.len());
+        h.shot("combos/06-menu-face-tools");
+        h.rpress(front + vec2(70.0, 0.0), false);
+        h.hold(none);
+        h.settle();
+        let made = h.st.doc.features.len() - before;
+        eprintln!("  {} Inset from the menu: {made} steps made (meant 2), errors {:?}", if made == 2 { "ok" } else { "!!" }, h.st.model.as_ref().map(|m| m.errors.clone()));
+        h.shot("combos/07-insets");
+        while h.st.doc.features.len() > before {
+            h.st.undo_doc();
+        }
+        h.settle();
+        h.key(egui::Key::Escape);
+        h.st.select_tool();
+        // Ctrl + right on a face: To Edges
+        h.key_now(egui::Key::Num3);
+        click(&mut h, none, boss);
+        h.hold(ctrl);
+        h.rpress(boss, true);
+        h.steps(15);
+        h.move_to(boss + vec2(0.0, -70.0));
+        h.steps(2);
+        eprintln!("  Ctrl + right on a face: {:?}", h.st.marking.menu.as_ref().map(|m| m.ctx));
+        h.shot("combos/08-menu-convert");
+        h.rpress(boss + vec2(0.0, -70.0), false);
+        h.hold(none);
+        h.steps(3);
+        eprintln!("  {} To Edges: mode {:?}, {} edges", if h.st.sel_mode == SelMode::Edge && !h.st.edge_sel.is_empty() { "ok" } else { "!!" }, h.st.sel_mode, h.st.edge_sel.len());
+        h.shot("combos/09-converted");
+        // Edge mode: two edges, Shift + right on one not picked takes it
+        // alone; on a picked one: Fillet on both
+        click(&mut h, none, e1);
+        click(&mut h, shift, e2);
+        let before = h.st.doc.features.len();
+        h.hold(shift);
+        h.rpress(e2, true);
+        h.steps(15);
+        h.move_to(e2 + vec2(0.0, -70.0));
+        h.steps(2);
+        eprintln!("  Shift + right on a picked edge: {:?}, {} edges kept", h.st.marking.menu.as_ref().map(|m| m.ctx), h.st.edge_sel.len());
+        h.shot("combos/10-menu-edge-tools");
+        h.rpress(e2 + vec2(0.0, -70.0), false);
+        h.hold(none);
+        h.settle();
+        let fillet = h.st.doc.features.last().and_then(|f| f.round.as_ref().map(|r| (r.edges.len(), r.size, r.chamfer)));
+        eprintln!("  {} Fillet from the menu: {} step, {fillet:?}, errors {:?}", if h.st.doc.features.len() == before + 1 && fillet.map(|f| f.0) == Some(2) { "ok" } else { "!!" }, h.st.doc.features.len() - before, h.st.model.as_ref().map(|m| m.errors.clone()));
+        h.shot("combos/11-fillet");
+        // the fillet selected, Object mode: Shift + right on its face, its
+        // own menu, Turn off
+        let id = h.st.doc.features.last().map(|f| f.id).unwrap();
+        h.key_now(egui::Key::Num4);
+        h.st.select(Some(id), false);
+        h.steps(2);
+        // (clear of the selection's small bar over the fillet's left end)
+        let on_fillet = h.screen_of(Vec3::new(-6.0, 19.41, 14.41));
+        h.hold(shift);
+        h.rpress(on_fillet, true);
+        h.steps(15);
+        h.move_to(on_fillet + vec2(0.0, -70.0));
+        h.steps(2);
+        eprintln!("  Shift + right on the selected fillet: {:?}", h.st.marking.menu.as_ref().map(|m| m.ctx));
+        h.shot("combos/12-menu-operation");
+        h.rpress(on_fillet + vec2(0.0, -70.0), false);
+        h.hold(none);
+        h.settle();
+        let on = h.st.doc.feature(id).map(|f| f.visible);
+        eprintln!("  {} Turn off from the menu: on {on:?}", if on == Some(false) { "ok" } else { "!!" });
+        eprintln!("  undo steps: {:?}", h.st.undo_labels());
+    }
+
+    if want("shapes-many") {
+        // Several shapes set together (Romain 18 Dec.: what the SDF tab's
+        // "n shapes" window does, for NURBS shapes): four posts, one
+        // taller, picked with Shift + click: the strip's "4 shapes" card;
+        // Height typed (all four), Width by its slider held (one undo
+        // step), Sub then Ctrl + Z; two cylinders: Radius and Height; a
+        // post and a cylinder: Height only; a curve with them: no card.
+        let mut doc = Doc::default();
+        let mut posts = vec![];
+        for (i, (x, z)) in [(-30.0, -18.0), (30.0, -18.0), (-30.0, 18.0), (30.0, 18.0)].into_iter().enumerate() {
+            let h0 = if i == 3 { 26.0 } else { 20.0 };
+            posts.push(named(&mut doc, Op::Add, Prim::Box { x: 6.0, y: h0, z: 6.0 }, DVec3::new(x, 0.0, z), DQuat::IDENTITY, &format!("Post {}", i + 1)));
+        }
+        let c1 = named(&mut doc, Op::Add, Prim::Cylinder { radius: 4.0, height: 12.0 }, DVec3::new(-8.0, 0.0, 34.0), DQuat::IDENTITY, "Pin 1");
+        let c2 = named(&mut doc, Op::Add, Prim::Cylinder { radius: 5.0, height: 18.0 }, DVec3::new(10.0, 0.0, 34.0), DQuat::IDENTITY, "Pin 2");
+        h.reset(doc, "Posts");
+        h.key_now(egui::Key::Num4);
+        h.st.camera.frame(Vec3::new(-40.0, 0.0, -22.0), Vec3::new(40.0, 28.0, 40.0));
+        h.settle();
+        let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+        let click = |h: &mut Harness, m: Modifiers, p: Pos2| {
+            h.hold(m);
+            h.click(p);
+            h.hold(Modifiers::NONE);
+            h.steps(30);
+        };
+        let mid = |h: &Harness, id: u32| {
+            let f = h.st.doc.feature(id).unwrap();
+            h.screen_of((f.origin + DVec3::Y * f.prim.height() * 0.5).as_vec3())
+        };
+        let strip = |h: &Harness| h.ctx.memory(|m| m.area_rect(egui::Id::new("op-pop")));
+        let row = |h: &Harness, label: &str| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::SLIDER_ROW, label.to_string()))));
+        let dims = |h: &Harness, ids: &[u32]| -> Vec<[f64; 3]> {
+            ids.iter()
+                .map(|id| match h.st.doc.feature(*id).unwrap().prim {
+                    Prim::Box { x, y, z } | Prim::Profile { x, y, z } => [x, y, z],
+                    Prim::Cylinder { radius, height } => [radius, height, radius],
+                    _ => [0.0; 3],
+                })
+                .collect()
+        };
+        let all = |v: &[[f64; 3]], k: usize, want: f64| v.iter().all(|d| (d[k] - want).abs() < 1e-6);
+        // 1. the four posts
+        let p0 = mid(&h, posts[0]);
+        click(&mut h, none, p0);
+        eprintln!("  one post picked: {} selected, the card of several {}", h.st.selection.len(), h.st.shapes_together().len());
+        for id in &posts[1..] {
+            let p = mid(&h, *id);
+            click(&mut h, shift, p);
+        }
+        h.steps(3);
+        let n = h.st.shapes_together().len();
+        eprintln!("  {} four posts picked: {} selected, the card's shapes {n}, the strip {:?}", if n == 4 && strip(&h).is_some() { "ok" } else { "!!" }, h.st.selection.len(), strip(&h).map(|r| r.size()));
+        h.shot("shapes-many/01-four-posts-mixed");
+        // 2. Height typed: all four
+        let undo0 = h.st.undo_labels().len();
+        match row(&h, "Height") {
+            Some(r) => {
+                let field = pos2(r.max.x - 39.0, r.min.y + 13.0);
+                h.click(field);
+                h.steps(2);
+                // (the cursor at the text's end, wherever the click put it)
+                h.key_now(egui::Key::End);
+                for _ in 0..8 {
+                    h.key(egui::Key::Backspace);
+                }
+                h.type_text("24");
+                h.key(egui::Key::Enter);
+                h.settle();
+                let d = dims(&h, &posts);
+                eprintln!("  {} Height typed 24: {:?}, undo steps + {}", if all(&d, 1, 24.0) { "ok" } else { "!!" }, d.iter().map(|x| x[1]).collect::<Vec<_>>(), h.st.undo_labels().len() - undo0);
+            }
+            None => eprintln!("  !! no Height row"),
+        }
+        h.shot("shapes-many/02-height-typed");
+        // 3. Width by its slider, held and dragged: one undo step
+        let undo1 = h.st.undo_labels().len();
+        match row(&h, "Width") {
+            Some(r) => {
+                let at = |t: f32| pos2(r.min.x + 5.0 + t * (r.width() - 10.0), r.max.y - 11.0);
+                let s0 = strip(&h);
+                h.press(at(0.6), true);
+                let mut seen = vec![];
+                for i in 1..=10 {
+                    h.move_to(at(0.6 + 0.03 * i as f32));
+                    h.steps(2);
+                    seen.push(dims(&h, &posts)[0][0]);
+                }
+                h.shot("shapes-many/03-width-held");
+                let moved = strip(&h).zip(s0).map(|(a, b)| a.min - b.min);
+                h.press(at(0.9), false);
+                h.settle();
+                let d = dims(&h, &posts);
+                let w = d[0][0];
+                eprintln!("  {} Width dragged: {:?} then {:?}, undo steps + {} {:?}, the strip moved {moved:?}", if all(&d, 0, w) && (w - 6.0).abs() > 0.5 && h.st.undo_labels().len() == undo1 + 1 { "ok" } else { "!!" }, seen, d.iter().map(|x| x[0]).collect::<Vec<_>>(), h.st.undo_labels().len() - undo1, h.st.undo_labels().last());
+            }
+            None => eprintln!("  !! no Width row"),
+        }
+        h.shot("shapes-many/04-width-set");
+        // 4. Sub on all of them, then Ctrl + Z
+        if let Some(r) = row(&h, "Width") {
+            // (Add / Sub / Intersect is the row just above Width)
+            let sub = pos2(r.center().x, r.min.y - 18.0);
+            h.click(sub);
+            h.settle();
+            let ops: Vec<Op> = posts.iter().map(|id| h.st.doc.feature(*id).unwrap().op).collect();
+            eprintln!("  {} Sub clicked: {ops:?}", if ops.iter().all(|o| *o == Op::Carve) { "ok" } else { "!!" });
+            h.shot("shapes-many/05-sub");
+            h.hold(Modifiers::CTRL);
+            h.key(egui::Key::Z);
+            h.hold(none);
+            h.settle();
+            let ops: Vec<Op> = posts.iter().map(|id| h.st.doc.feature(*id).unwrap().op).collect();
+            eprintln!("  {} Ctrl + Z: {ops:?}, still {} picked", if ops.iter().all(|o| *o == Op::Add) { "ok" } else { "!!" }, h.st.selection.len());
+        }
+        // 5. the two pins: Radius and Height
+        let (a, b) = (mid(&h, c1), mid(&h, c2));
+        click(&mut h, none, a);
+        click(&mut h, shift, b);
+        h.steps(3);
+        let two = h.st.shapes_together();
+        eprintln!("  {} two pins: the card's shapes {:?}", if two.len() == 2 && two.contains(&c1) && two.contains(&c2) { "ok" } else { "!!" }, two);
+        h.shot("shapes-many/06-two-pins");
+        if let Some(r) = row(&h, "Radius").filter(|_| two.len() == 2) {
+            let field = pos2(r.max.x - 39.0, r.min.y + 13.0);
+            h.click(field);
+            h.steps(2);
+            // (the cursor at the text's end, wherever the click put it)
+            h.key_now(egui::Key::End);
+            for _ in 0..8 {
+                h.key(egui::Key::Backspace);
+            }
+            h.type_text("3");
+            h.key(egui::Key::Enter);
+            h.settle();
+            let d = dims(&h, &[c1, c2]);
+            eprintln!("  {} Radius typed 3: {:?}, heights kept {:?}", if all(&d, 0, 3.0) && d[0][1] == 12.0 && d[1][1] == 18.0 { "ok" } else { "!!" }, d.iter().map(|x| x[0]).collect::<Vec<_>>(), d.iter().map(|x| x[1]).collect::<Vec<_>>());
+        } else {
+            eprintln!("  !! no Radius row");
+        }
+        h.shot("shapes-many/07-pins-radius");
+        // 6. a post and a pin: Height only
+        // (nothing selected first: the selection's small bar lay over the post)
+        h.st.selection.clear();
+        h.steps(3);
+        let (a, b) = (mid(&h, posts[0]), mid(&h, c1));
+        click(&mut h, none, a);
+        click(&mut h, shift, b);
+        h.steps(3);
+        // (rows kept from the frames before are not this card's: the card
+        // is asked by what it holds)
+        let f: Vec<&str> = h.st.shapes_together().iter().map(|id| h.st.doc.feature(*id).unwrap().prim.kind().label()).collect();
+        eprintln!("  {} a post and a pin: {f:?}", if f.len() == 2 { "ok" } else { "!!" });
+        h.shot("shapes-many/08-post-and-pin");
+        if let Some(r) = row(&h, "Height").filter(|_| f.len() == 2) {
+            let field = pos2(r.max.x - 39.0, r.min.y + 13.0);
+            h.click(field);
+            h.steps(2);
+            // (the cursor at the text's end, wherever the click put it)
+            h.key_now(egui::Key::End);
+            for _ in 0..8 {
+                h.key(egui::Key::Backspace);
+            }
+            h.type_text("15");
+            h.key(egui::Key::Enter);
+            h.settle();
+            let d = dims(&h, &[posts[0], c1]);
+            eprintln!("  {} Height typed 15 on both: {:?}, the pin's radius kept {}", if all(&d, 1, 15.0) && d[1][0] == 3.0 { "ok" } else { "!!" }, d.iter().map(|x| x[1]).collect::<Vec<_>>(), d[1][0]);
+        }
+        // 7. a whole Object of several shapes (the test part): its name,
+        // Add / Sub / Intersect mixed, Height
+        eprintln!("  errors {:?}", h.st.model.as_ref().map(|m| m.errors.clone()));
+        eprintln!("  undo steps: {:?}", h.st.undo_labels());
+        h.reset(test_part(), "Test part");
+        h.key_now(egui::Key::Num4);
+        let p = h.screen_of(Vec3::new(-12.0, 7.0, 15.0));
+        click(&mut h, none, p);
+        h.steps(3);
+        eprintln!("  the test part clicked: {} selected, the card's shapes {}, the strip {:?}", h.st.selection.len(), h.st.shapes_together().len(), strip(&h).map(|r| r.size()));
+        h.shot("shapes-many/09-whole-object");
+        // 7. whole model errors, the undo list
+        eprintln!("  errors {:?}", h.st.model.as_ref().map(|m| m.errors.clone()));
+        eprintln!("  undo steps: {:?}", h.st.undo_labels());
+    }
+
     if want("inset-curved") {
         // Inset on curved faces (Romain 23 nov., 22 h 05: "Si possible que
         // le Inset fonctionne sur face courbé"): the Boss's side clicked

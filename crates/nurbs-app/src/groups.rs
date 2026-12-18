@@ -54,22 +54,23 @@ impl AppState {
     }
 
     /// A click on a shape in Object mode (the view, the outliner): a closed
-    /// group's shape takes the group; Shift / Ctrl adds or takes away, the
-    /// whole group at once.
-    pub fn click_shape(&mut self, id: Option<FeatureId>, add: bool) {
+    /// group's shape takes the group, a shape its whole Object; with
+    /// Maya's combos (`select::Combo`: plain takes it alone, Shift toggles
+    /// it, Ctrl takes it away, Ctrl + Shift adds it), the whole group or
+    /// Object at once.
+    pub fn click_shape(&mut self, id: Option<FeatureId>, shift: bool, ctrl: bool) {
+        use crate::select::Combo;
         let ids = id.map(|id| self.pick_ids(id)).unwrap_or_default();
-        if ids.len() < 2 {
-            self.select(id, add);
-            return;
-        }
-        if !add {
-            self.selection = ids;
-        } else if ids.iter().all(|i| self.selection.contains(i)) {
-            self.selection.retain(|s| !ids.contains(s));
-        } else {
-            for i in ids {
-                if !self.selection.contains(&i) {
-                    self.selection.push(i);
+        let all_in = !ids.is_empty() && ids.iter().all(|i| self.selection.contains(i));
+        match Combo::of(shift, ctrl) {
+            Combo::Replace => self.selection = ids,
+            Combo::Remove => self.selection.retain(|s| !ids.contains(s)),
+            Combo::Toggle if all_in => self.selection.retain(|s| !ids.contains(s)),
+            Combo::Toggle | Combo::Add => {
+                for i in ids {
+                    if !self.selection.contains(&i) {
+                        self.selection.push(i);
+                    }
                 }
             }
         }

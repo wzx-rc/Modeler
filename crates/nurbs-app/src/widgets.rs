@@ -301,6 +301,11 @@ pub fn value_field(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32
     resp
 }
 
+/// The key under which an operation window's `slider_row` keeps its rect
+/// (label and field on its first 24 points, the slider on its last 22),
+/// with its label: `Id::new((SLIDER_ROW, label.to_string()))`.
+pub const SLIDER_ROW: &str = "slider-row";
+
 /// label · slider · value. Returns (changed, gesture started).
 pub fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, suffix: &str) -> (bool, bool) {
     let mut out = (false, false);
@@ -316,7 +321,7 @@ pub fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeI
         // went to the top of the next column, away from its label
         let w = ui.available_width();
         let h = 2.0 + 22.0 + ui.spacing().item_spacing.y + 22.0;
-        ui.allocate_ui_with_layout(vec2(w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+        let block = ui.allocate_ui_with_layout(vec2(w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_size(vec2(w, h));
             ui.add_space(2.0);
             ui.horizontal(|ui| {
@@ -336,6 +341,10 @@ pub fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeI
                 out.1 = true;
             }
         });
+        // where the row is, by its label: the harness presses the strip's
+        // sliders and fields by name (`SLIDER_ROW`)
+        let rect = block.response.rect;
+        ui.data_mut(|d| d.insert_temp(Id::new((SLIDER_ROW, label.to_string())), rect));
         *v = v.clamp(min, max);
         return out;
     }

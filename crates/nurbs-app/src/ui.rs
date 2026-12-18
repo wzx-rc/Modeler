@@ -3624,8 +3624,31 @@ fn context_bar_at(st: &AppState) -> Option<egui::Pos2> {
     Some(pos2(((x0 + x1) * 0.5).clamp(vr[0] + 120.0, (vr[2] - 120.0).max(vr[0] + 120.0)), (top - 16.0).clamp(vr[1] + room, (vr[3] - 40.0).max(vr[1] + room))))
 }
 
+/// The docked operation strip as drawn this pass or the one before
+/// (`op_window`, `poly_dock`).
+fn dock_rect(ctx: &egui::Context) -> Option<Rect> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<(Rect, u64)>(Id::new("dock-rect"))).filter(|(_, p)| pass.saturating_sub(*p) <= 1).map(|(r, _)| r)
+}
+
+/// The selection bar's place kept clear of the docked operation strip:
+/// just under it when they would meet (a selection whose top is near the
+/// view's top: the bar's icons were half under the strip).
+fn context_bar_place(ctx: &egui::Context, st: &AppState) -> Option<egui::Pos2> {
+    let mut at = context_bar_at(st)?;
+    if let Some(r) = dock_rect(ctx) {
+        // the bar: about 36 points high above `at`, up to 190 each side;
+        // a group's bar goes above it
+        let above = if st.shown_group().is_some() { 78.0 } else { 36.0 };
+        if at.y - above < r.max.y + 6.0 && at.x + 190.0 > r.min.x && at.x - 190.0 < r.max.x {
+            at.y = (r.max.y + 6.0 + above).min((st.view_rect[3] - 40.0).max(at.y));
+        }
+    }
+    Some(at)
+}
+
 fn context_bar(ctx: &egui::Context, st: &mut AppState) {
-    let Some(at) = context_bar_at(st) else { return };
+    let Some(at) = context_bar_place(ctx, st) else { return };
     egui::Area::new(Id::new("ctx-bar")).order(Order::Middle).pivot(Align2::CENTER_BOTTOM).fixed_pos(at).show(ctx, |ui| {
         island().inner_margin(Margin::same(3)).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -3773,7 +3796,7 @@ fn group_bar(ctx: &egui::Context, st: &mut AppState) {
     let vr = st.view_rect;
     let mut at = pos2(((x0 + x1) * 0.5).clamp(vr[0] + 130.0, vr[2] - 130.0), (top - 14.0).clamp(vr[1] + 84.0, vr[3] - 82.0));
     // above the selection's own bar when they would meet
-    if let Some(b) = context_bar_at(st) {
+    if let Some(b) = context_bar_place(ctx, st) {
         if (b.x - at.x).abs() < 250.0 && (b.y - at.y).abs() < 42.0 || (b.x - at.x).abs() < 250.0 && at.y > b.y {
             at.y = b.y - 42.0;
         }
@@ -3844,6 +3867,8 @@ enum OpPop {
     Tool,
     /// Two closed curves or more picked: Union, Subtract, Intersect.
     Curves,
+    /// Two plain shapes or more picked in Object mode: set together.
+    Shapes,
     /// The Poly tab's Bevel under way or just made.
     PolyBevel,
 }
@@ -3890,6 +3915,10 @@ fn op_pop(st: &AppState) -> Option<OpPop> {
             return Some(OpPop::Step(f.id));
         }
     }
+    // several plain shapes: what they share, set on all of them
+    if st.shapes_together().len() > 1 {
+        return Some(OpPop::Shapes);
+    }
     let f = st.single()?;
     Some(if !f.is_solid() || f.is_path() || f.loft.is_some() { OpPop::Step(f.id) } else { OpPop::Shape(f.id) })
 }
@@ -3929,6 +3958,7 @@ fn op_anchor(st: &AppState, k: OpPop) -> Option<Rect> {
             let pts = crate::meshes::world_points(f);
             b.faces.iter().filter_map(|fi| m.faces.get(*fi as usize)).flat_map(|q| q.iter().filter_map(|v| pts.get(*v as usize).map(|p| p.as_dvec3()))).collect()
         }
+        OpPop::Shapes => st.selection.iter().filter_map(|id| st.doc.feature(*id)).map(|f| f.origin).collect(),
         OpPop::Curves => st.selection.iter().filter_map(|id| st.doc.feature(*id)).flat_map(|f| st.curve_lines(f).concat()).collect(),
         OpPop::Tool => {
             let vr = st.view_rect;
@@ -4101,6 +4131,7 @@ fn op_subject(st: &AppState, k: OpPop) -> String {
         OpPop::Faces => format!("Faces {:?}", st.face_sel.first().map(|f| f.tag)),
         OpPop::Verts => format!("Verts {:?}", st.vert_sel.first().map(|v| (*v * 100.0).round())),
         OpPop::Curves => format!("Curves {:?}", st.selection.first()),
+        OpPop::Shapes => format!("Shapes {:?}", st.selection.first()),
         OpPop::Tool => format!("Tool {:?}", st.tool),
         _ => format!("{k:?}"),
     }
@@ -4302,7 +4333,7 @@ fn op_window(ctx: &egui::Context, st: &mut AppState) {
     let at = dock_at(ctx, st, "op-pop", OP_W);
     let dock_h = op_dock_h(ctx, st, at, &format!("{:?}", op_subject(st, k)));
     set_op_style(ctx, true);
-    egui::Area::new(Id::new("op-pop")).order(Order::Foreground).fade_in(false).fixed_pos(at).show(ctx, |ui| {
+    let area = egui::Area::new(Id::new("op-pop")).order(Order::Foreground).fade_in(false).fixed_pos(at).show(ctx, |ui| {
         op_island().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
             let layout = egui::Layout::top_down(egui::Align::Min).with_main_wrap(true);
             ui.allocate_ui_with_layout(vec2(OP_COL, dock_h), layout, |ui| {
@@ -4315,6 +4346,7 @@ fn op_window(ctx: &egui::Context, st: &mut AppState) {
                     vertex_card(ui, st);
                 }
                 OpPop::Curves => combine_card(ui, st),
+                OpPop::Shapes => shapes_card(ui, st),
                 OpPop::PolyBevel => poly_bevel_card(ui, st),
                 OpPop::Step(id) => {
                     let Some(f) = st.doc.feature(id).cloned() else { return };
@@ -4376,6 +4408,8 @@ fn op_window(ctx: &egui::Context, st: &mut AppState) {
         });
     });
     set_op_style(ctx, false);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(Id::new("dock-rect"), (area.response.rect, pass)));
 }
 
 /// The Poly tab's cards in the docked operation window (the common
@@ -4395,6 +4429,8 @@ fn poly_dock(ctx: &egui::Context, st: &mut AppState) {
         });
     });
     crate::scope::mark(ctx, area.response.rect.shrink(4.0), name);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(Id::new("dock-rect"), (area.response.rect, pass)));
 }
 
 /// A step made after a Mirror: on both sides (the kernel makes its image
@@ -5614,8 +5650,9 @@ fn tree_row(ui: &mut Ui, st: &mut AppState, f: &Feature, ops: usize, focused: bo
             // a shape of an Object: into it, that shape alone
             st.enter_object(f.id);
         } else if f.is_solid() {
-            // (a closed group's shape: the whole group)
-            st.click_shape(Some(f.id), add);
+            // (a closed group's shape: the whole group; a list's Shift or
+            // Ctrl + click: one more or one less)
+            st.click_shape(Some(f.id), add, false);
         } else {
             st.select(Some(f.id), add);
         }
@@ -6450,6 +6487,120 @@ fn feature_edit(st: &mut AppState, id: FeatureId, label: &str, started: bool, f:
             f(x);
         }
     });
+}
+
+/// `feature_edit` for several features: one live edit, the same change
+/// made on each.
+fn features_edit(st: &mut AppState, ids: &[FeatureId], label: &str, started: bool, f: impl Fn(&mut Feature)) {
+    if started {
+        st.end_live();
+        st.begin_live(label);
+    } else if !st.is_live() {
+        st.begin_live(label);
+    }
+    st.live(|d| {
+        for id in ids {
+            if let Some(x) = d.feature_mut(*id) {
+                f(x);
+            }
+        }
+    });
+}
+
+/// Several plain shapes picked in Object mode (`AppState::shapes_together`,
+/// plan point 79; the SDF tab's `sdf_many_rows` for NURBS shapes): what
+/// they share, set on all of them. The last one picked gives the values
+/// shown (a row whose values differ says so); a change goes to every
+/// shape: Add / Sub / Intersect, the sizes when they are of one kind (all
+/// boxes and sketches, or all cylinders), else their height. One undo
+/// step per gesture.
+fn shapes_card(ui: &mut Ui, st: &mut AppState) {
+    let ids = st.shapes_together();
+    let feats: Vec<Feature> = ids.iter().filter_map(|id| st.doc.feature(*id).cloned()).collect();
+    let Some(lead) = feats.last().cloned() else { return };
+    let n = feats.len();
+    let any_down = ui.input(|i| i.pointer.any_down());
+    // one whole Object: its name
+    let count = format!("{n} shapes");
+    match st.whole_objects_of(&ids).as_slice() {
+        [(o, _)] if o.members.len() == n => op_title(ui, &o.name, &count),
+        _ => op_title(ui, &count, ""),
+    }
+    const NAMED: usize = 6;
+    let mut line = feats.iter().take(NAMED).map(|f| f.name.clone()).collect::<Vec<_>>().join(" · ");
+    if n > NAMED {
+        line.push_str(&format!(" · + {} more", n - NAMED));
+    }
+    let g = ui.painter().layout(line, regular(11.5), TEXT2(), ui.available_width());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y + 4.0), Sense::hover());
+    ui.painter().galley(pos2(r.min.x, r.min.y + 2.0), g, TEXT2());
+
+    // (no section titles: in the strip's wrapping columns a title was
+    // left alone at the foot of a column, its rows in the next one)
+    ui.add_space(2.0);
+    let same = feats.iter().all(|f| f.op == lead.op);
+    let items = [(Some(Op::Add), "Add", accent()), (Some(Op::Carve), "Sub", carve()), (Some(Op::Intersect), "Intersect", intersect())];
+    if let Some(Some(op)) = segmented(ui, &items, if same { Some(lead.op) } else { None }, 28.0) {
+        st.set_ops(&ids, op);
+    }
+
+    // a frozen solid scales as a whole and a cable has its own settings:
+    // with one of them picked, no size is shared
+    let sized = feats.iter().all(|f| f.frozen.is_none() && f.cable.is_none());
+    let boxes = sized && feats.iter().all(|f| matches!(f.prim, Prim::Box { .. } | Prim::Profile { .. }));
+    let cyls = sized && feats.iter().all(|f| matches!(f.prim, Prim::Cylinder { .. }));
+    // a row whose values differ says so by its value (painted over the
+    // row: the row's label, so its slider's id, stays while it is dragged)
+    let row = |ui: &mut Ui, label: &str, val: &mut f32, range: std::ops::RangeInclusive<f32>, of: &dyn Fn(&Feature) -> f64| {
+        let (top, w) = (ui.cursor().min, ui.available_width());
+        let out = slider_row(ui, label, val, range, 0.1, "mm");
+        let v = of(&lead);
+        if feats.iter().any(|f| (of(f) - v).abs() > 1e-6) {
+            ui.painter().text(pos2(top.x + w - 78.0 - 12.0, top.y + 13.0), Align2::RIGHT_CENTER, "mixed", regular(11.0), TEXT2());
+        }
+        out
+    };
+    if boxes {
+        let dims = |f: &Feature| match f.prim {
+            Prim::Box { x, y, z } | Prim::Profile { x, y, z } => [x, y, z],
+            _ => [0.0; 3],
+        };
+        for (k, label) in [(0, "Width"), (1, "Height"), (2, "Depth")] {
+            let mut val = dims(&lead)[k] as f32;
+            let (ch, start) = row(ui, label, &mut val, 0.1..=2000.0, &|f| dims(f)[k]);
+            if ch {
+                features_edit(st, &ids, "Size", start, |g| {
+                    if let Prim::Box { x, y, z } | Prim::Profile { x, y, z } = &mut g.prim {
+                        *[x, y, z][k] = val.max(0.1) as f64;
+                    }
+                });
+            }
+        }
+    } else if sized {
+        if cyls {
+            let radius = |f: &Feature| match f.prim {
+                Prim::Cylinder { radius, .. } => radius,
+                _ => 0.0,
+            };
+            let mut r = radius(&lead) as f32;
+            let (ch, start) = row(ui, "Radius", &mut r, 0.05..=1000.0, &radius);
+            if ch {
+                features_edit(st, &ids, "Radius", start, |g| {
+                    if let Prim::Cylinder { radius, .. } = &mut g.prim {
+                        *radius = r.max(0.05) as f64;
+                    }
+                });
+            }
+        }
+        let mut h = lead.prim.height() as f32;
+        let (ch, start) = row(ui, "Height", &mut h, 0.1..=2000.0, &|f| f.prim.height());
+        if ch {
+            features_edit(st, &ids, "Height", start, |g| g.prim.set_height(h.max(0.1) as f64));
+        }
+    }
+    if !any_down && st.is_live() && !st.gesture_live() {
+        st.end_live();
+    }
 }
 
 

@@ -12,6 +12,10 @@
 //!   the six balls come out one by one, release on one to give it.
 //! - Not while a gesture is live, nor with the Knife (its right click ends
 //!   the cut).
+//! - Three menus, as Maya's and as the Poly and SDF tabs' (Romain 18 Dec.:
+//!   the common base the Forme tab lacked): the right button alone the
+//!   modes, Shift + right the tools of the mode (`Ctx::Tools`), Ctrl +
+//!   right what is picked converted to another mode (`Ctx::Convert`).
 //!
 //! The items are listed in `items()`: change them there.
 
@@ -50,6 +54,16 @@ pub enum Ctx {
     Step(FeatureId),
     Edge,
     Face,
+    /// Shift + right in the Forme tab: the tools of the mode on what is
+    /// picked (Object: the boolean, Knife, Shell, Mirror, Array, Duplicate;
+    /// Edge: Fillet, Chamfer, Edge loop…; Face: Extrude, Inset, Bridge…).
+    Tools,
+    /// Shift + right on the selected operation's faces (a fillet, an
+    /// inset…): on / off, back to it, delete.
+    StepTools(FeatureId),
+    /// Ctrl + right in the Forme tab: what is picked converted to another
+    /// mode.
+    Convert,
     Empty,
 }
 
@@ -58,7 +72,9 @@ impl Ctx {
         match self {
             Ctx::Shape(_) | Ctx::SdfShape(..) | Ctx::SdfTools(..) => "Shape",
             Ctx::SdfConvert(..) => "Convert",
-            Ctx::Step(_) => "Operation",
+            Ctx::Step(_) | Ctx::StepTools(_) => "Operation",
+            Ctx::Tools => "Tools",
+            Ctx::Convert => "Convert",
             Ctx::Edge => "Edges",
             Ctx::Face => "Faces",
             Ctx::Empty => "Scene",
@@ -113,6 +129,17 @@ pub enum Act {
     /// back to a box.
     SdfReset,
     SdfBox,
+    /// The Forme tab's tools menu: the Knife armed, a Shell, the selected
+    /// shapes' own symmetry (else the scene's Mirror), an Array, the
+    /// selected shapes made Add / Sub / Intersect, the two picked faces
+    /// bridged, the picked edges' loops.
+    Knife,
+    Shell,
+    MirrorPicked,
+    Array,
+    SetOp(Op),
+    Bridge,
+    Loop,
 }
 
 pub struct Item {
@@ -211,6 +238,82 @@ pub fn items(st: &AppState, ctx: Ctx) -> Vec<Item> {
         }
     }
     match ctx {
+        // Shift + right: the tools of the mode, laid out as the Poly tab's
+        // where they are the same tool (Extrude up and Inset right on
+        // faces, the Knife up right, Bridge down, Sub down and Add left on
+        // an object)
+        Ctx::Tools => match st.sel_mode {
+            SelMode::Object => {
+                let op = st.selection.iter().filter_map(|id| st.doc.feature(*id)).find(|f| f.is_solid()).map(|f| f.op);
+                vec![
+                    it(0, "Knife", false, Act::Knife),
+                    it(1, "Shell", false, Act::Shell),
+                    it(2, "Mirror", st.target_sym().is_some(), Act::MirrorPicked),
+                    it(3, "Array", false, Act::Array),
+                    it(4, "Sub", op == Some(Op::Carve), Act::SetOp(Op::Carve)),
+                    it(5, "Intersect", op == Some(Op::Intersect), Act::SetOp(Op::Intersect)),
+                    it(6, "Add", op == Some(Op::Add), Act::SetOp(Op::Add)),
+                    it(7, "Duplicate", false, Act::Duplicate),
+                ]
+            }
+            SelMode::Edge => {
+                let mut v = vec![
+                    it(0, "Fillet", false, Act::Fillet),
+                    it(1, "Knife", false, Act::Knife),
+                    it(2, "Chamfer", false, Act::Chamfer),
+                    it(4, "Edge loop", false, Act::Loop),
+                    it(5, "Delete", false, Act::Delete),
+                    it(7, "Deselect", false, Act::Deselect),
+                ];
+                if !st.border_edges_picked().is_empty() {
+                    v.push(it(3, "Fill hole", false, Act::FillHole));
+                }
+                if st.reference.is_some() {
+                    v.push(it(6, "Fit to scan", false, Act::FitScan));
+                }
+                v
+            }
+            SelMode::Face => vec![
+                it(0, "Extrude", false, Act::Extrude),
+                it(1, "Knife", false, Act::Knife),
+                it(2, "Inset", false, Act::Inset),
+                it(3, "Shell", false, Act::Shell),
+                it(4, "Bridge", false, Act::Bridge),
+                it(5, "Delete", false, Act::Delete),
+                it(6, "Duplicate", false, Act::Duplicate),
+                it(7, "Deselect", false, Act::Deselect),
+            ],
+            SelMode::Vertex => {
+                let mut v = vec![it(0, "Fillet", false, Act::Fillet), it(1, "Knife", false, Act::Knife), it(7, "Deselect", false, Act::Deselect)];
+                // a sketch's or a path's corner: its chamfer too
+                if st.profile_corner_state().is_some() {
+                    v.push(it(2, "Chamfer", false, Act::Chamfer));
+                }
+                v
+            }
+        },
+        Ctx::StepTools(id) => {
+            let on = st.doc.feature(id).map(|f| f.visible).unwrap_or(true);
+            vec![
+                it(0, if on { "Turn off" } else { "Turn on" }, false, Act::TurnOff),
+                it(2, "Back to here", false, Act::Marker),
+                it(4, "Frame", false, Act::Frame),
+                it(5, "Delete", false, Act::Delete),
+            ]
+        }
+        // Ctrl + right: Maya's Convert Selection
+        Ctx::Convert => {
+            let mut v = vec![
+                it(0, "To Edges", false, Act::Convert(SelMode::Edge)),
+                it(1, "To Object", false, Act::Convert(SelMode::Object)),
+                it(4, "To Faces", false, Act::Convert(SelMode::Face)),
+                it(6, "To Vertices", false, Act::Convert(SelMode::Vertex)),
+            ];
+            if st.sel_mode == SelMode::Edge {
+                v.push(it(2, "To Edge Loop", false, Act::Loop));
+            }
+            v
+        }
         // on the part, the four modes and the materials, as in Maya
         // (Romain 23 nov., 21 h 03: "Vertex : Gauche, Face : Bas, Edge :
         // haut, Matériau : Droite"), Object NE
@@ -263,15 +366,27 @@ fn run(st: &mut AppState, act: Act, ctx: Ctx, at: [f32; 2]) {
             }
         }
         Act::Duplicate => st.duplicate_selected(),
-        Act::Fillet | Act::Chamfer => {
-            let chamfer = act == Act::Chamfer;
-            st.round_chamfer = chamfer;
-            if !st.edge_sel.is_empty() {
-                st.set_round(1.0, chamfer, true);
-                st.end_live();
-                st.edge_sel.clear();
+        // as Ctrl + F and Ctrl + B: one step on all that is picked
+        Act::Fillet => st.make_fillet(),
+        Act::Chamfer => st.make_bevel(),
+        Act::Knife => st.arm_knife(Tool::Knife),
+        Act::Shell => {
+            st.add_shell();
+        }
+        Act::MirrorPicked => st.mirror_selected(),
+        Act::Array => {
+            st.add_array();
+        }
+        Act::SetOp(op) => {
+            let ids: Vec<FeatureId> = st.selection.iter().copied().filter(|id| st.doc.feature(*id).map(|f| f.is_solid()).unwrap_or(false)).collect();
+            if !ids.is_empty() {
+                st.set_ops(&ids, op);
             }
         }
+        Act::Bridge => {
+            st.add_bridge();
+        }
+        Act::Loop => st.loops_of_picked(),
         Act::FitScan => {
             st.fit_round_to_scan();
             st.edge_sel.clear();
@@ -291,7 +406,8 @@ fn run(st: &mut AppState, act: Act, ctx: Ctx, at: [f32; 2]) {
             st.sdf_faces.clear();
             st.sdf_cells.clear();
         }
-        Act::Convert(m) => st.sdf_convert(m),
+        // (the SDF tab's parts through the same call)
+        Act::Convert(m) => st.convert_selection(m),
         Act::SdfEdgeKind(chamfer) => {
             st.sdf_chamfer = chamfer;
             let all = st.sdf_edges.clone();
@@ -346,7 +462,7 @@ fn run(st: &mut AppState, act: Act, ctx: Ctx, at: [f32; 2]) {
         Act::Place(k) => st.arm(k),
         Act::Snap => st.settings.snap = !st.settings.snap,
         Act::TurnOff => match ctx {
-            Ctx::Step(id) => st.toggle_op(id),
+            Ctx::Step(id) | Ctx::StepTools(id) => st.toggle_op(id),
             Ctx::SdfShape(id, n) | Ctx::SdfTools(id, n) | Ctx::SdfConvert(id, n) => st.toggle_item(crate::common::Item::Shape(id, n)),
             _ => {}
         },
@@ -356,7 +472,7 @@ fn run(st: &mut AppState, act: Act, ctx: Ctx, at: [f32; 2]) {
             st.sdf_edit_node(&format!("Make it {}", m.label()), |n| n.combine.mode = m);
         }
         Act::Marker => {
-            if let Ctx::Step(id) = ctx {
+            if let Ctx::Step(id) | Ctx::StepTools(id) = ctx {
                 if let Some(el) = st.owner_of(id) {
                     let n = st.element_ops(el).iter().position(|x| *x == id).map(|i| i + 1).unwrap_or(0);
                     st.set_marker(el, n);
@@ -450,13 +566,16 @@ fn context_at(st: &mut AppState, p: [f32; 2], shift: bool, ctrl: bool) -> Ctx {
         }
         return Ctx::Empty;
     }
+    if st.workspace == crate::workspace::Workspace::Forme && (shift || ctrl) {
+        return forme_context(st, p, ctrl);
+    }
     match st.sel_mode {
         SelMode::Edge => {
             if let Some(e) = st.pick_edge(p) {
                 let r = st.edge_ref(e);
                 let picked = r.map(|r| st.edge_sel.iter().any(|x| x.key() == r.key() && x.at.distance(r.at) < 1e-3)).unwrap_or(false);
                 if !picked {
-                    st.click_edge(Some(e), false);
+                    st.click_edge(Some(e), false, false);
                 }
                 return Ctx::Edge;
             }
@@ -465,7 +584,7 @@ fn context_at(st: &mut AppState, p: [f32; 2], shift: bool, ctrl: bool) -> Ctx {
             if let Some(h) = st.pick_at(p) {
                 let picked = st.face_sel.iter().any(|x| st.model_face_of(x) == Some(h.face));
                 if !picked {
-                    st.click_face(Some(p), false);
+                    st.click_face(Some(p), false, false);
                 }
                 if !st.face_sel.is_empty() {
                     return Ctx::Face;
@@ -491,6 +610,64 @@ fn context_at(st: &mut AppState, p: [f32; 2], shift: bool, ctrl: bool) -> Ctx {
             }
         }
         None => Ctx::Empty,
+    }
+}
+
+/// The Forme tab's Shift + right (the mode's tools) and Ctrl + right
+/// (convert): what is under the pointer is picked first as a click would,
+/// unless it is already part of what is picked (the menu then works on all
+/// of it). With nothing under the pointer and nothing picked, the scene's
+/// menu.
+fn forme_context(st: &mut AppState, p: [f32; 2], convert: bool) -> Ctx {
+    let mut step = None;
+    match st.sel_mode {
+        SelMode::Vertex => {
+            if let Some(v) = st.pick_vertex(p) {
+                if !st.vert_sel.iter().any(|q| q.distance(v) < 1e-3) {
+                    st.click_vertex(Some(v), false, false);
+                }
+            }
+        }
+        SelMode::Edge => {
+            if let Some(e) = st.pick_edge(p) {
+                let r = st.edge_ref(e);
+                let picked = r.map(|r| st.edge_sel.iter().any(|x| x.key() == r.key() && x.at.distance(r.at) < 1e-3)).unwrap_or(false);
+                if !picked {
+                    st.click_edge(Some(e), false, false);
+                }
+            }
+        }
+        SelMode::Face => {
+            if let Some(h) = st.pick_at(p) {
+                if !st.face_sel.iter().any(|x| st.model_face_of(x) == Some(h.face)) {
+                    st.click_face(Some(p), false, false);
+                }
+            }
+        }
+        SelMode::Object => {
+            let under = st.pick_path(p).or_else(|| st.pick_at(p).and_then(|h| st.feature_of_face(h.face)));
+            if let Some(id) = under {
+                // the selected operation's own faces: its menu
+                let own = st.single().map(|f| f.id == id && !f.is_solid()).unwrap_or(false);
+                if own {
+                    step = Some(id);
+                } else {
+                    // its element, whole (a closed group, an Object), as a
+                    // click takes it
+                    let el = st.element_of(id);
+                    if !st.selection.contains(&el) {
+                        st.click_shape(Some(el), false, false);
+                    }
+                }
+            }
+        }
+    }
+    let nothing = st.selection.is_empty() && st.edge_sel.is_empty() && st.face_sel.is_empty() && st.vert_sel.is_empty();
+    match (nothing, convert, step) {
+        (true, ..) => Ctx::Empty,
+        (_, true, _) => Ctx::Convert,
+        (_, _, Some(id)) => Ctx::StepTools(id),
+        _ => Ctx::Tools,
     }
 }
 

@@ -47,12 +47,14 @@ impl AppState {
         self.face_sel.iter().filter_map(|r| self.model_face_of(r)).collect()
     }
 
-    /// A click in Face mode on a face (or on nothing): picks it, or adds
-    /// it / takes it away (Shift / Ctrl).
-    pub fn click_face(&mut self, at: Option<[f32; 2]>, add: bool) {
+    /// A click in Face mode on a face (or on nothing), with Maya's combos
+    /// (`select::Combo`: plain picks it alone, Shift toggles it, Ctrl takes
+    /// it away, Ctrl + Shift adds it).
+    pub fn click_face(&mut self, at: Option<[f32; 2]>, shift: bool, ctrl: bool) {
+        let how = crate::select::Combo::of(shift, ctrl);
         let hit = at.and_then(|p| self.pick_at(p));
         let Some(r) = hit.and_then(|h| self.face_ref(h.face, h.point.as_dvec3())) else {
-            if !add {
+            if how == crate::select::Combo::Replace {
                 self.face_sel.clear();
                 self.selection.clear();
             }
@@ -60,15 +62,8 @@ impl AppState {
         };
         self.selection.clear();
         let face = hit.map(|h| h.face);
-        if add {
-            if let Some(i) = self.face_sel.iter().position(|x| self.model_face_of(x) == face) {
-                self.face_sel.remove(i);
-            } else {
-                self.face_sel.push(r);
-            }
-        } else {
-            self.face_sel = vec![r];
-        }
+        let at = self.face_sel.iter().position(|x| self.model_face_of(x) == face);
+        how.click(&mut self.face_sel, at, r);
     }
 
     // ------------------------------------------- convert (Maya, Ctrl + mode)
@@ -229,22 +224,24 @@ impl AppState {
         best.map(|b| b.1.as_dvec3())
     }
 
-    /// A double-click in Face mode: the linked faces picked (Shift / Ctrl:
-    /// added to those picked).
-    pub fn pick_linked_faces(&mut self, at: [f32; 2], add: bool) {
+    /// A double-click in Face mode: the linked faces picked (Shift or
+    /// Ctrl + Shift: added to those picked, Ctrl: taken away).
+    pub fn pick_linked_faces(&mut self, at: [f32; 2], shift: bool, ctrl: bool) {
         let Some(h) = self.pick_at(at) else { return };
         let refs: Vec<FaceRef> = self.linked_faces(h.face).into_iter().filter_map(|f| self.face_ref(f, self.face_point(f)?)).collect();
         if refs.is_empty() {
             return;
         }
         self.selection.clear();
-        if !add {
-            self.face_sel.clear();
-        }
-        for r in refs {
-            if !self.face_sel.iter().any(|x| x.tag == r.tag && x.at.distance(r.at) < 1e-3) {
-                self.face_sel.push(r);
-            }
+        let how = crate::select::Combo::of(shift, ctrl);
+        if how == crate::select::Combo::Remove {
+            // found again as model faces: a picked face's point is where
+            // it was clicked, not the linked face's own
+            let gone: Vec<usize> = refs.iter().filter_map(|r| self.model_face_of(r)).collect();
+            let keep: Vec<FaceRef> = self.face_sel.iter().filter(|x| self.model_face_of(x).map(|f| !gone.contains(&f)).unwrap_or(true)).cloned().collect();
+            self.face_sel = keep;
+        } else {
+            how.linked(&mut self.face_sel, refs, |x, r| x.tag == r.tag && x.at.distance(r.at) < 1e-3);
         }
         let n = self.face_sel.len();
         self.record("pick", &format!("double-click: {n} linked faces"));
@@ -320,29 +317,41 @@ impl AppState {
         out
     }
 
-    /// A double-click in Edge mode: the linked edges picked (Shift / Ctrl:
-    /// added to those picked).
-    pub fn pick_linked_edges(&mut self, edge: usize, add: bool) {
+    /// A double-click in Edge mode: the linked edges picked (Shift or
+    /// Ctrl + Shift: added to those picked, Ctrl: taken away).
+    pub fn pick_linked_edges(&mut self, edge: usize, shift: bool, ctrl: bool) {
         let refs: Vec<EdgeRef> = self.linked_edges(edge).into_iter().filter_map(|j| self.edge_ref(j)).collect();
         if refs.is_empty() {
             return;
         }
         self.selection.clear();
-        if !add {
-            self.edge_sel.clear();
-        }
-        for r in refs {
-            if !self.edge_sel.iter().any(|x| x.key() == r.key() && x.at.distance(r.at) < 1e-3) {
-                self.edge_sel.push(r);
-            }
-        }
+        crate::select::Combo::of(shift, ctrl).linked(&mut self.edge_sel, refs, |x, r| x.key() == r.key() && x.at.distance(r.at) < 1e-3);
         let n = self.edge_sel.len();
         self.record("pick", &format!("double-click: {n} linked edges"));
     }
 
+    /// The loops of the picked edges added to them (the tools menu's Edge
+    /// loop, the convert menu's To Edge Loop): what a double-click on each
+    /// would take.
+    pub fn loops_of_picked(&mut self) {
+        let picked: Vec<usize> = self.edge_sel.iter().filter_map(|e| self.model_edge_of(e)).collect();
+        if picked.is_empty() {
+            self.toast("Edge loop: pick an edge first (Edge mode)", true);
+            return;
+        }
+        let mut refs: Vec<EdgeRef> = vec![];
+        for e in picked {
+            refs.extend(self.linked_edges(e).into_iter().filter_map(|j| self.edge_ref(j)));
+        }
+        crate::select::Combo::Add.linked(&mut self.edge_sel, refs, |x, r| x.key() == r.key() && x.at.distance(r.at) < 1e-3);
+        let n = self.edge_sel.len();
+        self.record("pick", &format!("edge loop: {n} edges"));
+    }
+
     /// A double-click in Vertex mode: the vertices of the faces linked to
-    /// one face round the vertex (Shift / Ctrl: added).
-    pub fn pick_linked_vertices(&mut self, v: DVec3, add: bool) {
+    /// one face round the vertex (Shift or Ctrl + Shift: added, Ctrl:
+    /// taken away).
+    pub fn pick_linked_vertices(&mut self, v: DVec3, shift: bool, ctrl: bool) {
         let Some(m) = &self.model else { return };
         let v32 = v.as_vec3();
         let near = |p: &[f32; 3]| Vec3::from(*p).distance(v32) < 2e-3;
@@ -359,14 +368,7 @@ impl AppState {
             }
         }
         self.selection.clear();
-        if !add {
-            self.vert_sel.clear();
-        }
-        for p in pts {
-            if !self.vert_sel.iter().any(|q| q.distance(p) < 1e-3) {
-                self.vert_sel.push(p);
-            }
-        }
+        crate::select::Combo::of(shift, ctrl).linked(&mut self.vert_sel, pts, |q, p| q.distance(*p) < 1e-3);
         let n = self.vert_sel.len();
         self.record("pick", &format!("double-click: {n} linked vertices"));
     }
@@ -702,23 +704,19 @@ impl AppState {
         }
     }
 
-    pub fn click_vertex(&mut self, v: Option<DVec3>, add: bool) {
+    /// A click in Vertex mode on a vertex (or on nothing), with Maya's
+    /// combos (`select::Combo`).
+    pub fn click_vertex(&mut self, v: Option<DVec3>, shift: bool, ctrl: bool) {
+        let how = crate::select::Combo::of(shift, ctrl);
         let Some(v) = v else {
-            if !add {
+            if how == crate::select::Combo::Replace {
                 self.vert_sel.clear();
             }
             return;
         };
         self.selection.clear();
-        if add {
-            if let Some(i) = self.vert_sel.iter().position(|q| q.distance(v) < 1e-3) {
-                self.vert_sel.remove(i);
-            } else {
-                self.vert_sel.push(v);
-            }
-        } else {
-            self.vert_sel = vec![v];
-        }
+        let at = self.vert_sel.iter().position(|q| q.distance(v) < 1e-3);
+        how.click(&mut self.vert_sel, at, v);
     }
 
     // ------------------------------------------------------ inset, extrude

@@ -2046,6 +2046,18 @@ impl AppState {
         }
     }
 
+    /// The plain shapes picked together in Object mode in the Forme tab:
+    /// two or more, and nothing else selected (no curve, surface, mesh,
+    /// loft or operation). Their operation window sets them all
+    /// (`ui::shapes_card`). Empty otherwise.
+    pub fn shapes_together(&self) -> Vec<FeatureId> {
+        if self.workspace != crate::workspace::Workspace::Forme || self.sel_mode != SelMode::Object || self.selection.len() < 2 {
+            return vec![];
+        }
+        let plain = |id: &FeatureId| self.doc.feature(*id).map(|f| f.is_solid() && !f.is_path() && !f.is_sheet() && !f.is_mesh() && f.loft.is_none()).unwrap_or(false);
+        if self.selection.iter().all(plain) { self.selection.clone() } else { vec![] }
+    }
+
     pub fn delete_selected(&mut self) {
         // the Poly tab's components: the faces they hold taken out
         if self.poly_comp() && self.poly_delete() {
@@ -3120,18 +3132,21 @@ impl AppState {
         None
     }
 
-    /// A click in Edge mode on an edge (or on nothing): picks it, adds it
-    /// (Shift / Ctrl), or adds it to the selected fillet.
-    pub fn click_edge(&mut self, edge: Option<usize>, add: bool) {
+    /// A click in Edge mode on an edge (or on nothing), with Maya's combos
+    /// (`select::Combo`: plain picks it alone, Shift toggles it, Ctrl takes
+    /// it away, Ctrl + Shift adds it); with a fillet selected, Shift adds
+    /// the edge to that fillet.
+    pub fn click_edge(&mut self, edge: Option<usize>, shift: bool, ctrl: bool) {
+        let how = crate::select::Combo::of(shift, ctrl);
         let Some(r) = edge.and_then(|i| self.edge_ref(i)) else {
-            if !add {
+            if how == crate::select::Combo::Replace {
                 self.edge_sel.clear();
                 self.selection.clear();
             }
             return;
         };
-        // a fillet selected and Shift / Ctrl: the edge joins it
-        if add {
+        // a fillet selected and Shift: the edge joins it
+        if shift {
             if let Some(id) = self.single().filter(|f| f.round.is_some()).map(|f| f.id) {
                 let label = self.single().map(|f| f.kind_label()).unwrap_or("Fillet");
                 self.edit(&format!("{label}: one more edge"), |d| {
@@ -3144,16 +3159,8 @@ impl AppState {
         }
         self.selection.clear();
         let key = r.key();
-        let same = |x: &EdgeRef| x.key() == key && x.at.distance(r.at) < 1e-3;
-        if add {
-            if let Some(i) = self.edge_sel.iter().position(same) {
-                self.edge_sel.remove(i);
-            } else {
-                self.edge_sel.push(r);
-            }
-        } else {
-            self.edge_sel = vec![r];
-        }
+        let at = self.edge_sel.iter().position(|x| x.key() == key && x.at.distance(r.at) < 1e-3);
+        how.click(&mut self.edge_sel, at, r);
     }
 
     /// The selected fillet or chamfer, if one is.
