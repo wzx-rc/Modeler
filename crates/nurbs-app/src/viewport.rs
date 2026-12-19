@@ -3118,20 +3118,28 @@ fn draw_mirror(p: &Painter, st: &AppState) {
             return;
         }
     }
-    // a selected shape's own plane (it turns with it)
-    if let Some((s, q, n)) = st.local_sym_plane().filter(|_| st.settings.mirror_plane) {
-        let col = [AXIS_X, AXIS_Y, AXIS_Z][s.axis.min(2) as usize];
-        let pts: Vec<Pos2> = q.iter().filter_map(|w| world(st, *w)).collect();
-        if pts.len() == 4 {
+    // a selected shape's own planes (they turn with it)
+    let own = if st.settings.mirror_plane { st.local_sym_planes() } else { vec![] };
+    if !own.is_empty() {
+        let name = st.target_sym().map(|s| s.axis_name()).unwrap_or_default();
+        for (k, (a, q, n)) in own.iter().enumerate() {
+            let col = [AXIS_X, AXIS_Y, AXIS_Z][*a as usize];
+            let pts: Vec<Pos2> = q.iter().filter_map(|w| world(st, *w)).collect();
+            if pts.len() != 4 {
+                continue;
+            }
             p.add(egui::Shape::convex_polygon(pts.clone(), tint(col, 0.07), Stroke::NONE));
             for i in 0..4 {
                 p.add(egui::Shape::dashed_line(&[pts[i], pts[(i + 1) % 4]], Stroke::new(1.2, tint(col, 0.75)), 6.0, 4.0));
             }
             let c = (q[0] + q[1] + q[2] + q[3]) * 0.25;
             let reach = (q[0] - q[2]).length() * 0.12;
-            if let (Some(a), Some(b)) = (world(st, c), world(st, c + n * reach)) {
+            if let (Some(a), Some(b)) = (world(st, c), world(st, c + *n * reach)) {
                 arrow(p, a, b, col, 2.0);
-                chip(p, b + vec2(10.0, -4.0), Align2::LEFT_BOTTOM, &format!("Own symmetry · its {}", s.axis_name()), col, col);
+                // (one chip for them all, by the first plane's arrow)
+                if k == 0 {
+                    chip(p, b + vec2(10.0, -4.0), Align2::LEFT_BOTTOM, &format!("Own symmetry · its {name}"), col, col);
+                }
             }
         }
         return;

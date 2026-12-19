@@ -1565,7 +1565,7 @@ fn push_batch(feats: &[&Feature], i: usize, island: bool) -> usize {
         n += 1;
     }
     // (never an original without its image)
-    if n > 0 && feats.get(i + 1 + n).is_some_and(|_| twin_of(feats, i + 1 + n).is_some()) {
+    while n > 0 && feats.get(i + 1 + n).is_some_and(|_| twin_of(feats, i + 1 + n).is_some()) {
         n -= 1;
     }
     if std::env::var_os("FORME_BATCH_DEBUG").is_some() {
@@ -2608,8 +2608,11 @@ fn local_doc(doc: &Doc) -> Option<Doc> {
         if let Some(pj) = f.project.as_ref().filter(|_| !f.one_side) {
             let mut g = f.clone();
             for s in syms.iter().filter(|s| pj.shapes.contains(&s.id)) {
-                if let (Some(r), Some(gp)) = (s.sym_rows(), g.project.as_mut()) {
-                    gp.add_image(r);
+                // (one map per plane: `add_image` makes the group)
+                for (_, _, a) in s.sym_planes() {
+                    if let (Some(r), Some(gp)) = (s.sym_rows(1 << a), g.project.as_mut()) {
+                        gp.add_image(r);
+                    }
                 }
             }
             out.features.push(g);
@@ -2627,7 +2630,18 @@ fn local_doc(doc: &Doc) -> Option<Doc> {
         }
         if let Some(r) = &f.round {
             let mut g = f.clone();
-            let images: Vec<EdgeRef> = r.edges.iter().filter(|e| e.faces.iter().any(|t| *t >= 0 && ids[k].contains(&((*t >> 16) as FeatureId)))).map(|e| EdgeRef { at: s.sym_reflect(e.at), faces: e.faces.map(|t| s.sym_image_tag(t)) }).filter(|e| r.edges.iter().all(|x| x.at.distance(e.at) > 1e-6)).collect();
+            // its edges' images across each plane and each pair of them
+            // (an edge on a plane is its own image there)
+            let masks = s.sym.map(|y| y.images()).unwrap_or_default();
+            let mut images: Vec<EdgeRef> = vec![];
+            for e in r.edges.iter().filter(|e| e.faces.iter().any(|t| *t >= 0 && ids[k].contains(&((*t >> 16) as FeatureId)))) {
+                for &m in &masks {
+                    let x = EdgeRef { at: s.sym_point(m, e.at), faces: e.faces.map(|t| s.sym_tag(m, t)) };
+                    if r.edges.iter().chain(&images).all(|y| y.at.distance(x.at) > 1e-6) {
+                        images.push(x);
+                    }
+                }
+            }
             if let Some(gr) = g.round.as_mut() {
                 gr.images += images.len();
                 gr.edges.extend(images);
@@ -2635,11 +2649,18 @@ fn local_doc(doc: &Doc) -> Option<Doc> {
             out.features.push(g);
         } else if f.push.is_some() || f.tweak.is_some() || f.cut.is_some() || f.bridge.is_some() {
             out.features.push(f.clone());
-            let mut g = f.carried_by(&|p| s.sym_reflect(p));
-            g.map_tags(&|t| s.sym_image_tag(t));
-            if g != *f {
-                g.name = format!("{}{MIRROR_SIDE}", f.name);
-                out.features.push(g);
+            // its image across each plane and each pair of them, one after
+            // the other (each `twin_of` the step before: one that names
+            // what an earlier one of the run named is passed over in `run`)
+            let mut made: Vec<Feature> = vec![f.clone()];
+            for m in s.sym.map(|y| y.images()).unwrap_or_default() {
+                let mut g = f.carried_by(&|p| s.sym_point(m, p));
+                g.map_tags(&|t| s.sym_tag(m, t));
+                if !made.contains(&g) {
+                    made.push(g.clone());
+                    g.name = format!("{}{MIRROR_SIDE}", f.name);
+                    out.features.push(g);
+                }
             }
         } else {
             out.features.push(f.clone());
@@ -2649,36 +2670,52 @@ fn local_doc(doc: &Doc) -> Option<Doc> {
 }
 
 /// A shape with its own symmetry (`sym`): as it is when it is its own
-/// image across its plane (a box or a cylinder: None), else cut at the
-/// plane, the side kept mirrored and joined to it (as a Mirror does, in the
-/// shape's own frame).
+/// image across its planes (a box or a cylinder: None), else cut at each
+/// plane it is not its own image across, the side kept mirrored and joined
+/// to it (as a Mirror does, in the shape's own frame), one plane after the
+/// other.
 fn sym_tool(t: &Shape, f: &Feature) -> Result<Option<Shape>, String> {
-    let (Some(s), Some(rw), Some((c, _))) = (f.sym, f.sym_rows(), f.sym_plane()) else { return Ok(None) };
-    let image = t.transformed(rw)?;
+    let Some(s) = f.sym else { return Ok(None) };
     // (only a box or a round primitive keeps its own faces on both sides:
-    // their tags across the plane are known, `sym_image_tag`; a cone is
-    // its own image across its X and Z only, which the volume says)
+    // their tags across the plane are known, `sym_tag`; a cone is its own
+    // image across its X and Z only, which the volume says)
     let plain = f.frozen.is_none() && (matches!(f.prim, Prim::Box { .. }) || f.prim.is_round());
-    if plain {
-        if let (Some((lo, hi)), Some((lo2, hi2))) = (shape_box(t), shape_box(&image)) {
-        let tol = 1e-4 * (hi - lo).length() + 1e-5;
-        if lo.distance(lo2) < tol && hi.distance(hi2) < tol {
-            let v = t.volume();
-            if let Ok(x) = t.common(&image) {
-                if v > 0.0 && (x.volume() - v).abs() < 1e-4 * v {
-                    return Ok(None);
+    let mut cur: Option<Shape> = None;
+    for (c, _, a) in f.sym_planes() {
+        let now = cur.as_ref().unwrap_or(t);
+        if plain {
+            let rw = f.sym_rows(1 << a).expect("a plane");
+            let image = now.transformed(rw)?;
+            if let (Some((lo, hi)), Some((lo2, hi2))) = (shape_box(now), shape_box(&image)) {
+                let tol = 1e-4 * (hi - lo).length() + 1e-5;
+                if lo.distance(lo2) < tol && hi.distance(hi2) < tol {
+                    let v = now.volume();
+                    if let Ok(x) = now.common(&image) {
+                        if v > 0.0 && (x.volume() - v).abs() < 1e-4 * v {
+                            continue;
+                        }
+                    }
                 }
             }
         }
+        let frame = DMat4::from_rotation_translation(f.rot, c);
+        let local = now.transformed(rows(frame.inverse()))?;
+        let m = Mirror { axis: a, offset: 0.0, flip: s.flipped(a), single: false };
+        if let Some(x) = mirror_part(&local, f.id, &m, false)? {
+            cur = Some(x.transformed(rows(frame))?);
         }
     }
-    let frame = DMat4::from_rotation_translation(f.rot, c);
-    let local = t.transformed(rows(frame.inverse()))?;
-    let m = Mirror { axis: s.axis.min(2), offset: 0.0, flip: s.flip, single: false };
-    match mirror_part(&local, f.id, &m, false)? {
-        Some(x) => Ok(Some(x.transformed(rows(frame))?)),
-        None => Ok(None),
+    Ok(cur)
+}
+
+/// The first step of the run of images `i` is in (`twin_of`, after a
+/// Mirror or across a shape's own planes): `i` itself when it is no image.
+fn twin_start(feats: &[&Feature], i: usize) -> usize {
+    let mut k = i;
+    while twin_of(feats, k).is_some() {
+        k -= 1;
     }
+    k
 }
 
 /// The image of the step before it (`mirrored_doc`): the same id (an
@@ -2918,7 +2955,11 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
             // (a move that failed: its image would fail the same way, one
             // error says it)
             let failed = a.tweak.is_some() && befores[i].1.errors.len() > befores[i - 1].1.errors.len();
-            if stage.paired || failed || twin_same(befores[i - 1].1.shape.as_deref(), a, f) {
+            // (compared with every step of its run: across two planes the
+            // third image may name what the original named)
+            let k0 = twin_start(feats, i);
+            let before = befores[k0].1.shape.as_deref();
+            if stage.paired || failed || twin_same(before, a, f) || (k0..i - 1).any(|k| twin_same(before, feats[k], f)) {
                 // a move of components across the plane, made once: it may
                 // leave the part lopsided (the same Mirror again would even
                 // it out)
@@ -3386,7 +3427,10 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
                         used_tools.push(lh);
                         (d.clone(), lh)
                     }
-                    None => match h.sym_rows().map(|rw| twin_rows(&t, rw)).unwrap_or(Ok(None)) {
+                    None => match h.sym_planes().iter().try_fold(None::<Shape>, |cur, (_, _, a)| {
+                        let now = cur.as_ref().unwrap_or(&*t);
+                        Ok::<_, String>(twin_rows(now, h.sym_rows(1 << a).expect("a plane"))?.or(cur))
+                    }) {
                         Ok(d) => {
                             let d = d.map(Rc::new).unwrap_or_else(|| t.clone());
                             cache.tools.insert(lh, d.clone());
@@ -4920,7 +4964,7 @@ mod tests {
         let q = DQuat::from_rotation_y(30f64.to_radians());
         let o = DVec3::new(60.0, 0.0, 0.0);
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 10.0, z: 20.0 }, o, q);
-        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 0, flip: false });
+        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 0, flip: false, ..Default::default() });
         let other = d.add(Op::Add, Prim::Box { x: 10.0, y: 10.0, z: 10.0 }, DVec3::new(-40.0, 0.0, 0.0), DQuat::IDENTITY);
         let w = |l: DVec3| o + q * l;
         let h = d.add(Op::Carve, Prim::Cylinder { radius: 3.0, height: 20.0 }, w(DVec3::new(12.0, -5.0, 0.0)), q);
@@ -4964,13 +5008,75 @@ mod tests {
         d.feature_mut(l).unwrap().profile = Some(crate::doc::Profile { points: vec![[-0.5, -0.5], [0.5, -0.5], [0.5, 0.0], [0.0, 0.0], [0.0, 0.5], [-0.5, 0.5]], smooth: vec![false; 6], corner: vec![], tension: vec![], open: false, spline: false });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!((mesh_volume(&m) - 3000.0).abs() < 1.0, "{}", mesh_volume(&m));
-        d.feature_mut(l).unwrap().sym = Some(Sym { axis: 0, flip: false });
+        d.feature_mut(l).unwrap().sym = Some(Sym { axis: 0, flip: false, ..Default::default() });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert!((mesh_volume(&m) - 2000.0).abs() < 1.0, "{}", mesh_volume(&m));
-        d.feature_mut(l).unwrap().sym = Some(Sym { axis: 0, flip: true });
+        d.feature_mut(l).unwrap().sym = Some(Sym { axis: 0, flip: true, ..Default::default() });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!((mesh_volume(&m) - 4000.0).abs() < 1.0, "{}", mesh_volume(&m));
+    }
+
+    #[test]
+    fn local_symmetry_on_several_axes() {
+        use crate::doc::Sym;
+        // a block turned 30° round Y with its own symmetry across its X and
+        // Z: a hole near one corner of its top makes four, a fillet on the
+        // upright edge of that corner rounds all four, a face pushed on the
+        // +X end (off its middle) pushes both ends once each
+        let mut d = Doc::default();
+        let q = DQuat::from_rotation_y(30f64.to_radians());
+        let o = DVec3::new(60.0, 0.0, 0.0);
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 10.0, z: 30.0 }, o, q);
+        let s = Sym::of(0b101, 0).unwrap();
+        assert_eq!((s.axis, s.more, s.axis_name().as_str(), s.images()), (0, 4, "X + Z", vec![1, 4, 5]));
+        d.feature_mut(b).unwrap().sym = Some(s);
+        let w = |l: DVec3| o + q * l;
+        let h = d.add(Op::Carve, Prim::Cylinder { radius: 3.0, height: 20.0 }, w(DVec3::new(12.0, -5.0, 8.0)), q);
+        let mut cache = Cache::default();
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(h)).count(), 4);
+        let v0 = 40.0 * 10.0 * 30.0 - 4.0 * std::f64::consts::PI * 9.0 * 10.0;
+        assert!((mesh_volume(&m) - v0).abs() < 3.0, "{} {v0}", mesh_volume(&m));
+        let r = d.add_round(2.0, false, vec![EdgeRef { faces: [tag(b, 0), tag(b, 4)], at: w(DVec3::new(20.0, 5.0, 15.0)) }]);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(r)).count(), 4);
+        d.remove(&[r]);
+        let p = d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: w(DVec3::new(20.0, 3.0, 8.0)) }, inset: 0.0, depth: 3.0, keep: false });
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: p, sub: 1 })).count(), 2);
+        assert!((mesh_volume(&m) - (v0 + 2.0 * 3.0 * 10.0 * 30.0)).abs() < 3.0, "{}", mesh_volume(&m));
+        // across its three axes: a ball carved near a corner inside it
+        // leaves eight cavities
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, q);
+        d.feature_mut(b).unwrap().sym = Some(Sym::of(7, 0).unwrap());
+        let ball = d.add(Op::Carve, Prim::Sphere { radius: 2.0 }, q * DVec3::new(12.0, 13.0, 8.0), q);
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(ball)).count(), 8);
+        let v = 40.0 * 20.0 * 30.0 - 8.0 * 4.0 / 3.0 * std::f64::consts::PI * 8.0;
+        assert!((mesh_volume(&m) - v).abs() < 3.0, "{} {v}", mesh_volume(&m));
+        // a sketch not symmetric (an L, its +X +Z quarter missing) made so
+        // from its +X side then its −Z side: the whole square
+        let mut d = Doc::default();
+        let l = d.add(Op::Add, Prim::Profile { x: 20.0, y: 10.0, z: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        d.feature_mut(l).unwrap().profile = Some(crate::doc::Profile { points: vec![[-0.5, -0.5], [0.5, -0.5], [0.5, 0.0], [0.0, 0.0], [0.0, 0.5], [-0.5, 0.5]], smooth: vec![false; 6], corner: vec![], tension: vec![], open: false, spline: false });
+        d.feature_mut(l).unwrap().sym = Some(Sym::of(0b101, 0b100).unwrap());
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!((mesh_volume(&m) - 4000.0).abs() < 1.0, "{}", mesh_volume(&m));
+        // from its +X side then its +Z side: nothing left there, said so
+        d.feature_mut(l).unwrap().sym = Some(Sym::of(0b101, 0).unwrap());
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(!m.errors.is_empty());
+        // one axis is saved as before
+        let j = serde_json::to_string(&Sym::across(2)).unwrap();
+        assert_eq!(j, r#"{"axis":2}"#);
+        assert_eq!(serde_json::from_str::<Sym>(&j).unwrap(), Sym::across(2));
     }
 
     #[test]
@@ -5601,14 +5707,14 @@ mod tests {
         // across its Y (its middle, y = 10): the image projected up onto the
         // bottom, split as the top is
         d.feature_mut(p).unwrap().project.as_mut().unwrap().cut = false;
-        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 1, flip: false });
+        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 1, flip: false, ..Default::default() });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(m.faces.len(), 8, "{:?}", m.faces.iter().map(|f| f.tag).collect::<Vec<_>>());
         assert_eq!(m.faces.iter().filter(|f| f.tag.map(|t| t.pack()) == Some(tag(b, 3))).count(), 2, "the bottom split");
         // across its X: the curve and its image cross on the top at
         // (0, 20, −2.6), one vertex, the top in four pieces
-        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 0, flip: false });
+        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 0, flip: false, ..Default::default() });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(tops(&m, b), 4, "{:?}", m.faces.iter().map(|f| f.tag).collect::<Vec<_>>());
@@ -5640,7 +5746,7 @@ mod tests {
         // "en miroir un point au milieu de la coupe doit fusionner")
         let mut d = Doc::default();
         let b = block(&mut d);
-        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 2, flip: false });
+        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 2, flip: false, ..Default::default() });
         let mut t = Tweak::new(vec![Comp::Vertex(DVec3::new(20.0, 0.0, 15.0))]).unwrap();
         t.delta = DVec3::new(0.0, 0.0, -15.0);
         d.add_tweak(t);
@@ -9547,7 +9653,7 @@ mod tests {
         ] {
             let mut d = Doc::default();
             let id = d.add(Op::Add, prim, DVec3::ZERO, DQuat::IDENTITY);
-            d.feature_mut(id).unwrap().sym = Some(crate::doc::Sym { axis: 1, flip: false });
+            d.feature_mut(id).unwrap().sym = Some(crate::doc::Sym { axis: 1, flip: false, ..Default::default() });
             let mut cache = Cache::default();
             let m = build(&d, true, false, &[], &mut cache);
             assert!(m.errors.is_empty(), "{prim:?}: {:?}", m.errors);
@@ -9562,7 +9668,7 @@ mod tests {
             let mut d = Doc::default();
             let c = d.add(Op::Add, Prim::Capsule { radius: 6.0, height: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
             if sym {
-                d.feature_mut(c).unwrap().sym = Some(crate::doc::Sym { axis: 1, flip: false });
+                d.feature_mut(c).unwrap().sym = Some(crate::doc::Sym { axis: 1, flip: false, ..Default::default() });
             }
             let mut cache = Cache::default();
             let m = build(&d, true, false, &[], &mut cache);

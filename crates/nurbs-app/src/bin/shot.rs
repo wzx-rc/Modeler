@@ -10114,13 +10114,13 @@ fn main() {
         eprintln!("  Alt + M: sym {:?}, {} faces {:?}, toast {:?}", h.st.doc.feature(b).and_then(|f| f.sym), faces(&h), errors(&h), h.st.toast.as_ref().map(|t| t.text.clone()));
         h.shot("zero-sym-2-on");
         // across its own Z instead
-        h.st.set_local_sym(Some(nurbs_kernel::Sym { axis: 2, flip: false }));
+        h.st.set_local_sym(Some(nurbs_kernel::Sym { axis: 2, flip: false, ..Default::default() }));
         h.settle();
         h.settle();
         h.steps(3);
         eprintln!("  its Z: {} faces {:?}", faces(&h), errors(&h));
         h.shot("zero-sym-3-z");
-        h.st.set_local_sym(Some(nurbs_kernel::Sym { axis: 0, flip: false }));
+        h.st.set_local_sym(Some(nurbs_kernel::Sym { axis: 0, flip: false, ..Default::default() }));
         h.settle();
         // nothing selected: the bar is the scene's Mirror again
         h.key(egui::Key::Escape);
@@ -10128,6 +10128,120 @@ fn main() {
         h.settle();
         h.steps(3);
         h.shot("zero-sym-4-deselected");
+    }
+
+    if want("sym-axes") {
+        // a shape's own symmetry on several axes (the list of 18 Dec., point
+        // 7): X / Y / Z in the Mirror bar are toggles; a pocket near a
+        // corner of a block's top, a fillet on that corner's upright edge, an inset
+        // on its +X end, made across each plane and each pair of them
+        use nurbs_kernel::{EdgeRef, FaceRef, Push};
+        let tag = |f: u32, sub: u16| FaceTag { feature: f, sub }.pack();
+        let mut d = Doc::default();
+        let q = DQuat::from_rotation_y(25f64.to_radians());
+        let o = DVec3::new(20.0, 0.0, 0.0);
+        let w = |l: DVec3| o + q * l;
+        let b = d.add(Op::Add, Prim::Box { x: 50.0, y: 16.0, z: 36.0 }, o, q);
+        d.feature_mut(b).unwrap().name = "Body".into();
+        let h0 = d.add(Op::Carve, Prim::Cylinder { radius: 3.5, height: 8.0 }, w(DVec3::new(15.0, 12.0, 10.0)), q);
+        d.feature_mut(h0).unwrap().name = "Pocket".into();
+        d.add_round(3.0, false, vec![EdgeRef { faces: [tag(b, 0), tag(b, 4)], at: w(DVec3::new(25.0, 8.0, 18.0)) }]);
+        d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: w(DVec3::new(25.0, 8.0, 6.0)) }, inset: 2.5, depth: -2.0, keep: false });
+        h.reset(d, "Symmetry axes");
+        h.st.settings.mirror_bar = true;
+        h.st.settings.mirror_plane = true;
+        h.settle();
+        h.key(egui::Key::Escape);
+        h.st.selection = vec![b];
+        h.st.frame_selection();
+        h.settle();
+        h.move_to(pos2(1500.0, 120.0));
+        h.steps(3);
+        let faces = |h: &Harness, id: u32| h.st.model.as_ref().map(|m| m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(id)).count()).unwrap_or(0);
+        let all = |h: &Harness| h.st.model.as_ref().map(|m| m.faces.len()).unwrap_or(0);
+        let errors = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        let sym = |h: &Harness| h.st.doc.feature(b).and_then(|f| f.sym).map(|s| s.axis_name()).unwrap_or("off".into());
+        let say = |h: &Harness, what: &str| eprintln!("  {what}: sym {}, {} faces, the pocket's {}, {:?}, toast {:?}", sym(h), all(h), faces(h, h0), errors(h), h.st.toast.as_ref().map(|t| t.text.clone()));
+        say(&h, "before");
+        h.shot("zero-sym-axes-1-before");
+        h.hold(Modifiers { alt: true, ..Default::default() });
+        h.key(egui::Key::M);
+        h.hold(Modifiers::default());
+        h.settle();
+        h.settle();
+        h.steps(3);
+        say(&h, "Alt + M");
+        let seg = |h: &Harness, i: usize| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("sym-bar-axis", i, "rect")))).map(|r| r.center());
+        let click_axis = |h: &mut Harness, i: usize, what: &str| {
+            match seg(h, i) {
+                Some(p) => {
+                    h.steps(30);
+                    h.click(p);
+                    h.settle();
+                    h.settle();
+                    h.steps(3);
+                    say(h, what);
+                }
+                None => eprintln!("  !! {what}: the axis button is not drawn"),
+            }
+        };
+        click_axis(&mut h, 2, "Z clicked");
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        eprintln!("  X + Z, four pockets: {}", ok(sym(&h) == "X + Z" && faces(&h, h0) == 8 && errors(&h).is_empty()));
+        h.shot("zero-sym-axes-2-xz");
+        click_axis(&mut h, 1, "Y clicked");
+        eprintln!("  X + Y + Z, eight pockets (four under it): {}", ok(sym(&h) == "X + Y + Z" && faces(&h, h0) == 16 && errors(&h).is_empty()));
+        h.shot("zero-sym-axes-3-xyz");
+        h.st.camera.orbit(0.0, -150.0);
+        h.steps(3);
+        h.shot("zero-sym-axes-3b-xyz-below");
+        h.st.camera.orbit(0.0, 150.0);
+        h.steps(3);
+        click_axis(&mut h, 0, "X clicked");
+        eprintln!("  Y + Z, four pockets: {}", ok(sym(&h) == "Y + Z" && faces(&h, h0) == 8 && errors(&h).is_empty()));
+        h.shot("zero-sym-axes-4-yz");
+        // Ctrl + Z back to X + Z, Ctrl + Y again
+        h.hold(Modifiers { ctrl: true, ..Default::default() });
+        h.key(egui::Key::Z);
+        h.key(egui::Key::Z);
+        h.hold(Modifiers::default());
+        h.settle();
+        h.settle();
+        say(&h, "Ctrl + Z twice");
+        eprintln!("  undone to X + Z: {}", ok(sym(&h) == "X + Z" && faces(&h, h0) == 8));
+        h.hold(Modifiers { ctrl: true, ..Default::default() });
+        h.key(egui::Key::Y);
+        h.hold(Modifiers::default());
+        h.settle();
+        h.settle();
+        say(&h, "Ctrl + Y");
+        eprintln!("  redone to X + Y + Z: {}", ok(sym(&h) == "X + Y + Z"));
+        // a sketch not symmetric (an L) made so across its X and Z, its −Z
+        // side kept
+        let mut d = Doc::default();
+        let l = d.add(Op::Add, Prim::Profile { x: 40.0, y: 12.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        d.feature_mut(l).unwrap().name = "L".into();
+        d.feature_mut(l).unwrap().profile = Some(nurbs_kernel::Profile { points: vec![[-0.5, -0.5], [0.5, -0.5], [0.5, 0.0], [0.0, 0.0], [0.0, 0.5], [-0.5, 0.5]], smooth: vec![false; 6], corner: vec![], tension: vec![], open: false, spline: false });
+        h.reset(d, "Symmetry axes L");
+        h.st.settings.mirror_bar = true;
+        h.st.settings.mirror_plane = true;
+        h.settle();
+        h.st.selection = vec![l];
+        h.settle();
+        h.steps(3);
+        h.shot("zero-sym-axes-5-l");
+        h.st.set_local_sym(nurbs_kernel::Sym::of(0b101, 0b100));
+        h.settle();
+        h.settle();
+        h.steps(3);
+        let vol = |h: &Harness| {
+            h.st.model.as_ref().map_or(0.0, |m| {
+                let p = |i: u32| DVec3::from_array(m.positions[i as usize].map(|x| x as f64));
+                m.triangles.iter().map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.0).sum::<f64>()
+            })
+        };
+        eprintln!("  L across X and Z, −Z kept: {:.0} mm³ (the whole square 19200) {:?} {}", vol(&h), errors(&h), ok((vol(&h) - 19200.0).abs() < 20.0));
+        h.shot("zero-sym-axes-6-l-xz");
     }
 
     if want("mirror-bar") {

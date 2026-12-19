@@ -3595,7 +3595,7 @@ fn sdf_mirror_row(ui: &mut egui::Ui, st: &mut AppState) {
 fn local_sym_row(ui: &mut egui::Ui, st: &mut AppState, targets: &[nurbs_kernel::FeatureId]) {
     let cur = st.target_sym();
     let on = cur.is_some();
-    let s = cur.unwrap_or(nurbs_kernel::Sym { axis: 0, flip: false });
+    let s = cur.unwrap_or(nurbs_kernel::Sym { axis: 0, flip: false, ..Default::default() });
     let (r, _) = ui.allocate_exact_size(vec2(22.0, 28.0), Sense::hover());
     icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), Icon::Mirror, if on { TEXT() } else { TEXT2() });
     let name = st.doc.feature(targets[0]).map(|f| f.name.clone()).unwrap_or_default();
@@ -3612,20 +3612,21 @@ fn local_sym_row(ui: &mut egui::Ui, st: &mut AppState, targets: &[nurbs_kernel::
         st.set_local_sym(if on { None } else { Some(s) });
     }
     island_sep(ui);
-    // its own axes (they turn with it)
+    // its own axes (they turn with it), as many as wanted: a click takes
+    // one in or out
     let axes = [(0u8, "X", ""), (1u8, "Y", ""), (2u8, "Z", "")];
-    if let Some(a) = seg_inline_tinted(ui, "sym-bar-axis", &axes, if on { s.axis } else { 9 }, &[AXIS_X, AXIS_Y, AXIS_Z]) {
-        if !on || a != s.axis {
-            st.set_local_sym(Some(nurbs_kernel::Sym { axis: a, ..s }));
-        }
+    if let Some(a) = seg_inline_lit(ui, "sym-bar-axis", &axes, &|a| on && s.has(a), &[AXIS_X, AXIS_Y, AXIS_Z]) {
+        st.set_local_sym(if on { s.toggled(a) } else { Some(nurbs_kernel::Sym::across(a)) });
     }
     if on {
-        let keep = format!("Keep −{}", s.axis_name());
-        if chip(ui, None, &keep, s.flip, "A shape not symmetric already is made so from its −axis side instead of its +axis side").clicked() {
-            st.set_local_sym(Some(nurbs_kernel::Sym { flip: !s.flip, ..s }));
+        for (a, flip) in s.planes() {
+            let keep = format!("Keep −{}", ["X", "Y", "Z"][a as usize]);
+            if chip(ui, None, &keep, flip, "A shape not symmetric already is made so from its −axis side instead of its +axis side").clicked() {
+                st.set_local_sym(Some(s.flip_toggled(a)));
+            }
         }
         island_sep(ui);
-        if chip(ui, Some(Icon::Eye), "Plane", st.settings.mirror_plane, "Show its plane of symmetry while it is selected").clicked() {
+        if chip(ui, Some(Icon::Eye), "Plane", st.settings.mirror_plane, "Show its planes of symmetry while it is selected").clicked() {
             st.settings.mirror_plane = !st.settings.mirror_plane;
             st.save_settings();
         }

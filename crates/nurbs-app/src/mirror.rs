@@ -83,27 +83,29 @@ impl AppState {
             return;
         }
         let on = self.target_sym().is_some();
-        self.set_local_sym(if on { None } else { Some(Sym { axis: 0, flip: false }) });
+        self.set_local_sym(if on { None } else { Some(Sym::across(0)) });
         if !self.settings.mirror_bar {
             self.settings.mirror_bar = true;
             self.save_settings();
         }
     }
 
-    /// The selected shape's own symmetry plane to draw: its axis, the side
-    /// kept, the pane's corners (a little past its box), the normal.
-    pub fn local_sym_plane(&self) -> Option<(Sym, [DVec3; 4], DVec3)> {
-        let id = *self.sym_targets().first()?;
-        let f = self.doc.feature(id)?;
-        let s = f.sym?;
-        let (c, n) = f.sym_plane()?;
+    /// The selected shape's own symmetry planes to draw: each one's axis,
+    /// the pane's corners (a little past its box), the normal.
+    pub fn local_sym_planes(&self) -> Vec<(u8, [DVec3; 4], DVec3)> {
+        let Some(f) = self.sym_targets().first().and_then(|id| self.doc.feature(*id)) else { return vec![] };
         let (hx, hz) = f.prim.half_xz();
         let half = glam::DVec3::new(hx, f.prim.height() * 0.5, hz) * 1.15 + DVec3::splat(2.0);
-        let a = s.axis.min(2) as usize;
-        let (u, v) = ((a + 1) % 3, (a + 2) % 3);
         let ax = [DVec3::X, DVec3::Y, DVec3::Z];
-        let (du, dv) = (f.rot * ax[u] * half[u], f.rot * ax[v] * half[v]);
-        Some((s, [c - du - dv, c + du - dv, c + du + dv, c - du + dv], n))
+        f.sym_planes()
+            .into_iter()
+            .map(|(c, n, a)| {
+                let a = a.min(2) as usize;
+                let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+                let (du, dv) = (f.rot * ax[u] * half[u], f.rot * ax[v] * half[v]);
+                (a as u8, [c - du - dv, c + du - dv, c + du + dv, c - du + dv], n)
+            })
+            .collect()
     }
 
     /// Sets the selected Mirror (live while a slider is dragged: `start`

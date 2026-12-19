@@ -1292,20 +1292,76 @@ impl Cable {
     }
 }
 
-/// A shape's own symmetry plane: through its centre, square to its own
-/// axis `axis` (0 X, 1 Y, 2 Z).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// A shape's own symmetry: planes through its centre, square to its own
+/// axes. `axis` (0 X, 1 Y, 2 Z) is the first of them, `more` the others
+/// (bits: 1 X, 2 Y, 4 Z), so a shape symmetric across one axis is saved as
+/// before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sym {
     pub axis: u8,
     /// A shape not symmetric already is cut at the plane and made so from
     /// its +axis side; this keeps the −axis side.
     #[serde(default, skip_serializing_if = "is_false")]
     pub flip: bool,
+    /// The other axes it is symmetric across too (bits 1 X, 2 Y, 4 Z).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub more: u8,
+    /// Of those, the ones whose −axis side is kept.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub more_flip: u8,
+}
+
+fn is_zero_u8(x: &u8) -> bool {
+    *x == 0
 }
 
 impl Sym {
-    pub fn axis_name(&self) -> &'static str {
-        ["X", "Y", "Z"][self.axis.min(2) as usize]
+    /// Symmetric across one axis.
+    pub fn across(axis: u8) -> Sym {
+        Sym { axis: axis.min(2), ..Default::default() }
+    }
+    /// Its axes as bits (1 X, 2 Y, 4 Z).
+    pub fn mask(&self) -> u8 {
+        (1 << self.axis.min(2)) | (self.more & 7)
+    }
+    /// The axes whose −axis side is kept, as bits.
+    pub fn flips(&self) -> u8 {
+        ((self.flip as u8) << self.axis.min(2)) | (self.more_flip & self.more & 7 & !(1 << self.axis.min(2)))
+    }
+    /// From its axes and flips as bits (None: no axis).
+    pub fn of(mask: u8, flips: u8) -> Option<Sym> {
+        let mask = mask & 7;
+        let axis = (0..3u8).find(|a| mask & (1 << a) != 0)?;
+        let more = mask & !(1 << axis);
+        Some(Sym { axis, flip: flips & (1 << axis) != 0, more, more_flip: flips & more })
+    }
+    pub fn has(&self, axis: u8) -> bool {
+        self.mask() & (1 << axis.min(2)) != 0
+    }
+    pub fn flipped(&self, axis: u8) -> bool {
+        self.flips() & (1 << axis.min(2)) != 0
+    }
+    /// That axis taken in or out (None: no axis left).
+    pub fn toggled(&self, axis: u8) -> Option<Sym> {
+        Sym::of(self.mask() ^ (1 << axis.min(2)), self.flips())
+    }
+    /// That axis's kept side turned.
+    pub fn flip_toggled(&self, axis: u8) -> Sym {
+        Sym::of(self.mask(), self.flips() ^ (1 << axis.min(2))).unwrap_or(*self)
+    }
+    /// Its planes, X first: (axis, −axis side kept).
+    pub fn planes(&self) -> Vec<(u8, bool)> {
+        (0..3u8).filter(|a| self.has(*a)).map(|a| (a, self.flipped(a))).collect()
+    }
+    /// Each image of a point it makes, as the axes it is mirrored across
+    /// (one plane: 1; two: 3; three: 7).
+    pub fn images(&self) -> Vec<u8> {
+        let m = self.mask();
+        (1..8u8).filter(|x| x & !m == 0).collect()
+    }
+    /// "X", "X + Z"…
+    pub fn axis_name(&self) -> String {
+        self.planes().iter().map(|(a, _)| ["X", "Y", "Z"][*a as usize]).collect::<Vec<_>>().join(" + ")
     }
 }
 
@@ -1980,47 +2036,56 @@ impl Feature {
             b.faces.iter_mut().for_each(|r| r.tag = t(r.tag));
         }
     }
-    /// Its own face across its own symmetry plane (`sym`): a box's or a
-    /// cylinder's other end across it (their faces keep their own tags; any
-    /// other shape is made from one side, `sym_tool`, its image faces
-    /// carrying the same tags).
-    pub fn sym_image_tag(&self, tag: i64) -> i64 {
-        let (Some(s), Some(ft)) = (self.sym, crate::model::FaceTag::unpack(tag)) else { return tag };
+    /// Its own face across its own symmetry planes `mask` (bits 1 X, 2 Y,
+    /// 4 Z, of `sym`): a box's or a cylinder's other end across them (their
+    /// faces keep their own tags; any other shape is made from one side,
+    /// `sym_tool`, its image faces carrying the same tags).
+    pub fn sym_tag(&self, mask: u8, tag: i64) -> i64 {
+        let (Some(s), Some(mut ft)) = (self.sym, crate::model::FaceTag::unpack(tag)) else { return tag };
         if ft.feature != self.id || self.frozen.is_some() {
             return tag;
         }
-        let pair = match (self.prim, s.axis) {
-            (Prim::Box { .. }, 0) => (0, 1),
-            (Prim::Box { .. }, 1) => (2, 3),
-            (Prim::Box { .. }, _) => (4, 5),
-            (Prim::Cylinder { .. } | Prim::Capsule { .. }, 1) => (1, 2),
-            _ => return tag,
-        };
-        let sub = if ft.sub == pair.0 { pair.1 } else if ft.sub == pair.1 { pair.0 } else { ft.sub };
-        crate::model::FaceTag { feature: ft.feature, sub }.pack()
-    }
-    /// Its own symmetry plane (`sym`): a point on it and its normal.
-    pub fn sym_plane(&self) -> Option<(DVec3, DVec3)> {
-        let s = self.sym?;
-        let n = self.rot * [DVec3::X, DVec3::Y, DVec3::Z][s.axis.min(2) as usize];
-        Some((self.centre(), n.normalize()))
-    }
-    /// `p` mirrored across its own symmetry plane.
-    pub fn sym_reflect(&self, p: DVec3) -> DVec3 {
-        match self.sym_plane() {
-            Some((c, n)) => p - n * (2.0 * (p - c).dot(n)),
-            None => p,
+        for a in (0..3u8).filter(|a| mask & (1 << a) != 0 && s.has(*a)) {
+            let pair = match (self.prim, a) {
+                (Prim::Box { .. }, 0) => (0, 1),
+                (Prim::Box { .. }, 1) => (2, 3),
+                (Prim::Box { .. }, _) => (4, 5),
+                (Prim::Cylinder { .. } | Prim::Capsule { .. }, 1) => (1, 2),
+                _ => continue,
+            };
+            ft.sub = if ft.sub == pair.0 { pair.1 } else if ft.sub == pair.1 { pair.0 } else { ft.sub };
         }
+        ft.pack()
     }
-    /// Its own symmetry as an affine map (3 rows of 4).
-    pub fn sym_rows(&self) -> Option<[[f64; 4]; 3]> {
-        let (c, n) = self.sym_plane()?;
-        let t = n * (2.0 * c.dot(n));
-        Some([
-            [1.0 - 2.0 * n.x * n.x, -2.0 * n.x * n.y, -2.0 * n.x * n.z, t.x],
-            [-2.0 * n.y * n.x, 1.0 - 2.0 * n.y * n.y, -2.0 * n.y * n.z, t.y],
-            [-2.0 * n.z * n.x, -2.0 * n.z * n.y, 1.0 - 2.0 * n.z * n.z, t.z],
-        ])
+    /// Its own symmetry planes (`sym`), X first: a point on each, its
+    /// normal and its axis.
+    pub fn sym_planes(&self) -> Vec<(DVec3, DVec3, u8)> {
+        let Some(s) = self.sym else { return vec![] };
+        let c = self.centre();
+        s.planes().into_iter().map(|(a, _)| (c, (self.rot * [DVec3::X, DVec3::Y, DVec3::Z][a as usize]).normalize(), a)).collect()
+    }
+    /// `p` mirrored across its own symmetry planes `mask`.
+    pub fn sym_point(&self, mask: u8, p: DVec3) -> DVec3 {
+        self.sym_planes().into_iter().filter(|(_, _, a)| mask & (1 << a) != 0).fold(p, |p, (c, n, _)| p - n * (2.0 * (p - c).dot(n)))
+    }
+    /// Its own symmetry across the planes `mask` as an affine map (3 rows
+    /// of 4).
+    pub fn sym_rows(&self, mask: u8) -> Option<[[f64; 4]; 3]> {
+        let planes: Vec<_> = self.sym_planes().into_iter().filter(|(_, _, a)| mask & (1 << a) != 0).collect();
+        if planes.is_empty() {
+            return None;
+        }
+        let m = planes.iter().fold(DMat4::IDENTITY, |m, (c, n, _)| {
+            let t = *n * (2.0 * c.dot(*n));
+            let r = DMat4::from_cols_array_2d(&[
+                [1.0 - 2.0 * n.x * n.x, -2.0 * n.y * n.x, -2.0 * n.z * n.x, 0.0],
+                [-2.0 * n.x * n.y, 1.0 - 2.0 * n.y * n.y, -2.0 * n.z * n.y, 0.0],
+                [-2.0 * n.x * n.z, -2.0 * n.y * n.z, 1.0 - 2.0 * n.z * n.z, 0.0],
+                [t.x, t.y, t.z, 1.0],
+            ]);
+            r * m
+        });
+        Some(mat_to_rows(m))
     }
     /// How far `p` lies from its box (0 inside).
     pub fn box_distance(&self, p: DVec3) -> f64 {

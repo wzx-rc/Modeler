@@ -440,6 +440,12 @@ pub fn seg_inline<T: PartialEq + Copy>(ui: &mut Ui, id: &str, items: &[(T, &str,
 /// `seg_inline` whose active item is lightly tinted with its own colour
 /// (`colors[i]`; none: the plain raised look), e.g. X / Y / Z in the axes'.
 pub fn seg_inline_tinted<T: PartialEq + Copy>(ui: &mut Ui, id: &str, items: &[(T, &str, &str)], current: T, colors: &[Color32]) -> Option<T> {
+    seg_inline_lit(ui, id, items, &|v| v == current, colors)
+}
+
+/// `seg_inline_tinted` with several items lit at once (`lit`): toggles, a
+/// click gives the item clicked.
+pub fn seg_inline_lit<T: PartialEq + Copy>(ui: &mut Ui, id: &str, items: &[(T, &str, &str)], lit: &dyn Fn(T) -> bool, colors: &[Color32]) -> Option<T> {
     let font = medium(12.5);
     let widths: Vec<f32> = items
         .iter()
@@ -454,7 +460,9 @@ pub fn seg_inline_tinted<T: PartialEq + Copy>(ui: &mut Ui, id: &str, items: &[(T
         let r = Rect::from_min_size(pos2(x, well.min.y + 2.0), vec2(w, 26.0));
         x += w + 2.0;
         let resp = ui.interact(r, Id::new((id, i)), Sense::click());
-        let on = *v == current;
+        // (where each item is, for the capture harness)
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new((id, i, "rect")), r));
+        let on = lit(*v);
         let p = ui.painter();
         let col = colors.get(i).copied();
         if on {
