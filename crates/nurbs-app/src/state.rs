@@ -854,6 +854,8 @@ pub struct AppState {
     /// size the BLEND pill gives (the last one set).
     pub blend_next: f64,
     pub blend_size: f64,
+    /// The radius of the last Bevel modifier set (`modifiers`).
+    pub bevel_mod_size: f64,
     /// Material of new shapes (index in `materials::MATERIALS`).
     pub material: u32,
     pub creation: Option<Creation>,
@@ -1161,6 +1163,7 @@ impl AppState {
             mode: Op::Add,
             blend_next: 0.0,
             blend_size: 2.0,
+            bevel_mod_size: 0.5,
             material: 0,
             creation: None,
             sketch: None,
@@ -2003,7 +2006,7 @@ impl AppState {
             // part is not built again
             // (an Object's members and transform are built: Romain 24 nov.,
             // 13 h 09, a Scale undone stayed on screen)
-            let same_objects = d.objects.len() == self.doc.objects.len() && d.objects.iter().zip(&self.doc.objects).all(|(a, b)| a.id == b.id && a.members == b.members && a.frame == b.frame && a.stretch == b.stretch);
+            let same_objects = d.objects.len() == self.doc.objects.len() && d.objects.iter().zip(&self.doc.objects).all(|(a, b)| a.id == b.id && a.members == b.members && a.frame == b.frame && a.stretch == b.stretch && a.mods.iter().filter(|m| m.real()).eq(b.mods.iter().filter(|m| m.real())));
             let quiet = d.features == self.doc.features && same_objects && d.paint == self.doc.paint && d.looks == self.doc.looks && d.reference == self.doc.reference;
             let now = std::mem::replace(&mut self.doc, d);
             if quiet {

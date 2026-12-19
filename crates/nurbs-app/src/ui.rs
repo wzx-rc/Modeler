@@ -6743,6 +6743,70 @@ fn features_edit(st: &mut AppState, ids: &[FeatureId], label: &str, started: boo
     });
 }
 
+/// An Object's modifier stack (`modifiers`; Romain 19 Dec., 10 h 55): each
+/// modifier's switch, how it is made (Geometry: by the kernel; Look: drawn
+/// only), its settings. The first kind is the Bevel: every hard edge.
+fn modifier_rows(ui: &mut Ui, st: &mut AppState, ob: FeatureId) {
+    let Some(o) = st.doc.object(ob).cloned() else { return };
+    section(ui, "Modifiers");
+    if o.mods.is_empty() {
+        if seg_button(ui, "+ Bevel modifier", false, ui.available_width())
+            .on_hover_text("Every hard edge of this Object rounded, for good: what is made later takes it too. On / off at any time")
+            .clicked()
+        {
+            st.add_bevel_modifier(ob);
+        }
+        return;
+    }
+    for (i, m) in o.mods.iter().enumerate() {
+        let tag = if i == 0 { String::new() } else { format!(" {}", i + 1) };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let bw = (ui.available_width() - 8.0) / 3.0;
+            if seg_button(ui, &format!("{}{tag} on", m.label()), m.on, bw).on_hover_text("Off: kept in the stack, not applied").clicked() {
+                st.set_modifier(ob, i, if m.on { "Modifier off" } else { "Modifier on" }, |m| m.on = !m.on);
+            }
+            if seg_button(ui, "Geometry", !m.look, bw).on_hover_text("Made by the kernel: real rounds on every hard edge (exported, picked; heavier)").clicked() && m.look {
+                st.set_modifier(ob, i, "Bevel as geometry", |m| m.look = false);
+            }
+            if seg_button(ui, "Look", m.look, bw).on_hover_text("Drawn only: the shading turned near the hard edges, at once; the part stays sharp (its outline, edges, export)").clicked() && !m.look {
+                st.set_modifier(ob, i, "Bevel as a look", |m| m.look = true);
+            }
+        });
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let bw = (ui.available_width() - 8.0) / 3.0;
+            if seg_button(ui, "Fillet", !m.chamfer, bw).clicked() && m.chamfer {
+                st.set_modifier(ob, i, "Bevel fillet", |m| m.chamfer = false);
+            }
+            if seg_button(ui, "Chamfer", m.chamfer, bw).on_hover_text("Cut flat (Geometry only: the look is always round)").clicked() && !m.chamfer {
+                st.set_modifier(ob, i, "Bevel chamfer", |m| m.chamfer = true);
+            }
+            if seg_button(ui, "Remove", false, bw).clicked() {
+                st.remove_modifier(ob, i);
+            }
+        });
+        let mut r = m.size as f32;
+        let (ch, start) = slider_row(ui, &format!("Bevel radius{tag}"), &mut r, 0.01..=20.0, 0.01, "mm");
+        if ch {
+            let r = ((r as f64) * 1e4).round().max(1.0) / 1e4;
+            st.bevel_mod_size = r;
+            st.live_modifier(ob, i, "Bevel radius", start, |m| m.size = r);
+        }
+        let mut a = m.angle as f32;
+        let (ch, start) = slider_row(ui, &format!("Hard edges past{tag}"), &mut a, 1.0..=170.0, 1.0, "°");
+        if ch {
+            st.live_modifier(ob, i, "Bevel angle", start, |m| m.angle = (a as f64).clamp(1.0, 170.0));
+        }
+        if m.real() {
+            if let Some(l) = st.modifier_made(ob).filter(|l| *l < m.size - 1e-6) {
+                ui.label(egui::RichText::new(format!("Smaller where it has no room: down to {} mm", crate::widgets::fmt_mm(l as f32))).font(regular(11.5)).color(carve_light()));
+            }
+        }
+    }
+}
+
 /// Several plain shapes picked in Object mode (`AppState::shapes_together`,
 /// plan point 79; the SDF tab's `sdf_many_rows` for NURBS shapes): what
 /// they share, set on all of them. The last one picked gives the values
@@ -6842,6 +6906,9 @@ fn shapes_card(ui: &mut Ui, st: &mut AppState) {
             }
             features_edit(st, &ids, "Blend", start, |g| g.blend = b);
         }
+    }
+    if let Some(ob) = st.object_of_shapes(&ids) {
+        modifier_rows(ui, st, ob);
     }
     if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
@@ -7167,6 +7234,11 @@ fn shape_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
                 st.blend_size = b;
             }
             feature_edit(st, id, "Blend", start, |g| g.blend = b);
+        }
+    }
+    if f.is_solid() {
+        if let Some(ob) = st.object_of_shapes(&[id]) {
+            modifier_rows(ui, st, ob);
         }
     }
     if !any_down && st.is_live() && !st.gesture_live() {
@@ -8219,6 +8291,12 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
     // selected: the scene's Mirror across X, the steps after it on both sides
     if forme && ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) && pressed(Key::M) {
         st.mirror_selected();
+        return;
+    }
+    // Alt + B: every Bevel modifier on or off (Romain 19 Dec.: "le confort
+    // d'un ON / OFF switcher")
+    if forme && ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) && pressed(Key::B) {
+        st.toggle_bevel_modifiers();
         return;
     }
     // the same on SDF shapes (common, `sdf_rep.rs`)

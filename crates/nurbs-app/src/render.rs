@@ -35,6 +35,49 @@ struct FaceGpu {
     alpha: f32,
 };
 @group(0) @binding(1) var<storage, read> faces: array<FaceGpu>;
+// the Bevel modifier drawn only (`bevel_look`): per face [first segment,
+// count, radius, 0], per segment [a], [b], [the other face's normal]
+@group(0) @binding(2) var<storage, read> bevf: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> bevs: array<vec4<f32>>;
+
+// The normal next to the face's hard edges turned as a round of the
+// face's radius would turn it: within the round's setback from an edge
+// (r tan(a / 2), a the angle between the faces), towards the other face's
+// normal, half way at the edge (where the round's middle would be); a
+// corner of two edges takes both.
+fn bevelled(n: vec3<f32>, p: vec3<f32>, face: u32) -> vec3<f32> {
+    if (face == 0xFFFFFFFFu || face >= arrayLength(&bevf)) {
+        return n;
+    }
+    let fb = bevf[face];
+    let count = u32(fb.y);
+    if (count == 0u || fb.z <= 0.0) {
+        return n;
+    }
+    let first = u32(fb.x);
+    let nn = normalize(n);
+    var acc = nn;
+    for (var k = 0u; k < count; k = k + 1u) {
+        let i = (first + k) * 3u;
+        if (i + 2u >= arrayLength(&bevs)) {
+            break;
+        }
+        let a = bevs[i].xyz;
+        let b = bevs[i + 1u].xyz;
+        let no = bevs[i + 2u].xyz;
+        let ab = b - a;
+        let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-12), 0.0, 1.0);
+        let d = length(p - (a + ab * t));
+        let c = clamp(dot(nn, no), -0.98, 1.0);
+        let ang = acos(c);
+        let setback = fb.z * tan(ang * 0.5);
+        if (d < setback) {
+            let w = 0.5 * (1.0 - d / setback);
+            acc = acc + (normalize(mix(nn, no, w)) - nn);
+        }
+    }
+    return normalize(acc);
+}
 
 fn project(p: vec3<f32>) -> vec4<f32> {
     let d = p - u.eye.xyz;
@@ -260,6 +303,7 @@ fn shade(i: MOut) -> vec3<f32> {
     }
     // a surface with no thickness is seen from both sides: light the side facing the eye
     var j = i;
+    j.nrm = bevelled(j.nrm, j.wpos, j.face);
     if (dot(j.nrm, u.eye.xyz - j.wpos) < 0.0) { j.nrm = -j.nrm; }
     return vec4<f32>(shade(j), 1.0);
 }
@@ -894,6 +938,12 @@ pub struct Renderer {
     uniforms: wgpu::Buffer,
     faces: wgpu::Buffer,
     faces_cap: u64,
+    /// The Bevel modifier drawn only (`bevel_look`): per face slot, and its
+    /// segments (in vec4s).
+    bevf: wgpu::Buffer,
+    bevf_cap: u64,
+    bevs: wgpu::Buffer,
+    bevs_cap: u64,
     bind: wgpu::BindGroup,
     mesh_buf: Buf,
     edge_buf: Buf,
@@ -951,12 +1001,27 @@ impl Renderer {
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
+                // the Bevel modifier drawn only (`bevel_look`): per face, per segment
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
             ],
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: Some("view-uniforms"), size: std::mem::size_of::<Uniforms>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let faces_cap = 1024u64;
         let faces = device.create_buffer(&wgpu::BufferDescriptor { label: Some("faces"), size: faces_cap * std::mem::size_of::<FaceGpu>() as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let bind = Self::bind_group(device, &layout, &uniforms, &faces);
+        let vec4s = |label: &str, n: u64| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: n * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let (bevf, bevs) = (vec4s("bevel-faces", 64), vec4s("bevel-segs", 64));
+        let bind = Self::bind_group(device, &layout, &uniforms, &faces, &bevf, &bevs);
         let storage = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -1162,6 +1227,10 @@ impl Renderer {
             uniforms,
             faces,
             faces_cap,
+            bevf,
+            bevf_cap: 64,
+            bevs,
+            bevs_cap: 64,
             bind,
             mesh_buf: Buf::new(),
             edge_buf: Buf::new(),
@@ -1175,12 +1244,43 @@ impl Renderer {
         }
     }
 
-    fn bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniforms: &wgpu::Buffer, faces: &wgpu::Buffer) -> wgpu::BindGroup {
+    fn bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniforms: &wgpu::Buffer, faces: &wgpu::Buffer, bevf: &wgpu::Buffer, bevs: &wgpu::Buffer) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("view-bg"),
             layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: faces.as_entire_binding() }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: faces.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: bevf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: bevs.as_entire_binding() },
+            ],
         })
+    }
+
+    /// The Bevel modifier drawn only (`bevel_look::Look`): each face slot's
+    /// [first segment, count, radius, 0] and the segments (3 rows each).
+    /// Empty: none.
+    pub fn upload_bevel(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, faces: &[[f32; 4]], segs: &[[f32; 4]]) {
+        let mut rebind = false;
+        let grow = |cap: &mut u64, buf: &mut wgpu::Buffer, n: usize, label: &str, rebind: &mut bool| {
+            let n = n.max(1) as u64;
+            if n > *cap {
+                *cap = n.next_power_of_two();
+                *buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: *cap * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                *rebind = true;
+            }
+        };
+        grow(&mut self.bevf_cap, &mut self.bevf, faces.len(), "bevel-faces", &mut rebind);
+        grow(&mut self.bevs_cap, &mut self.bevs, segs.len(), "bevel-segs", &mut rebind);
+        if rebind {
+            self.bind = Self::bind_group(device, &self.layout, &self.uniforms, &self.faces, &self.bevf, &self.bevs);
+        }
+        if !faces.is_empty() {
+            queue.write_buffer(&self.bevf, 0, bytemuck::cast_slice(faces));
+        }
+        if !segs.is_empty() {
+            queue.write_buffer(&self.bevs, 0, bytemuck::cast_slice(segs));
+        }
     }
 
     /// The part: triangles (each with its face index), and its edges.
@@ -1203,7 +1303,7 @@ impl Renderer {
         if n > self.faces_cap {
             self.faces_cap = n.next_power_of_two();
             self.faces = device.create_buffer(&wgpu::BufferDescriptor { label: Some("faces"), size: self.faces_cap * size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-            self.bind = Self::bind_group(device, &self.layout, &self.uniforms, &self.faces);
+            self.bind = Self::bind_group(device, &self.layout, &self.uniforms, &self.faces, &self.bevf, &self.bevs);
         }
         if !flags.is_empty() {
             queue.write_buffer(&self.faces, 0, bytemuck::cast_slice(flags));

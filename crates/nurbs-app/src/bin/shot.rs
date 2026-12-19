@@ -10244,6 +10244,178 @@ fn main() {
         h.shot("zero-sym-axes-6-l-xz");
     }
 
+    if want("bevel-mod") {
+        // Romain 19 Dec., 10 h 55: a modifier stack on an Object, its first
+        // modifier a Bevel of every hard edge, as geometry or drawn only,
+        // on / off. The test part's Object picked, a Bevel added (0.5 mm),
+        // its radius dragged, seen close as geometry then as a look, off and
+        // on with Alt + B, a cylinder added later takes it, too big: the
+        // largest that works, undo, saved and read again.
+        let doc = test_part();
+        let block = doc.features.iter().find(|f| f.name == "Block").map(|f| f.id).unwrap();
+        h.reset(doc, "Bevel modifier");
+        h.key_now(egui::Key::Num4);
+        h.settle();
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        let wide = |h: &mut Harness| {
+            h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+            h.st.camera.frame(Vec3::new(-26.0, -2.0, -20.0), Vec3::new(26.0, 32.0, 20.0));
+            h.st.camera.yaw = 0.62;
+            h.st.camera.pitch = 0.42;
+            h.steps(4);
+            h.settle();
+        };
+        let close = |h: &mut Harness| {
+            h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+            h.st.camera.frame(Vec3::new(-2.0, 10.0, 2.0), Vec3::new(22.0, 31.0, 16.0));
+            h.st.camera.yaw = 0.62;
+            h.st.camera.pitch = 0.42;
+            h.steps(4);
+            h.settle();
+        };
+        wide(&mut h);
+        let at = h.screen_of(Vec3::new(-15.0, 8.0, 15.0));
+        h.click(at);
+        h.steps(3);
+        h.settle();
+        let ob = h.st.doc.object_of(block);
+        eprintln!("  the Object picked: {:?} of {:?}: {}", h.st.selection, ob, ok(ob.is_some() && h.st.selection.len() == 4));
+        h.shot("bevel-mod/01-object");
+        let Some(ob) = ob else { return };
+        let bevel_sub = nurbs_kernel::model::BEVEL_SUB;
+        let faces = |h: &Harness| h.st.model.as_ref().map_or(0, |m| m.faces.iter().filter(|f| f.tag.is_some_and(|t| t.sub == bevel_sub)).count());
+        let errs = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        let say = |h: &Harness, what: &str| {
+            let m = h.st.doc.object(ob).and_then(|o| o.mods.first().cloned());
+            eprintln!("  {what}: {:?} | {} bevel faces, {} faces | made {:?} | errors {:?} | undo {} | toast {:?}", m.map(|m| (m.on, m.look, m.chamfer, m.size, m.angle)), faces(h), h.st.model.as_ref().map_or(0, |m| m.faces.len()), h.st.modifier_made(ob), errs(h), h.st.undo.len(), h.st.toast.as_ref().map(|t| t.text.clone()));
+        };
+        let n0 = h.st.undo.len();
+        let plain_faces = h.st.model.as_ref().map_or(0, |m| m.faces.len());
+        // the card's "+ Bevel modifier"
+        h.st.add_bevel_modifier(ob);
+        h.steps(3);
+        h.settle();
+        say(&h, "Bevel added");
+        eprintln!("  every hard edge rounded, one undo step: {}", ok(faces(&h) > 12 && errs(&h).is_empty() && h.st.undo.len() == n0 + 1));
+        h.shot("bevel-mod/02-geometry");
+        // its radius dragged on the card
+        let row = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::SLIDER_ROW, "Bevel radius".to_string()))));
+        match row {
+            Some(r) => {
+                let y = r.max.y - 11.0;
+                let x0 = r.min.x + r.width() * (0.5f32 / 20.0).max(0.02) + 4.0;
+                h.steps(30);
+                h.drag(pos2(x0, y), pos2(x0 + r.width() * 0.035, y), 10, true);
+                h.steps(3);
+                h.settle();
+                say(&h, "radius dragged");
+                let size = h.st.doc.object(ob).and_then(|o| o.mods.first()).map_or(0.0, |m| m.size);
+                eprintln!("  radius raised in one undo step: {}", ok(size > 0.6 && h.st.undo.len() == n0 + 2));
+            }
+            None => eprintln!("  !! the card's Bevel radius row is not drawn"),
+        }
+        h.st.set_modifier(ob, 0, "Bevel radius", |m| m.size = 1.0);
+        h.settle();
+        close(&mut h);
+        say(&h, "1 mm, geometry");
+        h.shot("bevel-mod/03-geometry-close");
+        let macro_cam = |h: &mut Harness| {
+            h.st.camera.target = Vec3::new(14.0, 18.0, 14.0);
+            h.st.camera.dist *= 0.42;
+            h.steps(4);
+            h.settle();
+        };
+        let keep_cam = (h.st.camera.target, h.st.camera.dist);
+        macro_cam(&mut h);
+        h.shot("bevel-mod/03b-geometry-macro");
+        h.st.camera.target = keep_cam.0;
+        h.st.camera.dist = keep_cam.1;
+        h.steps(2);
+        let geo_faces = faces(&h);
+        // drawn only: the part sharp again, the shading turned
+        h.st.set_modifier(ob, 0, "Bevel as a look", |m| m.look = true);
+        h.steps(3);
+        h.settle();
+        say(&h, "as a look");
+        eprintln!("  a look: no bevel face, the plain part's faces: {}", ok(faces(&h) == 0 && h.st.model.as_ref().map_or(0, |m| m.faces.len()) == plain_faces));
+        h.shot("bevel-mod/04-look-close");
+        macro_cam(&mut h);
+        h.shot("bevel-mod/04b-look-macro");
+        h.st.camera.target = keep_cam.0;
+        h.st.camera.dist = keep_cam.1;
+        h.steps(2);
+        // Alt + B: off, then on
+        h.hold(Modifiers { alt: true, ..Default::default() });
+        h.key(egui::Key::B);
+        h.hold(Modifiers::default());
+        h.steps(3);
+        h.settle();
+        say(&h, "Alt + B");
+        eprintln!("  off: {}", ok(h.st.doc.object(ob).is_some_and(|o| !o.mods[0].on)));
+        h.shot("bevel-mod/05-off-close");
+        h.hold(Modifiers { alt: true, ..Default::default() });
+        h.key(egui::Key::B);
+        h.hold(Modifiers::default());
+        h.st.set_modifier(ob, 0, "Bevel as geometry", |m| m.look = false);
+        h.steps(3);
+        h.settle();
+        say(&h, "on, geometry");
+        eprintln!("  on again as geometry: {}", ok(faces(&h) == geo_faces));
+        // a shape made later in the Object takes it: a post on the Block
+        let post = {
+            let mut d = h.st.doc.clone();
+            let id = d.add(Op::Add, Prim::Cylinder { radius: 3.0, height: 6.0 }, DVec3::new(-12.0, 20.0, 8.0), DQuat::IDENTITY);
+            d.feature_mut(id).unwrap().name = "Post".into();
+            if let Some(o) = d.object_mut(ob) {
+                o.members.push(id);
+            }
+            h.st.edit("New Cylinder", |x| *x = d);
+            id
+        };
+        h.steps(3);
+        h.settle();
+        say(&h, "a post added");
+        eprintln!("  the post rounded too: {} (post {post})", ok(faces(&h) > geo_faces && errs(&h).is_empty()));
+        wide(&mut h);
+        h.shot("bevel-mod/06-post");
+        // too big: the largest that works
+        h.st.set_modifier(ob, 0, "Bevel radius", |m| m.size = 6.0);
+        h.steps(3);
+        h.settle();
+        say(&h, "6 mm asked");
+        eprintln!("  the largest that works, the size asked kept: {}", ok(h.st.modifier_made(ob).is_some_and(|l| l < 6.0) && h.st.doc.object(ob).is_some_and(|o| o.mods[0].size == 6.0)));
+        h.shot("bevel-mod/07-limit");
+        // a chamfer
+        h.st.set_modifier(ob, 0, "Bevel radius", |m| m.size = 1.0);
+        h.st.set_modifier(ob, 0, "Bevel chamfer", |m| m.chamfer = true);
+        h.steps(3);
+        h.settle();
+        say(&h, "chamfer");
+        close(&mut h);
+        h.shot("bevel-mod/08-chamfer-close");
+        // undo back to before the modifier, redo
+        let before = h.st.undo.len() - n0;
+        for _ in 0..before {
+            h.hold(Modifiers { ctrl: true, ..Default::default() });
+            h.key(egui::Key::Z);
+            h.hold(Modifiers::default());
+            h.steps(2);
+        }
+        h.settle();
+        say(&h, "undone");
+        eprintln!("  back to the plain part: {}", ok(faces(&h) == 0 && h.st.doc.object(ob).is_some_and(|o| o.mods.is_empty())));
+        for _ in 0..before {
+            h.hold(Modifiers { ctrl: true, ..Default::default() });
+            h.key(egui::Key::Y);
+            h.hold(Modifiers::default());
+            h.steps(2);
+        }
+        h.settle();
+        say(&h, "redone");
+        let json = serde_json::to_string(&h.st.doc).unwrap();
+        let back: Doc = serde_json::from_str(&json).unwrap();
+        eprintln!("  saved and read again: {}", ok(back.objects == h.st.doc.objects && json.contains("\"mods\"")));
+    }
     if want("ref-image") {
         // a reference image in the view (the list of 18 Dec.): a picture
         // imported seen along the view's axis (Front), behind the part and

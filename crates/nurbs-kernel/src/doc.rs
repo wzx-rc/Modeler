@@ -2574,11 +2574,58 @@ pub struct Object {
     pub stretch: Option<[[f64; 4]; 3]>,
     /// Older documents only (with `stretch`).
     pub stretched: Vec<FeatureId>,
+    /// Its modifiers (Romain 19 Dec., 10 h 55: "un vrai modifier qui
+    /// affecte tout en permanence, différent d'un history modifier", as
+    /// Blender's and 3ds Max's stacks): applied in order to its whole
+    /// result after its history, so what is made later takes them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<Modifier>,
+}
+
+/// What a modifier does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModKind {
+    /// Every hard edge rounded (or cut): the edges whose two faces meet at
+    /// more than `angle` degrees.
+    Bevel,
+}
+
+/// One modifier of an Object's stack.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Modifier {
+    pub kind: ModKind,
+    /// Off: kept in the stack, not applied.
+    pub on: bool,
+    /// The bevel's radius (a chamfer's distance), in mm in the world.
+    pub size: f64,
+    /// Only the edges whose faces meet at more than this, in degrees.
+    pub angle: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chamfer: bool,
+    /// Drawn only (the shader bends the shading near the hard edges; the
+    /// geometry, its edges and picking unchanged): the kernel skips it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub look: bool,
+}
+
+impl Modifier {
+    pub fn bevel(size: f64) -> Modifier {
+        Modifier { kind: ModKind::Bevel, on: true, size, angle: 30.0, chamfer: false, look: false }
+    }
+    /// Made by the kernel (on, and not a look).
+    pub fn real(&self) -> bool {
+        self.on && !self.look && self.size > 1e-6
+    }
+    pub fn label(&self) -> &'static str {
+        match self.kind {
+            ModKind::Bevel => "Bevel",
+        }
+    }
 }
 
 impl Object {
     pub fn new(id: FeatureId, name: String, members: Vec<FeatureId>) -> Object {
-        Object { id, name, members, frame: Sim::default(), stretch: None, stretched: vec![] }
+        Object { id, name, members, frame: Sim::default(), stretch: None, stretched: vec![], mods: vec![] }
     }
     /// Its stretch as a matrix (the identity when none).
     pub fn stretch_matrix(&self) -> DMat4 {

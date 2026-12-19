@@ -31,6 +31,8 @@ pub struct Drawer {
     mesh_slots: Vec<(nurbs_kernel::FeatureId, u32, usize)>,
     /// The drag's preview the part was uploaded with (`preview_key`).
     preview_key: Option<u64>,
+    /// What the Bevel modifier drawn only was uploaded for (`bevel_look::key`).
+    bevel_key: u64,
     /// Each face's matrix in that preview (none: empty).
     face_m: Vec<Option<glam::Mat4>>,
     /// Forme Poly's face slots in the Poly tab (object, face).
@@ -45,7 +47,7 @@ fn rgb(c: egui::Color32) -> [f32; 3] {
 
 impl Drawer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Drawer {
-        Drawer { r: Renderer::new(device, format), model_gen: u64::MAX, ref_gen: u64::MAX, quads_shown: false, flags: vec![], overlay: vec![], previewed: false, meshes_key: u64::MAX, mesh_slots: vec![], preview_key: None, face_m: vec![], fpoly_slots: vec![], sdf_ray: false }
+        Drawer { r: Renderer::new(device, format), model_gen: u64::MAX, ref_gen: u64::MAX, quads_shown: false, flags: vec![], overlay: vec![], previewed: false, meshes_key: u64::MAX, mesh_slots: vec![], preview_key: None, bevel_key: 0, face_m: vec![], fpoly_slots: vec![], sdf_ray: false }
     }
 
     fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, st: &AppState) {
@@ -349,6 +351,17 @@ impl Drawer {
         if flags != self.flags || flags.is_empty() {
             self.r.upload_faces(device, queue, &flags);
             self.flags = flags;
+        }
+        // the Bevel modifier drawn only: not while faces are drawn moved by
+        // a drag (its edges are where the kernel's model has them)
+        let bkey = if self.preview_key.is_some() { 1 } else { crate::bevel_look::key(st) };
+        if bkey != self.bevel_key {
+            self.bevel_key = bkey;
+            let look = match (&st.model, self.preview_key.is_none()) {
+                (Some(m), true) => crate::bevel_look::compute(st, m),
+                _ => Default::default(),
+            };
+            self.r.upload_bevel(device, queue, &look.faces, &look.segs);
         }
         // outlines: the shape being created, the shapes being moved, the
         // selected cutters (their faces are the part's holes)

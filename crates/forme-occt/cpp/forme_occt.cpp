@@ -3613,6 +3613,42 @@ FShape* focc_chamfer(const FShape* s, const int* idx, int n, double d, long long
         (FShape*)nullptr);
 }
 
+// Chamfers of their own distance per edge (1-based `idx`, distances `d`)
+// in one operation; new faces get `fresh`.
+FShape* focc_chamfer_multi(const FShape* s, const int* idx, const double* d, int n, long long fresh) {
+    return guard(
+        [&] {
+            const FShape copy = pristine(s);
+            const FShape* s = &copy;
+            TopTools_IndexedMapOfShape m;
+            edge_map(s->s, m);
+            BRepFilletAPI_MakeChamfer op(s->s);
+            double dmax = 0;
+            for (int i = 0; i < n; i++)
+                if (idx[i] >= 1 && idx[i] <= m.Extent()) {
+                    op.Add(d[i], TopoDS::Edge(m(idx[i])));
+                    dmax = std::max(dmax, d[i]);
+                }
+            op.Build();
+            if (!op.IsDone()) {
+                set_err("chamfer failed");
+                return (FShape*)nullptr;
+            }
+            if (!valid(op.Shape())) {
+                set_err("chamfer gave an invalid solid");
+                return (FShape*)nullptr;
+            }
+            if (ran_off(op, s->s, op.Shape(), dmax)) {
+                set_err("the chamfer ran off the part at a corner (OpenCascade)");
+                return (FShape*)nullptr;
+            }
+            FShape* res = wrap(op.Shape());
+            if (res) carry_tags(op, s, res, fresh);
+            return res;
+        },
+        (FShape*)nullptr);
+}
+
 // ------------------------------------------------------------------ insets
 
 // The inside of a flat face, its outline moved in by d (its holes grow by
@@ -9098,6 +9134,26 @@ static long long shell_inner_tag(long long base, long long t) {
 
 // Whether two faces meet tangent along an edge (their normals within 2°
 // at its middle).
+// The angle (radians) between the two faces' outward normals at the edge's
+// middle; -1 when a normal cannot be read there.
+static double angle_along(const TopoDS_Edge& e, const TopoDS_Face& f, const TopoDS_Face& g) {
+    auto nrm = [&](const TopoDS_Face& face, gp_Dir& d) -> bool {
+        double c0, c1;
+        opencascade::handle<Geom2d_Curve> pc = BRep_Tool::CurveOnSurface(e, face, c0, c1);
+        if (pc.IsNull()) return false;
+        gp_Pnt2d uv = pc->Value((c0 + c1) / 2);
+        BRepAdaptor_Surface sa(face, Standard_True);
+        BRepLProp_SLProps pr(sa, uv.X(), uv.Y(), 1, 1e-7);
+        if (!pr.IsNormalDefined()) return false;
+        d = pr.Normal();
+        if (face.Orientation() == TopAbs_REVERSED) d.Reverse();
+        return true;
+    };
+    gp_Dir a, b;
+    if (!nrm(f, a) || !nrm(g, b)) return -1.0;
+    return a.Angle(b);
+}
+
 static bool tangent_along(const TopoDS_Edge& e, const TopoDS_Face& f, const TopoDS_Face& g) {
     auto nrm = [&](const TopoDS_Face& face, gp_Dir& d) -> bool {
         double c0, c1;
@@ -9141,6 +9197,38 @@ int focc_edges_smooth(const FShape* s, int* out, int cap) {
                 const TopoDS_Face& g = TopoDS::Face(fl.Last());
                 if (f.IsSame(g)) continue;
                 out[i - 1] = tangent_along(e, f, g) ? 1 : 0;
+            }
+            return edges.Extent();
+        },
+        -1);
+}
+
+// For every edge i (1-based, in edge-map order): out[i-1] = the angle in
+// degrees between its two faces' normals at its middle (0: tangent), -1
+// when it has not two faces (a seam, a free edge, a degenerate one) or a
+// normal cannot be read. Returns the edge count, or -1.
+int focc_edge_angles(const FShape* s, double* out, int cap) {
+    return guard(
+        [&] {
+            TopTools_IndexedMapOfShape edges;
+            edge_map(s->s, edges);
+            if (edges.Extent() > cap) {
+                set_err("edge_angles: buffer too small");
+                return -1;
+            }
+            TopTools_IndexedDataMapOfShapeListOfShape adj;
+            TopExp::MapShapesAndUniqueAncestors(s->s, TopAbs_EDGE, TopAbs_FACE, adj);
+            for (int i = 1; i <= edges.Extent(); i++) {
+                const TopoDS_Edge& e = TopoDS::Edge(edges(i));
+                out[i - 1] = -1.0;
+                if (!adj.Contains(e) || BRep_Tool::Degenerated(e)) continue;
+                const TopTools_ListOfShape& fl = adj.FindFromKey(e);
+                if (fl.Extent() != 2) continue;
+                const TopoDS_Face& f = TopoDS::Face(fl.First());
+                const TopoDS_Face& g = TopoDS::Face(fl.Last());
+                if (f.IsSame(g)) continue;
+                double a = angle_along(e, f, g);
+                out[i - 1] = a < 0.0 ? -1.0 : a * 180.0 / M_PI;
             }
             return edges.Extent();
         },

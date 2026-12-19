@@ -6,7 +6,7 @@
 //! result after each feature (by the content of everything up to it). While
 //! one feature moves, only the booleans from it onwards are made again.
 
-use crate::doc::{Comp, Doc, EdgeRef, FaceRef, Feature, FeatureId, Knife, Makes, Mirror, Op, Prim, Push, Round, Shell, Sim, Tweak};
+use crate::doc::{Comp, Doc, EdgeRef, FaceRef, Feature, FeatureId, Knife, Makes, Mirror, Modifier, Object, Op, Prim, Push, Round, Shell, Sim, Tweak};
 use crate::model::{Edge, EdgeKind, Face, FaceTag, Model, SurfKind};
 use crate::proto::step;
 use forme_occt::{CutKind, Shape, SurfKind as OccSurf};
@@ -167,6 +167,13 @@ pub struct Cache {
     /// searched again (Romain 25 nov.: a vertex dragged before a fillet of
     /// three edges that fails, 2 s of searches at each step of the drag).
     ways: HashMap<FeatureId, RoundWay>,
+    /// The Objects' modifiers made (`modified`), by their input's key and
+    /// settings: the shape, the size made when smaller, the error.
+    mods: HashMap<u64, (Rc<Shape>, Option<f64>, Option<String>)>,
+    /// What the last fine build found for each modifier (its Object, its
+    /// place): the size that works, or 0 when none; a coarse build takes
+    /// it at once and searches nothing.
+    mod_ways: HashMap<(FeatureId, usize), ModWay>,
 }
 
 /// What the searches of a fillet or chamfer refused in one go gave: its
@@ -1150,7 +1157,7 @@ fn piece_box(pts: &[DVec3], w: f64) -> (DVec3, DVec3) {
     (lo, hi)
 }
 
-pub use crate::model::BLEND_SUB;
+pub use crate::model::{BEVEL_SUB, BLEND_SUB};
 
 /// What a shape's blend gave: the part, the size it was made at when the
 /// one asked is too big, why it could not be made, and the way found for
@@ -1572,6 +1579,11 @@ fn push_batch(feats: &[&Feature], i: usize, island: bool) -> usize {
         eprintln!("push_batch at {} ({}): {n}", feats[i].id, feats[i].name);
     }
     n
+}
+
+thread_local! {
+    /// The build under way is a fine one (no gesture live).
+    static FINE_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 thread_local! {
@@ -3962,7 +3974,8 @@ fn build_objects<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache
             keys.push(*p);
         }
     }
-    if keys.len() <= 1 && !keys.iter().any(|k| k.is_some()) && !keys.iter().any(placed) {
+    let modded = |k: &Option<FeatureId>| k.and_then(|id| doc.object(id)).is_some_and(|o| o.mods.iter().any(|m| m.real()));
+    if keys.len() <= 1 && !keys.iter().any(|k| k.is_some()) && !keys.iter().any(placed) && !keys.iter().any(modded) {
         return build_islands(doc, feats, skip, cache, model, used_tools, used_stages);
     }
     let shared_names: Vec<String> = feats.iter().filter(|f| f.mirror.is_some()).map(|f| format!("{}: ", f.name)).collect();
@@ -4007,7 +4020,14 @@ fn build_objects<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache
             }
             None => (build_islands(doc, sub, skip, cache, model, used_tools, used_stages), None),
         };
-        let _ = k;
+        // its modifiers, on its whole result (before it is put in place)
+        if let Some(ob) = k.and_then(|id| doc.object(id)).filter(|o| o.mods.iter().any(|m| m.real())) {
+            let key = match local {
+                Some((ld, _)) => ld.features.iter().fold(0x6d6f64u64, |h, f| hash2(h, deep_hash(ld, f))),
+                None => sub.iter().fold(0x6d6f64u64, |h, f| hash2(h, hash_of(doc, f))),
+            };
+            modified(&mut s, ob, sim.map_or(1.0, |t| t.s), key, cache);
+        }
         let m = sim.map(|t| t.matrix()).unwrap_or(DMat4::IDENTITY);
         if !m.abs_diff_eq(DMat4::IDENTITY, 1e-12) {
             if let Some(sh) = s.shape.take() {
@@ -4044,6 +4064,230 @@ fn build_objects<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache
         boxes_add(&mut out.ext, &s.ext.iter().map(|b| ([b[0], b[1], b[2]], [b[3], b[4], b[5]])).collect::<Vec<_>>());
     }
     out
+}
+
+/// An Object's modifiers that the kernel makes (`Modifier::real`), in
+/// order, on its whole result (in its own frame: `scale` its frame's scale,
+/// so a size in the world is the same whatever it was scaled by). Cached by
+/// the Object's history (`key`) and the settings; a coarse build takes the
+/// size its last fine build found and searches nothing.
+fn modified(s: &mut Stage, ob: &Object, scale: f64, key: u64, cache: &mut Cache) {
+    let Some(mut shape) = s.shape.clone() else { return };
+    let fine = FINE_BUILD.with(|c| c.get());
+    let scale = if scale > 1e-9 { scale } else { 1.0 };
+    for (i, m) in ob.mods.iter().enumerate().filter(|(_, m)| m.real()) {
+        let size = m.size / scale;
+        let k = [m.size, m.angle, scale, if m.chamfer { 1.0 } else { 0.0 }, i as f64].iter().fold(hash2(key, shape.face_count() as u64), |h, x| hash2(h, x.to_bits()));
+        let (made, limit, error) = match cache.mods.get(&k) {
+            Some(c) => c.clone(),
+            None => {
+                let way = cache.mod_ways.get(&(ob.id, i)).copied();
+                let (out, found) = bevel_all(&shape, ob, m, size, if fine { None } else { way });
+                if fine {
+                    cache.mod_ways.insert((ob.id, i), found);
+                }
+                // a coarse build made the remembered way is not kept: the
+                // fine one searches again
+                if fine || way.is_none() || found == ModWay::Whole {
+                    if cache.mods.len() > 32 {
+                        cache.mods.clear();
+                    }
+                    cache.mods.insert(k, out.clone());
+                }
+                out
+            }
+        };
+        shape = made;
+        if let Some(l) = limit {
+            s.limits.push((ob.id, l * scale));
+        }
+        if let Some(e) = error {
+            s.errors.push(format!("{} modifier of {}: {e}", m.label(), ob.name));
+        }
+    }
+    s.shape = Some(shape);
+}
+
+/// How a Bevel modifier was made the last time (a fine build), so a
+/// gesture live makes it the same way at once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ModWay {
+    /// every hard edge at the size asked
+    Whole,
+    /// each edge at most what the edges round its ends leave it
+    /// (`bevel_room`), all of those halved `n` times
+    Room(u8),
+    /// the largest size that works for all of them
+    Smaller(f64),
+    /// nothing worked
+    Nothing,
+}
+
+/// How much an edge (1-based) can be rounded without running into what is
+/// round it: 0.45 of the shortest edge meeting it at either end (itself
+/// included; a closed edge only where another edge ends on it), and of its
+/// distance to any other hard edge it does not touch (a 1 mm wall between a
+/// hole and a slot: each rim gets under half of it). A fillet or chamfer of
+/// a whole part is then smaller only where there is no room, as Blender's
+/// Bevel modifier clamps where its rows would overlap. Only distances under
+/// `size` / 0.45 are looked for.
+fn bevel_room(s: &Shape, edges: &[i32], size: f64) -> Vec<f64> {
+    let count = s.edge_faces().len() as i32;
+    let key = |p: [f64; 3]| ((p[0] * 1e4).round() as i64, (p[1] * 1e4).round() as i64, (p[2] * 1e4).round() as i64);
+    type V = (i64, i64, i64);
+    let mut ends: Vec<Option<(V, V, f64)>> = vec![None; count as usize + 1];
+    let mut shortest: HashMap<V, f64> = HashMap::new();
+    for i in 1..=count {
+        let Some(e) = s.edge(i, 17) else { continue };
+        let len: f64 = e.pts.windows(2).map(|w| DVec3::from_array(w[0]).distance(DVec3::from_array(w[1]))).sum();
+        if len < 1e-9 {
+            continue;
+        }
+        let (a, b) = (key(e.pts[0]), key(*e.pts.last().unwrap()));
+        ends[i as usize] = Some((a, b, len));
+        if a != b {
+            for v in [a, b] {
+                let x = shortest.entry(v).or_insert(f64::MAX);
+                *x = x.min(len);
+            }
+        }
+    }
+    let mut room: Vec<f64> = edges
+        .iter()
+        .map(|&i| match ends.get(i as usize).copied().flatten() {
+            Some((a, b, len)) => {
+                let near = shortest.get(&a).copied().unwrap_or(f64::MAX).min(shortest.get(&b).copied().unwrap_or(f64::MAX));
+                0.45 * if a == b { near } else { near.min(len) }
+            }
+            None => f64::MAX,
+        })
+        .collect();
+    // the hard edges' polylines, each with its box grown by the reach
+    let reach = size / 0.45;
+    let lines: Vec<Option<(Vec<DVec3>, DVec3, DVec3)>> = edges
+        .iter()
+        .map(|&i| {
+            let e = s.edge(i, 33)?;
+            let pts: Vec<DVec3> = e.pts.iter().map(|p| DVec3::from_array(*p)).collect();
+            let lo = pts.iter().fold(DVec3::splat(f64::MAX), |a, p| a.min(*p)) - DVec3::splat(reach);
+            let hi = pts.iter().fold(DVec3::splat(f64::MIN), |a, p| a.max(*p)) + DVec3::splat(reach);
+            Some((pts, lo, hi))
+        })
+        .collect();
+    let seg_dist = |p: DVec3, a: DVec3, b: DVec3| {
+        let ab = b - a;
+        let t = if ab.length_squared() > 1e-18 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+        p.distance(a + ab * t)
+    };
+    for x in 0..edges.len() {
+        for y in x + 1..edges.len() {
+            let (Some((pa, la, ha)), Some((pb, lb, hb))) = (&lines[x], &lines[y]) else { continue };
+            if la.cmpgt(*hb).any() || lb.cmpgt(*ha).any() {
+                continue;
+            }
+            // edges meeting at one end are the lengths' business; two that
+            // meet at both ends (a lens: a slot's ceiling cut into a boss)
+            // are as far apart as their widest gap
+            let (ea, eb) = (ends[edges[x] as usize], ends[edges[y] as usize]);
+            let mut lens = false;
+            if let (Some((a0, a1, _)), Some((b0, b1, _))) = (ea, eb) {
+                let shared = [a0 == b0 || a0 == b1, a1 == b0 || a1 == b1];
+                if a0 != a1 && shared[0] && shared[1] {
+                    lens = true;
+                } else if shared[0] || shared[1] {
+                    continue;
+                }
+            }
+            let gap = |p: &DVec3, poly: &[DVec3]| poly.windows(2).map(|w| seg_dist(*p, w[0], w[1])).fold(f64::MAX, f64::min);
+            let d = if lens {
+                pa.iter().map(|p| gap(p, pb)).chain(pb.iter().map(|p| gap(p, pa))).fold(0.0, f64::max)
+            } else {
+                pa.iter().map(|p| gap(p, pb)).chain(pb.iter().map(|p| gap(p, pa))).fold(f64::MAX, f64::min)
+            };
+            if d < reach {
+                room[x] = room[x].min(0.45 * d);
+                room[y] = room[y].min(0.45 * d);
+            }
+        }
+    }
+    room
+}
+
+/// A Bevel modifier: every edge whose faces meet at more than its angle
+/// rounded (or cut) in one go, its faces tagged (the Object's first shape,
+/// `BEVEL_SUB`). When that fails, each edge is made at most what its room
+/// gives (`bevel_room`; the rooms halved up to three times, the edges
+/// with room left at the size asked), else all at the largest
+/// size that works (`round_search`). `way`: a coarse build, the way the
+/// last fine build found. Gives the shape, the smallest size made when it
+/// is smaller than asked, the error, and the way.
+fn bevel_all(s: &Rc<Shape>, ob: &Object, m: &Modifier, size: f64, way: Option<ModWay>) -> ((Rc<Shape>, Option<f64>, Option<String>), ModWay) {
+    let plain = |e: Option<String>| ((s.clone(), None, e.clone()), if e.is_some() { ModWay::Nothing } else { ModWay::Whole });
+    let angles = s.edge_angles();
+    let edges: Vec<i32> = angles.iter().enumerate().filter_map(|(i, a)| a.filter(|a| *a >= m.angle.max(1.0)).map(|_| i as i32 + 1)).collect();
+    if edges.is_empty() {
+        return plain(None);
+    }
+    let master = ob.members.first().copied().unwrap_or(ob.id);
+    let fresh = FaceTag { feature: master, sub: BEVEL_SUB }.pack();
+    let r = Round { size, chamfer: m.chamfer, edges: vec![], blend: false, tension: 0.0, only: false, images: 0 };
+    let mm = |x: f64| (x * 1000.0).round() / 1000.0;
+    let why = format!("OpenCascade cannot round its {} hard edges at {} mm", edges.len(), mm(size));
+    let rooms = std::cell::OnceCell::new();
+    let room = |halved: u8| -> Option<(Shape, f64)> {
+        let k = 0.5f64.powi(halved as i32);
+        let rooms = rooms.get_or_init(|| bevel_room(s, &edges, size));
+        let sizes: Vec<f64> = rooms.iter().map(|&w| size.min(w * k).max(0.005)).collect();
+        let least = sizes.iter().cloned().fold(f64::MAX, f64::min);
+        let made = if m.chamfer {
+            s.chamfer_multi(&edges.iter().zip(&sizes).map(|(&e, &d)| (e, d)).collect::<Vec<_>>(), fresh)
+        } else {
+            s.fillet_multi(&edges.iter().zip(&sizes).map(|(&e, &d)| (e, d, fresh)).collect::<Vec<_>>(), fresh)
+        };
+        if std::env::var_os("FORME_BEVEL_DEBUG").is_some() {
+            let clamped = sizes.iter().filter(|x| **x < size - 1e-9).count();
+            eprintln!("bevel room x{k}: {} edges, {clamped} smaller, least {least:.3}: {}", edges.len(), match &made { Ok(_) => "ok".to_string(), Err(e) => e.clone() });
+        }
+        made.ok().map(|d| (d, least))
+    };
+    let whole = || made_on(s, &edges, &r, size, fresh).ok();
+    match way {
+        Some(ModWay::Whole) => match whole() {
+            Some(d) => return ((Rc::new(d), None, None), ModWay::Whole),
+            None => return plain(Some(why)),
+        },
+        Some(ModWay::Room(n)) => {
+            return match room(n) {
+                Some((d, l)) => ((Rc::new(d), (l < size).then_some(l), None), ModWay::Room(n)),
+                None => plain(Some(why)),
+            }
+        }
+        Some(ModWay::Smaller(l)) => {
+            return match made_on(s, &edges, &r, l.min(size), fresh) {
+                Ok(d) => ((Rc::new(d), (l < size).then_some(l), None), ModWay::Smaller(l)),
+                Err(_) => plain(Some(why)),
+            }
+        }
+        Some(ModWay::Nothing) => return plain(Some(why)),
+        None => {}
+    }
+    if let Some(d) = whole() {
+        return ((Rc::new(d), None, None), ModWay::Whole);
+    }
+    if !s.is_valid() {
+        return plain(Some("the part is not a valid solid".into()));
+    }
+    if std::env::var_os("FORME_BEVEL_UNIFORM").is_none() {
+        for n in 0..4u8 {
+            if let Some((d, l)) = room(n) {
+                return ((Rc::new(d), (l < size).then_some(l), None), ModWay::Room(n));
+            }
+        }
+    }
+    match round_search(s, &edges, &r, fresh) {
+        Some((d, l)) => ((Rc::new(d), Some(l), None), ModWay::Smaller(l)),
+        None => plain(Some(why)),
+    }
 }
 
 /// A box (lo, hi) taken through an affine map: the box round its corners.
@@ -4577,6 +4821,7 @@ fn bake(doc: &Doc, f: &Feature, skip: &[String], cache: &mut Cache) -> crate::mo
 pub fn build(doc: &Doc, fine: bool, quads: bool, skip: &[String], cache: &mut Cache) -> Model {
     let t0 = Instant::now();
     let mut model = Model { fine, ..Default::default() };
+    FINE_BUILD.with(|c| c.set(fine || quads));
     LIVE.with(|l| l.borrow_mut().clear());
     REMEMBERED.with(|c| *c.borrow_mut() = if fine || quads { Default::default() } else { cache.ways.keys().copied().collect() });
     // the elements the app asks to freeze (Delete History): each built
@@ -9682,6 +9927,102 @@ mod tests {
         let (one, both) = (take(false), take(true));
         assert!(one > PI * 2.25 * 3.0 && one < PI * 2.25 * 4.5, "one hole takes {one}");
         assert!((both - 2.0 * one).abs() < 0.05 * one, "both sides take {both}, one {one}");
+    }
+
+    #[test]
+    fn bevel_modifier_smaller_only_where_there_is_no_room() {
+        // the test part: a 1 mm wall between the hole and the slot, a 1 mm
+        // notch of the slot in the boss; 1 mm asked: the block's outer
+        // edges take it, the wall's and the notch's edges less
+        use crate::doc::{Modifier, Object};
+        let (mut d, b, _) = test_part();
+        let oid = d.next_id;
+        d.next_id += 1;
+        let members: Vec<u32> = d.features.iter().map(|f| f.id).collect();
+        d.objects.push(Object::new(oid, "Part".into(), members));
+        d.objects[0].mods.push(Modifier::bevel(1.0));
+        let mut cache = Cache::default();
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let limit = m.limits.iter().find(|l| l.0 == oid).map(|l| l.1);
+        assert!(limit.is_some_and(|l| l > 0.2 && l < 0.5), "{limit:?}");
+        let rounds: Vec<f64> = m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: b, sub: BEVEL_SUB }) && f.kind == SurfKind::Cylinder).map(|f| f.radius).collect();
+        assert!(rounds.iter().any(|r| (r - 1.0).abs() < 1e-3), "{rounds:?}");
+        assert!(rounds.iter().any(|r| *r < 0.5), "{rounds:?}");
+        // made each at its room, not all at the smallest
+        assert!(matches!(cache.mod_ways.get(&(oid, 0)), Some(ModWay::Room(_))), "{:?}", cache.mod_ways);
+    }
+
+    #[test]
+    fn bevel_modifier_rounds_every_hard_edge() {
+        // Romain 19 Dec., 10 h 55: a modifier that affects everything for
+        // good, a Bevel on every hard edge with an on / off switch
+        use crate::doc::{Modifier, Object};
+        use std::f64::consts::PI;
+        let bevel_faces = |m: &Model, id: FeatureId| m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: id, sub: BEVEL_SUB })).count();
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let oid = d.next_id;
+        d.next_id += 1;
+        d.objects.push(Object::new(oid, "Part".into(), vec![b]));
+        let mut cache = Cache::default();
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v0 = mesh_volume(&m);
+        // 2 mm on the block's 12 edges, its 8 corners
+        d.objects[0].mods.push(Modifier::bevel(2.0));
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!(bevel_faces(&m, b) >= 12, "{} faces", bevel_faces(&m, b));
+        let r: f64 = 2.0;
+        let edges = 4.0 * (40.0 - 2.0 * r) * 2.0 + 4.0 * (20.0 - 2.0 * r);
+        let gone = edges * r * r * (1.0 - PI / 4.0) + 8.0 * (r * r * r - PI / 6.0 * r * r * r) * 0.5;
+        let v1 = mesh_volume(&m);
+        assert!((v0 - v1 - gone).abs() < gone * 0.15, "it takes {} for {gone}", v0 - v1);
+        // a coarse build gives the same part
+        let m = build(&d, false, false, &[], &mut cache);
+        assert_eq!(bevel_faces(&m, b), bevel_faces(&build(&d, true, false, &[], &mut cache), b));
+        // what is made after it takes it too: a boss and a hole
+        let boss = d.add(Op::Add, Prim::Cylinder { radius: 6.0, height: 10.0 }, DVec3::new(-8.0, 20.0, -8.0), DQuat::IDENTITY);
+        let hole = d.add(Op::Carve, Prim::Cylinder { radius: 4.0, height: 22.0 }, DVec3::new(10.0, -1.0, 10.0), DQuat::IDENTITY);
+        d.objects[0].members.extend([boss, hole]);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let with_boss = bevel_faces(&m, b);
+        assert!(with_boss >= 12 + 4, "{with_boss} faces");
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: b, sub: BEVEL_SUB }) && f.kind == SurfKind::Torus));
+        // off, a look only, or an angle no edge reaches: the part as it is
+        let plain = |d: &Doc| {
+            let mut e = d.clone();
+            e.objects[0].mods.clear();
+            mesh_volume(&build(&e, true, false, &[], &mut Cache::default()))
+        };
+        let vp = plain(&d);
+        for change in [|m: &mut Modifier| m.on = false, |m: &mut Modifier| m.look = true, |m: &mut Modifier| m.angle = 95.0] {
+            let mut e = d.clone();
+            change(&mut e.objects[0].mods[0]);
+            let m = build(&e, true, false, &[], &mut cache);
+            assert_eq!(bevel_faces(&m, b), 0);
+            assert!((mesh_volume(&m) - vp).abs() < 1.0);
+        }
+        // a chamfer: flat faces
+        d.objects[0].mods[0].chamfer = true;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!(m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: b, sub: BEVEL_SUB })).all(|f| f.kind != SurfKind::Torus));
+        d.objects[0].mods[0].chamfer = false;
+        // too big: the largest that works, the size asked kept
+        d.objects[0].mods[0].size = 30.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        let l = m.limits.iter().find(|l| l.0 == oid).map(|l| l.1).expect("a limit");
+        assert!(l > 0.5 && l < 6.0, "limit {l}");
+        assert_eq!(d.objects[0].mods[0].size, 30.0);
+        // saved and read again
+        let back: Doc = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert_eq!(back.objects[0].mods, d.objects[0].mods);
+        let mut none = d.clone();
+        none.objects[0].mods.clear();
+        assert!(!serde_json::to_string(&none).unwrap().contains("mods"));
     }
 
     #[test]

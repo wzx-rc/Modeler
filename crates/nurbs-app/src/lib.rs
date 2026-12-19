@@ -62,6 +62,8 @@ pub mod select;
 pub mod scope;
 pub mod gizmo;
 pub mod images;
+pub mod bevel_look;
+pub mod modifiers;
 
 pub use state::AppState;
 

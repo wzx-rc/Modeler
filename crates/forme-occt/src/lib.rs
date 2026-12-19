@@ -67,9 +67,11 @@ extern "C" {
     fn focc_edge_count(s: *const FShape) -> c_int;
     fn focc_edge_faces(s: *const FShape, out: *mut c_int, cap: c_int) -> c_int;
     fn focc_edges_smooth(s: *const FShape, out: *mut c_int, cap: c_int) -> c_int;
+    fn focc_edge_angles(s: *const FShape, out: *mut c_double, cap: c_int) -> c_int;
     fn focc_edge_sample(s: *const FShape, index: c_int, n: c_int, xyz: *mut c_double) -> c_int;
     fn focc_fillet_tension(s: *const FShape, before: *const FShape, tags: *const i64, rhos: *const c_double, n: c_int, done: *mut c_int, total: *mut c_int, tight: *mut c_double) -> *mut FShape;
     fn focc_fillet(s: *const FShape, idx: *const c_int, n: c_int, r: c_double, fresh: i64) -> *mut FShape;
+    fn focc_chamfer_multi(s: *const FShape, idx: *const c_int, d: *const c_double, n: c_int, fresh: i64) -> *mut FShape;
     fn focc_fillet_multi(s: *const FShape, idx: *const c_int, r: *const c_double, tags: *const i64, n: c_int, fresh: i64) -> *mut FShape;
     fn focc_chamfer(s: *const FShape, idx: *const c_int, n: c_int, d: c_double, fresh: i64) -> *mut FShape;
     fn focc_inset_face(s: *const FShape, face: c_int, d: c_double) -> *mut FShape;
@@ -768,6 +770,22 @@ impl Shape {
         buf.iter().take(n as usize).map(|&x| (x >= 0).then_some(x == 1)).collect()
     }
 
+    /// For every edge (in `edge_faces`' order): the angle in degrees
+    /// between its two faces' normals at its middle (0: tangent), None
+    /// when it has not two faces or a normal cannot be read.
+    pub fn edge_angles(&self) -> Vec<Option<f64>> {
+        let count = unsafe { focc_edge_count(self.0) };
+        if count <= 0 {
+            return vec![];
+        }
+        let mut buf = vec![-1.0 as c_double; count as usize];
+        let n = unsafe { focc_edge_angles(self.0, buf.as_mut_ptr(), buf.len() as c_int) };
+        if n < 0 {
+            return vec![];
+        }
+        buf.iter().take(n as usize).map(|&x| (x >= 0.0).then_some(x)).collect()
+    }
+
     /// Fillets' straight and circular faces made conic, each fillet (its
     /// faces' tag) with its own tension (a conic's rho): the solid, and for
     /// each fillet how many of its faces took it out of how many. Two
@@ -814,6 +832,12 @@ impl Shape {
     }
     pub fn chamfer(&self, edges: &[i32], d: f64, fresh: i64) -> Result<Shape, String> {
         shape(unsafe { focc_chamfer(self.0, edges.as_ptr(), edges.len() as c_int, d, fresh) })
+    }
+    /// Chamfers of their own distance per edge (1-based), in one operation.
+    pub fn chamfer_multi(&self, edges: &[(i32, f64)], fresh: i64) -> Result<Shape, String> {
+        let idx: Vec<c_int> = edges.iter().map(|e| e.0).collect();
+        let d: Vec<c_double> = edges.iter().map(|e| e.1).collect();
+        shape(unsafe { focc_chamfer_multi(self.0, idx.as_ptr(), d.as_ptr(), idx.len() as c_int, fresh) })
     }
 
     /// The inside of a flat face (index in the face map), its outline

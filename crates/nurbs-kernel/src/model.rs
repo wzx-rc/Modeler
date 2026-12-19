@@ -19,6 +19,10 @@ pub struct FaceTag {
 /// apart, and a click on them takes the shape.
 pub const BLEND_SUB: u16 = 0xfffe;
 
+/// The sub of the faces an Object's Bevel modifier makes (`build::modified`),
+/// tagged with its first shape: a click on them takes the Object.
+pub const BEVEL_SUB: u16 = 0xfffd;
+
 impl FaceTag {
     pub fn pack(self) -> i64 {
         ((self.feature as i64) << 16) | self.sub as i64
