@@ -4,10 +4,13 @@
 use std::path::PathBuf;
 
 /// OpenCascade toolkits used by forme_occt.cpp, dependents first (static
-/// linking order).
+/// linking order). The first ones are the STEP writer's (names, colours).
 const LIBS: &[&str] = &[
-    "TKOffset", "TKFillet", "TKBool", "TKBO", "TKPrim", "TKShHealing", "TKMesh", "TKTopAlgo", "TKGeomAlgo", "TKBRep", "TKGeomBase", "TKG3d", "TKG2d", "TKMath", "TKernel",
+    "TKDESTEP", "TKXCAF", "TKVCAF", "TKV3d", "TKService", "TKHLR", "TKCAF", "TKLCAF", "TKCDF", "TKXSBase", "TKDE", "TKFeat", "TKOffset", "TKFillet", "TKBool", "TKBO", "TKPrim", "TKShHealing", "TKMesh", "TKTopAlgo", "TKGeomAlgo", "TKBRep", "TKGeomBase", "TKG3d", "TKG2d", "TKMath", "TKernel",
 ];
+
+/// The STEP writer's own toolkits, left out when OpenCascade has none.
+const STEP_LIBS: &[&str] = &["TKDESTEP", "TKXCAF", "TKVCAF", "TKV3d", "TKService", "TKHLR", "TKCAF", "TKLCAF", "TKCDF", "TKXSBase", "TKDE"];
 
 fn occt_root() -> PathBuf {
     println!("cargo:rerun-if-env-changed=FORME_OCCT_ROOT");
@@ -47,9 +50,18 @@ fn main() {
     } else {
         b.define("OCC_CONVERT_SIGNALS", None);
     }
+    // an OpenCascade built without its data exchange (the iPad's, see
+    // ios/build_occt_ios.sh): no STEP writer and none of its toolkits
+    let step = ["libTKDESTEP.a", "TKDESTEP.lib", "libTKDESTEP.so", "libTKDESTEP.dylib"].iter().any(|f| lib.join(f).exists());
+    if !step {
+        b.define("FORME_NO_STEP", None);
+    }
     b.compile("forme_occt");
     println!("cargo:rustc-link-search=native={}", lib.display());
     for l in LIBS {
+        if !step && STEP_LIBS.contains(l) {
+            continue;
+        }
         println!("cargo:rustc-link-lib=static={l}");
     }
     let target = std::env::var("TARGET").unwrap_or_default();
@@ -57,5 +69,9 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=user32");
         println!("cargo:rustc-link-lib=dylib=advapi32");
         println!("cargo:rustc-link-lib=dylib=ws2_32");
+        // the STEP writer's document (XCAF) brings a little of the
+        // visualisation toolkits
+        println!("cargo:rustc-link-lib=dylib=gdi32");
+        println!("cargo:rustc-link-lib=dylib=opengl32");
     }
 }

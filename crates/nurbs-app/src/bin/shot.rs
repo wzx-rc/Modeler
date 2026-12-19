@@ -93,7 +93,12 @@ impl Harness {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let st = AppState::new(Doc::default(), "Untitled", Kernel::start(None));
-        Harness { gpu, drawer, ctx, st, t: 0.0, size: [1600.0, 900.0], ppp: 2.0, pending: vec![], out: out.to_string(), mods: Modifiers::NONE, pending_tex: Default::default() }
+        // FORME_SHOT_SIZE="w,h" (points): another window size (a portrait screen)
+        let size = std::env::var("FORME_SHOT_SIZE").ok().and_then(|v| {
+            let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (p.len() == 2).then(|| [p[0], p[1]])
+        }).unwrap_or([1600.0, 900.0]);
+        Harness { gpu, drawer, ctx, st, t: 0.0, size, ppp: 2.0, pending: vec![], out: out.to_string(), mods: Modifiers::NONE, pending_tex: Default::default() }
     }
 
     /// A new app state on this document (its own kernel process).
@@ -106,6 +111,10 @@ impl Harness {
         // the change of tab drawn at once (scenario `tabanim` turns its
         // animation on), so the shots after a tab key do not catch it
         self.st.settings.tab_anim = false;
+        // SDF objects drawn from their mesh, as before the raymarcher
+        self.st.settings.sdf_raymarch = std::env::var("FORME_SDF_RAY").is_ok();
+        // FORME_SDF_RAY_SCALE: the raymarch at 1:1, 1:2 (default) or 1:4
+        self.st.settings.sdf_ray_scale = std::env::var("FORME_SDF_RAY_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
         self.ctx = egui::Context::default();
         theme::install(&self.ctx);
         self.pending_tex = Default::default();
@@ -245,7 +254,36 @@ impl Harness {
         self.step();
     }
 
+    /// The scenarios were written with the number row of before 5 Dec.
+    /// (1 Object, 2 Vertex, 3 Edge, 4 Face; Ctrl + 2 to 4 convert): their
+    /// keys are sent as the row is now (1 Vertex, 2 Edge, 3 Face, 4 Object),
+    /// so each does what it did. `key_now` sends a key as it is.
+    fn old_row(&self, k: egui::Key) -> egui::Key {
+        use egui::Key::*;
+        if self.mods.ctrl || self.mods.command {
+            match k {
+                Num2 => F9,
+                Num3 => Num2,
+                Num4 => Num3,
+                o => o,
+            }
+        } else {
+            match k {
+                Num1 => Num4,
+                Num2 => Num1,
+                Num3 => Num2,
+                Num4 => Num3,
+                o => o,
+            }
+        }
+    }
+
     fn key(&mut self, k: egui::Key) {
+        let k = self.old_row(k);
+        self.key_now(k);
+    }
+
+    fn key_now(&mut self, k: egui::Key) {
         for pressed in [true, false] {
             self.pending.push(Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: self.mods });
             self.step();
@@ -256,6 +294,12 @@ impl Harness {
     /// place (`phys`), the logical key egui made of it (the physical one
     /// when the character has no egui key: AZERTY's & é "), the text typed.
     fn key_phys(&mut self, key: egui::Key, phys: egui::Key, text: &str) {
+        let (key, phys) = if matches!(phys, egui::Key::Num1 | egui::Key::Num2 | egui::Key::Num3 | egui::Key::Num4) {
+            let p = self.old_row(phys);
+            (if key == phys { p } else { key }, p)
+        } else {
+            (key, phys)
+        };
         self.pending.push(Event::Key { key, physical_key: Some(phys), pressed: true, repeat: false, modifiers: self.mods });
         self.pending.push(Event::Text(text.to_string()));
         self.step();
@@ -302,6 +346,26 @@ impl Harness {
         self.drawer.render(&self.gpu.device, &self.gpu.queue, &view, [w, h], out.pixels_per_point, &self.st, &paint, &mut tex);
         let t3 = Instant::now();
         [(t1 - t0).as_secs_f64() * 1e3, (t2 - t1).as_secs_f64() * 1e3, (t3 - t2).as_secs_f64() * 1e3]
+    }
+
+    /// One image drawn and the GPU waited for: its time in ms.
+    fn gpu_frame(&mut self) -> f64 {
+        self.t += 1.0 / 60.0;
+        let raw = self.raw();
+        self.st.tick(self.t);
+        let st = &mut self.st;
+        let mut out = self.ctx.run_pass(raw, |ctx| nurbs_app::run(ctx, st));
+        let paint = self.ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+        let mut tex = std::mem::take(&mut self.pending_tex);
+        tex.append(out.textures_delta);
+        let (w, h) = ((self.size[0] * self.ppp) as u32, (self.size[1] * self.ppp) as u32);
+        let target = self.gpu.target(w, h);
+        let view = target.create_view(&Default::default());
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let t0 = Instant::now();
+        self.drawer.render(&self.gpu.device, &self.gpu.queue, &view, [w, h], out.pixels_per_point, &self.st, &paint, &mut tex);
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        t0.elapsed().as_secs_f64() * 1e3
     }
 
     fn screen_of(&self, w: Vec3) -> Pos2 {
@@ -653,6 +717,307 @@ fn cable(h: &mut Harness) {
     }
 }
 
+/// Groups of groups (19 Dec., the list of 18 Dec.): two blocks grouped,
+/// that group and a post grouped again (Ctrl + G), a click takes the whole
+/// outer group; opened, a click takes the inner group, moved alone; closed,
+/// all moved (both pivots follow); the outer group ungrouped, Ctrl + Z.
+fn nested_groups(h: &mut Harness) {
+    let mut d = Doc::default();
+    let a = d.add(Op::Add, Prim::Box { x: 20.0, y: 20.0, z: 20.0 }, DVec3::new(-30.0, 0.0, 0.0), DQuat::IDENTITY);
+    let b = d.add(Op::Add, Prim::Box { x: 20.0, y: 12.0, z: 20.0 }, DVec3::new(0.0, 0.0, 0.0), DQuat::IDENTITY);
+    let c = d.add(Op::Add, Prim::Cylinder { radius: 8.0, height: 30.0 }, DVec3::new(32.0, 0.0, 0.0), DQuat::IDENTITY);
+    let e = d.add(Op::Add, Prim::Box { x: 14.0, y: 14.0, z: 14.0 }, DVec3::new(0.0, 0.0, 40.0), DQuat::IDENTITY);
+    h.reset(d, "Nested groups");
+    h.st.camera.frame(Vec3::new(-50.0, 0.0, -20.0), Vec3::new(50.0, 35.0, 55.0));
+    h.steps(2);
+    h.settle();
+    h.key(egui::Key::F8);
+    let say = |h: &Harness, what: &str| {
+        eprintln!("  {what}: selection {:?}, selected group {:?}", h.st.selection, h.st.selected_group().map(|g| g.name.clone()));
+        for g in &h.st.doc.groups {
+            eprintln!("    {} {:?} parent {:?} at ({:.1} {:.1} {:.1}) {}", g.name, g.members, g.parent.and_then(|p| h.st.doc.group(p)).map(|p| p.name.clone()), g.origin.x, g.origin.y, g.origin.z, if g.open { "open" } else { "closed" });
+        }
+        if let Some(t) = h.st.toast.as_ref() {
+            eprintln!("    toast: {}", t.text);
+        }
+    };
+    let top = |h: &Harness, id: u32| {
+        let f = h.st.doc.feature(id).unwrap();
+        h.screen_of((f.origin + f.axis() * f.prim.height()).as_vec3())
+    };
+    let at = |h: &Harness, id: u32| h.st.doc.feature(id).map(|f| format!("({:.1} {:.1} {:.1})", f.origin.x, f.origin.y, f.origin.z)).unwrap_or_default();
+    let ctrl_g = |h: &mut Harness, shift: bool| {
+        h.hold(if shift { Modifiers::CTRL | Modifiers::SHIFT } else { Modifiers::CTRL });
+        h.key(egui::Key::G);
+        h.hold(Modifiers::NONE);
+        h.settle();
+    };
+    // the two blocks grouped
+    h.click(top(h, a));
+    h.hold(Modifiers::SHIFT);
+    h.click(top(h, b));
+    h.hold(Modifiers::NONE);
+    ctrl_g(h, false);
+    say(h, "two blocks grouped");
+    // a click on a block takes that group; Shift + click the post; Ctrl + G
+    h.key(egui::Key::Escape);
+    h.steps(2);
+    h.click(top(h, a));
+    h.hold(Modifiers::SHIFT);
+    h.click(top(h, c));
+    h.hold(Modifiers::NONE);
+    h.settle();
+    say(h, "the group and the post picked");
+    ctrl_g(h, false);
+    say(h, "grouped again");
+    let outer = h.st.selected_group().map(|g| g.id).expect("the outer group selected");
+    let inner = h.st.doc.child_groups(Some(outer)).first().map(|g| g.id).expect("a group inside");
+    h.shot("nested-groups-1-grouped");
+    // a click on a block: the whole outer group
+    h.key(egui::Key::Escape);
+    h.steps(2);
+    h.click(top(h, b));
+    h.settle();
+    say(h, "a block clicked (outer closed)");
+    h.shot("nested-groups-2-outer");
+    // the outer group opened: a click on a block takes the inner group
+    h.st.set_group_open(outer, true);
+    h.key(egui::Key::Escape);
+    h.steps(2);
+    // (the other block: a second click on the same one so soon is a
+    // double-click, which enters its Object)
+    h.click(top(h, a));
+    h.settle();
+    say(h, "a block clicked (outer open)");
+    let in_at = h.st.doc.group(inner).unwrap().origin;
+    let out_at = h.st.doc.group(outer).unwrap().origin;
+    h.key(egui::Key::W);
+    h.settle();
+    let hot = user_arrow(h, Vec3::Z, -15.0);
+    h.settle();
+    say(h, "the inner group moved 15 along -Z");
+    eprintln!("    arrow grabbed {hot} | a {} b {} c {} | inner pivot moved {:.1}, outer {:.1}", at(h, a), at(h, b), at(h, c), h.st.doc.group(inner).unwrap().origin.distance(in_at), h.st.doc.group(outer).unwrap().origin.distance(out_at));
+    h.shot("nested-groups-3-inner-moved");
+    // closed again: a click on the post takes all; moved up 10
+    h.st.set_group_open(outer, false);
+    h.key(egui::Key::Escape);
+    h.steps(2);
+    h.click(top(h, c));
+    h.settle();
+    say(h, "the post clicked (outer closed again)");
+    let in_at = h.st.doc.group(inner).unwrap().origin;
+    let out_at = h.st.doc.group(outer).unwrap().origin;
+    user_arrow(h, Vec3::X, 12.0);
+    h.settle();
+    eprintln!("    all moved 12 along X: a {} b {} c {} e {} | inner pivot moved {:.1}, outer {:.1}", at(h, a), at(h, b), at(h, c), at(h, e), h.st.doc.group(inner).unwrap().origin.distance(in_at), h.st.doc.group(outer).unwrap().origin.distance(out_at));
+    h.shot("nested-groups-4-all-moved");
+    // Ctrl + D: the outer group copied with the inner one
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::D);
+    h.hold(Modifiers::NONE);
+    h.settle();
+    say(h, "Ctrl + D");
+    h.shot("nested-groups-5-copied");
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::Z);
+    h.hold(Modifiers::NONE);
+    h.settle();
+    // the outer group ungrouped: the inner one stays, at the top
+    h.st.select_group(outer, false);
+    ctrl_g(h, true);
+    say(h, "the outer group ungrouped");
+    h.shot("nested-groups-6-ungrouped");
+    for _ in 0..3 {
+        h.hold(Modifiers::CTRL);
+        h.key(egui::Key::Z);
+        h.hold(Modifiers::NONE);
+        h.settle();
+        if h.st.doc.group(outer).is_some() {
+            break;
+        }
+    }
+    say(h, "Ctrl + Z");
+    let back = Doc::from_json(&h.st.doc.to_json()).unwrap();
+    eprintln!("    written and read again: groups the same {}", back.groups == h.st.doc.groups);
+}
+
+/// `cable-edit` (the list of 18 Dec.: a cable's points edited after it is
+/// made): a cable between two plugs made by the tool, then in Vertex mode
+/// its middle point picked by a click and raised by the gizmo's arrow, a
+/// point inserted after it, an end point moved along X, a point deleted,
+/// the last two refused, Ctrl + Z / Y.
+fn cable_edit(h: &mut Harness) {
+    let up = DQuat::IDENTITY;
+    let mut d = Doc::default();
+    named(&mut d, Op::Add, Prim::Box { x: 50.0, y: 30.0, z: 40.0 }, DVec3::new(-50.0, 0.0, 0.0), up, "Box A");
+    named(&mut d, Op::Add, Prim::Cylinder { radius: 5.0, height: 4.0 }, DVec3::new(-40.0, 30.0, 0.0), up, "Plug A");
+    named(&mut d, Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::new(60.0, 0.0, 10.0), up, "Box B");
+    named(&mut d, Op::Add, Prim::Cylinder { radius: 5.0, height: 4.0 }, DVec3::new(60.0, 10.0, 30.0), DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2), "Plug B");
+    h.reset(d, "Cable edit");
+    h.st.camera.yaw = 0.35;
+    h.st.camera.pitch = 0.45;
+    h.st.frame_all();
+    h.settle();
+    h.key(egui::Key::H);
+    for w in [Vec3::new(-40.0, 34.0, 0.0), Vec3::new(0.0, 0.0, 35.0), Vec3::new(60.0, 10.0, 34.0)] {
+        let at = h.screen_of(w);
+        h.move_to(at);
+        h.steps(2);
+        h.click(at);
+        h.steps(30);
+    }
+    h.key(egui::Key::Enter);
+    h.settle();
+    let Some(id) = h.st.selection.first().copied() else {
+        eprintln!("  !! no cable made");
+        return;
+    };
+    let pts = |h: &Harness| h.st.doc.feature(id).map(|f| f.cable_points().iter().map(|q| format!("({:.1}, {:.1}, {:.1})", q.x, q.y, q.z)).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    let errs = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+    eprintln!("  made: {} | errors {:?}", pts(h), errs(h));
+    h.key(egui::Key::Q);
+    h.key(egui::Key::Escape);
+    h.st.selection.clear();
+    // Vertex mode (the harness's old number row: 2)
+    h.key(egui::Key::Num2);
+    h.key(egui::Key::W);
+    h.settle();
+    eprintln!("  Vertex mode: {} vertices seen, cable points among them {}", h.st.visible_vertices().len(), h.st.cable_vertices().iter().filter(|c| h.st.visible_vertices().iter().any(|v| v.0.distance(c.1) < 1e-3)).count());
+    h.shot("zero-cable-edit-1-points");
+    // the middle point clicked, raised 15 mm by the Y arrow
+    let mid = h.st.doc.feature(id).unwrap().cable_points()[1];
+    let at = h.screen_of(mid.as_vec3());
+    h.move_to(at);
+    h.steps(2);
+    h.click(at);
+    h.steps(3);
+    eprintln!("  picked {:?} cable points {:?}", h.st.vert_sel.len(), h.st.picked_cable_points());
+    h.shot("zero-cable-edit-2-picked");
+    let hot = user_arrow(h, Vec3::Y, 15.0);
+    h.settle();
+    eprintln!("  raised (arrow hot {hot}): {} | errors {:?} | undo {:?}", pts(h), errs(h), h.st.undo_labels().last());
+    h.shot("zero-cable-edit-3-raised");
+    // a point inserted after it (the card's button)
+    if let Some(p) = h.st.picked_cable_points() {
+        h.st.insert_cable_points(&p);
+    }
+    h.settle();
+    eprintln!("  inserted: {} | picked {} | errors {:?}", pts(h), h.st.vert_sel.len(), errs(h));
+    h.shot("zero-cable-edit-4-inserted");
+    // the new point moved out along Z
+    let hot = user_arrow(h, Vec3::Z, 12.0);
+    h.settle();
+    eprintln!("  new point out (arrow hot {hot}): {} | errors {:?}", pts(h), errs(h));
+    h.shot("zero-cable-edit-5-out");
+    // the first point deleted, then the last two refused
+    let first = h.st.doc.feature(id).unwrap().cable_points()[0];
+    h.st.vert_sel = vec![first];
+    h.steps(2);
+    if let Some(p) = h.st.picked_cable_points() {
+        h.st.delete_cable_points(&p);
+    }
+    h.settle();
+    eprintln!("  first deleted: {} | errors {:?}", pts(h), errs(h));
+    let all = h.st.doc.feature(id).unwrap().cable_points();
+    h.st.vert_sel = all.clone();
+    h.steps(2);
+    let n0 = all.len();
+    if let Some(p) = h.st.picked_cable_points() {
+        h.st.delete_cable_points(&p);
+    }
+    h.steps(2);
+    eprintln!("  all asked away: {} -> {} points, toast {:?}", n0, h.st.doc.feature(id).unwrap().cable_points().len(), h.st.toast.as_ref().map(|t| t.text.clone()));
+    // Ctrl + Z goes through the selection's steps too: until the points change
+    let before = pts(h);
+    let mut n = 0;
+    while pts(h) == before && n < 6 {
+        h.hold(Modifiers::CTRL);
+        h.key(egui::Key::Z);
+        h.hold(Modifiers::NONE);
+        h.settle();
+        n += 1;
+    }
+    eprintln!("  Ctrl + Z ×{n}: {}", pts(h));
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::Y);
+    h.hold(Modifiers::NONE);
+    h.settle();
+    eprintln!("  Ctrl + Y: {}", pts(h));
+    h.shot("zero-cable-edit-6-final");
+}
+
+/// `bridge-curved` (the list of 18 Dec.: Bridge on curved faces): two
+/// blocks apart, the facing top edge of each rounded; in Face mode the two
+/// fillets' faces picked by a click and a Shift + click, Ctrl + B bridges
+/// them; then a block's side and the other's fillet; Ctrl + Z / Y.
+fn bridge_curved(h: &mut Harness) {
+    let up = DQuat::IDENTITY;
+    let mut d = Doc::default();
+    let a = named(&mut d, Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::new(-30.0, 0.0, 0.0), up, "Block A");
+    let b = named(&mut d, Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::new(30.0, 0.0, 0.0), up, "Block B");
+    let t = |f: u32, s: u16| nurbs_kernel::FaceTag { feature: f, sub: s }.pack();
+    let fa = d.add_round(6.0, false, vec![EdgeRef { faces: [t(a, 0), t(a, 2)], at: DVec3::new(-10.0, 20.0, 0.0) }]);
+    let fb = d.add_round(6.0, false, vec![EdgeRef { faces: [t(b, 1), t(b, 2)], at: DVec3::new(10.0, 20.0, 0.0) }]);
+    let _ = (fa, fb);
+    h.reset(d, "Bridge curved");
+    h.st.camera.yaw = 0.5;
+    h.st.camera.pitch = 0.5;
+    h.st.frame_all();
+    h.settle();
+    let m = |h: &Harness| {
+        h.st.model
+            .as_ref()
+            .map(|m| {
+                let v: f64 = m.triangles.iter().map(|t| {
+                    let [a, b, c] = t.map(|k| Vec3::from_array(m.positions[k as usize]).as_dvec3());
+                    a.dot(b.cross(c)) / 6.0
+                }).sum();
+                format!("{} faces, volume {:.0}, errors {:?}", m.faces.len(), v.abs(), m.errors)
+            })
+            .unwrap_or_default()
+    };
+    eprintln!("  before: {}", m(h));
+    h.key(egui::Key::F11);
+    let k = 6.0 * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+    let pa = h.screen_of(Vec3::new(-10.0 - k, 20.0 - k, 0.0));
+    let pb = h.screen_of(Vec3::new(10.0 + k, 20.0 - k, 0.0));
+    h.move_to(pa);
+    h.click(pa);
+    h.hold(Modifiers::SHIFT);
+    h.move_to(pb);
+    h.click(pb);
+    h.hold(Modifiers::NONE);
+    h.steps(3);
+    eprintln!("  picked {} faces: {:?}", h.st.face_sel.len(), h.st.face_sel.iter().map(|f| (f.tag >> 16, f.tag & 0xffff)).collect::<Vec<_>>());
+    h.shot("zero-bridge-curved-1-picked");
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::B);
+    h.hold(Modifiers::NONE);
+    h.settle();
+    eprintln!("  bridged: {} | toast {:?}", m(h), h.st.toast.as_ref().map(|t| t.text.clone()));
+    h.key(egui::Key::Num1);
+    h.st.selection.clear();
+    h.settle();
+    h.shot("zero-bridge-curved-2-made");
+    h.st.camera.yaw = 0.0;
+    h.st.camera.pitch = 0.05;
+    h.settle();
+    h.shot("zero-bridge-curved-3-front");
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::Z);
+    h.hold(Modifiers::NONE);
+    h.settle();
+    let mut n = 1;
+    while h.st.doc.features.iter().any(|f| f.bridge.is_some()) && n < 5 {
+        h.hold(Modifiers::CTRL);
+        h.key(egui::Key::Z);
+        h.hold(Modifiers::NONE);
+        h.settle();
+        n += 1;
+    }
+    eprintln!("  Ctrl + Z ×{n}: {}", m(h));
+}
+
 /// `gear` (Romain 24 nov., 7 h 45: "faire un engrenage avec le array
 /// radial"): a spur gear made as a user would, step by step: the disc, a
 /// boss, one tooth (a Sketch with its tip rounded, its top edges
@@ -939,7 +1304,7 @@ fn object(h: &mut Harness) {
     timed(h, &mut log, "Array line x5 (vent)", |d| {
         d.add_array(nurbs_kernel::Array { sources: vec![vent], kind: nurbs_kernel::ArrayKind::Line, count: 5, step: DVec3::new(6.0, 0.0, 0.0), count2: 1, step2: DVec3::ZERO, axis: 1, centre: DVec3::ZERO, angle: 360.0 })
     });
-    timed(h, &mut log, "Inset camera top 2, -1", |d| d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: cam, sub: 2 }.pack(), at: DVec3::new(0.0, 16.0, 40.0) }, inset: 2.0, depth: -1.0, keep: false }));
+    timed(h, &mut log, "Inset camera top 2, -1", |d| d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: cam, sub: 2 }.pack(), at: DVec3::new(0.0, 16.0, 40.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 }));
     timed(h, &mut log, "Mirror X", |d| d.add_mirror(nurbs_kernel::Mirror { axis: 0, offset: 0.0, flip: false, single: false }));
     let ant = timed(h, &mut log, "Antenna (cylinder)", |d| named(d, Op::Add, Prim::Cylinder { radius: 1.5, height: 20.0 }, DVec3::new(15.0, 24.0, -12.0), up, "Antenna"));
     let e = edges_between(h, (ant, 0), (ant, 1));
@@ -1773,6 +2138,220 @@ fn gun(h: &mut Harness) {
     }
 }
 
+/// Forme Poly's stress model made in NURBS (Romain 3 déc.: "reproduire
+/// exactement le même objet et voir comment les Fillet gère cette
+/// situation… un point de capture référence"): a block 80 × 30 × 50, six
+/// holes of growing radius on a slant, a slot along X through four of
+/// them (the sixth hole tangent to its wall), a boss sunk in the top.
+fn poly_ref_doc(shift6: f64) -> (Doc, Vec<u32>) {
+    let mut d = Doc::default();
+    let up = DQuat::IDENTITY;
+    let mut ids = vec![named(&mut d, Op::Add, Prim::Box { x: 80.0, y: 30.0, z: 50.0 }, DVec3::ZERO, up, "Block")];
+    for i in 0..6 {
+        let x = -30.0 + i as f64 * 12.0;
+        ids.push(named(&mut d, Op::Carve, Prim::Cylinder { radius: 4.0 + i as f64 * 0.5, height: 40.0 }, DVec3::new(x, -5.0, (i as f64 - 2.5) * 5.0 + if i == 5 { shift6 } else { 0.0 }), up, &format!("Hole {}", i + 1)));
+    }
+    ids.push(named(&mut d, Op::Carve, Prim::Box { x: 100.0, y: 12.0, z: 12.0 }, DVec3::new(0.0, 24.0, 0.0), up, "Slot"));
+    ids.push(named(&mut d, Op::Add, Prim::Cylinder { radius: 10.0, height: 12.0 }, DVec3::new(25.0, 26.0, -10.0), up, "Boss"));
+    (d, ids)
+}
+
+/// The model's edges a test picks: `seams` between faces of two features
+/// (the booleans' seams; `of`: only that feature's), else every edge
+/// between two faces that are not `skip`'s (the hard edges left).
+fn poly_ref_edges(h: &Harness, seams: bool, of: Option<u32>, skip: &[u32]) -> Vec<EdgeRef> {
+    poly_ref_edges_off(h, seams, of, skip, &[])
+}
+
+/// The same, less the edges ending within 0.3 mm of a point of `avoid`.
+fn poly_ref_edges_off(h: &Harness, seams: bool, of: Option<u32>, skip: &[u32], avoid: &[Vec3]) -> Vec<EdgeRef> {
+    let Some(m) = h.st.model.as_ref() else { return vec![] };
+    let tag = |i: i32| m.faces.get(i as usize).and_then(|f| f.tag);
+    let mut out = vec![];
+    for e in &m.edges {
+        if e.seam || e.pts.is_empty() || e.faces[0] == e.faces[1] {
+            continue;
+        }
+        let (Some(a), Some(b)) = (tag(e.faces[0]), tag(e.faces[1])) else { continue };
+        if skip.contains(&a.feature) || skip.contains(&b.feature) {
+            continue;
+        }
+        let ends = [e.pts[0], e.pts[e.pts.len() - 1]];
+        if avoid.iter().any(|q| ends.iter().any(|p| (Vec3::from(*p) - *q).length() < 0.3)) {
+            continue;
+        }
+        let two = a.feature != b.feature;
+        let take = if seams { two && of.map(|t| a.feature == t || b.feature == t).unwrap_or(true) } else { true };
+        if take {
+            let p = e.pts[e.pts.len() / 2];
+            out.push(EdgeRef { faces: [a.pack(), b.pack()], at: DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64) });
+        }
+    }
+    out
+}
+
+/// Waits for the kernel (fillet searches may take long), also after the
+/// app took a smaller size from its limits.
+fn poly_ref_wait(h: &mut Harness) {
+    for _ in 0..3 {
+        let end = Instant::now() + Duration::from_secs(240);
+        while Instant::now() < end {
+            h.step();
+            if !h.st.building() && h.st.cam_anim.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.steps(4);
+        if !h.st.building() {
+            break;
+        }
+    }
+}
+
+fn poly_ref_note(h: &mut Harness, log: &mut Vec<String>, label: &str, rounds: &[(u32, f64)], t0: Instant, shot: &str) {
+    let wall = t0.elapsed().as_secs_f64();
+    let m = h.st.model.as_ref();
+    let errs = m.map(|m| m.errors.clone()).unwrap_or_default();
+    let mut made = String::new();
+    for &(id, asked) in rounds {
+        let f = h.st.doc.feature(id);
+        let (size, n) = f.and_then(|f| f.round.as_ref()).map(|r| (r.size, r.edges.len())).unwrap_or((0.0, 0));
+        let faces = m.map(|m| m.faces.iter().filter(|f| f.tag.map(|t| t.feature == id).unwrap_or(false)).count()).unwrap_or(0);
+        made += &format!(" [{} edges asked {asked} made {size:.2}, {faces} fillet faces]", n);
+    }
+    let line = format!("{label}: {:.1} s, kernel {:.0} ms, {} faces, {} edges, {} triangles{made}, toast {:?}, {} errors {:?}", wall, m.map_or(0.0, |m| m.ms), m.map_or(0, |m| m.faces.len()), m.map_or(0, |m| m.edges.len()), m.map_or(0, |m| m.triangles.len()), h.st.toast.as_ref().map(|t| t.text.clone()), errs.len(), errs);
+    eprintln!("  {line}");
+    log.push(line);
+    for (name, target, dist, yaw, pitch) in [("", Vec3::new(0.0, 15.0, 0.0), 0.0, 0.5, 0.6), ("-holes", Vec3::new(6.0, 28.0, 2.0), 70.0, 0.5, 0.8), ("-tangent", Vec3::new(28.0, 27.0, 8.0), 45.0, 0.5, 0.75), ("-boss", Vec3::new(22.0, 28.0, -6.0), 70.0, 2.2, 0.6)] {
+        if dist > 0.0 {
+            gun_cam(h, yaw, pitch, dist, target);
+        } else {
+            h.st.frame_all();
+            poly_ref_wait(h);
+            h.st.camera.yaw = yaw;
+            h.st.camera.pitch = pitch;
+            h.steps(3);
+        }
+        h.shot(&format!("polyref/{shot}{name}"));
+    }
+}
+
+fn poly_ref(h: &mut Harness) {
+    let mut log: Vec<String> = vec![];
+    let (base, ids) = poly_ref_doc(0.0);
+    let fresh = |h: &mut Harness| {
+        h.reset(base.clone(), "Poly ref");
+        poly_ref_wait(h);
+        h.st.selection.clear();
+    };
+    let want = std::env::var("FORME_POLYREF").unwrap_or_default();
+    let on = |k: &str| want.is_empty() || want.split(',').any(|w| w == k);
+    let t0 = Instant::now();
+    fresh(h);
+    poly_ref_note(h, &mut log, "the part, sharp", &[], t0, "00-sharp");
+    let seams = poly_ref_edges(h, true, None, &[]);
+    eprintln!("  {} seam edges", seams.len());
+    // every seam in one fillet, three sizes
+    for (k, size) in [("s1", 1.0), ("s2", 2.0), ("s3", 2.87)] {
+        if !on(k) {
+            continue;
+        }
+        fresh(h);
+        let e = seams.clone();
+        let t0 = Instant::now();
+        let mut id = 0;
+        h.st.edit("Fillet", |d| id = d.add_round(size, false, e));
+        poly_ref_wait(h);
+        h.st.selection.clear();
+        poly_ref_note(h, &mut log, &format!("every seam in one fillet, {size} mm"), &[(id, size)], t0, &format!("seams-{k}"));
+        if k == "s2" && on("hard") {
+            // the hard edges left, a second fillet on top
+            let e = poly_ref_edges(h, false, None, &[id]);
+            let t0 = Instant::now();
+            let mut id2 = 0;
+            h.st.edit("Fillet", |d| id2 = d.add_round(2.0, false, e));
+            poly_ref_wait(h);
+            h.st.selection.clear();
+            poly_ref_note(h, &mut log, "then the hard edges left, 2 mm", &[(id, size), (id2, 2.0)], t0, "seams-s2-hard");
+        }
+    }
+    // every seam but those ending where the sixth hole touches the slot's wall
+    if on("skip") {
+        for size in [1.0, 2.0] {
+            fresh(h);
+            let e = poly_ref_edges_off(h, true, None, &[], &[Vec3::new(30.0, 24.0, 6.0), Vec3::new(30.0, 30.0, 6.0)]);
+            let t0 = Instant::now();
+            let mut id = 0;
+            h.st.edit("Fillet", |d| id = d.add_round(size, false, e));
+            poly_ref_wait(h);
+            h.st.selection.clear();
+            poly_ref_note(h, &mut log, &format!("every seam but the tangent point's, {size} mm"), &[(id, size)], t0, &format!("skip-{size}"));
+        }
+    }
+    // the sixth hole 1 mm clear of the slot's wall (no tangent contact), then 1 mm into it
+    for (k, shift) in [("clear", 1.0), ("into", -1.0)] {
+        if !on(k) {
+            continue;
+        }
+        let (doc, cut) = poly_ref_doc(shift);
+        for size in [1.0, 2.0] {
+            h.reset(doc.clone(), "Poly ref");
+            poly_ref_wait(h);
+            let e = poly_ref_edges(h, true, None, &[]);
+            let t0 = Instant::now();
+            let mut id = 0;
+            h.st.edit("Fillet", |d| id = d.add_round(size, false, e));
+            poly_ref_wait(h);
+            h.st.selection.clear();
+            poly_ref_note(h, &mut log, &format!("hole 6 {k} of the wall by 1 mm: every seam in one fillet, {size} mm"), &[(id, size)], t0, &format!("{k}-{size}"));
+        }
+        // one fillet per cutter
+        h.reset(doc.clone(), "Poly ref");
+        poly_ref_wait(h);
+        let t0 = Instant::now();
+        let mut rounds: Vec<(u32, f64)> = vec![];
+        for &t in &cut[1..] {
+            let e = poly_ref_edges(h, true, Some(t), &rounds.iter().map(|r| r.0).collect::<Vec<_>>());
+            if e.is_empty() {
+                continue;
+            }
+            let mut id = 0;
+            h.st.edit("Fillet", |d| id = d.add_round(2.0, false, e));
+            poly_ref_wait(h);
+            rounds.push((id, 2.0));
+            let m = h.st.model.as_ref();
+            eprintln!("    after {}: made {:.2}, errors {:?}", h.st.doc.feature(t).map(|f| f.name.clone()).unwrap_or_default(), h.st.doc.feature(id).and_then(|f| f.round.as_ref()).map(|r| r.size).unwrap_or(0.0), m.map(|m| m.errors.clone()).unwrap_or_default());
+        }
+        h.st.selection.clear();
+        poly_ref_note(h, &mut log, &format!("hole 6 {k} of the wall: one fillet per cutter, 2 mm each"), &rounds, t0, &format!("{k}-each"));
+    }
+    // one fillet per cutter, as a user would: each hole's rims, the slot's, the boss's
+    if on("each") {
+        fresh(h);
+        let t0 = Instant::now();
+        let mut rounds = vec![];
+        for &t in &ids[1..] {
+            let e = poly_ref_edges(h, true, Some(t), &rounds.iter().map(|r: &(u32, f64)| r.0).collect::<Vec<_>>());
+            if e.is_empty() {
+                continue;
+            }
+            let mut id = 0;
+            h.st.edit("Fillet", |d| id = d.add_round(2.0, false, e));
+            poly_ref_wait(h);
+            rounds.push((id, 2.0));
+            let m = h.st.model.as_ref();
+            eprintln!("    after {}: made {:.2}, errors {:?}", h.st.doc.feature(t).map(|f| f.name.clone()).unwrap_or_default(), h.st.doc.feature(id).and_then(|f| f.round.as_ref()).map(|r| r.size).unwrap_or(0.0), m.map(|m| m.errors.clone()).unwrap_or_default());
+        }
+        h.st.selection.clear();
+        poly_ref_note(h, &mut log, "one fillet per cutter, 2 mm each", &rounds, t0, "each");
+    }
+    std::fs::write(format!("{}/polyref.txt", h.out), log.join("\n") + "\n").ok();
+    if let Ok(p) = std::env::var("FORME_SAVE") {
+        std::fs::write(p, serde_json::to_string(&h.st.doc).unwrap_or_default()).ok();
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|a| a == "--serve").unwrap_or(false) {
@@ -1784,11 +2363,57 @@ fn main() {
     let want = |name: &str| only.is_empty() || only.iter().any(|o| name.starts_with(o.as_str()));
     let mut h = Harness::new(&out);
 
+    if only.iter().any(|o| o == "polyref") {
+        poly_ref(&mut h);
+        return;
+    }
     if want("multi") {
         multi(&mut h);
     }
     if want("sdf") {
         sdf_tab(&mut h);
+    }
+    if want("sdf-cube") {
+        sdf_cube(&mut h);
+    }
+    if want("sdf7") {
+        sdf_7dec(&mut h);
+    }
+    if want("sdf-cyl") {
+        sdf_cyl(&mut h);
+    }
+    if want("sdf-rep") {
+        sdf_rep(&mut h);
+    }
+    if want("sdf-stress") {
+        sdf_stress(&mut h);
+    }
+    if want("sdf-perf") {
+        sdf_perf(&mut h);
+    }
+    if want("sdf-car") {
+        sdf_car(&mut h);
+    }
+    if want("nurbs-car") {
+        nurbs_car(&mut h);
+    }
+    if want("sdf-pop") {
+        sdf_pop(&mut h);
+    }
+    if want("sdf-profile") {
+        sdf_profile_scn(&mut h);
+    }
+    if want("sdf-poly") {
+        sdf_poly_scn(&mut h);
+    }
+    if want("sdf-multi") {
+        sdf_multi_scn(&mut h);
+    }
+    if want("sdf-scan") {
+        sdf_scan(&mut h);
+    }
+    if want("sdf-knife") {
+        sdf_knife(&mut h);
     }
     if want("sdfx") {
         sdf_more(&mut h);
@@ -1798,6 +2423,33 @@ fn main() {
     }
     if want("common-") || only.iter().any(|o| o == "common") {
         common_base(&mut h);
+    }
+    if want("pgun") {
+        pgun(&mut h);
+    }
+    if want("fpoly") {
+        fpoly_tab(&mut h);
+    }
+    if want("ptools") {
+        poly_tools(&mut h);
+    }
+    if want("pmaya") {
+        poly_maya(&mut h);
+    }
+    if want("phist") {
+        poly_history(&mut h);
+    }
+    if want("popen") {
+        poly_open(&mut h);
+    }
+    if want("p5tools") {
+        poly_five(&mut h);
+    }
+    if want("p6list") {
+        poly_six(&mut h);
+    }
+    if want("p6b") {
+        poly_six_b(&mut h);
     }
     if want("pbevel") {
         poly_bevel(&mut h);
@@ -3355,7 +4007,7 @@ fn main() {
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
         d.add(Op::Carve, Prim::Cylinder { radius: 5.0, height: 30.0 }, DVec3::new(-8.0, -5.0, 0.0), DQuat::IDENTITY);
         d.add_round(3.0, false, vec![EdgeRef { faces: [tg(b, 2), tg(b, 4)], at: DVec3::new(0.0, 20.0, 15.0) }]);
-        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(b, 2), at: DVec3::new(10.0, 20.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false });
+        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(b, 2), at: DVec3::new(10.0, 20.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
         d.add(Op::Add, Prim::Cylinder { radius: 6.0, height: 15.0 }, DVec3::new(60.0, 0.0, 0.0), DQuat::IDENTITY);
         h.reset(d, "Block");
         let mut log: Vec<String> = vec![];
@@ -3471,9 +4123,9 @@ fn main() {
         // an extrusion keeping its base line
         let mut d = Doc::default();
         let bb = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
-        let ins = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(bb, 4), at: DVec3::new(0.0, 10.0, 15.0) }, inset: 5.0, depth: 0.0, keep: false });
-        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: ins, sub: 1 }.pack(), at: DVec3::new(0.0, 10.0, 15.0) }, inset: 0.0, depth: 8.0, keep: true });
-        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(bb, 2), at: DVec3::new(0.0, 20.0, 0.0) }, inset: 0.0, depth: 6.0, keep: true });
+        let ins = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(bb, 4), at: DVec3::new(0.0, 10.0, 15.0) }, inset: 5.0, depth: 0.0, keep: false, draft: 0.0 });
+        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: ins, sub: 1 }.pack(), at: DVec3::new(0.0, 10.0, 15.0) }, inset: 0.0, depth: 8.0, keep: true, draft: 0.0 });
+        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(bb, 2), at: DVec3::new(0.0, 20.0, 0.0) }, inset: 0.0, depth: 6.0, keep: true, draft: 0.0 });
         h.reset(d, "Block");
         eprintln!("  extrusions kept: {} faces, errors {:?}", h.st.model.as_ref().map_or(0, |m| m.faces.len()), h.st.model.as_ref().map(|m| m.errors.clone()));
         h.shot("zero-object-xf-8-keep-line");
@@ -3830,8 +4482,8 @@ fn main() {
         timed(&mut h, &mut log, "Fillet 2 on the 4 top edges", |d| {
             d.add_round(2.0, false, vec![e(top, s(0), DVec3::new(hi.x, hi.y, c.z)), e(top, s(1), DVec3::new(lo.x, hi.y, c.z)), e(top, s(4), DVec3::new(c.x, hi.y, hi.z)), e(top, s(5), DVec3::new(c.x, hi.y, lo.z))])
         });
-        let inset = timed(&mut h, &mut log, "Inset 4 on the top", |d| d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::doc::FaceRef { tag: top, at: DVec3::new(c.x, hi.y, c.z) }, inset: 4.0, depth: 0.0, keep: false }));
-        timed(&mut h, &mut log, "Extrude its inside 3 down", |d| d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::doc::FaceRef { tag: FaceTag { feature: inset, sub: 1 }.pack(), at: DVec3::new(c.x, hi.y, c.z) }, inset: 0.0, depth: -3.0, keep: true }));
+        let inset = timed(&mut h, &mut log, "Inset 4 on the top", |d| d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::doc::FaceRef { tag: top, at: DVec3::new(c.x, hi.y, c.z) }, inset: 4.0, depth: 0.0, keep: false, draft: 0.0 }));
+        timed(&mut h, &mut log, "Extrude its inside 3 down", |d| d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::doc::FaceRef { tag: FaceTag { feature: inset, sub: 1 }.pack(), at: DVec3::new(c.x, hi.y, c.z) }, inset: 0.0, depth: -3.0, keep: true, draft: 0.0 }));
         let hole = timed(&mut h, &mut log, "A hole through it", |d| d.add(Op::Carve, Prim::Cylinder { radius: 2.5, height: 20.0 }, DVec3::new(lo.x + 5.0, -2.0, c.z), DQuat::IDENTITY));
         timed(&mut h, &mut log, "Move its +X face 5 out", |d| {
             let mut t = nurbs_kernel::Tweak::new(vec![nurbs_kernel::Comp::Face(nurbs_kernel::doc::FaceRef { tag: s(0), at: DVec3::new(hi.x, (lo.y + hi.y) * 0.5, c.z) })]).unwrap();
@@ -4019,7 +4671,7 @@ fn main() {
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
         d.add_round(3.0, false, vec![EdgeRef { faces: [tg(b, 2), tg(b, 4)], at: DVec3::new(0.0, 20.0, 15.0) }]);
         d.add(Op::Carve, Prim::Cylinder { radius: 5.0, height: 30.0 }, DVec3::new(-8.0, -5.0, 0.0), DQuat::IDENTITY);
-        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(b, 2), at: DVec3::new(10.0, 20.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false });
+        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(b, 2), at: DVec3::new(10.0, 20.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
         h.reset(d, "Legacy");
         h.st.settings.scale_legacy = true;
         let hot = scale_side(&mut h, Vec3::new(0.0, 20.0, 0.0), Vec3::new(20.0, 10.0, 0.0), Vec3::new(40.0, 10.0, 0.0));
@@ -4423,7 +5075,7 @@ fn main() {
         // History off turned on with an inset made before
         let mut d = Doc::default();
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
-        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::doc::FaceRef { tag: FaceTag { feature: b, sub: 2 }.pack(), at: DVec3::new(0.0, 20.0, 0.0) }, inset: 3.0, depth: -4.0, keep: false });
+        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::doc::FaceRef { tag: FaceTag { feature: b, sub: 2 }.pack(), at: DVec3::new(0.0, 20.0, 0.0) }, inset: 3.0, depth: -4.0, keep: false, draft: 0.0 });
         h.reset(d, "Block");
         for _ in 0..3 {
             h.settle();
@@ -4539,7 +5191,7 @@ fn main() {
                 let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
                 for (sub, at) in [(0u16, DVec3::new(20.0, 10.0, 0.0)), (1, DVec3::new(-20.0, 10.0, 0.0)), (2, DVec3::new(0.0, 20.0, 0.0)), (4, DVec3::new(0.0, 10.0, 15.0))] {
                     let face = nurbs_kernel::FaceRef { tag: FaceTag { feature: b, sub }.pack(), at };
-                    d.add_push(nurbs_kernel::Push { face, inset: 3.0, depth: 4.0, keep: false });
+                    d.add_push(nurbs_kernel::Push { face, inset: 3.0, depth: 4.0, keep: false, draft: 0.0 });
                 }
                 d
             }
@@ -4881,8 +5533,8 @@ fn main() {
         // from the slot), the top round the boss (the boss crosses its
         // border), a pocket; then one too wide that stops
         let mut d = test_part();
-        let p1 = d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 2 }.pack(), at: DVec3::new(-15.0, 20.0, 10.0) }, inset: 2.0, depth: -2.0, keep: false });
-        let p2 = d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 2 }.pack(), at: DVec3::new(15.0, 20.0, 10.0) }, inset: 2.0, depth: 1.5, keep: false });
+        let p1 = d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 2 }.pack(), at: DVec3::new(-15.0, 20.0, 10.0) }, inset: 2.0, depth: -2.0, keep: false, draft: 0.0 });
+        let p2 = d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 2 }.pack(), at: DVec3::new(15.0, 20.0, 10.0) }, inset: 2.0, depth: 1.5, keep: false, draft: 0.0 });
         h.reset(d, "Insets");
         h.settle();
         eprintln!("  errors {:?}", h.st.model.as_ref().map(|m| m.errors.clone()));
@@ -4923,8 +5575,8 @@ fn main() {
         // second column
         let mut d = test_part();
         d.add_round(2.0, false, vec![EdgeRef { faces: [FaceTag { feature: 1, sub: 2 }.pack(), FaceTag { feature: 1, sub: 4 }.pack()], at: DVec3::new(12.0, 20.0, 15.0) }]);
-        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 4 }.pack(), at: DVec3::new(-12.0, 8.0, 15.0) }, inset: 2.0, depth: -1.0, keep: false });
-        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 3, sub: 1 }.pack(), at: DVec3::new(10.0, 30.0, 0.0) }, inset: 2.0, depth: 2.0, keep: false });
+        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 4 }.pack(), at: DVec3::new(-12.0, 8.0, 15.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
+        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 3, sub: 1 }.pack(), at: DVec3::new(10.0, 30.0, 0.0) }, inset: 2.0, depth: 2.0, keep: false, draft: 0.0 });
         h.reset(d, "Test part");
         h.st.select(Some(1), false);
         h.settle();
@@ -5193,7 +5845,7 @@ fn main() {
             Err(_) => {
                 let mut d = test_part();
                 d.add_round(2.0, false, vec![EdgeRef { faces: [FaceTag { feature: 1, sub: 2 }.pack(), FaceTag { feature: 1, sub: 4 }.pack()], at: DVec3::new(12.0, 20.0, 15.0) }]);
-                d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 4 }.pack(), at: DVec3::new(-12.0, 8.0, 15.0) }, inset: 2.0, depth: -1.0, keep: false });
+                d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 4 }.pack(), at: DVec3::new(-12.0, 8.0, 15.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
                 (d, 1)
             }
         };
@@ -5399,7 +6051,7 @@ fn main() {
                 let mut d = test_part();
                 d.add_round(2.0, false, vec![EdgeRef { faces: [FaceTag { feature: 1, sub: 2 }.pack(), FaceTag { feature: 1, sub: 4 }.pack()], at: DVec3::new(12.0, 20.0, 15.0) }]);
                 d.add_round(1.0, false, vec![EdgeRef { faces: [FaceTag { feature: 3, sub: 0 }.pack(), FaceTag { feature: 3, sub: 1 }.pack()], at: DVec3::new(17.0, 30.0, 0.0) }]);
-                d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 3, sub: 1 }.pack(), at: DVec3::new(10.0, 30.0, 0.0) }, inset: 2.0, depth: 2.0, keep: false });
+                d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 3, sub: 1 }.pack(), at: DVec3::new(10.0, 30.0, 0.0) }, inset: 2.0, depth: 2.0, keep: false, draft: 0.0 });
                 // the boss gone, as an old Delete left it
                 d.features.retain(|f| f.id != 3);
                 d
@@ -5430,8 +6082,8 @@ fn main() {
         // the pop-up; the fixed Sub Outliner; the scene's undo history
         let mut d = test_part();
         d.add_round(2.0, false, vec![EdgeRef { faces: [FaceTag { feature: 1, sub: 2 }.pack(), FaceTag { feature: 1, sub: 4 }.pack()], at: DVec3::new(12.0, 20.0, 15.0) }]);
-        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 4 }.pack(), at: DVec3::new(-12.0, 8.0, 15.0) }, inset: 2.0, depth: -1.0, keep: false });
-        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 3, sub: 1 }.pack(), at: DVec3::new(10.0, 30.0, 0.0) }, inset: 2.0, depth: 2.0, keep: false });
+        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 4 }.pack(), at: DVec3::new(-12.0, 8.0, 15.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
+        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 3, sub: 1 }.pack(), at: DVec3::new(10.0, 30.0, 0.0) }, inset: 2.0, depth: 2.0, keep: false, draft: 0.0 });
         h.reset(d, "Test part");
         let cell = |h: &Harness, i: usize| h.ctx.data(|d| d.get_temp::<Pos2>(egui::Id::new(("hist-cell", i)))).expect("cell drawn");
         let row = |h: &Harness, id: u64| h.ctx.data(|d| d.get_temp::<Pos2>(egui::Id::new(("row", id)))).expect("row drawn");
@@ -5484,7 +6136,7 @@ fn main() {
         h.st.set_marker(1, 1);
         h.settle();
         h.st.edit("Inset", |d| {
-            d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 0 }.pack(), at: DVec3::new(20.0, 10.0, 0.0) }, inset: 3.0, depth: -1.0, keep: false });
+            d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 0 }.pack(), at: DVec3::new(20.0, 10.0, 0.0) }, inset: 3.0, depth: -1.0, keep: false, draft: 0.0 });
         });
         h.settle();
         eprintln!("  order {:?}", h.st.doc.features.iter().map(|f| format!("{}{}", f.name, if f.suspended { " (out)" } else { "" })).collect::<Vec<_>>());
@@ -5643,6 +6295,69 @@ fn main() {
         h.shot("zero-materials-5-faces");
         eprintln!("  paint {:?}", h.st.doc.paint);
         eprintln!("  undo steps: {:?}", h.st.undo_labels());
+    }
+
+    if want("materials-own") {
+        // a document's own balls (18 Dec.): "+" copies the current ball, the
+        // copy given to the picked shape and dragged onto another, a second
+        // one, the last taken away by its right-click menu, undo
+        h.reset(test_part(), "Test part");
+        h.st.select(Some(3), false);
+        h.steps(3);
+        let ball = |h: &Harness, i: usize| h.ctx.data(|d| d.get_temp::<Pos2>(egui::Id::new(("mat-ball", i)))).expect("ball drawn");
+        let add = |h: &Harness| h.ctx.data(|d| d.get_temp::<Pos2>(egui::Id::new("mat-add"))).expect("+ drawn");
+        let count = |h: &Harness| nurbs_app::materials::count(&h.st.doc);
+        h.click(ball(&h, 2));
+        h.settle();
+        h.move_to(add(&h));
+        h.steps(3);
+        h.shot("zero-materials-own-1-plus");
+        h.click(add(&h));
+        h.settle();
+        eprintln!("  after +: {} balls, new shapes' material {}, looks {:?}", count(&h), h.st.material, h.st.doc.looks);
+        // its colour set as the slots under the balls do
+        h.st.edit_look(6, "Material colour", |l| l.color = [0.07, 0.80, 0.82]);
+        h.st.end_look();
+        h.click(ball(&h, 6));
+        h.settle();
+        let front = h.screen_of(Vec3::new(-12.0, 8.0, 15.0));
+        h.drag(ball(&h, 6), front, 14, false);
+        h.steps(2);
+        h.press(front, false);
+        h.settle();
+        h.move_to(pos2(800.0, 120.0));
+        h.steps(2);
+        h.shot("zero-materials-own-2-given");
+        eprintln!("  materials of the features {:?}", h.st.doc.features.iter().map(|f| f.material).collect::<Vec<_>>());
+        h.click(add(&h));
+        h.settle();
+        h.click(add(&h));
+        h.settle();
+        eprintln!("  after two more: {} balls", count(&h));
+        h.move_to(ball(&h, 8));
+        h.steps(3);
+        h.shot("zero-materials-own-3-rows");
+        // the last one goes by its menu
+        let last = ball(&h, 8);
+        h.rpress(last, true);
+        h.rpress(last, false);
+        h.steps(4);
+        h.shot("zero-materials-own-4-menu");
+        let remove = h.ctx.data(|d| d.get_temp::<Pos2>(egui::Id::new("mat-remove"))).expect("menu shown");
+        h.click(remove);
+        h.settle();
+        eprintln!("  after Remove: {} balls, toast {:?}", count(&h), h.st.toast.as_ref().map(|t| t.text.clone()));
+        h.move_to(pos2(800.0, 120.0));
+        h.steps(2);
+        h.shot("zero-materials-own-5-removed");
+        h.st.undo();
+        h.settle();
+        eprintln!("  after undo: {} balls", count(&h));
+        eprintln!("  undo steps: {:?}", h.st.undo_labels());
+        // saved and read again
+        let json = serde_json::to_string(&h.st.doc).unwrap();
+        let back: nurbs_kernel::Doc = serde_json::from_str(&json).unwrap();
+        eprintln!("  read again: {} balls, ball 6 {:?}", nurbs_app::materials::count(&back), nurbs_app::materials::look(&back, 6).color);
     }
 
     if want("looks") {
@@ -6305,6 +7020,727 @@ fn main() {
         eprintln!("  undo steps: {:?}", h.st.undo_labels());
     }
 
+    if want("combos") {
+        // Maya's selection combos on clicks and the three marking menus in
+        // the Forme tab (Romain 18 Dec.: what SDF and Poly had on the
+        // common base and Forme lacked): plain replaces, Shift toggles,
+        // Ctrl takes away, Ctrl + Shift adds; the right button alone the
+        // modes, Shift + right the mode's tools, Ctrl + right convert.
+        // Each line says what is picked; "!!" when it is not what is meant.
+        let mut doc = test_part();
+        let cube = named(&mut doc, Op::Add, Prim::Box { x: 14.0, y: 14.0, z: 14.0 }, DVec3::new(44.0, 0.0, 0.0), DQuat::IDENTITY, "Cube");
+        h.reset(doc, "Test part");
+        let none = Modifiers::NONE;
+        let (shift, ctrl) = (Modifiers::SHIFT, Modifiers::CTRL);
+        let both = Modifiers::SHIFT | Modifiers::CTRL;
+        fn say(what: &str, got: usize, want: usize) {
+            eprintln!("  {} {what}: {got} picked (meant {want})", if got == want { "ok" } else { "!!" });
+        }
+        let click = |h: &mut Harness, m: Modifiers, p: Pos2| {
+            h.hold(m);
+            h.click(p);
+            h.hold(Modifiers::NONE);
+            // (not a double-click with the next one)
+            h.steps(30);
+        };
+        // ---- Face mode
+        h.key_now(egui::Key::Num3);
+        let top = h.screen_of(Vec3::new(-12.0, 20.0, 10.0));
+        let front = h.screen_of(Vec3::new(-12.0, 7.0, 15.0));
+        let boss = h.screen_of(Vec3::new(10.0, 30.0, 0.0));
+        let empty = pos2(1180.0, 250.0);
+        click(&mut h, none, top);
+        say("face, click", h.st.face_sel.len(), 1);
+        click(&mut h, shift, front);
+        say("face, Shift + click another", h.st.face_sel.len(), 2);
+        click(&mut h, shift, top);
+        say("face, Shift + click a picked one", h.st.face_sel.len(), 1);
+        click(&mut h, both, top);
+        click(&mut h, both, top);
+        say("face, Ctrl + Shift + click twice", h.st.face_sel.len(), 2);
+        click(&mut h, ctrl, boss);
+        say("face, Ctrl + click one not picked", h.st.face_sel.len(), 2);
+        click(&mut h, both, boss);
+        say("face, Ctrl + Shift + click a third", h.st.face_sel.len(), 3);
+        h.move_to(empty);
+        h.shot("combos/01-faces");
+        click(&mut h, ctrl, front);
+        say("face, Ctrl + click a picked one", h.st.face_sel.len(), 2);
+        click(&mut h, shift, empty);
+        say("face, Shift + click on nothing", h.st.face_sel.len(), 2);
+        click(&mut h, none, empty);
+        say("face, click on nothing", h.st.face_sel.len(), 0);
+        // ---- Edge mode: clicks, a loop by a double-click, taken away
+        h.key_now(egui::Key::Num2);
+        let e1 = h.screen_of(Vec3::new(-12.0, 20.0, 15.0));
+        let e2 = h.screen_of(Vec3::new(-20.0, 10.0, 15.0));
+        click(&mut h, none, e1);
+        click(&mut h, shift, e2);
+        say("edge, click and Shift + click", h.st.edge_sel.len(), 2);
+        click(&mut h, ctrl, e1);
+        say("edge, Ctrl + click the first", h.st.edge_sel.len(), 1);
+        click(&mut h, both, e1);
+        say("edge, Ctrl + Shift + click it back", h.st.edge_sel.len(), 2);
+        let rim = h.screen_of(Vec3::new(10.0, 30.0, 7.0));
+        h.hold(shift);
+        h.click(rim);
+        h.click(rim);
+        h.hold(none);
+        h.steps(30);
+        let with_loop = h.st.edge_sel.len();
+        eprintln!("  {} edge, Shift + double-click the boss's rim: {with_loop} picked (meant more than 2)", if with_loop > 2 { "ok" } else { "!!" });
+        h.move_to(empty);
+        h.shot("combos/02-edges-loop");
+        h.hold(ctrl);
+        h.click(rim);
+        h.click(rim);
+        h.hold(none);
+        h.steps(30);
+        say("edge, Ctrl + double-click the rim", h.st.edge_sel.len(), 2);
+        // ---- Vertex mode
+        h.key_now(egui::Key::Num1);
+        let v1 = h.screen_of(Vec3::new(-20.0, 20.0, 15.0));
+        let v2 = h.screen_of(Vec3::new(20.0, 20.0, 15.0));
+        click(&mut h, none, v1);
+        click(&mut h, shift, v2);
+        say("vertex, click and Shift + click", h.st.vert_sel.len(), 2);
+        click(&mut h, ctrl, v1);
+        say("vertex, Ctrl + click the first", h.st.vert_sel.len(), 1);
+        click(&mut h, both, v1);
+        click(&mut h, both, v1);
+        say("vertex, Ctrl + Shift + click it twice", h.st.vert_sel.len(), 2);
+        // ---- Object mode: the part (one Object of four shapes), the cube
+        h.key_now(egui::Key::Num4);
+        let part = h.screen_of(Vec3::new(-12.0, 20.0, 10.0));
+        let cube_at = h.screen_of(Vec3::new(44.0, 14.0, 0.0));
+        click(&mut h, none, part);
+        let one = h.st.selection.len();
+        click(&mut h, shift, cube_at);
+        say("object, click the part and Shift + click the cube", h.st.selection.len(), one + 1);
+        click(&mut h, shift, part);
+        say("object, Shift + click the part again", h.st.selection.len(), 1);
+        click(&mut h, both, part);
+        click(&mut h, both, part);
+        say("object, Ctrl + Shift + click the part twice", h.st.selection.len(), one + 1);
+        click(&mut h, ctrl, cube_at);
+        say("object, Ctrl + click the cube", h.st.selection.len(), one);
+        click(&mut h, ctrl, cube_at);
+        say("object, Ctrl + click the cube again", h.st.selection.len(), one);
+        click(&mut h, shift, cube_at);
+        h.move_to(empty);
+        h.shot("combos/03-objects");
+        // ---- the three menus
+        // the right button alone: the modes, as before
+        click(&mut h, none, empty);
+        h.rpress(cube_at, true);
+        h.steps(15);
+        h.move_to(cube_at + vec2(0.0, 30.0));
+        h.steps(2);
+        eprintln!("  right alone: {:?}", h.st.marking.menu.as_ref().map(|m| m.ctx));
+        h.shot("combos/04-menu-modes");
+        h.key(egui::Key::Escape);
+        h.rpress(cube_at, false);
+        h.steps(2);
+        // Shift + right on the cube in Object mode: its tools, Sub
+        h.hold(shift);
+        h.rpress(cube_at, true);
+        h.steps(15);
+        h.move_to(cube_at + vec2(0.0, 70.0));
+        h.steps(2);
+        eprintln!("  Shift + right on the cube: {:?}", h.st.marking.menu.as_ref().map(|m| m.ctx));
+        h.shot("combos/05-menu-object-tools");
+        h.rpress(cube_at + vec2(0.0, 70.0), false);
+        h.hold(none);
+        h.settle();
+        let op = h.st.doc.feature(cube).map(|f| f.op);
+        eprintln!("  {} Sub from the menu: the cube is {op:?}", if op == Some(Op::Carve) { "ok" } else { "!!" });
+        h.st.undo_doc();
+        h.settle();
+        // Face mode: two faces picked, Shift + right on one: Inset on both
+        h.key_now(egui::Key::Num3);
+        click(&mut h, none, top);
+        click(&mut h, shift, front);
+        let before = h.st.doc.features.len();
+        h.hold(shift);
+        h.rpress(front, true);
+        h.steps(15);
+        h.move_to(front + vec2(70.0, 0.0));
+        h.steps(2);
+        eprintln!("  Shift + right on a picked face: {:?}, {} faces kept", h.st.marking.menu.as_ref().map(|m| m.ctx), h.st.face_sel.len());
+        h.shot("combos/06-menu-face-tools");
+        h.rpress(front + vec2(70.0, 0.0), false);
+        h.hold(none);
+        h.settle();
+        let made = h.st.doc.features.len() - before;
+        eprintln!("  {} Inset from the menu: {made} steps made (meant 2), errors {:?}", if made == 2 { "ok" } else { "!!" }, h.st.model.as_ref().map(|m| m.errors.clone()));
+        h.shot("combos/07-insets");
+        while h.st.doc.features.len() > before {
+            h.st.undo_doc();
+        }
+        h.settle();
+        h.key(egui::Key::Escape);
+        h.st.select_tool();
+        // Ctrl + right on a face: To Edges
+        h.key_now(egui::Key::Num3);
+        click(&mut h, none, boss);
+        h.hold(ctrl);
+        h.rpress(boss, true);
+        h.steps(15);
+        h.move_to(boss + vec2(0.0, -70.0));
+        h.steps(2);
+        eprintln!("  Ctrl + right on a face: {:?}", h.st.marking.menu.as_ref().map(|m| m.ctx));
+        h.shot("combos/08-menu-convert");
+        h.rpress(boss + vec2(0.0, -70.0), false);
+        h.hold(none);
+        h.steps(3);
+        eprintln!("  {} To Edges: mode {:?}, {} edges", if h.st.sel_mode == SelMode::Edge && !h.st.edge_sel.is_empty() { "ok" } else { "!!" }, h.st.sel_mode, h.st.edge_sel.len());
+        h.shot("combos/09-converted");
+        // Edge mode: two edges, Shift + right on one not picked takes it
+        // alone; on a picked one: Fillet on both
+        click(&mut h, none, e1);
+        click(&mut h, shift, e2);
+        let before = h.st.doc.features.len();
+        h.hold(shift);
+        h.rpress(e2, true);
+        h.steps(15);
+        h.move_to(e2 + vec2(0.0, -70.0));
+        h.steps(2);
+        eprintln!("  Shift + right on a picked edge: {:?}, {} edges kept", h.st.marking.menu.as_ref().map(|m| m.ctx), h.st.edge_sel.len());
+        h.shot("combos/10-menu-edge-tools");
+        h.rpress(e2 + vec2(0.0, -70.0), false);
+        h.hold(none);
+        h.settle();
+        let fillet = h.st.doc.features.last().and_then(|f| f.round.as_ref().map(|r| (r.edges.len(), r.size, r.chamfer)));
+        eprintln!("  {} Fillet from the menu: {} step, {fillet:?}, errors {:?}", if h.st.doc.features.len() == before + 1 && fillet.map(|f| f.0) == Some(2) { "ok" } else { "!!" }, h.st.doc.features.len() - before, h.st.model.as_ref().map(|m| m.errors.clone()));
+        h.shot("combos/11-fillet");
+        // the fillet selected, Object mode: Shift + right on its face, its
+        // own menu, Turn off
+        let id = h.st.doc.features.last().map(|f| f.id).unwrap();
+        h.key_now(egui::Key::Num4);
+        h.st.select(Some(id), false);
+        h.steps(2);
+        // (clear of the selection's small bar over the fillet's left end)
+        let on_fillet = h.screen_of(Vec3::new(-6.0, 19.41, 14.41));
+        h.hold(shift);
+        h.rpress(on_fillet, true);
+        h.steps(15);
+        h.move_to(on_fillet + vec2(0.0, -70.0));
+        h.steps(2);
+        eprintln!("  Shift + right on the selected fillet: {:?}", h.st.marking.menu.as_ref().map(|m| m.ctx));
+        h.shot("combos/12-menu-operation");
+        h.rpress(on_fillet + vec2(0.0, -70.0), false);
+        h.hold(none);
+        h.settle();
+        let on = h.st.doc.feature(id).map(|f| f.visible);
+        eprintln!("  {} Turn off from the menu: on {on:?}", if on == Some(false) { "ok" } else { "!!" });
+        eprintln!("  undo steps: {:?}", h.st.undo_labels());
+    }
+
+    if want("prims") {
+        // The round primitives (Romain 18 Dec., the list's point 5): Sphere,
+        // Capsule, Torus, Cone drawn with the pointer (on the ground and on
+        // the block's top), the cone's card (its top radius typed), the
+        // Boss made a taper from its card, then Sub by quick creation on
+        // four posts (a dimple, a capsule through, a groove, a
+        // countersink), Ctrl + Z / Y.
+        let mut doc = test_part();
+        let mut posts = vec![];
+        for (i, (x, z)) in [(52.0, -12.0), (72.0, -12.0), (52.0, 12.0), (72.0, 12.0)].into_iter().enumerate() {
+            posts.push(named(&mut doc, Op::Add, Prim::Box { x: 14.0, y: 10.0, z: 14.0 }, DVec3::new(x, 0.0, z), DQuat::IDENTITY, &format!("Post {}", i + 1)));
+        }
+        let boss = doc.features.iter().find(|f| f.name == "Boss").map(|f| f.id).unwrap();
+        h.reset(doc, "Prims");
+        h.key_now(egui::Key::Num4);
+        h.settle();
+        // (framed once the first model is there and any flight is over)
+        h.st.camera.frame(Vec3::new(-62.0, 0.0, -38.0), Vec3::new(82.0, 38.0, 42.0));
+        h.steps(30);
+        h.settle();
+        let at = |h: &Harness, x: f32, y: f32, z: f32| h.screen_of(Vec3::new(x, y, z));
+        let report = |h: &Harness, what: &str| {
+            let m = h.st.model.as_ref();
+            let f = h.st.doc.features.last().unwrap();
+            let errs = m.map(|m| m.errors.clone()).unwrap_or_default();
+            eprintln!("  {} {what}: {} {:?} {:?} at {:?}; {} features, {} faces, errors {errs:?}", if errs.is_empty() { "ok" } else { "!!" }, f.name, f.op, f.prim, f.origin, h.st.doc.features.len(), m.map_or(0, |m| m.faces.len()));
+        };
+        let row = |h: &Harness, label: &str| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::SLIDER_ROW, label.to_string()))));
+        let type_in = |h: &mut Harness, label: &str, v: &str| -> bool {
+            let Some(r) = row(h, label) else { return false };
+            h.click(pos2(r.max.x - 39.0, r.min.y + 13.0));
+            h.steps(2);
+            h.key_now(egui::Key::End);
+            for _ in 0..8 {
+                h.key(egui::Key::Backspace);
+            }
+            h.type_text(v);
+            h.key(egui::Key::Enter);
+            h.settle();
+            true
+        };
+        // 1. a sphere on the ground: the drag is its radius, the release ends it
+        let look = |h: &mut Harness, lo: [f32; 3], hi: [f32; 3]| {
+            h.st.camera.frame(Vec3::from(lo), Vec3::from(hi));
+            h.steps(4);
+        };
+        look(&mut h, [-60.0, 0.0, -20.0], [40.0, 30.0, 50.0]);
+        h.st.arm(PrimKind::Sphere);
+        let c = at(&h, -8.0, 0.0, 34.0);
+        h.move_to(c);
+        h.steps(2);
+        h.shot("prims/01-sphere-armed");
+        h.drag(c, at(&h, -1.0, 0.0, 34.0), 10, false);
+        h.steps(2);
+        h.shot("prims/02-sphere-radius");
+        h.press(at(&h, -1.0, 0.0, 34.0), false);
+        h.settle();
+        report(&h, "sphere drawn");
+        // 2. a capsule on the block's top: radius, then its height
+        look(&mut h, [-25.0, 0.0, -20.0], [25.0, 40.0, 20.0]);
+        h.st.arm(PrimKind::Capsule);
+        let c = at(&h, -12.0, 20.0, -8.0);
+        h.drag(c, at(&h, -9.0, 20.0, -8.0), 8, true);
+        let up = at(&h, -12.0, 38.0, -8.0);
+        h.move_to(up);
+        h.settle();
+        h.shot("prims/03-capsule-height");
+        h.click(up);
+        h.settle();
+        report(&h, "capsule drawn on the block");
+        // 3. a torus on the ground: radius, then its tube
+        look(&mut h, [10.0, 0.0, 10.0], [50.0, 20.0, 50.0]);
+        h.st.arm(PrimKind::Torus);
+        let c = at(&h, 30.0, 0.0, 30.0);
+        h.drag(c, at(&h, 40.0, 0.0, 30.0), 10, true);
+        let up = at(&h, 30.0, 6.0, 30.0);
+        h.move_to(up);
+        h.settle();
+        h.shot("prims/04-torus-tube");
+        h.click(up);
+        h.settle();
+        report(&h, "torus drawn");
+        // 4. a cone on the ground: radius, height
+        look(&mut h, [-60.0, 0.0, 0.0], [-30.0, 30.0, 40.0]);
+        h.st.arm(PrimKind::Cone);
+        let c = at(&h, -46.0, 0.0, 22.0);
+        h.drag(c, at(&h, -38.0, 0.0, 22.0), 10, true);
+        let up = at(&h, -46.0, 18.0, 22.0);
+        h.move_to(up);
+        h.settle();
+        h.click(up);
+        h.settle();
+        report(&h, "cone drawn");
+        let cone = h.st.doc.features.last().unwrap().id;
+        // its card: the top radius typed (a point, then 3 mm)
+        look(&mut h, [-62.0, 0.0, -38.0], [82.0, 38.0, 42.0]);
+        h.st.tool = Tool::Select;
+        h.st.selection = vec![cone];
+        h.settle();
+        h.shot("prims/05-cone-card");
+        let typed = type_in(&mut h, "Top radius", "3");
+        let p = h.st.doc.feature(cone).unwrap().prim;
+        eprintln!("  {} the cone's top radius typed 3: {:?}", if typed && matches!(p, Prim::Cone { top, .. } if (top - 3.0).abs() < 1e-6) { "ok" } else { "!!" }, p);
+        h.shot("prims/06-cone-top-3");
+        // 5. the Boss made a taper from its card
+        h.st.selection = vec![boss];
+        h.settle();
+        let typed = type_in(&mut h, "Top radius", "4");
+        let p = h.st.doc.feature(boss).unwrap().prim;
+        let errs = h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        eprintln!("  {} the Boss's top radius typed 4: {:?}, errors {errs:?}", if typed && matches!(p, Prim::Cone { radius, top, .. } if (top - 4.0).abs() < 1e-6 && (radius - 7.0).abs() < 1e-6) && errs.is_empty() { "ok" } else { "!!" }, p);
+        h.shot("prims/07-boss-taper");
+        // 6. Sub by quick creation on the four posts
+        h.st.mode = Op::Carve;
+        for (post, kind) in posts.iter().zip([PrimKind::Sphere, PrimKind::Capsule, PrimKind::Torus, PrimKind::Cone]) {
+            h.st.selection = vec![*post];
+            h.st.quick_add(kind);
+            h.settle();
+            report(&h, &format!("quick {} into {}", kind.label(), h.st.doc.feature(*post).unwrap().name));
+        }
+        h.st.mode = Op::Add;
+        h.st.selection.clear();
+        h.settle();
+        h.shot("prims/08-all");
+        h.st.camera.frame(Vec3::new(44.0, 0.0, -20.0), Vec3::new(80.0, 12.0, 20.0));
+        h.settle();
+        h.shot("prims/09-subs-close");
+        // 7. Ctrl + Z until the four Subs are gone (the selection's own
+        // steps come between them), then Ctrl + Y as many times
+        let n = h.st.doc.features.len();
+        let mut presses = 0;
+        h.hold(Modifiers::CTRL);
+        while h.st.doc.features.len() + 4 > n && presses < 16 {
+            h.key(egui::Key::Z);
+            presses += 1;
+        }
+        h.hold(Modifiers::NONE);
+        h.settle();
+        let after_undo = h.st.doc.features.len();
+        let plain = posts.iter().all(|p| h.st.doc.feature(*p).is_some());
+        h.hold(Modifiers::CTRL);
+        for _ in 0..presses {
+            h.key(egui::Key::Y);
+        }
+        h.hold(Modifiers::NONE);
+        h.settle();
+        let errs = h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        eprintln!("  {} Ctrl + Z ×{presses}: {n} → {after_undo} features (posts kept {plain}), Ctrl + Y ×{presses}: {}, errors {errs:?}", if after_undo + 4 == n && plain && h.st.doc.features.len() == n && errs.is_empty() { "ok" } else { "!!" }, h.st.doc.features.len());
+        // 8. close-ups: the sphere, the cone, the capsule on the block
+        h.st.camera.frame(Vec3::new(-60.0, 0.0, -36.0), Vec3::new(-20.0, 40.0, 36.0));
+        h.settle();
+        h.shot("prims/10-sphere-cone-capsule");
+        if let Ok(p) = std::env::var("FORME_SAVE") {
+            let _ = std::fs::write(&p, serde_json::to_string_pretty(&h.st.doc).unwrap());
+        }
+    }
+
+    if want("blend") {
+        // Blend on Add / Sub (Romain 18 Dec., the list's point 6): where a
+        // shape meets the part rounded, live. The Boss picked, the top
+        // bar's BLEND pill (2 mm), its card's Blend typed 4; the Hole's rims
+        // 1 mm; the Slot asked 0.8 (its notch in the Boss stops it: the
+        // largest that works, said); BLEND on with nothing picked: a new
+        // cylinder on the Block blended from the start; the Boss moved (its
+        // blend follows); Ctrl + Z / Y.
+        let doc = test_part();
+        let id_of = |d: &Doc, n: &str| d.features.iter().find(|f| f.name == n).map(|f| f.id).unwrap();
+        let (hole, boss, slot) = (id_of(&doc, "Hole"), id_of(&doc, "Boss"), id_of(&doc, "Slot"));
+        h.reset(doc, "Blend");
+        h.key_now(egui::Key::Num4);
+        h.settle();
+        let frame = |h: &mut Harness| {
+            h.st.camera.frame(Vec3::new(-26.0, 0.0, -20.0), Vec3::new(26.0, 32.0, 20.0));
+            h.steps(4);
+            h.settle();
+        };
+        frame(&mut h);
+        let blend_sub = nurbs_kernel::model::BLEND_SUB;
+        let faces = |h: &Harness, id: u32| h.st.model.as_ref().map_or(0, |m| m.faces.iter().filter(|f| f.tag.is_some_and(|t| t.feature == id && t.sub == blend_sub)).count());
+        let errs = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        let blend_of = |h: &Harness, id: u32| h.st.doc.feature(id).map_or(-1.0, |f| f.blend);
+        let row = |h: &Harness, label: &str| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::SLIDER_ROW, label.to_string()))));
+        let type_in = |h: &mut Harness, label: &str, v: &str| -> bool {
+            let Some(r) = row(h, label) else { return false };
+            h.click(pos2(r.max.x - 39.0, r.min.y + 13.0));
+            h.steps(2);
+            h.key_now(egui::Key::End);
+            for _ in 0..8 {
+                h.key(egui::Key::Backspace);
+            }
+            h.type_text(v);
+            h.key(egui::Key::Enter);
+            h.settle();
+            true
+        };
+        let pill = |h: &Harness| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("blend-pill")));
+        let pick = |h: &mut Harness, p: Vec3| {
+            let q = h.screen_of(p);
+            h.click(q);
+            h.steps(20);
+            h.settle();
+        };
+        // 1. the Boss picked (a click takes its whole Object, a
+        // double-click enters it: the Boss alone), BLEND clicked: 2 mm
+        // round its foot
+        pick(&mut h, Vec3::new(10.0, 28.0, 6.9));
+        let whole = h.st.selection.clone();
+        h.steps(30);
+        let at = h.screen_of(Vec3::new(10.0, 28.0, 6.9));
+        h.click(at);
+        h.click(at);
+        h.steps(3);
+        h.settle();
+        eprintln!("  {} the Boss picked: a click {whole:?} (its Object), a double-click {:?} (Boss {boss})", if h.st.selection == vec![boss] { "ok" } else { "!!" }, h.st.selection);
+        h.shot("blend/01-boss-picked");
+        match pill(&h) {
+            Some(r) => {
+                h.click(r.center());
+                h.settle();
+            }
+            None => eprintln!("  !! no BLEND pill"),
+        }
+        let (b, n, e) = (blend_of(&h, boss), faces(&h, boss), errs(&h));
+        eprintln!("  {} BLEND clicked: the Boss's blend {b}, {n} blend faces, errors {e:?}", if (b - 2.0).abs() < 1e-9 && n >= 1 && e.is_empty() { "ok" } else { "!!" });
+        h.shot("blend/02-boss-blend-2");
+        // 2. its card's Blend typed 4
+        let typed = type_in(&mut h, "Blend", "4");
+        let (b, n, e) = (blend_of(&h, boss), faces(&h, boss), errs(&h));
+        eprintln!("  {} Blend typed 4: {b}, {n} blend faces, errors {e:?}", if typed && (b - 4.0).abs() < 1e-9 && n >= 1 && e.is_empty() { "ok" } else { "!!" });
+        h.st.camera.frame(Vec3::new(2.0, 14.0, -10.0), Vec3::new(20.0, 30.0, 10.0));
+        h.settle();
+        h.shot("blend/03-boss-blend-4-close");
+        frame(&mut h);
+        // 3. the Hole's rims, 1 mm (picked from the outliner's state)
+        h.st.selection = vec![hole];
+        h.settle();
+        let typed = type_in(&mut h, "Blend", "1");
+        let (b, n, e) = (blend_of(&h, hole), faces(&h, hole), errs(&h));
+        eprintln!("  {} the Hole's Blend 1: {b}, {n} blend faces (both rims), errors {e:?}", if typed && (b - 1.0).abs() < 1e-9 && n >= 2 && e.is_empty() { "ok" } else { "!!" });
+        // 4. the Slot asked 0.8: its 1 mm notch in the Boss stops it, the
+        // largest that works kept and said
+        h.st.selection = vec![slot];
+        h.settle();
+        let typed = type_in(&mut h, "Blend", "0.8");
+        h.steps(10);
+        h.settle();
+        let (b, n, e) = (blend_of(&h, slot), faces(&h, slot), errs(&h));
+        let toast = h.st.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+        eprintln!("  {} the Slot asked 0.8: {b} kept, {n} blend faces, toast {toast:?}, errors {e:?}", if typed && b > 0.1 && b < 0.8 && n >= 1 && toast.contains("largest blend") && e.is_empty() { "ok" } else { "!!" });
+        h.st.selection.clear();
+        h.settle();
+        h.shot("blend/04-hole-and-slot");
+        h.st.camera.orbit(0.0, -150.0);
+        h.settle();
+        h.shot("blend/05-from-below");
+        h.st.camera.orbit(0.0, 150.0);
+        frame(&mut h);
+        // 5. BLEND with nothing picked: the new shapes' (on already since
+        // the Boss's click, as ADD / SUB set the new shapes' too; clicked
+        // off, then on again at the last blend typed)
+        h.st.selection.clear();
+        h.settle();
+        let was = h.st.blend_next;
+        for _ in 0..2 {
+            if let Some(r) = pill(&h) {
+                h.click(r.center());
+                h.settle();
+            }
+        }
+        eprintln!("  {} BLEND with nothing picked: new shapes' blend {was} then {} (toast {:?})", if was > 0.0 && h.st.blend_next == h.st.blend_size && h.st.blend_next > 0.0 { "ok" } else { "!!" }, h.st.blend_next, h.st.toast.as_ref().map(|t| t.text.clone()));
+        h.st.arm(PrimKind::Cylinder);
+        let c = h.screen_of(Vec3::new(-14.0, 20.0, 9.0));
+        h.drag(c, h.screen_of(Vec3::new(-11.0, 20.0, 9.0)), 8, true);
+        let up = h.screen_of(Vec3::new(-14.0, 30.0, 9.0));
+        h.move_to(up);
+        h.settle();
+        h.click(up);
+        h.settle();
+        let pin = h.st.doc.features.last().unwrap().id;
+        let (b, n, e) = (blend_of(&h, pin), faces(&h, pin), errs(&h));
+        eprintln!("  {} a cylinder drawn on the Block: blend {b}, {n} blend faces, errors {e:?}", if b > 0.0 && n == 1 && e.is_empty() { "ok" } else { "!!" });
+        h.shot("blend/06-new-pin-blended");
+        // 6. the Boss moved: its blend follows
+        h.st.tool = Tool::Select;
+        h.st.selection = vec![boss];
+        h.st.edit("Move", |d| {
+            if let Some(f) = d.feature_mut(boss) {
+                f.origin.z -= 5.0;
+            }
+        });
+        h.settle();
+        let (n, e) = (faces(&h, boss), errs(&h));
+        eprintln!("  {} the Boss moved 5 along -Z: {n} blend faces, errors {e:?}", if n >= 1 && e.is_empty() { "ok" } else { "!!" });
+        h.st.selection.clear();
+        h.settle();
+        h.shot("blend/07-boss-moved");
+        // 7. Ctrl + Z until the Boss has no blend, then Ctrl + Y as often
+        let before = blend_of(&h, boss);
+        let mut presses = 0;
+        h.hold(Modifiers::CTRL);
+        while blend_of(&h, boss) > 0.0 && presses < 24 {
+            h.key(egui::Key::Z);
+            presses += 1;
+        }
+        h.hold(Modifiers::NONE);
+        h.settle();
+        let (b0, n0) = (blend_of(&h, boss), faces(&h, boss));
+        h.hold(Modifiers::CTRL);
+        for _ in 0..presses {
+            h.key(egui::Key::Y);
+        }
+        h.hold(Modifiers::NONE);
+        h.settle();
+        let (b1, n1, e) = (blend_of(&h, boss), faces(&h, boss), errs(&h));
+        eprintln!("  {} Ctrl + Z ×{presses}: the Boss's blend {b0} ({n0} faces), Ctrl + Y: {b1} ({n1} faces), errors {e:?}", if b0 == 0.0 && n0 == 0 && b1 == before && n1 >= 1 && e.is_empty() { "ok" } else { "!!" });
+        if let Ok(p) = std::env::var("FORME_SAVE") {
+            let _ = std::fs::write(&p, serde_json::to_string_pretty(&h.st.doc).unwrap());
+        }
+    }
+
+    if want("shapes-many") {
+        // Several shapes set together (Romain 18 Dec.: what the SDF tab's
+        // "n shapes" window does, for NURBS shapes): four posts, one
+        // taller, picked with Shift + click: the strip's "4 shapes" card;
+        // Height typed (all four), Width by its slider held (one undo
+        // step), Sub then Ctrl + Z; two cylinders: Radius and Height; a
+        // post and a cylinder: Height only; a curve with them: no card.
+        let mut doc = Doc::default();
+        let mut posts = vec![];
+        for (i, (x, z)) in [(-30.0, -18.0), (30.0, -18.0), (-30.0, 18.0), (30.0, 18.0)].into_iter().enumerate() {
+            let h0 = if i == 3 { 26.0 } else { 20.0 };
+            posts.push(named(&mut doc, Op::Add, Prim::Box { x: 6.0, y: h0, z: 6.0 }, DVec3::new(x, 0.0, z), DQuat::IDENTITY, &format!("Post {}", i + 1)));
+        }
+        let c1 = named(&mut doc, Op::Add, Prim::Cylinder { radius: 4.0, height: 12.0 }, DVec3::new(-8.0, 0.0, 34.0), DQuat::IDENTITY, "Pin 1");
+        let c2 = named(&mut doc, Op::Add, Prim::Cylinder { radius: 5.0, height: 18.0 }, DVec3::new(10.0, 0.0, 34.0), DQuat::IDENTITY, "Pin 2");
+        h.reset(doc, "Posts");
+        h.key_now(egui::Key::Num4);
+        h.st.camera.frame(Vec3::new(-40.0, 0.0, -22.0), Vec3::new(40.0, 28.0, 40.0));
+        h.settle();
+        let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+        let click = |h: &mut Harness, m: Modifiers, p: Pos2| {
+            h.hold(m);
+            h.click(p);
+            h.hold(Modifiers::NONE);
+            h.steps(30);
+        };
+        let mid = |h: &Harness, id: u32| {
+            let f = h.st.doc.feature(id).unwrap();
+            h.screen_of((f.origin + DVec3::Y * f.prim.height() * 0.5).as_vec3())
+        };
+        let strip = |h: &Harness| h.ctx.memory(|m| m.area_rect(egui::Id::new("op-pop")));
+        let row = |h: &Harness, label: &str| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::SLIDER_ROW, label.to_string()))));
+        let dims = |h: &Harness, ids: &[u32]| -> Vec<[f64; 3]> {
+            ids.iter()
+                .map(|id| match h.st.doc.feature(*id).unwrap().prim {
+                    Prim::Box { x, y, z } | Prim::Profile { x, y, z } => [x, y, z],
+                    Prim::Cylinder { radius, height } => [radius, height, radius],
+                    _ => [0.0; 3],
+                })
+                .collect()
+        };
+        let all = |v: &[[f64; 3]], k: usize, want: f64| v.iter().all(|d| (d[k] - want).abs() < 1e-6);
+        // 1. the four posts
+        let p0 = mid(&h, posts[0]);
+        click(&mut h, none, p0);
+        eprintln!("  one post picked: {} selected, the card of several {}", h.st.selection.len(), h.st.shapes_together().len());
+        for id in &posts[1..] {
+            let p = mid(&h, *id);
+            click(&mut h, shift, p);
+        }
+        h.steps(3);
+        let n = h.st.shapes_together().len();
+        eprintln!("  {} four posts picked: {} selected, the card's shapes {n}, the strip {:?}", if n == 4 && strip(&h).is_some() { "ok" } else { "!!" }, h.st.selection.len(), strip(&h).map(|r| r.size()));
+        h.shot("shapes-many/01-four-posts-mixed");
+        // 2. Height typed: all four
+        let undo0 = h.st.undo_labels().len();
+        match row(&h, "Height") {
+            Some(r) => {
+                let field = pos2(r.max.x - 39.0, r.min.y + 13.0);
+                h.click(field);
+                h.steps(2);
+                // (the cursor at the text's end, wherever the click put it)
+                h.key_now(egui::Key::End);
+                for _ in 0..8 {
+                    h.key(egui::Key::Backspace);
+                }
+                h.type_text("24");
+                h.key(egui::Key::Enter);
+                h.settle();
+                let d = dims(&h, &posts);
+                eprintln!("  {} Height typed 24: {:?}, undo steps + {}", if all(&d, 1, 24.0) { "ok" } else { "!!" }, d.iter().map(|x| x[1]).collect::<Vec<_>>(), h.st.undo_labels().len() - undo0);
+            }
+            None => eprintln!("  !! no Height row"),
+        }
+        h.shot("shapes-many/02-height-typed");
+        // 3. Width by its slider, held and dragged: one undo step
+        let undo1 = h.st.undo_labels().len();
+        match row(&h, "Width") {
+            Some(r) => {
+                let at = |t: f32| pos2(r.min.x + 5.0 + t * (r.width() - 10.0), r.max.y - 11.0);
+                let s0 = strip(&h);
+                h.press(at(0.6), true);
+                let mut seen = vec![];
+                for i in 1..=10 {
+                    h.move_to(at(0.6 + 0.03 * i as f32));
+                    h.steps(2);
+                    seen.push(dims(&h, &posts)[0][0]);
+                }
+                h.shot("shapes-many/03-width-held");
+                let moved = strip(&h).zip(s0).map(|(a, b)| a.min - b.min);
+                h.press(at(0.9), false);
+                h.settle();
+                let d = dims(&h, &posts);
+                let w = d[0][0];
+                eprintln!("  {} Width dragged: {:?} then {:?}, undo steps + {} {:?}, the strip moved {moved:?}", if all(&d, 0, w) && (w - 6.0).abs() > 0.5 && h.st.undo_labels().len() == undo1 + 1 { "ok" } else { "!!" }, seen, d.iter().map(|x| x[0]).collect::<Vec<_>>(), h.st.undo_labels().len() - undo1, h.st.undo_labels().last());
+            }
+            None => eprintln!("  !! no Width row"),
+        }
+        h.shot("shapes-many/04-width-set");
+        // 4. Sub on all of them, then Ctrl + Z
+        if let Some(r) = row(&h, "Width") {
+            // (Add / Sub / Intersect is the row just above Width)
+            let sub = pos2(r.center().x, r.min.y - 18.0);
+            h.click(sub);
+            h.settle();
+            let ops: Vec<Op> = posts.iter().map(|id| h.st.doc.feature(*id).unwrap().op).collect();
+            eprintln!("  {} Sub clicked: {ops:?}", if ops.iter().all(|o| *o == Op::Carve) { "ok" } else { "!!" });
+            h.shot("shapes-many/05-sub");
+            h.hold(Modifiers::CTRL);
+            h.key(egui::Key::Z);
+            h.hold(none);
+            h.settle();
+            let ops: Vec<Op> = posts.iter().map(|id| h.st.doc.feature(*id).unwrap().op).collect();
+            eprintln!("  {} Ctrl + Z: {ops:?}, still {} picked", if ops.iter().all(|o| *o == Op::Add) { "ok" } else { "!!" }, h.st.selection.len());
+        }
+        // 5. the two pins: Radius and Height
+        let (a, b) = (mid(&h, c1), mid(&h, c2));
+        click(&mut h, none, a);
+        click(&mut h, shift, b);
+        h.steps(3);
+        let two = h.st.shapes_together();
+        eprintln!("  {} two pins: the card's shapes {:?}", if two.len() == 2 && two.contains(&c1) && two.contains(&c2) { "ok" } else { "!!" }, two);
+        h.shot("shapes-many/06-two-pins");
+        if let Some(r) = row(&h, "Radius").filter(|_| two.len() == 2) {
+            let field = pos2(r.max.x - 39.0, r.min.y + 13.0);
+            h.click(field);
+            h.steps(2);
+            // (the cursor at the text's end, wherever the click put it)
+            h.key_now(egui::Key::End);
+            for _ in 0..8 {
+                h.key(egui::Key::Backspace);
+            }
+            h.type_text("3");
+            h.key(egui::Key::Enter);
+            h.settle();
+            let d = dims(&h, &[c1, c2]);
+            eprintln!("  {} Radius typed 3: {:?}, heights kept {:?}", if all(&d, 0, 3.0) && d[0][1] == 12.0 && d[1][1] == 18.0 { "ok" } else { "!!" }, d.iter().map(|x| x[0]).collect::<Vec<_>>(), d.iter().map(|x| x[1]).collect::<Vec<_>>());
+        } else {
+            eprintln!("  !! no Radius row");
+        }
+        h.shot("shapes-many/07-pins-radius");
+        // 6. a post and a pin: Height only
+        // (nothing selected first: the selection's small bar lay over the post)
+        h.st.selection.clear();
+        h.steps(3);
+        let (a, b) = (mid(&h, posts[0]), mid(&h, c1));
+        click(&mut h, none, a);
+        click(&mut h, shift, b);
+        h.steps(3);
+        // (rows kept from the frames before are not this card's: the card
+        // is asked by what it holds)
+        let f: Vec<&str> = h.st.shapes_together().iter().map(|id| h.st.doc.feature(*id).unwrap().prim.kind().label()).collect();
+        eprintln!("  {} a post and a pin: {f:?}", if f.len() == 2 { "ok" } else { "!!" });
+        h.shot("shapes-many/08-post-and-pin");
+        if let Some(r) = row(&h, "Height").filter(|_| f.len() == 2) {
+            let field = pos2(r.max.x - 39.0, r.min.y + 13.0);
+            h.click(field);
+            h.steps(2);
+            // (the cursor at the text's end, wherever the click put it)
+            h.key_now(egui::Key::End);
+            for _ in 0..8 {
+                h.key(egui::Key::Backspace);
+            }
+            h.type_text("15");
+            h.key(egui::Key::Enter);
+            h.settle();
+            let d = dims(&h, &[posts[0], c1]);
+            eprintln!("  {} Height typed 15 on both: {:?}, the pin's radius kept {}", if all(&d, 1, 15.0) && d[1][0] == 3.0 { "ok" } else { "!!" }, d.iter().map(|x| x[1]).collect::<Vec<_>>(), d[1][0]);
+        }
+        // 7. a whole Object of several shapes (the test part): its name,
+        // Add / Sub / Intersect mixed, Height
+        eprintln!("  errors {:?}", h.st.model.as_ref().map(|m| m.errors.clone()));
+        eprintln!("  undo steps: {:?}", h.st.undo_labels());
+        h.reset(test_part(), "Test part");
+        h.key_now(egui::Key::Num4);
+        let p = h.screen_of(Vec3::new(-12.0, 7.0, 15.0));
+        click(&mut h, none, p);
+        h.steps(3);
+        eprintln!("  the test part clicked: {} selected, the card's shapes {}, the strip {:?}", h.st.selection.len(), h.st.shapes_together().len(), strip(&h).map(|r| r.size()));
+        h.shot("shapes-many/09-whole-object");
+        // 7. whole model errors, the undo list
+        eprintln!("  errors {:?}", h.st.model.as_ref().map(|m| m.errors.clone()));
+        eprintln!("  undo steps: {:?}", h.st.undo_labels());
+    }
+
     if want("inset-curved") {
         // Inset on curved faces (Romain 23 nov., 22 h 05: "Si possible que
         // le Inset fonctionne sur face courbé"): the Boss's side clicked
@@ -6370,7 +7806,7 @@ fn main() {
         h.settle();
         let at = h.st.model.as_ref().unwrap().faces.iter().find(|f| f.tag.map(|t| t.feature) == Some(r)).map(|f| DVec3::from_array(f.point)).unwrap();
         let mut p = 0;
-        h.st.edit("Inset", |d| p = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: r, sub: 0 }.pack(), at }, inset: 1.0, depth: -1.0, keep: false }));
+        h.st.edit("Inset", |d| p = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: r, sub: 0 }.pack(), at }, inset: 1.0, depth: -1.0, keep: false, draft: 0.0 }));
         h.st.selection = vec![p];
         h.settle();
         eprintln!("  fillet face {:?} errors {:?}", ex(&h), h.st.model.as_ref().map(|m| m.errors.clone()));
@@ -6378,7 +7814,7 @@ fn main() {
         // the Hole's wall: a groove 1 mm into the block, 3 mm in from its rims
         let hole = h.st.doc.features.iter().find(|f| f.name == "Hole").map(|f| f.id).unwrap();
         let mut q = 0;
-        h.st.edit("Inset", |d| q = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: hole, sub: 0 }.pack(), at: DVec3::new(-10.0, 10.0, 5.0) }, inset: 3.0, depth: -1.0, keep: false }));
+        h.st.edit("Inset", |d| q = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: hole, sub: 0 }.pack(), at: DVec3::new(-10.0, 10.0, 5.0) }, inset: 3.0, depth: -1.0, keep: false, draft: 0.0 }));
         h.st.selection = vec![q];
         h.settle();
         eprintln!("  hole wall {:?} errors {:?}", ex(&h), h.st.model.as_ref().map(|m| m.errors.clone()));
@@ -6419,7 +7855,7 @@ fn main() {
         // the Hole's wall pushed in 2 mm (into the block): a bigger hole
         let hole = h.st.doc.features.iter().find(|f| f.name == "Hole").map(|f| f.id).unwrap();
         let mut q = 0;
-        h.st.edit("Extrude", |d| q = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: hole, sub: 0 }.pack(), at: DVec3::new(-10.0, 10.0, 5.0) }, inset: 0.0, depth: -2.0, keep: false }));
+        h.st.edit("Extrude", |d| q = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: hole, sub: 0 }.pack(), at: DVec3::new(-10.0, 10.0, 5.0) }, inset: 0.0, depth: -2.0, keep: false, draft: 0.0 }));
         h.st.selection = vec![q];
         h.settle();
         eprintln!("  hole wall pushed {:?} errors {:?}", ex(&h), h.st.model.as_ref().map(|m| m.errors.clone()));
@@ -6441,7 +7877,7 @@ fn main() {
         h.settle();
         let at = h.st.model.as_ref().unwrap().faces.iter().find(|f| f.tag.map(|t| t.feature) == Some(r)).map(|f| DVec3::from_array(f.point)).unwrap();
         let mut p = 0;
-        h.st.edit("Extrude", |d| p = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: r, sub: 0 }.pack(), at }, inset: 0.0, depth: 1.5, keep: false }));
+        h.st.edit("Extrude", |d| p = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: r, sub: 0 }.pack(), at }, inset: 0.0, depth: 1.5, keep: false, draft: 0.0 }));
         h.st.selection = vec![p];
         h.settle();
         eprintln!("  fillet face pulled {:?} errors {:?}", ex(&h), h.st.model.as_ref().map(|m| m.errors.clone()));
@@ -8647,6 +10083,18 @@ fn main() {
         cable(&mut h);
     }
 
+    if want("bridge-curved") {
+        bridge_curved(&mut h);
+    }
+
+    if want("cable-edit") {
+        cable_edit(&mut h);
+    }
+
+    if want("nested-groups") {
+        nested_groups(&mut h);
+    }
+
     if want("heavy") {
         // FORME_DOC = a scene: the tools tried on it as it is (nothing kept),
         // each frame's tick + interface time in ms (the drawing is left out:
@@ -8887,7 +10335,7 @@ fn main() {
         h.settle();
         h.st.select(None, false);
         let mut push = 0;
-        h.st.edit("Extrude", |d| push = d.add_push(Push { face: FaceRef { tag: tag(blk, 1), at: DVec3::new(10.0, 15.0, 0.0) }, inset: 4.0, depth: 6.0, keep: false }));
+        h.st.edit("Extrude", |d| push = d.add_push(Push { face: FaceRef { tag: tag(blk, 1), at: DVec3::new(10.0, 15.0, 0.0) }, inset: 4.0, depth: 6.0, keep: false, draft: 0.0 }));
         h.settle();
         eprintln!("  toast {:?}, after mirror {}, errors {:?}", h.st.toast.as_ref().map(|t| t.text.clone()), h.st.after_mirror(push), errors(&h));
         h.st.selection = vec![push];
@@ -8907,7 +10355,7 @@ fn main() {
         h.settle();
         eprintln!("  mirror single: {:?}, x {:?}, errors {:?}", h.st.doc.feature(mir).and_then(|f| f.mirror).map(|m| m.single), vol(&h), errors(&h));
         let mut p2 = 0;
-        h.st.edit("Extrude", |d| p2 = d.add_push(Push { face: FaceRef { tag: tag(blk, 4), at: DVec3::new(20.0, 15.0, 10.0) }, inset: 3.0, depth: 4.0, keep: false }));
+        h.st.edit("Extrude", |d| p2 = d.add_push(Push { face: FaceRef { tag: tag(blk, 4), at: DVec3::new(20.0, 15.0, 10.0) }, inset: 3.0, depth: 4.0, keep: false, draft: 0.0 }));
         h.settle();
         eprintln!("  second extrude: toast {:?}, z {:?}", h.st.toast.as_ref().map(|t| t.text.clone()), h.st.model.as_ref().and_then(|m| m.bounds()).map(|(lo, hi)| (lo[2], hi[2])));
         let _ = p2;
@@ -8921,7 +10369,7 @@ fn main() {
         let blk = d.add(Op::Add, Prim::Box { x: 30.0, y: 30.0, z: 30.0 }, DVec3::new(0.0, 0.0, 0.0), DQuat::IDENTITY);
         d.feature_mut(blk).unwrap().name = "Block".into();
         d.add_round(4.0, false, vec![EdgeRef { faces: [tag(blk, 0), tag(blk, 3)], at: DVec3::new(15.0, 0.0, 0.0) }]);
-        let ins = d.add_push(Push { face: FaceRef { tag: tag(blk, 0), at: DVec3::new(15.0, 15.0, 0.0) }, inset: 3.0, depth: 0.0, keep: false });
+        let ins = d.add_push(Push { face: FaceRef { tag: tag(blk, 0), at: DVec3::new(15.0, 15.0, 0.0) }, inset: 3.0, depth: 0.0, keep: false, draft: 0.0 });
         h.reset(d, "Move inset face");
         h.st.camera.yaw += 0.8;
         h.settle();
@@ -9027,7 +10475,7 @@ fn main() {
         let h0 = d.add(Op::Carve, Prim::Cylinder { radius: 4.0, height: 24.0 }, w(DVec3::new(14.0, -4.0, 0.0)), q);
         d.feature_mut(h0).unwrap().name = "Hole".into();
         d.add_round(3.0, false, vec![EdgeRef { faces: [tag(b, 0), tag(b, 2)], at: w(DVec3::new(25.0, 16.0, 0.0)) }]);
-        d.add_push(Push { face: FaceRef { tag: tag(b, 4), at: w(DVec3::new(15.0, 8.0, 12.0)) }, inset: 3.0, depth: -2.0, keep: false });
+        d.add_push(Push { face: FaceRef { tag: tag(b, 4), at: w(DVec3::new(15.0, 8.0, 12.0)) }, inset: 3.0, depth: -2.0, keep: false, draft: 0.0 });
         h.reset(d, "Symmetry");
         h.st.settings.mirror_bar = true;
         h.st.settings.mirror_plane = true;
@@ -9051,13 +10499,13 @@ fn main() {
         eprintln!("  Alt + M: sym {:?}, {} faces {:?}, toast {:?}", h.st.doc.feature(b).and_then(|f| f.sym), faces(&h), errors(&h), h.st.toast.as_ref().map(|t| t.text.clone()));
         h.shot("zero-sym-2-on");
         // across its own Z instead
-        h.st.set_local_sym(Some(nurbs_kernel::Sym { axis: 2, flip: false }));
+        h.st.set_local_sym(Some(nurbs_kernel::Sym { axis: 2, flip: false, ..Default::default() }));
         h.settle();
         h.settle();
         h.steps(3);
         eprintln!("  its Z: {} faces {:?}", faces(&h), errors(&h));
         h.shot("zero-sym-3-z");
-        h.st.set_local_sym(Some(nurbs_kernel::Sym { axis: 0, flip: false }));
+        h.st.set_local_sym(Some(nurbs_kernel::Sym { axis: 0, flip: false, ..Default::default() }));
         h.settle();
         // nothing selected: the bar is the scene's Mirror again
         h.key(egui::Key::Escape);
@@ -9065,6 +10513,466 @@ fn main() {
         h.settle();
         h.steps(3);
         h.shot("zero-sym-4-deselected");
+    }
+
+    if want("sym-axes") {
+        // a shape's own symmetry on several axes (the list of 18 Dec., point
+        // 7): X / Y / Z in the Mirror bar are toggles; a pocket near a
+        // corner of a block's top, a fillet on that corner's upright edge, an inset
+        // on its +X end, made across each plane and each pair of them
+        use nurbs_kernel::{EdgeRef, FaceRef, Push};
+        let tag = |f: u32, sub: u16| FaceTag { feature: f, sub }.pack();
+        let mut d = Doc::default();
+        let q = DQuat::from_rotation_y(25f64.to_radians());
+        let o = DVec3::new(20.0, 0.0, 0.0);
+        let w = |l: DVec3| o + q * l;
+        let b = d.add(Op::Add, Prim::Box { x: 50.0, y: 16.0, z: 36.0 }, o, q);
+        d.feature_mut(b).unwrap().name = "Body".into();
+        let h0 = d.add(Op::Carve, Prim::Cylinder { radius: 3.5, height: 8.0 }, w(DVec3::new(15.0, 12.0, 10.0)), q);
+        d.feature_mut(h0).unwrap().name = "Pocket".into();
+        d.add_round(3.0, false, vec![EdgeRef { faces: [tag(b, 0), tag(b, 4)], at: w(DVec3::new(25.0, 8.0, 18.0)) }]);
+        d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: w(DVec3::new(25.0, 8.0, 6.0)) }, inset: 2.5, depth: -2.0, keep: false, draft: 0.0 });
+        h.reset(d, "Symmetry axes");
+        h.st.settings.mirror_bar = true;
+        h.st.settings.mirror_plane = true;
+        h.settle();
+        h.key(egui::Key::Escape);
+        h.st.selection = vec![b];
+        h.st.frame_selection();
+        h.settle();
+        h.move_to(pos2(1500.0, 120.0));
+        h.steps(3);
+        let faces = |h: &Harness, id: u32| h.st.model.as_ref().map(|m| m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(id)).count()).unwrap_or(0);
+        let all = |h: &Harness| h.st.model.as_ref().map(|m| m.faces.len()).unwrap_or(0);
+        let errors = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        let sym = |h: &Harness| h.st.doc.feature(b).and_then(|f| f.sym).map(|s| s.axis_name()).unwrap_or("off".into());
+        let say = |h: &Harness, what: &str| eprintln!("  {what}: sym {}, {} faces, the pocket's {}, {:?}, toast {:?}", sym(h), all(h), faces(h, h0), errors(h), h.st.toast.as_ref().map(|t| t.text.clone()));
+        say(&h, "before");
+        h.shot("zero-sym-axes-1-before");
+        h.hold(Modifiers { alt: true, ..Default::default() });
+        h.key(egui::Key::M);
+        h.hold(Modifiers::default());
+        h.settle();
+        h.settle();
+        h.steps(3);
+        say(&h, "Alt + M");
+        let seg = |h: &Harness, i: usize| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("sym-bar-axis", i, "rect")))).map(|r| r.center());
+        let click_axis = |h: &mut Harness, i: usize, what: &str| {
+            match seg(h, i) {
+                Some(p) => {
+                    h.steps(30);
+                    h.click(p);
+                    h.settle();
+                    h.settle();
+                    h.steps(3);
+                    say(h, what);
+                }
+                None => eprintln!("  !! {what}: the axis button is not drawn"),
+            }
+        };
+        click_axis(&mut h, 2, "Z clicked");
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        eprintln!("  X + Z, four pockets: {}", ok(sym(&h) == "X + Z" && faces(&h, h0) == 8 && errors(&h).is_empty()));
+        h.shot("zero-sym-axes-2-xz");
+        click_axis(&mut h, 1, "Y clicked");
+        eprintln!("  X + Y + Z, eight pockets (four under it): {}", ok(sym(&h) == "X + Y + Z" && faces(&h, h0) == 16 && errors(&h).is_empty()));
+        h.shot("zero-sym-axes-3-xyz");
+        h.st.camera.orbit(0.0, -150.0);
+        h.steps(3);
+        h.shot("zero-sym-axes-3b-xyz-below");
+        h.st.camera.orbit(0.0, 150.0);
+        h.steps(3);
+        click_axis(&mut h, 0, "X clicked");
+        eprintln!("  Y + Z, four pockets: {}", ok(sym(&h) == "Y + Z" && faces(&h, h0) == 8 && errors(&h).is_empty()));
+        h.shot("zero-sym-axes-4-yz");
+        // Ctrl + Z back to X + Z, Ctrl + Y again
+        h.hold(Modifiers { ctrl: true, ..Default::default() });
+        h.key(egui::Key::Z);
+        h.key(egui::Key::Z);
+        h.hold(Modifiers::default());
+        h.settle();
+        h.settle();
+        say(&h, "Ctrl + Z twice");
+        eprintln!("  undone to X + Z: {}", ok(sym(&h) == "X + Z" && faces(&h, h0) == 8));
+        h.hold(Modifiers { ctrl: true, ..Default::default() });
+        h.key(egui::Key::Y);
+        h.hold(Modifiers::default());
+        h.settle();
+        h.settle();
+        say(&h, "Ctrl + Y");
+        eprintln!("  redone to X + Y + Z: {}", ok(sym(&h) == "X + Y + Z"));
+        // a sketch not symmetric (an L) made so across its X and Z, its −Z
+        // side kept
+        let mut d = Doc::default();
+        let l = d.add(Op::Add, Prim::Profile { x: 40.0, y: 12.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        d.feature_mut(l).unwrap().name = "L".into();
+        d.feature_mut(l).unwrap().profile = Some(nurbs_kernel::Profile { points: vec![[-0.5, -0.5], [0.5, -0.5], [0.5, 0.0], [0.0, 0.0], [0.0, 0.5], [-0.5, 0.5]], smooth: vec![false; 6], corner: vec![], tension: vec![], open: false, spline: false });
+        h.reset(d, "Symmetry axes L");
+        h.st.settings.mirror_bar = true;
+        h.st.settings.mirror_plane = true;
+        h.settle();
+        h.st.selection = vec![l];
+        h.settle();
+        h.steps(3);
+        h.shot("zero-sym-axes-5-l");
+        h.st.set_local_sym(nurbs_kernel::Sym::of(0b101, 0b100));
+        h.settle();
+        h.settle();
+        h.steps(3);
+        let vol = |h: &Harness| {
+            h.st.model.as_ref().map_or(0.0, |m| {
+                let p = |i: u32| DVec3::from_array(m.positions[i as usize].map(|x| x as f64));
+                m.triangles.iter().map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.0).sum::<f64>()
+            })
+        };
+        eprintln!("  L across X and Z, −Z kept: {:.0} mm³ (the whole square 19200) {:?} {}", vol(&h), errors(&h), ok((vol(&h) - 19200.0).abs() < 20.0));
+        h.shot("zero-sym-axes-6-l-xz");
+    }
+
+    if want("step-export") {
+        // The list of 18 Dec.: the part written as a STEP file (AP214, mm)
+        // that other CAD programs open, each Object a named, coloured
+        // product. The test part and a pin apart (two Objects, the pin in
+        // material 2), the Documents dialog's Export STEP, the file read
+        // back: its products, solids, colours and exact surfaces.
+        let docs = format!("{out}/docs");
+        std::env::set_var("FORME_DOCS", &docs);
+        let mut doc = test_part();
+        let pin = doc.add(Op::Add, Prim::Cylinder { radius: 4.0, height: 18.0 }, DVec3::new(45.0, 0.0, 0.0), DQuat::IDENTITY);
+        doc.feature_mut(pin).unwrap().name = "Pin".into();
+        doc.feature_mut(pin).unwrap().material = 2;
+        h.reset(doc, "Step test");
+        h.settle();
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        let names: Vec<String> = h.st.doc.objects.iter().map(|o| o.name.clone()).collect();
+        eprintln!("  Objects: {names:?}");
+        h.st.files_open = true;
+        h.steps(30);
+        h.shot("step-export/01-documents");
+        h.st.files_open = false;
+        let path = h.st.step_path();
+        let _ = std::fs::remove_file(&path);
+        h.st.export_step();
+        h.steps(2);
+        let waited = Instant::now();
+        while h.st.step_waiting.is_some() && waited.elapsed() < Duration::from_secs(60) {
+            h.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.steps(3);
+        let toast = h.st.toast.as_ref().map(|t| t.text.clone());
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let count = |k: &str| text.matches(k).count();
+        eprintln!("  written {:?}: {} bytes in {:.1} s | toast {:?}", path, text.len(), waited.elapsed().as_secs_f64(), toast);
+        eprintln!("  solids {} colours {} cylinders {} planes {} | mm {} | every Object named {}", count("MANIFOLD_SOLID_BREP"), count("COLOUR_RGB"), count("CYLINDRICAL_SURFACE"), count("PLANE("), ok(text.contains("SI_UNIT(.MILLI.,.METRE.)")), ok(names.iter().all(|n| text.contains(&format!("'{n}'")))));
+        eprintln!("  two solids, two colours or more, exact cylinders: {}", ok(count("MANIFOLD_SOLID_BREP") == 2 && count("COLOUR_RGB") >= 2 && count("CYLINDRICAL_SURFACE") >= 2));
+        h.shot("step-export/02-saved");
+        // nothing to write
+        h.reset(Doc::default(), "Empty");
+        h.settle();
+        h.st.export_step();
+        h.steps(2);
+        eprintln!("  an empty scene: {:?} {}", h.st.toast.as_ref().map(|t| t.text.clone()), ok(h.st.step_waiting.is_none()));
+    }
+
+    if want("bevel-mod") {
+        // Romain 19 Dec., 10 h 55: a modifier stack on an Object, its first
+        // modifier a Bevel of every hard edge, as geometry or drawn only,
+        // on / off. The test part's Object picked, a Bevel added (0.5 mm),
+        // its radius dragged, seen close as geometry then as a look, off and
+        // on with Alt + B, a cylinder added later takes it, too big: the
+        // largest that works, undo, saved and read again.
+        let doc = test_part();
+        let block = doc.features.iter().find(|f| f.name == "Block").map(|f| f.id).unwrap();
+        h.reset(doc, "Bevel modifier");
+        h.key_now(egui::Key::Num4);
+        h.settle();
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        let wide = |h: &mut Harness| {
+            h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+            h.st.camera.frame(Vec3::new(-26.0, -2.0, -20.0), Vec3::new(26.0, 32.0, 20.0));
+            h.st.camera.yaw = 0.62;
+            h.st.camera.pitch = 0.42;
+            h.steps(4);
+            h.settle();
+        };
+        let close = |h: &mut Harness| {
+            h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+            h.st.camera.frame(Vec3::new(-2.0, 10.0, 2.0), Vec3::new(22.0, 31.0, 16.0));
+            h.st.camera.yaw = 0.62;
+            h.st.camera.pitch = 0.42;
+            h.steps(4);
+            h.settle();
+        };
+        wide(&mut h);
+        let at = h.screen_of(Vec3::new(-15.0, 8.0, 15.0));
+        h.click(at);
+        h.steps(3);
+        h.settle();
+        let ob = h.st.doc.object_of(block);
+        eprintln!("  the Object picked: {:?} of {:?}: {}", h.st.selection, ob, ok(ob.is_some() && h.st.selection.len() == 4));
+        h.shot("bevel-mod/01-object");
+        let Some(ob) = ob else { return };
+        let bevel_sub = nurbs_kernel::model::BEVEL_SUB;
+        let faces = |h: &Harness| h.st.model.as_ref().map_or(0, |m| m.faces.iter().filter(|f| f.tag.is_some_and(|t| t.sub == bevel_sub)).count());
+        let errs = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        let say = |h: &Harness, what: &str| {
+            let m = h.st.doc.object(ob).and_then(|o| o.mods.first().cloned());
+            eprintln!("  {what}: {:?} | {} bevel faces, {} faces | made {:?} | errors {:?} | undo {} | toast {:?}", m.map(|m| (m.on, m.look, m.chamfer, m.size, m.angle)), faces(h), h.st.model.as_ref().map_or(0, |m| m.faces.len()), h.st.modifier_made(ob), errs(h), h.st.undo.len(), h.st.toast.as_ref().map(|t| t.text.clone()));
+        };
+        let n0 = h.st.undo.len();
+        let plain_faces = h.st.model.as_ref().map_or(0, |m| m.faces.len());
+        // the card's "+ Bevel modifier"
+        h.st.add_bevel_modifier(ob);
+        h.steps(3);
+        h.settle();
+        say(&h, "Bevel added");
+        eprintln!("  every hard edge rounded, one undo step: {}", ok(faces(&h) > 12 && errs(&h).is_empty() && h.st.undo.len() == n0 + 1));
+        h.shot("bevel-mod/02-geometry");
+        // its radius dragged on the card
+        let row = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::SLIDER_ROW, "Bevel radius".to_string()))));
+        match row {
+            Some(r) => {
+                let y = r.max.y - 11.0;
+                let x0 = r.min.x + r.width() * (0.5f32 / 20.0).max(0.02) + 4.0;
+                h.steps(30);
+                h.drag(pos2(x0, y), pos2(x0 + r.width() * 0.035, y), 10, true);
+                h.steps(3);
+                h.settle();
+                say(&h, "radius dragged");
+                let size = h.st.doc.object(ob).and_then(|o| o.mods.first()).map_or(0.0, |m| m.size);
+                eprintln!("  radius raised in one undo step: {}", ok(size > 0.6 && h.st.undo.len() == n0 + 2));
+            }
+            None => eprintln!("  !! the card's Bevel radius row is not drawn"),
+        }
+        h.st.set_modifier(ob, 0, "Bevel radius", |m| m.size = 1.0);
+        h.settle();
+        close(&mut h);
+        say(&h, "1 mm, geometry");
+        h.shot("bevel-mod/03-geometry-close");
+        let macro_cam = |h: &mut Harness| {
+            h.st.camera.target = Vec3::new(14.0, 18.0, 14.0);
+            h.st.camera.dist *= 0.42;
+            h.steps(4);
+            h.settle();
+        };
+        let keep_cam = (h.st.camera.target, h.st.camera.dist);
+        macro_cam(&mut h);
+        h.shot("bevel-mod/03b-geometry-macro");
+        h.st.camera.target = keep_cam.0;
+        h.st.camera.dist = keep_cam.1;
+        h.steps(2);
+        let geo_faces = faces(&h);
+        // drawn only: the part sharp again, the shading turned
+        h.st.set_modifier(ob, 0, "Bevel as a look", |m| m.look = true);
+        h.steps(3);
+        h.settle();
+        say(&h, "as a look");
+        eprintln!("  a look: no bevel face, the plain part's faces: {}", ok(faces(&h) == 0 && h.st.model.as_ref().map_or(0, |m| m.faces.len()) == plain_faces));
+        h.shot("bevel-mod/04-look-close");
+        macro_cam(&mut h);
+        h.shot("bevel-mod/04b-look-macro");
+        h.st.camera.target = keep_cam.0;
+        h.st.camera.dist = keep_cam.1;
+        h.steps(2);
+        // Alt + B: off, then on
+        h.hold(Modifiers { alt: true, ..Default::default() });
+        h.key(egui::Key::B);
+        h.hold(Modifiers::default());
+        h.steps(3);
+        h.settle();
+        say(&h, "Alt + B");
+        eprintln!("  off: {}", ok(h.st.doc.object(ob).is_some_and(|o| !o.mods[0].on)));
+        h.shot("bevel-mod/05-off-close");
+        h.hold(Modifiers { alt: true, ..Default::default() });
+        h.key(egui::Key::B);
+        h.hold(Modifiers::default());
+        h.st.set_modifier(ob, 0, "Bevel as geometry", |m| m.look = false);
+        h.steps(3);
+        h.settle();
+        say(&h, "on, geometry");
+        eprintln!("  on again as geometry: {}", ok(faces(&h) == geo_faces));
+        // a shape made later in the Object takes it: a post on the Block
+        let post = {
+            let mut d = h.st.doc.clone();
+            let id = d.add(Op::Add, Prim::Cylinder { radius: 3.0, height: 6.0 }, DVec3::new(-12.0, 20.0, 8.0), DQuat::IDENTITY);
+            d.feature_mut(id).unwrap().name = "Post".into();
+            if let Some(o) = d.object_mut(ob) {
+                o.members.push(id);
+            }
+            h.st.edit("New Cylinder", |x| *x = d);
+            id
+        };
+        h.steps(3);
+        h.settle();
+        say(&h, "a post added");
+        eprintln!("  the post rounded too: {} (post {post})", ok(faces(&h) > geo_faces && errs(&h).is_empty()));
+        wide(&mut h);
+        h.shot("bevel-mod/06-post");
+        // too big: the largest that works
+        h.st.set_modifier(ob, 0, "Bevel radius", |m| m.size = 6.0);
+        h.steps(3);
+        h.settle();
+        say(&h, "6 mm asked");
+        eprintln!("  the largest that works, the size asked kept: {}", ok(h.st.modifier_made(ob).is_some_and(|l| l < 6.0) && h.st.doc.object(ob).is_some_and(|o| o.mods[0].size == 6.0)));
+        h.shot("bevel-mod/07-limit");
+        // a chamfer
+        h.st.set_modifier(ob, 0, "Bevel radius", |m| m.size = 1.0);
+        h.st.set_modifier(ob, 0, "Bevel chamfer", |m| m.chamfer = true);
+        h.steps(3);
+        h.settle();
+        say(&h, "chamfer");
+        close(&mut h);
+        h.shot("bevel-mod/08-chamfer-close");
+        // undo back to before the modifier, redo
+        let before = h.st.undo.len() - n0;
+        for _ in 0..before {
+            h.hold(Modifiers { ctrl: true, ..Default::default() });
+            h.key(egui::Key::Z);
+            h.hold(Modifiers::default());
+            h.steps(2);
+        }
+        h.settle();
+        say(&h, "undone");
+        eprintln!("  back to the plain part: {}", ok(faces(&h) == 0 && h.st.doc.object(ob).is_some_and(|o| o.mods.is_empty())));
+        for _ in 0..before {
+            h.hold(Modifiers { ctrl: true, ..Default::default() });
+            h.key(egui::Key::Y);
+            h.hold(Modifiers::default());
+            h.steps(2);
+        }
+        h.settle();
+        say(&h, "redone");
+        let json = serde_json::to_string(&h.st.doc).unwrap();
+        let back: Doc = serde_json::from_str(&json).unwrap();
+        eprintln!("  saved and read again: {}", ok(back.objects == h.st.doc.objects && json.contains("\"mods\"")));
+    }
+    if want("ref-image") {
+        // a reference image in the view (the list of 18 Dec.): a picture
+        // imported seen along the view's axis (Front), behind the part and
+        // as wide as it, its card; its opacity dragged on its slider (one
+        // undo step); seen in 3D; over the part; turned to the Right view;
+        // Ctrl + Z / Y; removed and back; saved and read again
+        let png = format!("{}/ref-image-test.png", h.out);
+        {
+            // a drawing: a pale sheet, a grid, the block's front outline in
+            // dark ink, a red circle where the boss is
+            let (w, ht) = (960u32, 540u32);
+            let mut im = image::RgbaImage::from_pixel(w, ht, image::Rgba([236, 232, 222, 255]));
+            for y in 0..ht {
+                for x in 0..w {
+                    let ink = |c: [u8; 4]| image::Rgba(c);
+                    let on_grid = x % 60 == 0 || y % 60 == 0;
+                    let (fx, fy) = (x as f32 / w as f32, y as f32 / ht as f32);
+                    let border = (fx > 0.18 && fx < 0.82 && fy > 0.30 && fy < 0.80) && ((fx - 0.18).abs() < 0.004 || (fx - 0.82).abs() < 0.004 || (fy - 0.30).abs() < 0.007 || (fy - 0.80).abs() < 0.007);
+                    let (dx, dy) = ((fx - 0.62) * w as f32, (fy - 0.22) * ht as f32);
+                    let ring = ((dx * dx + dy * dy).sqrt() - 50.0).abs() < 4.0;
+                    if border {
+                        im.put_pixel(x, y, ink([30, 34, 44, 255]));
+                    } else if ring {
+                        im.put_pixel(x, y, ink([200, 40, 30, 255]));
+                    } else if on_grid {
+                        im.put_pixel(x, y, ink([196, 200, 210, 255]));
+                    }
+                }
+            }
+            if let Some(dir) = std::path::Path::new(&png).parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            im.save(&png).expect("the test picture");
+        }
+        h.reset(test_part(), "Test part");
+        h.st.camera.preset(nurbs_app::camera::ViewPreset::Front);
+        h.st.frame_all();
+        h.settle();
+        h.steps(30);
+        let n0 = h.st.undo.len();
+        // as a picture dropped on the window does
+        h.st.import_image(&png);
+        for _ in 0..400 {
+            h.steps(1);
+            if h.st.images.pixels(&png).is_some() {
+                break;
+            }
+        }
+        h.steps(3);
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        let img = |h: &Harness| h.st.doc.images.first().cloned();
+        let say = |h: &Harness, what: &str| match img(h) {
+            Some(i) => eprintln!("  {what}: {} view, centre [{:.1}, {:.1}, {:.1}], width {:.1}, opacity {:.2}, over {}, turn {:.1}, read {}, selected {}, undo +{}, toast {:?}", i.view_name(), i.centre.x, i.centre.y, i.centre.z, i.width, i.opacity, i.over, i.turn, h.st.images.pixels(&i.path).is_some(), h.st.image_sel == Some(i.id), h.st.undo.len() - n0, h.st.toast.as_ref().map(|t| t.text.clone())),
+            None => eprintln!("  {what}: no image, undo +{}", h.st.undo.len() - n0),
+        };
+        say(&h, "imported");
+        let part_back = h.st.model.as_ref().and_then(|m| m.bounds()).map(|(lo, _)| lo[2] as f64).unwrap_or(0.0);
+        eprintln!("  Front, behind the part, read, one undo step: {}", ok(img(&h).is_some_and(|i| i.axis == 2 && i.centre.z < part_back && h.st.images.pixels(&i.path).is_some()) && h.st.undo.len() == n0 + 1));
+        h.shot("zero-ref-image-1-front");
+        // the opacity's slider dragged to 90 %
+        let row = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::SLIDER_ROW, "Opacity".to_string()))));
+        match row {
+            Some(r) => {
+                let y = r.max.y - 11.0;
+                let x0 = r.min.x + r.width() * 0.6;
+                h.steps(30);
+                h.drag(pos2(x0, y), pos2(r.min.x + r.width() * 0.9, y), 10, true);
+                h.steps(3);
+                say(&h, "opacity dragged");
+                eprintln!("  opacity raised in one undo step: {}", ok(img(&h).is_some_and(|i| i.opacity > 0.8) && h.st.undo.len() == n0 + 2));
+            }
+            None => eprintln!("  !! the card's Opacity row is not drawn"),
+        }
+        h.shot("zero-ref-image-2-opacity");
+        // seen in 3D: hidden where the part is in front
+        h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+        h.st.camera.yaw = 0.55;
+        h.st.camera.pitch = 0.25;
+        h.st.camera.dist *= 1.5;
+        h.steps(3);
+        h.shot("zero-ref-image-3-3d");
+        let id = img(&h).unwrap().id;
+        h.st.set_image(id, "Image over the part", |i| i.over = true);
+        h.steps(3);
+        say(&h, "over the part");
+        h.shot("zero-ref-image-4-over");
+        h.st.set_image(id, "Image over the part", |i| i.over = false);
+        h.st.set_image_view(id, 0);
+        h.steps(3);
+        say(&h, "Right view");
+        let part_lo_x = h.st.model.as_ref().and_then(|m| m.bounds()).map(|(lo, _)| lo[0] as f64).unwrap_or(0.0);
+        eprintln!("  Right, behind the part along X: {}", ok(img(&h).is_some_and(|i| i.axis == 0 && i.centre.x < part_lo_x)));
+        h.shot("zero-ref-image-5-right");
+        h.hold(Modifiers { ctrl: true, ..Default::default() });
+        h.key(egui::Key::Z);
+        h.hold(Modifiers::default());
+        h.steps(3);
+        say(&h, "Ctrl + Z");
+        eprintln!("  back to Front: {}", ok(img(&h).is_some_and(|i| i.axis == 2)));
+        h.hold(Modifiers { ctrl: true, ..Default::default() });
+        h.key(egui::Key::Y);
+        h.hold(Modifiers::default());
+        h.steps(3);
+        say(&h, "Ctrl + Y");
+        eprintln!("  Right again: {}", ok(img(&h).is_some_and(|i| i.axis == 0)));
+        // saved and read again
+        let json = serde_json::to_string(&h.st.doc).unwrap();
+        let back: Doc = serde_json::from_str(&json).unwrap();
+        eprintln!("  saved and read again: {}", ok(back.images == h.st.doc.images && !back.images.is_empty()));
+        let plain = serde_json::to_string(&test_part()).unwrap();
+        eprintln!("  a document with no image saved as before: {}", ok(!plain.contains("images")));
+        h.st.remove_image(id);
+        h.steps(3);
+        say(&h, "removed");
+        h.hold(Modifiers { ctrl: true, ..Default::default() });
+        h.key(egui::Key::Z);
+        h.hold(Modifiers::default());
+        h.steps(3);
+        say(&h, "Ctrl + Z");
+        eprintln!("  back after Remove: {}", ok(img(&h).is_some()));
+        // the outliner's row and the card, in the Front view again
+        h.st.select_image(id);
+        h.st.look_at_image(id);
+        h.settle();
+        h.steps(30);
+        h.shot("zero-ref-image-6-look-at");
     }
 
     if want("mirror-bar") {
@@ -9090,7 +10998,7 @@ fn main() {
         eprintln!("  on: {} mirrors, state {:?}", h.st.scene_mirror_ids().len(), h.st.mirror_state());
         h.shot("zero-mirror-bar-2-on-leg");
         let mut push = 0;
-        h.st.edit("Extrude", |d| push = d.add_push(Push { face: FaceRef { tag: tag(leg, 4), at: DVec3::new(20.0, 15.0, 10.0) }, inset: 4.0, depth: 5.0, keep: false }));
+        h.st.edit("Extrude", |d| push = d.add_push(Push { face: FaceRef { tag: tag(leg, 4), at: DVec3::new(20.0, 15.0, 10.0) }, inset: 4.0, depth: 5.0, keep: false, draft: 0.0 }));
         h.settle();
         h.st.selection = vec![push];
         h.steps(3);
@@ -9553,6 +11461,420 @@ fn main() {
         h.settle();
         eprintln!("  circle grown: errors {:?}", h.st.model.as_ref().map(|m| m.errors.clone()));
         h.shot("zero-surf-loft-4-follows");
+    }
+
+    if want("text") {
+        // Text (19 Dec., the list of 18 Dec.): the rail's TEXT card, the
+        // letters shown under the pointer on a plate's top, a click places
+        // them (Add), the string typed over in its window; another font,
+        // bigger letters; a text carved (Sub) into the plate's front; Ctrl
+        // + Z / Y; written and read again.
+        let mut doc = Doc::default();
+        let plate = doc.add(Op::Add, Prim::Box { x: 90.0, y: 12.0, z: 50.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        doc.feature_mut(plate).unwrap().name = "Plate".into();
+        h.reset(doc, "Text");
+        h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+        h.st.camera.frame(Vec3::new(-50.0, 0.0, -30.0), Vec3::new(50.0, 14.0, 30.0));
+        h.st.camera.yaw = 0.35;
+        h.st.camera.pitch = 0.75;
+        h.steps(4);
+        h.settle();
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        let errs = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        let vol = |h: &Harness| {
+            h.st.model.as_ref().map_or(0.0, |m| {
+                let p = |i: u32| { let v = m.positions[i as usize]; DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64) };
+                m.triangles.iter().map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.0).sum::<f64>()
+            })
+        };
+        let v0 = vol(&h);
+        h.st.arm_text();
+        let top = h.screen_of(Vec3::new(0.0, 12.0, 4.0));
+        h.move_to(top);
+        h.steps(3);
+        h.shot("text/01-preview");
+        let n0 = h.st.undo.len();
+        h.click(top);
+        h.settle();
+        let t = h.st.selection.first().copied().unwrap_or(0);
+        eprintln!("  placed: {:?} | tool {:?}", h.st.doc.feature(t).map(|f| (f.name.clone(), f.op, f.prim, f.text.clone())), h.st.tool);
+        // the string typed over (it comes selected), Enter
+        h.type_text("FORME 42");
+        h.steps(2);
+        h.key(egui::Key::Enter);
+        h.settle();
+        let v1 = vol(&h);
+        let f = h.st.doc.feature(t).cloned();
+        eprintln!("  typed: {:?} | volume {v0:.0} → {v1:.0} | errors {:?} | undo steps {}", f.as_ref().and_then(|f| f.text.as_ref().map(|t| t.string.clone())), errs(&h), h.st.undo.len() - n0);
+        eprintln!("  the text placed and typed, standing 1 mm out, two undo steps: {}", ok(f.as_ref().and_then(|f| f.text.as_ref()).is_some_and(|x| x.string == "FORME 42") && v1 > v0 + 20.0 && errs(&h).is_empty() && h.st.undo.len() == n0 + 2));
+        h.shot("text/02-typed");
+        // another font, bigger letters, higher
+        h.st.set_text(t, false, |x, size, depth| {
+            x.font = nurbs_kernel::text::TextFont::Mono;
+            *size = 12.0;
+            *depth = 2.0;
+        });
+        h.settle();
+        let v2 = vol(&h);
+        let (w, z) = match h.st.doc.feature(t).map(|f| f.prim) { Some(Prim::Profile { x, z, .. }) => (x, z), _ => (0.0, 0.0) };
+        eprintln!("  Mono, 12 mm, 2 mm high: {w:.1} × {z:.1} mm | volume {v2:.0} | errors {:?}: {}", errs(&h), ok(v2 > v1 && errs(&h).is_empty() && w > 60.0));
+        h.shot("text/03-mono");
+        // carved into the front face
+        h.st.mode = Op::Carve;
+        h.st.text.string = "SUB".into();
+        h.st.text.size = 6.0;
+        h.st.text.depth = 1.5;
+        h.st.arm_text();
+        h.st.camera.yaw = 0.2;
+        h.st.camera.pitch = 0.3;
+        h.steps(3);
+        let front = h.screen_of(Vec3::new(0.0, 6.0, 25.0));
+        h.move_to(front);
+        h.steps(2);
+        h.click(front);
+        h.key(egui::Key::Enter);
+        h.settle();
+        let c = h.st.selection.first().copied().unwrap_or(0);
+        let v3 = vol(&h);
+        eprintln!("  carved: {:?} | volume {v2:.0} → {v3:.0} | errors {:?}: {}", h.st.doc.feature(c).map(|f| (f.op, f.origin, f.prim)), errs(&h), ok(v3 < v2 - 5.0 && errs(&h).is_empty()));
+        h.shot("text/04-carved");
+        h.st.selection = vec![];
+        h.move_to(pos2(120.0, 820.0));
+        h.steps(2);
+        h.st.camera.pitch = 0.55;
+        h.steps(2);
+        h.settle();
+        h.shot("text/05-both");
+        // undo / redo
+        h.st.undo_doc();
+        h.settle();
+        let vu = vol(&h);
+        h.st.redo_doc();
+        h.settle();
+        eprintln!("  Ctrl + Z: {vu:.0}, Ctrl + Y: {:.0}: {}", vol(&h), ok((vu - v2).abs() < 1.0 && (vol(&h) - v3).abs() < 1.0));
+        // written and read again
+        let json = serde_json::to_string(&h.st.doc).unwrap();
+        let back: Doc = serde_json::from_str(&json).unwrap();
+        eprintln!("  written and read again: {}", ok(back.feature(t).and_then(|f| f.text.clone()) == h.st.doc.feature(t).and_then(|f| f.text.clone()) && back.feature(c).and_then(|f| f.text.clone()).is_some()));
+    }
+
+    if want("draft") {
+        // A draft on an extrusion, a variable fillet, a chamfer of two
+        // distances (19 Dec., the list of 18 Dec.): a block's top inset 5
+        // and pulled 6 out, its card's Draft typed 10 (the boss narrower at
+        // its end), then pushed 8 in (a pocket narrower at its floor); its
+        // top front edge filleted 1 mm, "Variable radius" switched on and
+        // its End radius typed 5 (1 at one end, 5 at the other), its ends
+        // swapped; made a chamfer: "Two distances", 1 on one face and 4 on
+        // the other, swapped; Ctrl + Z / Y.
+        use nurbs_kernel::doc::{FaceRef, Push};
+        let mut doc = Doc::default();
+        let b = doc.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        doc.features.last_mut().unwrap().name = "Block".into();
+        let tag = |sub: u16| FaceTag { feature: b, sub }.pack();
+        let p = doc.add_push(Push { face: FaceRef { tag: tag(2), at: DVec3::new(0.0, 20.0, 0.0) }, inset: 5.0, depth: 6.0, keep: false, draft: 0.0 });
+        h.reset(doc, "Draft");
+        h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+        h.st.camera.frame(Vec3::new(-24.0, 0.0, -24.0), Vec3::new(24.0, 28.0, 24.0));
+        h.st.camera.yaw = 0.5;
+        h.st.camera.pitch = 0.45;
+        h.steps(4);
+        h.settle();
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        let volume = |h: &Harness| {
+            h.st.model.as_ref().map_or(0.0, |m| {
+                m.triangles
+                    .iter()
+                    .map(|t| {
+                        let [a, b, c] = t.map(|k| Vec3::from_array(m.positions[k as usize]).as_dvec3());
+                        a.dot(b.cross(c)) / 6.0
+                    })
+                    .sum::<f64>()
+            })
+        };
+        let errs = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        let row = |h: &Harness, label: &str| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::SLIDER_ROW, label.to_string()))));
+        let switch = |h: &Harness, label: &str| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::TOGGLE_ROW, label.to_string()))));
+        let type_in = |h: &mut Harness, label: &str, v: &str| -> bool {
+            let Some(r) = row(h, label) else { return false };
+            h.click(pos2(r.max.x - 39.0, r.min.y + 13.0));
+            h.steps(2);
+            h.key_now(egui::Key::End);
+            for _ in 0..8 {
+                h.key(egui::Key::Backspace);
+            }
+            h.type_text(v);
+            h.key(egui::Key::Enter);
+            h.settle();
+            true
+        };
+        let v0 = 40.0 * 20.0 * 40.0;
+        let frustum = |a: f64, hh: f64, deg: f64| {
+            let s = a - 2.0 * hh * deg.to_radians().tan();
+            hh / 3.0 * (a * a + s * s + a * s)
+        };
+        // 1. the extrusion selected, its Draft typed 10
+        h.st.selection = vec![p];
+        h.settle();
+        h.shot("draft/01-straight");
+        let typed = type_in(&mut h, "Draft", "10");
+        let (v, e) = (volume(&h), errs(&h));
+        let want = v0 + frustum(30.0, 6.0, 10.0);
+        let d = h.st.doc.feature(p).and_then(|f| f.push.as_ref()).map_or(0.0, |q| q.draft);
+        eprintln!("  draft typed 10: {d}°, volume {v:.1} (a frustum: {want:.1}), errors {e:?}: {}", ok(typed && (d - 10.0).abs() < 1e-9 && (v - want).abs() < 2.0 && e.is_empty()));
+        h.shot("draft/02-boss-drafted");
+        // 2. pushed in: a pocket narrower at its floor
+        let typed = type_in(&mut h, "Depth", "-8");
+        let (v, e) = (volume(&h), errs(&h));
+        let want = v0 - frustum(30.0, 8.0, 10.0);
+        let dp = h.st.doc.feature(p).and_then(|f| f.push.as_ref()).map_or(0.0, |q| q.depth);
+        eprintln!("  depth -8 (typed {typed}: {dp}): volume {v:.1} (a pocket: {want:.1}), errors {e:?}: {}", ok(typed && (v - want).abs() < 2.0 && e.is_empty()));
+        h.st.camera.pitch = 0.9;
+        h.settle();
+        h.shot("draft/03-pocket-drafted");
+        h.st.camera.pitch = 0.45;
+        // 3. the pocket gone, the top front edge filleted 1 mm, variable
+        h.st.edit("Remove", |d| d.remove(&[p]));
+        let mut f = 0;
+        h.st.edit("Fillet", |d| f = d.add_round(1.0, false, vec![EdgeRef { faces: [tag(2), tag(4)], at: DVec3::new(0.0, 20.0, 20.0) }]));
+        h.st.selection = vec![f];
+        h.settle();
+        let plain = volume(&h);
+        let on = switch(&h, "Variable radius");
+        if let Some(r) = on {
+            h.click(r.center());
+            h.settle();
+        }
+        let typed = type_in(&mut h, "End radius", "5");
+        let r = h.st.doc.feature(f).and_then(|g| g.round.clone()).unwrap();
+        let (v, e) = (volume(&h), errs(&h));
+        // the front face's top at both ends: 1 below the top at one, 5 at the other
+        let front_top = |h: &Harness, x: f32| h.st.model.as_ref().map_or(f32::MIN, |m| m.positions.iter().filter(|q| (q[2] - 20.0).abs() < 1e-4 && (q[0] - x).abs() < 1e-3).map(|q| q[1]).fold(f32::MIN, f32::max));
+        let ends = (front_top(&h, -20.0), front_top(&h, 20.0));
+        eprintln!("  variable radius: size {} → {}, from {:?}, volume {v:.1} (1 mm alone {plain:.1}), the front's top at the ends {ends:?}, errors {e:?}: {}", r.size, r.size2, r.from, ok(on.is_some() && typed && (r.size2 - 5.0).abs() < 1e-9 && r.from.is_some() && v < plain - 1.0 && e.is_empty() && ((ends.0 - 19.0).abs() < 1e-3 && (ends.1 - 15.0).abs() < 1e-3 || (ends.0 - 15.0).abs() < 1e-3 && (ends.1 - 19.0).abs() < 1e-3)));
+        h.shot("draft/04-variable-fillet");
+        let swap = |h: &mut Harness| {
+            if let Some(r) = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("round-swap"))) {
+                h.click(r.center());
+                h.settle();
+                true
+            } else {
+                false
+            }
+        };
+        let swapped = swap(&mut h);
+        let after = (front_top(&h, -20.0), front_top(&h, 20.0));
+        eprintln!("  ends swapped: the front's top {ends:?} → {after:?}: {}", ok(swapped && (after.0 - ends.1).abs() < 1e-3 && (after.1 - ends.0).abs() < 1e-3));
+        h.shot("draft/05-variable-swapped");
+        // 4. a chamfer of two distances: 1 then 4
+        h.st.set_round(1.0, true, true);
+        h.st.end_live();
+        h.settle();
+        let typed = type_in(&mut h, "Distance 2", "4");
+        let (v, e) = (volume(&h), errs(&h));
+        let a = front_top(&h, -20.0);
+        eprintln!("  a chamfer of 1 and 4: volume {v:.1} ({:.1}), the front's top {a}, errors {e:?}: {}", v0 - 80.0, ok(typed && (v - (v0 - 80.0)).abs() < 1.0 && e.is_empty() && ((a - 16.0).abs() < 1e-3 || (a - 19.0).abs() < 1e-3)));
+        h.shot("draft/06-chamfer-two");
+        let swapped = swap(&mut h);
+        let b2 = front_top(&h, -20.0);
+        eprintln!("  faces swapped: the front's top {a} → {b2}: {}", ok(swapped && (a + b2 - 35.0).abs() < 1e-3));
+        h.shot("draft/07-chamfer-swapped");
+        // 5. Ctrl + Z, Ctrl + Y
+        h.hold(Modifiers::CTRL);
+        h.key_now(egui::Key::Z);
+        h.hold(Modifiers::NONE);
+        h.settle();
+        let undone = front_top(&h, -20.0);
+        h.hold(Modifiers::CTRL);
+        h.key_now(egui::Key::Y);
+        h.hold(Modifiers::NONE);
+        h.settle();
+        let redone = front_top(&h, -20.0);
+        eprintln!("  Ctrl + Z {undone}, Ctrl + Y {redone}: {}", ok((undone - a).abs() < 1e-3 && (redone - b2).abs() < 1e-3));
+    }
+
+    if want("measure") {
+        // Measure (19 Dec., the list of 18 Dec.): the test part read with
+        // the Measure tool: a hole's rim, an edge; a corner to a corner; a
+        // point on the top to one on the ground (the gap), the top to the
+        // front (the angle), Ctrl held; the measures kept after the tool,
+        // the last one taken away with Delete.
+        h.reset(test_part(), "Measure");
+        h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+        h.st.camera.frame(Vec3::new(-28.0, 0.0, -22.0), Vec3::new(28.0, 30.0, 22.0));
+        h.st.camera.yaw = 0.45;
+        h.st.camera.pitch = 0.5;
+        h.steps(4);
+        h.settle();
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        h.st.arm_measure();
+        let rim = h.screen_of(Vec3::new(-15.0, 20.0, 0.0));
+        h.move_to(rim);
+        h.steps(3);
+        let r1 = h.st.measure_reading([rim.x, rim.y], false).map(|r| r.text());
+        eprintln!("  the hole's rim: {r1:?}: {}", ok(r1.as_deref().is_some_and(|t| t.contains("Ø 10,00"))));
+        h.shot("measure/01-rim");
+        let edge = h.screen_of(Vec3::new(-17.0, 20.0, 15.0));
+        h.move_to(edge);
+        h.steps(3);
+        let r2 = h.st.measure_reading([edge.x, edge.y], false).map(|r| r.text());
+        eprintln!("  the top front edge: {r2:?}: {}", ok(r2.as_deref().is_some_and(|t| t.contains("length 16,00"))));
+        h.shot("measure/02-edge");
+        // a corner to a corner
+        let (a, b) = (h.screen_of(Vec3::new(-20.0, 20.0, 15.0)), h.screen_of(Vec3::new(20.0, 0.0, 15.0)));
+        h.move_to(a);
+        h.steps(2);
+        h.click(a);
+        h.steps(2);
+        h.move_to(b);
+        h.steps(3);
+        h.shot("measure/03-pending");
+        h.click(b);
+        h.steps(2);
+        let d1 = h.st.measures.first().map(|m| m.distance()).unwrap_or(0.0);
+        eprintln!("  corner to corner: {d1:.3} (√2000 = 44.721): {}", ok((d1 - 2000f64.sqrt()).abs() < 1e-3));
+        // free points (Ctrl): the top to the ground, the top to the front
+        h.mods = egui::Modifiers::CTRL;
+        for q in [Vec3::new(-14.0, 20.0, -9.0), Vec3::new(-14.0, 0.0, 26.0), Vec3::new(-14.0, 20.0, 6.0), Vec3::new(-12.0, 9.0, 15.0)] {
+            let s = h.screen_of(q);
+            h.move_to(s);
+            h.steps(2);
+            h.click(s);
+            h.steps(2);
+        }
+        h.mods = egui::Modifiers::NONE;
+        let faces: Vec<_> = h.st.measures.iter().map(|m| (m.label(), m.faces())).collect();
+        eprintln!("  measures: {faces:?}");
+        let gap = matches!(h.st.measures.get(1).and_then(|m| m.faces()), Some(nurbs_app::measure::Faces::Gap(g)) if (g - 20.0).abs() < 1e-3);
+        let angle = matches!(h.st.measures.get(2).and_then(|m| m.faces()), Some(nurbs_app::measure::Faces::Angle(a)) if (a - 90.0).abs() < 0.1);
+        eprintln!("  the top to the ground: gap 20; the top to the front: 90°: {}", ok(h.st.measures.len() == 3 && gap && angle));
+        h.move_to(pos2(120.0, 820.0));
+        h.steps(3);
+        h.shot("measure/04-three");
+        // the tool left: the measures stay; Delete with the tool: the last goes
+        h.key(egui::Key::Escape);
+        h.steps(3);
+        h.shot("measure/05-kept");
+        let kept = h.st.measures.len();
+        h.st.arm_measure();
+        h.steps(1);
+        h.key(egui::Key::Delete);
+        h.steps(2);
+        eprintln!("  kept after the tool: {kept}, Delete: {}: {}", h.st.measures.len(), ok(kept == 3 && h.st.measures.len() == 2 && h.st.doc.features.len() == 4));
+    }
+
+    if want("sweep") {
+        // Sweep (19 Dec., the list of 18 Dec.): curves swept along a path.
+        // A circle at the start of a curve drawn over a block's top, picked
+        // with it, Sub: a groove along the curve; a rounded rectangle at
+        // the start of an L above: Add, a bent bar; the circle made bigger
+        // (the groove follows); Ctrl + Z / Y.
+        use nurbs_kernel::doc::{CurveKind, Profile};
+        let mut doc = Doc::default();
+        let block = doc.add(Op::Add, Prim::Box { x: 64.0, y: 16.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        doc.feature_mut(block).unwrap().name = "Block".into();
+        let path = |d: &mut Doc, pts: &[[f64; 2]], y: f64, spline: bool, name: &str| {
+            let lo = pts.iter().fold([f64::MAX; 2], |a, q| [a[0].min(q[0]), a[1].min(q[1])]);
+            let hi = pts.iter().fold([f64::MIN; 2], |a, q| [a[0].max(q[0]), a[1].max(q[1])]);
+            let (w, dp) = ((hi[0] - lo[0]).max(0.01), (hi[1] - lo[1]).max(0.01));
+            let c = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+            let id = d.add(Op::Add, Prim::Path { x: w, z: dp }, DVec3::new(c[0], y, c[1]), DQuat::IDENTITY);
+            let n = pts.len();
+            let f = d.feature_mut(id).unwrap();
+            f.name = name.into();
+            f.profile = Some(Profile { points: pts.iter().map(|q| [(q[0] - c[0]) / w, (q[1] - c[1]) / dp]).collect(), smooth: vec![spline; n], corner: vec![], tension: vec![], open: true, spline });
+            id
+        };
+        let groove = path(&mut doc, &[[-32.0, -6.0], [-10.0, 4.0], [10.0, -4.0], [32.0, 6.0]], 16.0, true, "Groove path");
+        let circle = doc.add(Op::Add, Prim::Path { x: 6.0, z: 6.0 }, DVec3::new(-32.0, 16.0, -6.0), DQuat::IDENTITY);
+        doc.feature_mut(circle).unwrap().curve = Some(CurveKind::Circle.new_curve());
+        doc.feature_mut(circle).unwrap().name = "Circle".into();
+        // an L in a plane above the block, its corner rounded
+        let ell = path(&mut doc, &[[-30.0, -26.0], [30.0, -26.0], [30.0, 6.0]], 30.0, false, "L path");
+        doc.feature_mut(ell).unwrap().profile.as_mut().unwrap().corner = vec![0.0, 6.0, 0.0];
+        let bar = doc.add(Op::Add, Prim::Path { x: 8.0, z: 4.0 }, DVec3::new(-30.0, 30.0, -26.0), DQuat::IDENTITY);
+        doc.feature_mut(bar).unwrap().curve = Some(CurveKind::Rectangle.new_curve());
+        doc.feature_mut(bar).unwrap().name = "Bar section".into();
+        doc.regen_curves();
+        h.reset(doc, "Sweep");
+        h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+        h.st.camera.frame(Vec3::new(-36.0, 0.0, -32.0), Vec3::new(36.0, 34.0, 24.0));
+        h.st.camera.yaw = 0.55;
+        h.st.camera.pitch = 0.5;
+        h.steps(4);
+        h.settle();
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        let errs = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        let vol = |h: &Harness| {
+            h.st.model.as_ref().map_or(0.0, |m| {
+                let p = |i: u32| { let v = m.positions[i as usize]; DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64) };
+                m.triangles.iter().map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.0).sum::<f64>()
+            })
+        };
+        let v0 = vol(&h);
+        // the circle, then the path: the Curves card's Sweep, as Sub
+        h.key_now(egui::Key::Num4);
+        h.st.selection = vec![circle, groove];
+        h.steps(4);
+        h.shot("sweep/01-curves");
+        h.st.mode = Op::Carve;
+        let n0 = h.st.undo.len();
+        h.st.make_sweep();
+        h.settle();
+        let g = h.st.selection[0];
+        let v1 = vol(&h);
+        eprintln!("  groove: {:?} | volume {v0:.0} → {v1:.0} mm³ | errors {:?} | undo {}", h.st.doc.feature(g).map(|f| (f.name.clone(), f.op, f.loft.clone())), errs(&h), h.st.undo.len() - n0);
+        eprintln!("  a groove cut along the curve, one undo step: {}", ok(v1 < v0 - 300.0 && errs(&h).is_empty() && h.st.undo.len() == n0 + 1));
+        h.shot("sweep/02-groove");
+        // the bar: section then L, Add
+        h.st.mode = Op::Add;
+        h.st.selection = vec![bar, ell];
+        h.steps(2);
+        h.st.make_sweep();
+        h.settle();
+        let _b = h.st.selection[0];
+        let v2 = vol(&h);
+        let want = 8.0 * 4.0 * (60.0 + 32.0);
+        eprintln!("  bar: volume +{:.0} mm³ (8 × 4 × about 92 = {want:.0}) | errors {:?}", v2 - v1, errs(&h));
+        eprintln!("  a bar along the L: {}", ok(((v2 - v1) - want).abs() < 0.1 * want && errs(&h).is_empty()));
+        h.shot("sweep/03-bar");
+        // the circle made bigger: the groove follows
+        h.st.edit("Radius", |d| {
+            let f = d.feature_mut(circle).unwrap();
+            let Some(c) = f.curve else { return };
+            f.reshape_curve(c, 5.0);
+        });
+        h.st.selection = vec![g];
+        h.settle();
+        let v3 = vol(&h);
+        eprintln!("  the circle 10 mm across: volume {v2:.0} → {v3:.0} | errors {:?} | the groove follows: {}", errs(&h), ok(v3 < v2 - 300.0 && v3 > v2 - 4000.0 && errs(&h).is_empty()));
+        h.shot("sweep/04-follows");
+        h.st.selection = vec![];
+        h.st.camera.yaw = 2.4;
+        h.st.camera.pitch = 0.35;
+        h.steps(3);
+        h.settle();
+        h.shot("sweep/05-behind");
+        // too big for the curve's tightest bend: refused with its reason,
+        // then Ctrl + Z
+        h.st.edit("Radius", |d| {
+            let f = d.feature_mut(circle).unwrap();
+            let Some(c) = f.curve else { return };
+            f.reshape_curve(c, 10.0);
+        });
+        h.settle();
+        let e = errs(&h);
+        eprintln!("  the circle 20 mm across: {:?} | refused, its reason said: {}", e, ok(e.iter().any(|m| m.contains("bend"))));
+        h.shot("sweep/06-too-big");
+        h.st.undo_doc();
+        h.settle();
+        // undo and redo (of the document)
+        h.st.undo_doc();
+        h.settle();
+        let vu = vol(&h);
+        h.st.redo_doc();
+        h.settle();
+        eprintln!("  Ctrl + Z: {vu:.0}, Ctrl + Y: {:.0}: {}", vol(&h), ok((vu - v2).abs() < 1.0 && (vol(&h) - v3).abs() < 1.0));
     }
 
     if want("forms") {
@@ -10549,6 +12871,1227 @@ fn main() {
 /// The SDF tab (Romain 20 nov., 23 h 47: the SDF engine back, green): a
 /// cube, a sphere blended on it and moved by the gizmo (live), a cylinder
 /// carved through, a capsule and a torus, sizes and fillet from the window.
+/// The SDF tab's Cube face by face and edge by edge (Romain 7 Dec., 21 h 44,
+/// after the mock-up): Face mode, the top's arrow up then its square in,
+/// the front pulled out; Edge mode, an edge bevelled by its dot, another
+/// chamfered with Ctrl; back in Object mode, raymarched too.
+/// The SDF Cylinder's faces and rims (Romain 8 Dec.): the top's arrow,
+/// its square (a cone), the side's arrow (the radius), the top rim
+/// bevelled by its dot; the Sub Outliner's eyes and the docked strip.
+fn sdf_cyl(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF cylinder");
+    h.key(Key::F4);
+    h.steps(3);
+    h.key(Key::B);
+    h.st.sdf_settle();
+    h.key(Key::C);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.dist *= 2.4;
+    // the part low in the view: the docked strip sits over its middle top
+    h.st.camera.target.y += 14.0;
+    h.steps(3);
+    h.shot("sdf-cyl-00-object");
+    let handle = |h: &Harness, k: Handle| h.st.sdf_part_handles().into_iter().find(|x| x.0 == k).map(|x| (x.1.as_vec3(), x.2.as_vec3()));
+    let world = |h: &Harness, v: Vec3| {
+        let (_, _, _, _, m) = h.st.sdf_cyl().unwrap();
+        m.transform_point3(v)
+    };
+    let log = |h: &Harness, what: &str| {
+        if let Some((_, _, sh, xf, _)) = h.st.sdf_cyl() {
+            eprintln!("{what}: size {:?} taper {:.3} edges {:?} pos {:?}", sh.size, sh.taper, (0..2).map(|k| sh.edge_radius(k)).collect::<Vec<_>>(), xf.pos);
+        }
+    };
+    log(h, "made");
+    h.key_now(Key::Num3);
+    h.steps(2);
+    let (_, _, sh, _, _) = h.st.sdf_cyl().unwrap();
+    let top = h.screen_of(world(h, Vec3::new(2.0, sh.size.y, 2.0)));
+    h.move_to(top);
+    h.steps(2);
+    h.shot("sdf-cyl-01-top-hover");
+    h.click(top);
+    h.steps(2);
+    eprintln!("face picked: {:?}", h.st.sdf_face());
+    h.shot("sdf-cyl-02-top");
+    let (a, b) = handle(h, Handle::SdfMove).expect("the top's arrow");
+    let grab = a + (b - a) * 0.7;
+    let up = (b - a).normalize();
+    let (pg, pt) = (h.screen_of(grab), h.screen_of(grab + up * 6.0));
+    h.drag(pg, pt, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "top up");
+    h.shot("sdf-cyl-03-top-moved");
+    let (mid, sq) = handle(h, Handle::SdfScale).expect("the square");
+    let (ps, pt) = (h.screen_of(sq), h.screen_of(mid + (sq - mid) * 0.5));
+    h.drag(ps, pt, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "top scaled");
+    h.shot("sdf-cyl-04-cone");
+    // the side: its arrow out 3 mm
+    let (_, _, sh, _, _) = h.st.sdf_cyl().unwrap();
+    let eye = h.st.view().eye;
+    let (_, _, _, _, m) = h.st.sdf_cyl().unwrap();
+    let le = m.inverse().transform_point3(eye);
+    let d = Vec3::new(le.x, 0.0, le.z).normalize();
+    let side = h.screen_of(world(h, d * nurbs_app::sdf_cyl::radius_at(&sh, -sh.size.y * 0.5) * 0.98 - Vec3::Y * sh.size.y * 0.5));
+    h.click(side);
+    h.steps(2);
+    eprintln!("face picked: {:?}", h.st.sdf_face());
+    let (a, b) = handle(h, Handle::SdfMove).expect("the side's arrow");
+    let grab = a + (b - a) * 0.7;
+    let out = (b - a).normalize();
+    let (pg, pt) = (h.screen_of(grab), h.screen_of(grab + out * 3.0));
+    h.drag(pg, pt, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "side out");
+    h.shot("sdf-cyl-05-side");
+    // Edge mode: the top rim hovered, its dot dragged in
+    h.key_now(Key::Num2);
+    h.steps(2);
+    let (_, _, sh, _, m) = h.st.sdf_cyl().unwrap();
+    let le = m.inverse().transform_point3(h.st.view().eye);
+    let (at, inward) = nurbs_app::sdf_cyl::rim_dot(&sh, 0, le);
+    let pa = h.screen_of(m.transform_point3(at));
+    h.move_to(pa);
+    h.steps(2);
+    h.shot("sdf-cyl-06-rim-hover");
+    let pt = h.screen_of(m.transform_point3(at + inward * 2.5));
+    h.drag(pa, pt, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "top rim");
+    h.shot("sdf-cyl-07-rim-bevel");
+    // the bottom rim chamfered from its window's values
+    let (at, _) = nurbs_app::sdf_cyl::rim_dot(&sh, 1, le);
+    h.click(h.screen_of(m.transform_point3(at)));
+    h.steps(2);
+    eprintln!("rim picked: {:?}", h.st.sdf_edge());
+    h.st.sdf_cyl_edit("Chamfer rim", false, |s, _| s.set_edge(1, -1.5));
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "bottom rim");
+    h.shot("sdf-cyl-08-chamfer");
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::Z);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    log(h, "undone");
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::Y);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    // Object mode: the Sub Outliner (eyes) by the object's row, the strip
+    // centred; the Cube hidden by its eye
+    h.key_now(Key::Num4);
+    h.steps(3);
+    h.shot("sdf-cyl-09-object");
+    let cube = h.st.sdf_sel.map(|(f, _)| f).and_then(|f| h.st.doc.feature(f).and_then(nurbs_app::sdf::scene_of).map(|s| (f, nurbs_app::sdf::shapes(s)[0])));
+    if let Some((f, n)) = cube {
+        let it = nurbs_app::common::Item::Shape(f, n);
+        if let Some(r) = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("item-rect", it)))) {
+            h.click(egui::pos2(r.max.x - 18.0, r.center().y));
+            h.st.sdf_settle();
+            h.steps(3);
+            eprintln!("cube on after its eye: {}", h.st.item_on(it));
+        } else {
+            eprintln!("no row for the cube");
+        }
+    }
+    h.shot("sdf-cyl-10-eye");
+}
+
+/// Shapes drawn on the scan in the SDF tab (Romain 8 Dec.): a Cylinder
+/// dragged on the receiver's flank, a Cube on the grip, a Sphere carved.
+fn sdf_scan(h: &mut Harness) {
+    use egui::Key;
+    let path = std::env::var("FORME_REF").unwrap_or_else(|_| "/mnt/project-files/GUN_A_ORIGIN.obj".into());
+    if !std::path::Path::new(&path).exists() {
+        eprintln!("sdf-scan: no {path}");
+        return;
+    }
+    let mut d = Doc::default();
+    d.reference = Some(nurbs_kernel::RefMesh { path: path.clone() });
+    h.reset(d, "SDF on scan");
+    h.step();
+    let end = Instant::now() + Duration::from_secs(180);
+    while h.st.ref_busy() && Instant::now() < end {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.settle();
+    h.st.toast = None;
+    h.key(Key::F4);
+    h.steps(3);
+    let refm = h.st.reference.clone().expect("reference");
+    let side = |x: f64, y: f64| -> Vec3 { refm.hit(DVec3::new(x, y, 100.0), DVec3::new(0.0, 0.0, -1.0)).map(|q| q.0.as_vec3()).unwrap_or(Vec3::new(x as f32, y as f32, 12.0)) };
+    h.st.camera.yaw = 0.45;
+    h.st.camera.pitch = 0.3;
+    h.st.camera.frame(Vec3::new(-40.0, 50.0, 0.0), Vec3::new(40.0, 110.0, 18.0));
+    h.steps(2);
+    h.key_now(Key::C);
+    h.steps(2);
+    let a = h.screen_of(side(-9.0, 84.0));
+    std::thread::sleep(Duration::from_millis(100));
+    h.move_to(a);
+    h.steps(2);
+    h.shot("sdf-scan-01-armed");
+    let b = h.screen_of(side(-4.0, 84.0));
+    h.press(a, true);
+    for i in 1..=10 {
+        h.move_to(a + (b - a) * (i as f32 / 10.0));
+    }
+    h.steps(1);
+    h.shot("sdf-scan-02-drag");
+    h.press(b, false);
+    h.st.sdf_settle();
+    h.steps(3);
+    let pr = |h: &Harness, what: &str| {
+        if let Some((f, n)) = h.st.sdf_picked() {
+            let sc = nurbs_app::sdf::scene_of(f).unwrap();
+            let nd = sc.node(n).unwrap();
+            eprintln!("{what}: {} at {:?} rot {:?} size {:?}", nd.name, nurbs_app::sdf::node_world(f, sc, n).transform_point3(Vec3::ZERO), nd.transform.rot, nd.shape().map(|s| s.size));
+        }
+    };
+    pr(h, "cylinder");
+    h.shot("sdf-scan-03-cylinder");
+    // a Cube on the grip, Esc, a Sphere carved where the click is
+    h.key_now(Key::B);
+    let a = h.screen_of(side(-20.0, 60.0));
+    let b = h.screen_of(side(-15.0, 60.0));
+    h.move_to(a);
+    h.steps(1);
+    h.drag(a, b, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    pr(h, "cube");
+    h.key_now(Key::X);
+    h.key_now(Key::O);
+    let a = h.screen_of(side(12.0, 78.0));
+    eprintln!("sphere click at {a:?}, armed {:?}", h.st.sdf_draw.as_ref().map(|d| d.kind));
+    std::thread::sleep(Duration::from_millis(500));
+    h.move_to(a);
+    h.steps(2);
+    h.click(a);
+    h.st.sdf_settle();
+    h.steps(2);
+    pr(h, "sphere");
+    h.key_now(Key::Escape);
+    h.steps(2);
+    h.shot("sdf-scan-04-three");
+    h.st.camera.yaw += 0.7;
+    h.steps(3);
+    h.shot("sdf-scan-05-turned");
+}
+
+/// The SDF tab's common Mirror, Array, groups and outliner rows (Romain 12
+/// Dec.): a Cube and a Cylinder in one object, the Cylinder mirrored by
+/// Alt + M, repeated by Ctrl + Shift + D, its count pulled by the common
+/// grip, a second object grouped with the first by Ctrl + G.
+fn sdf_rep(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF repeat");
+    h.key(Key::F4);
+    h.steps(3);
+    h.key(Key::B);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.key(Key::C);
+    h.st.sdf_settle();
+    h.steps(2);
+    // the cylinder off to one side, so its mirror shows
+    h.st.sdf_edit_node("Move", |n| n.transform.pos += Vec3::new(9.0, -6.0, 0.0));
+    h.st.sdf_settle();
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.dist *= 2.4;
+    h.steps(3);
+    h.shot("sdf-rep-01-outliner");
+    h.hold(Modifiers::ALT);
+    h.key_now(Key::M);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(3);
+    eprintln!("mirror: {:?}", h.st.sdf_mirror_axes());
+    h.shot("sdf-rep-02-mirror");
+    h.hold(Modifiers::CTRL | Modifiers::SHIFT);
+    h.key_now(Key::D);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(3);
+    let grips = h.st.array_grips();
+    eprintln!("array grips: {}", grips.len());
+    h.shot("sdf-rep-03-array");
+    if let Some(g) = grips.iter().find(|g| matches!(g.handle, Handle::ArrayCount(_))) {
+        let a = h.screen_of(g.at.as_vec3());
+        let from = g.from.map(|f| h.screen_of(f.as_vec3())).unwrap_or(a - egui::vec2(40.0, 0.0));
+        let dir = (a - from).normalized();
+        h.move_to(a);
+        h.steps(2);
+        eprintln!("handle under the grip: {:?}", nurbs_app::viewport::handle_at(&h.st, a));
+        h.drag(a, a + dir * 260.0, 16, false);
+        eprintln!("drag live: {:?}", h.st.drag.as_ref().map(|d| d.handle));
+        h.press(a + dir * 260.0, false);
+        h.step();
+        h.st.sdf_settle();
+        h.steps(3);
+        eprintln!("after the count grip: {:?}", h.st.sdf_rep_targets().first().and_then(|t| h.st.doc.feature(t.0).and_then(|f| nurbs_app::sdf::scene_of(f)).and_then(|s| s.node(t.1).map(|n| n.repeat.clone()))));
+        h.shot("sdf-rep-04-count");
+    }
+    // a second object, both grouped
+    h.key(Key::Escape);
+    h.st.sdf_leave();
+    h.st.selection.clear();
+    h.st.sdf_sel = None;
+    h.key(Key::O);
+    h.st.sdf_settle();
+    h.steps(2);
+    let ids: Vec<_> = h.st.doc.features.iter().filter(|f| nurbs_app::sdf::is_sdf(f)).map(|f| f.id).collect();
+    h.st.selection = ids.clone();
+    h.st.sdf_sel = None;
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::G);
+    h.hold(Modifiers::NONE);
+    h.steps(3);
+    eprintln!("groups: {:?}", h.st.doc.groups.iter().map(|g| g.members.len()).collect::<Vec<_>>());
+    h.st.frame_current();
+    h.settle();
+    h.shot("sdf-rep-05-group");
+}
+
+/// A plate of 50 shapes (holes, bosses, ribs, rivets), each its own node.
+fn perf_plate() -> forme_core::Scene {
+    use forme_core::{CombineMode, NodeSpec, PrimKind, Shape};
+    let sh = |k: PrimKind, s: Vec3, round: f32| {
+        let mut x = Shape::new(k);
+        x.size = s;
+        x.round = round;
+        x
+    };
+    let mut s = forme_core::Scene::new();
+    let root = s.root;
+    s.add(root, NodeSpec::shape("Plate", sh(PrimKind::Box, Vec3::new(60.0, 4.0, 40.0), 2.0)).at(Vec3::new(0.0, 4.0, 0.0)));
+    for i in 0..5 {
+        for j in 0..4 {
+            let p = Vec3::new(-48.0 + i as f32 * 24.0, 4.0, -30.0 + j as f32 * 20.0);
+            s.add(root, NodeSpec::shape("Hole", sh(PrimKind::Cylinder, Vec3::new(3.5, 8.0, 0.0), 0.0)).at(p).mode(CombineMode::Carve).blend(0.8));
+        }
+    }
+    for i in 0..4 {
+        for j in 0..3 {
+            let p = Vec3::new(-36.0 + i as f32 * 24.0, 11.0, -20.0 + j as f32 * 20.0);
+            s.add(root, NodeSpec::shape("Boss", sh(PrimKind::Cylinder, Vec3::new(5.0, 4.0, 0.0), 1.0)).at(p).blend(1.5));
+        }
+    }
+    for k in 0..3 {
+        s.add(root, NodeSpec::shape("Rib", sh(PrimKind::Box, Vec3::new(56.0, 2.0, 1.5), 0.5)).at(Vec3::new(0.0, 9.0, -10.0 + k as f32 * 20.0)).blend(1.0));
+    }
+    for i in 0..14 {
+        let a = i as f32 / 14.0 * std::f32::consts::TAU;
+        s.add(root, NodeSpec::shape("Rivet", sh(PrimKind::Sphere, Vec3::splat(1.6), 0.0)).at(Vec3::new(a.cos() * 56.0, 8.0, a.sin() * 36.0)).blend(0.6));
+    }
+    s
+}
+
+/// `sdf-perf`: the raymarcher timed. Forme SDF's grenade and a plate of 50
+/// shapes, raymarched at 1:1 from four views: each view's frame time (the
+/// GPU waited for; the least of 3) in sdf-perf.txt, its shot, and with
+/// FORME_SDF_HEAT its count of field evaluations per pixel.
+fn sdf_perf(h: &mut Harness) {
+    let mut d = Doc::default();
+    for (name, scene, at) in [("Grenade", forme_core::demo::grenade(), DVec3::new(-70.0, 0.0, 0.0)), ("Plate", perf_plate(), DVec3::new(50.0, 0.0, 0.0))] {
+        let fid = d.add_mesh(nurbs_kernel::mesh::MeshKind::Sdf, &[], vec![], at, DQuat::IDENTITY, name);
+        let f = d.feature_mut(fid).unwrap();
+        f.origin = at;
+        if let Some(m) = f.mesh.as_mut() {
+            let mut model = nurbs_kernel::mesh::SdfModel::new();
+            model.scene = scene;
+            m.make_mut().sdf = Some(model);
+        }
+    }
+    // FORME_SDF_NO_TILES / FORME_SDF_NO_BRICKS: without them, to compare
+    nurbs_app::render::SDF_NO_TILES.store(std::env::var("FORME_SDF_NO_TILES").is_ok(), std::sync::atomic::Ordering::Relaxed);
+    nurbs_app::render::SDF_NO_BRICKS.store(std::env::var("FORME_SDF_NO_BRICKS").is_ok(), std::sync::atomic::Ordering::Relaxed);
+    h.reset(d, "SDF perf");
+    h.key(egui::Key::F4);
+    h.st.sdf_settle();
+    h.steps(3);
+    h.st.settings.sdf_raymarch = true;
+    h.st.settings.sdf_ray_scale = std::env::var("FORME_SDF_RAY_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    h.st.frame_all();
+    h.settle();
+    h.st.sdf_settle();
+    h.steps(3);
+    let all = (h.st.camera.target, h.st.camera.dist, h.st.camera.yaw, h.st.camera.pitch);
+    let views: [(&str, Vec3, f32, f32, f32); 4] = [
+        ("both", all.0, all.1, all.2, all.3),
+        ("plate", Vec3::new(50.0, 8.0, 0.0), 120.0, 0.5, 0.6),
+        ("grenade", Vec3::new(-70.0, 60.0, 0.0), 110.0, -0.4, 0.15),
+        ("grazing", Vec3::new(50.0, 8.0, 0.0), 150.0, 0.2, 0.06),
+    ];
+    let mut log = String::new();
+    for (name, target, dist, yaw, pitch) in views {
+        h.st.camera.target = target;
+        h.st.camera.dist = dist;
+        h.st.camera.yaw = yaw;
+        h.st.camera.pitch = pitch;
+        h.steps(2);
+        let ms = (0..3).map(|_| h.gpu_frame()).fold(f64::MAX, f64::min);
+        let line = format!("{name:8} {ms:8.1} ms");
+        eprintln!("{line}");
+        log.push_str(&line);
+        log.push('\n');
+        h.shot(&format!("sdf-perf/{name}"));
+        if std::env::var("FORME_SDF_HEAT").is_ok() {
+            nurbs_app::render::SDF_HEAT.store(true, std::sync::atomic::Ordering::Relaxed);
+            h.shot(&format!("sdf-perf/{name}-heat"));
+            nurbs_app::render::SDF_HEAT.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    for f in h.st.doc.features.iter().filter(|f| nurbs_app::sdf::is_sdf(f)) {
+        let b = h.st.bricks_of(f);
+        let line = format!("{}: {}", f.name, b.map(|b| format!("grid {:?}, {} bricks of {} cells", b.dims, b.brick_count(), b.cells.len())).unwrap_or("no grid of bricks".into()));
+        eprintln!("{line}");
+        log.push_str(&line);
+        log.push('\n');
+    }
+    std::fs::write(format!("{}/sdf-perf.txt", h.out), log).ok();
+}
+
+/// `sdf-stress`: a big asset in one SDF object (Romain 14 Dec.: "un gros
+/// tank… est-ce que ça tient le coup… par rapport au nombre de SDF"):
+/// `forme_core::demo::tank(n)` (`FORME_STRESS_N`, 400 by default), its
+/// frames timed idle, hovered, entered with a shape picked, a shape's arrow
+/// dragged, Ctrl + Z; the raymarch whole and close, by regions and by the
+/// tiles' programs (`sdf-stress.txt`).
+fn sdf_stress(h: &mut Harness) {
+    use egui::Key;
+    use nurbs_app::state::Handle;
+    let n: usize = std::env::var("FORME_STRESS_N").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
+    let mut d = Doc::default();
+    let fid = d.add_mesh(nurbs_kernel::mesh::MeshKind::Sdf, &[], vec![], DVec3::ZERO, DQuat::IDENTITY, "Tank");
+    if let Some(m) = d.feature_mut(fid).unwrap().mesh.as_mut() {
+        let mut model = nurbs_kernel::mesh::SdfModel::new();
+        model.scene = forme_core::demo::tank(n);
+        m.make_mut().sdf = Some(model);
+    }
+    let mut log = String::new();
+    let say = |log: &mut String, line: String| {
+        eprintln!("{line}");
+        log.push_str(&line);
+        log.push('\n');
+    };
+    let t0 = Instant::now();
+    h.reset(d, "SDF stress");
+    h.key(Key::F4);
+    h.st.sdf_settle();
+    h.st.settings.sdf_raymarch = true;
+    h.st.settings.sdf_ray_scale = 2;
+    h.st.frame_all();
+    h.settle();
+    h.st.sdf_settle();
+    h.steps(3);
+    say(&mut log, format!("tank of {n} shapes: opened and meshed in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3));
+    let med = |mut v: Vec<[f64; 3]>| {
+        let mut out = [0.0; 3];
+        for k in 0..3 {
+            v.sort_by(|a, b| a[k].total_cmp(&b[k]));
+            out[k] = v[v.len() / 2][k];
+        }
+        out
+    };
+    let frames = |h: &mut Harness, k: usize| med((0..k).map(|_| h.frame_timed()).collect());
+    let line = |what: &str, t: [f64; 3]| format!("{what:28} tick {:7.1}  ui {:7.1}  draw {:7.1} ms", t[0], t[1], t[2]);
+    let framed = (h.st.camera.target, h.st.camera.dist, h.st.camera.yaw, h.st.camera.pitch);
+    let t = frames(h, 9);
+    say(&mut log, line("idle", t));
+    h.shot("sdf-stress/01-whole");
+    // hovered: the pointer on the hull
+    let centre = h.screen_of(Vec3::new(0.0, 150.0, 0.0));
+    h.move_to(centre);
+    let t = frames(h, 9);
+    say(&mut log, line("hovered", t));
+    // entered by a double-click, a shape picked
+    h.steps(40);
+    h.press(centre, true);
+    h.press(centre, false);
+    h.steps(1);
+    h.press(centre, true);
+    h.press(centre, false);
+    h.steps(3);
+    say(&mut log, format!("double-click: picked {:?}", h.st.sdf_sel.map(|(_, n)| n)));
+    let t = frames(h, 9);
+    say(&mut log, line("a shape picked", t));
+    h.shot("sdf-stress/02-picked");
+    // W: its Y arrow pulled up, step by step
+    h.key(Key::W);
+    h.steps(2);
+    if let Some(pivot) = h.st.pivot() {
+        // the shape low in the view, clear of the docked window over its top
+        h.st.camera.target = pivot.as_vec3() + Vec3::Y * h.st.camera.dist * 0.22;
+        h.steps(2);
+        let (a, b) = (h.screen_of(pivot.as_vec3()), h.screen_of(pivot.as_vec3() + Vec3::Y * 80.0));
+        match find_handle(h, a, b, |x| x == Handle::Axis(1)) {
+            Some(p) => {
+                h.move_to(p);
+                h.steps(2);
+                h.press(p, true);
+                h.step();
+                let mut v = vec![];
+                for k in 1..=10 {
+                    // the frame that takes the move timed
+                    h.pending.push(Event::PointerMoved(p - egui::vec2(0.0, 6.0 * k as f32)));
+                    v.push(h.frame_timed());
+                }
+                h.press(p - egui::vec2(0.0, 60.0), false);
+                let t = med(v);
+                say(&mut log, line("drag step", t));
+                let t1 = Instant::now();
+                h.st.sdf_settle();
+                say(&mut log, format!("{:28} {:.0} ms", "fine mesh after the drag", t1.elapsed().as_secs_f64() * 1e3));
+                h.steps(2);
+                h.shot("sdf-stress/03-dragged");
+                h.hold(egui::Modifiers::CTRL);
+                h.key(Key::Z);
+                h.hold(egui::Modifiers::NONE);
+                let t = h.frame_timed();
+                say(&mut log, line("Ctrl + Z", t));
+                h.st.sdf_settle();
+            }
+            None => say(&mut log, "no Y arrow found".into()),
+        }
+    }
+    h.key(Key::Escape);
+    h.st.sdf_leave();
+    h.steps(3);
+    // the raymarch: whole and close, by regions then by tiles
+    let all = framed;
+    let views: [(&str, Vec3, f32, f32, f32); 2] = [("whole", all.0, all.1, all.2, all.3), ("close", all.0, all.1 * 0.22, 0.6, 0.35)];
+    for regions in [true, false] {
+        nurbs_app::render::SDF_NO_REGIONS.store(!regions, std::sync::atomic::Ordering::Relaxed);
+        // the objects uploaded again (the raymarch off and on)
+        h.st.settings.sdf_raymarch = false;
+        h.frame_timed();
+        h.st.settings.sdf_raymarch = true;
+        h.frame_timed();
+        for (name, target, dist, yaw, pitch) in views {
+            // the old way close up past 800 shapes: seconds a frame, the
+            // GPU lost on Romain's PC at 1 600 (the app never takes it for
+            // an object of 32 shapes or more)
+            if !regions && name == "close" && n > 800 {
+                say(&mut log, format!("raymarch {name:6} tiles    skipped (past 800 shapes the old way loses the GPU)"));
+                continue;
+            }
+            h.st.camera.target = target;
+            h.st.camera.dist = dist;
+            h.st.camera.yaw = yaw;
+            h.st.camera.pitch = pitch;
+            h.steps(2);
+            let tv = h.frame_timed();
+            let ms = (0..2).map(|_| h.gpu_frame()).fold(f64::MAX, f64::min);
+            let how = if regions { "regions" } else { "tiles" };
+            say(&mut log, format!("raymarch {name:6} {how:8} {ms:8.0} ms (view change: draw {:.1} ms)", tv[2]));
+            h.shot(&format!("sdf-stress/ray-{name}-{how}"));
+            if std::env::var("FORME_SDF_HEAT").is_ok() {
+                nurbs_app::render::SDF_HEAT.store(true, std::sync::atomic::Ordering::Relaxed);
+                h.shot(&format!("sdf-stress/ray-{name}-{how}-heat"));
+                nurbs_app::render::SDF_HEAT.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        h.st.camera.target = all.0;
+        h.st.camera.dist = all.1;
+        h.st.camera.yaw = all.2;
+        h.st.camera.pitch = all.3;
+    }
+    nurbs_app::render::SDF_NO_REGIONS.store(false, std::sync::atomic::Ordering::Relaxed);
+    std::fs::create_dir_all(format!("{}/sdf-stress", h.out)).ok();
+    std::fs::write(format!("{}/sdf-stress/sdf-stress-{n}.txt", h.out), log).ok();
+}
+
+/// `sdf-pop`: the raymarch's resolution in a pop-up under RAYMARCH (Romain
+/// 12 Dec., 10 h 02): hovered, its three chips; the pointer down into it
+/// and 1:4 clicked; away from both, it closes.
+fn sdf_pop(h: &mut Harness) {
+    use egui::{Id, Rect};
+    let mut d = Doc::default();
+    let fid = d.add_mesh(nurbs_kernel::mesh::MeshKind::Sdf, &[], vec![], DVec3::ZERO, DQuat::IDENTITY, "Grenade");
+    if let Some(m) = d.feature_mut(fid).unwrap().mesh.as_mut() {
+        let mut model = nurbs_kernel::mesh::SdfModel::new();
+        model.scene = forme_core::demo::grenade();
+        m.make_mut().sdf = Some(model);
+    }
+    h.reset(d, "SDF pop");
+    h.key(egui::Key::F4);
+    h.st.sdf_settle();
+    h.st.settings.sdf_raymarch = true;
+    h.st.settings.sdf_ray_scale = 2;
+    h.st.frame_all();
+    h.settle();
+    h.st.sdf_settle();
+    h.steps(3);
+    let get = |h: &Harness, id: Id| h.ctx.data(|d| d.get_temp::<Rect>(id));
+    let chip = get(h, Id::new("raymarch-chip")).expect("the RAYMARCH chip drawn");
+    assert!(get(h, Id::new("raymarch-pop")).is_none(), "the pop-up open before the pointer came");
+    h.move_to(chip.center());
+    h.steps(2);
+    assert!(get(h, Id::new("raymarch-pop")).is_some(), "no pop-up under RAYMARCH hovered");
+    h.shot("sdf-pop-01-hover");
+    // down through the gap onto its 1:4
+    let four = get(h, Id::new("raymarch-pop").with(4u32)).expect("its 1:4 chip");
+    for k in 1..=6 {
+        h.move_to(chip.center() + (four.center() - chip.center()) * (k as f32 / 6.0));
+    }
+    assert!(get(h, Id::new("raymarch-pop")).is_some(), "the pop-up closed on the way down into it");
+    h.click(four.center());
+    assert_eq!(h.st.settings.sdf_ray_scale, 4, "1:4 not taken");
+    assert!(h.st.settings.sdf_raymarch, "the click went to RAYMARCH");
+    h.shot("sdf-pop-02-quarter");
+    let away = pos2(chip.center().x, chip.center().y + 260.0);
+    h.move_to(away);
+    h.steps(2);
+    assert!(get(h, Id::new("raymarch-pop")).is_none(), "the pop-up stayed open");
+    h.shot("sdf-pop-03-away");
+    eprintln!("sdf-pop: chip {chip:?}, 1:4 at {four:?}, resolution {}", h.st.settings.sdf_ray_scale);
+}
+
+/// Prints what the SDF object worked on holds: its shapes, each one's
+/// kind, operation and points.
+fn sdf_dump(h: &Harness, what: &str) {
+    let Some(f) = h.st.sdf_target().and_then(|id| h.st.doc.feature(id)) else {
+        eprintln!("{what}: no SDF object");
+        return;
+    };
+    let s = nurbs_app::sdf::scene_of(f).unwrap();
+    let mut out = vec![];
+    for n in nurbs_app::sdf::shapes(s) {
+        let nd = s.node(n).unwrap();
+        let sh = nd.shape().unwrap();
+        let pts = sh.profile.as_ref().map(|p| p.points.len()).unwrap_or(sh.points.len());
+        out.push(format!("{} {:?} {:?} {} pts", nd.name, sh.kind, nd.combine.mode, pts));
+    }
+    let tris = f.mesh.as_ref().map(|m| m.faces.len()).unwrap_or(0);
+    eprintln!("{what}: {} · {tris} triangles · picked {:?} · readout {:?}", out.join(" | "), h.st.sdf_all(), h.st.gizmo_readout);
+}
+
+/// A handle of the gizmo found along the line from `a` to `b` on screen.
+fn find_handle(h: &Harness, a: Pos2, b: Pos2, want: impl Fn(nurbs_app::state::Handle) -> bool) -> Option<Pos2> {
+    (0..=40).map(|i| a + (b - a) * (i as f32 / 40.0)).find(|p| nurbs_app::viewport::handle_at(&h.st, *p).map(&want).unwrap_or(false))
+}
+
+/// A 2D profile drawn and extruded (Romain 12 Dec., 11 h 55: "tracer un
+/// contour (polygone à congés, Bézier) puis Extrude ou Revolve"): an L on
+/// the ground with a filleted inner corner and a curve point, closed on
+/// its first point; a second one drawn on its top as a Carve (a pocket);
+/// its points moved in Vertex mode; a third one in the Front view
+/// revolved round its left side; raymarched.
+fn sdf_profile_scn(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF profile");
+    h.key(Key::F4);
+    h.steps(3);
+    h.st.camera.target = Vec3::new(20.0, 0.0, 16.0);
+    h.st.camera.yaw = 0.45;
+    h.st.camera.pitch = 1.0;
+    h.st.camera.dist = 120.0;
+    h.steps(2);
+    h.key(Key::L);
+    h.steps(2);
+    let g = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+    let l = [g(0.0, 0.0), g(40.0, 0.0), g(40.0, 14.0), g(16.0, 14.0), g(16.0, 32.0), g(0.0, 32.0)];
+    h.move_to(h.screen_of(l[0]));
+    h.steps(2);
+    h.shot("sdf-profile-01-plane");
+    for (i, q) in l.iter().enumerate() {
+        let p = h.screen_of(*q);
+        h.move_to(p);
+        // the point at the top's middle a curve point (Shift + click on it)
+        h.click(p);
+        if i == 4 {
+            h.hold(Modifiers::SHIFT);
+            h.click(p);
+            h.hold(Modifiers::NONE);
+        }
+    }
+    // the inner corner rounded: Ctrl + drag from it
+    let c = h.screen_of(l[3]);
+    h.hold(Modifiers::CTRL);
+    h.drag(c, h.screen_of(g(16.0 + 7.0, 14.0)), 8, false);
+    h.shot("sdf-profile-02-fillet");
+    h.press(h.screen_of(g(23.0, 14.0)), false);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    let first = h.screen_of(l[0]);
+    h.move_to(first);
+    h.steps(2);
+    h.shot("sdf-profile-03-close");
+    eprintln!("drawn: {:?}", h.st.sdf_profile.as_ref().map(|d| d.pts.iter().map(|p| (p.pos, p.smooth, p.radius)).collect::<Vec<_>>()));
+    h.click(first);
+    h.st.sdf_settle();
+    h.steps(3);
+    sdf_dump(h, "closed");
+    h.shot("sdf-profile-04-extruded");
+    // a pocket drawn on its top: Carve, then a rectangle on the face
+    h.key(Key::Escape);
+    h.st.selection.clear();
+    h.st.camera.target = Vec3::new(20.0, 14.0, 16.0);
+    h.key(Key::X);
+    h.key(Key::L);
+    h.steps(2);
+    let top = h.st.doc.features.iter().find(|f| nurbs_app::sdf::is_sdf(f)).map(|f| nurbs_app::meshes::world_bounds(f).unwrap().1.y).unwrap_or(6.0);
+    let t = |x: f32, z: f32| Vec3::new(x, top, z);
+    let pocket = [t(4.0, 4.0), t(12.0, 4.0), t(12.0, 26.0), t(4.0, 26.0)];
+    eprintln!("top {top}, mode {:?}, armed {}", h.st.sdf.mode, h.st.sdf_profile.is_some());
+    for q in pocket {
+        let p = h.screen_of(q);
+        h.move_to(p);
+        h.click(p);
+        eprintln!("  click {q} at {p:?}: {:?}", h.st.sdf_profile.as_ref().map(|d| (d.pts.iter().map(|x| x.pos).collect::<Vec<_>>(), d.plane.map(|pl| (pl.base.origin, pl.base.n, pl.on)))));
+    }
+    h.move_to(h.screen_of(pocket[0]));
+    h.steps(2);
+    h.shot("sdf-profile-05-on-the-top");
+    h.click(h.screen_of(pocket[0]));
+    h.st.sdf_settle();
+    h.steps(3);
+    sdf_dump(h, "pocket");
+    h.shot("sdf-profile-06-pocket");
+    // the L's points: Vertex mode, a corner dragged out by its X arrow
+    h.st.sdf.mode = forme_core::CombineMode::Add;
+    let l_node = h.st.sdf_target().and_then(|id| h.st.doc.feature(id)).and_then(|f| nurbs_app::sdf::scene_of(f)).map(|s| nurbs_app::sdf::shapes(s)[0]);
+    if let (Some(id), Some(n)) = (h.st.sdf_target(), l_node) {
+        h.st.sdf_sel = Some((id, n));
+    }
+    h.key_now(Key::Num1);
+    h.steps(2);
+    let corner = h.screen_of(Vec3::new(40.0, top, 0.0));
+    h.click(corner);
+    h.steps(2);
+    eprintln!("points picked: {:?}", h.st.sdf_verts);
+    let hs = h.st.pts_handles();
+    eprintln!("handles: {:?}", hs.iter().map(|x| x.0).collect::<Vec<_>>());
+    h.shot("sdf-profile-07-points");
+    if let Some((_, base, tip)) = hs.iter().find(|x| x.0 == Handle::SdfCorner(0)).copied() {
+        let (a, b) = (h.screen_of(base.as_vec3()), h.screen_of(tip.as_vec3()));
+        if let Some(at) = find_handle(h, a, b, |x| x == Handle::SdfCorner(0)) {
+            let to = at + (b - a).normalized() * 70.0;
+            h.drag(at, to, 10, false);
+            h.steps(2);
+            h.shot("sdf-profile-08-point-moved");
+            h.press(to, false);
+            h.step();
+        } else {
+            eprintln!("!! no X arrow under the pointer");
+        }
+    }
+    h.st.sdf_settle();
+    h.steps(2);
+    sdf_dump(h, "point moved");
+    // a vase: drawn in the Front view, revolved round its left side
+    h.key_now(Key::Num4);
+    h.key(Key::Escape);
+    h.st.selection.clear();
+    h.st.sdf_sel = None;
+    h.st.camera.target = Vec3::new(80.0, 20.0, 0.0);
+    h.st.camera.yaw = 0.0;
+    h.st.camera.pitch = 0.0;
+    h.st.camera.dist = 140.0;
+    h.steps(2);
+    h.key(Key::L);
+    let f = |x: f32, y: f32| Vec3::new(x, y, 0.0);
+    let vase = [f(70.0, 0.0), f(84.0, 0.0), f(86.0, 4.0), f(92.0, 18.0), f(82.0, 34.0), f(86.0, 42.0), f(70.0, 42.0)];
+    for (i, q) in vase.iter().enumerate() {
+        let p = h.screen_of(*q);
+        h.move_to(p);
+        h.click(p);
+        if i == 3 || i == 4 {
+            h.hold(Modifiers::SHIFT);
+            h.click(p);
+            h.hold(Modifiers::NONE);
+        }
+    }
+    h.move_to(h.screen_of(vase[0]));
+    h.steps(2);
+    h.shot("sdf-profile-09-vase-drawn");
+    h.click(h.screen_of(vase[0]));
+    h.st.sdf_settle();
+    h.steps(2);
+    // the window's Revolve (round its left side: the points shifted, the
+    // transform the other way, as `sdf_pts_shape_rows` does)
+    let lo = h.st.sdf_pts().and_then(|x| x.2.profile.map(|p| p.hull_points().iter().fold(f32::MAX, |m, q| m.min(q.x)))).unwrap_or(0.0);
+    h.st.sdf_edit_node("Revolve profile", move |x| {
+        if let Some(p) = x.shape_mut().and_then(|s| s.profile.as_mut()) {
+            p.mode = forme_core::ProfileMode::Revolve;
+            for q in p.points.iter_mut() {
+                q.pos.x -= lo;
+            }
+        }
+        x.transform.pos += x.transform.rot * (Vec3::X * lo * x.transform.scale);
+    });
+    h.st.sdf_settle();
+    h.st.camera.yaw = 0.5;
+    h.st.camera.pitch = 0.45;
+    h.steps(2);
+    sdf_dump(h, "revolved");
+    h.shot("sdf-profile-10-vase");
+    // all of it, then raymarched
+    h.st.selection.clear();
+    h.st.sdf_sel = None;
+    h.st.frame_all();
+    h.settle();
+    h.st.camera.dist *= 1.1;
+    h.steps(2);
+    h.shot("sdf-profile-11-all");
+    h.st.settings.sdf_raymarch = true;
+    h.steps(3);
+    h.shot("sdf-profile-12-raymarched");
+    h.st.settings.sdf_raymarch = false;
+}
+
+/// The Polyhedron (H): a block of 8 free points whose hull is the shape;
+/// a corner pulled up, a point pulled inward (refused: it would sink), an
+/// edge chamfered, a face pushed out by its arrow; raymarched.
+fn sdf_poly_scn(h: &mut Harness) {
+    use egui::Key;
+    use forme_core::poly;
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF polyhedron");
+    h.key(Key::F4);
+    h.steps(3);
+    h.key(Key::H);
+    h.st.sdf_settle();
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.yaw = 0.6;
+    h.st.camera.pitch = 0.45;
+    h.st.camera.dist *= 1.6;
+    h.steps(2);
+    sdf_dump(h, "made");
+    h.shot("sdf-poly-01-made");
+    let m = h.st.sdf_pts().map(|x| x.3).unwrap();
+    let pts = h.st.sdf_pts().map(|x| x.2.points.clone()).unwrap();
+    // Vertex mode: the top corner nearest the eye
+    h.key_now(Key::Num1);
+    h.steps(2);
+    let eye = h.st.view().eye;
+    let (i, _) = pts.iter().enumerate().filter(|(_, p)| p.y > 0.0).map(|(i, p)| (i, m.transform_point3(*p).distance(eye))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+    let at = h.screen_of(m.transform_point3(pts[i]));
+    h.click(at);
+    h.steps(2);
+    eprintln!("corner {i} picked: {:?}", h.st.sdf_verts);
+    h.shot("sdf-poly-02-corner");
+    // its Y arrow pulled up
+    let hs = h.st.pts_handles();
+    if let Some((_, base, tip)) = hs.iter().find(|x| x.0 == Handle::SdfCorner(1)).copied() {
+        let (a, b) = (h.screen_of(base.as_vec3()), h.screen_of(tip.as_vec3()));
+        if let Some(p) = find_handle(h, a, b, |x| x == Handle::SdfCorner(1)) {
+            let to = p + (b - a).normalized() * 60.0;
+            h.drag(p, to, 10, false);
+            h.steps(2);
+            h.shot("sdf-poly-03-corner-up");
+            h.press(to, false);
+            h.step();
+        } else {
+            eprintln!("!! no Y arrow under the pointer");
+        }
+    }
+    h.st.sdf_settle();
+    sdf_dump(h, "corner up");
+    eprintln!("corner {i} at {:?}", h.st.sdf_pts().map(|x| x.2.points[i]));
+    // the same corner pulled along −Z over the back top corner (which
+    // would sink into the shape): refused, it stops at the last place taken
+    let hs = h.st.pts_handles();
+    if let Some((_, base, tip)) = hs.iter().find(|x| x.0 == Handle::SdfCorner(2)).copied() {
+        let (a, b) = (h.screen_of(base.as_vec3()), h.screen_of(tip.as_vec3()));
+        if let Some(p) = find_handle(h, a, b, |x| x == Handle::SdfCorner(2)) {
+            // step by step until a move is refused, then let go there
+            let dir = (b - a).normalized();
+            h.press(p, true);
+            let mut to = p;
+            for k in 1..=40 {
+                to = p - dir * (8.0 * k as f32);
+                h.move_to(to);
+                if h.st.gizmo_readout.as_deref().is_some_and(|r| r.contains("sink")) {
+                    break;
+                }
+            }
+            h.steps(2);
+            eprintln!("pulled in: readout {:?}", h.st.gizmo_readout);
+            h.shot("sdf-poly-04-sinks-refused");
+            h.press(to, false);
+            h.step();
+        }
+    }
+    h.st.sdf_settle();
+    sdf_dump(h, "after the refusal");
+    eprintln!("corner {i} at {:?}", h.st.sdf_pts().map(|x| x.2.points[i]));
+    // Edge mode: an edge chamfered (the window's Chamfer edge)
+    h.key_now(Key::Num2);
+    h.steps(2);
+    let (_, _, sh, m) = h.st.sdf_pts().unwrap();
+    let hull = poly::hull(&sh.points).unwrap();
+    let e = *hull.edges.iter().filter(|e| sh.points[e[0]].y > 0.0 && sh.points[e[1]].y > 0.0).min_by(|a, b| {
+        let d = |e: &[usize; 2]| m.transform_point3((sh.points[e[0]] + sh.points[e[1]]) * 0.5).distance(h.st.view().eye);
+        d(a).total_cmp(&d(b))
+    }).unwrap();
+    let mid = h.screen_of(m.transform_point3((sh.points[e[0]] + sh.points[e[1]]) * 0.5));
+    h.click(mid);
+    h.steps(2);
+    eprintln!("edge picked: {:?}", h.st.sdf_edges);
+    h.shot("sdf-poly-05-edge");
+    let t = sh.points[e[0]].distance(sh.points[e[1]]) * 0.18;
+    let ok = h.st.sdf_pts_edit("Chamfer edge", false, |s| match poly::chamfer_edge(&s.points, e, t) {
+        Some(p) => {
+            s.points = p;
+            true
+        }
+        None => false,
+    });
+    h.st.sdf_edges.clear();
+    h.st.sdf_settle();
+    h.steps(2);
+    eprintln!("chamfered: {ok}");
+    sdf_dump(h, "edge chamfered");
+    h.shot("sdf-poly-06-chamfered");
+    // Face mode: the face towards +X pushed out by its arrow
+    h.key_now(Key::Num3);
+    h.steps(2);
+    let (_, _, sh, m) = h.st.sdf_pts().unwrap();
+    let hull = poly::hull(&sh.points).unwrap();
+    let fi = (0..hull.faces.len()).max_by(|a, b| hull.planes[*a][0].total_cmp(&hull.planes[*b][0])).unwrap();
+    let fc = hull.face_middle(&sh.points, fi);
+    h.click(h.screen_of(m.transform_point3(fc)));
+    h.steps(2);
+    eprintln!("face picked: {:?}", h.st.sdf_faces);
+    let hs = h.st.pts_handles();
+    if let Some((_, base, tip)) = hs.iter().find(|x| x.0 == Handle::SdfMove).copied() {
+        let (a, b) = (h.screen_of(base.as_vec3()), h.screen_of(tip.as_vec3()));
+        if let Some(p) = find_handle(h, a, b, |x| x == Handle::SdfMove) {
+            let to = p + (b - a).normalized() * 50.0;
+            h.drag(p, to, 10, false);
+            h.steps(2);
+            h.shot("sdf-poly-07-face-out");
+            h.press(to, false);
+            h.step();
+        } else {
+            eprintln!("!! no face arrow under the pointer");
+        }
+    }
+    h.st.sdf_settle();
+    sdf_dump(h, "face out");
+    h.key_now(Key::Num4);
+    h.steps(2);
+    h.shot("sdf-poly-08-object");
+    h.st.settings.sdf_raymarch = true;
+    h.steps(3);
+    h.shot("sdf-poly-09-raymarched");
+    h.st.settings.sdf_raymarch = false;
+}
+
+/// Several shapes picked in one SDF object: entered by a double-click,
+/// Shift + click, a Ctrl + Shift rectangle, Ctrl + click; moved by the
+/// arrow, turned by the ring, scaled by the white cube, all about their
+/// middle; Carve and a material on all; Ctrl + D; Del; Ctrl + Z.
+fn sdf_multi_scn(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF multi");
+    h.key(Key::F4);
+    h.steps(3);
+    for k in [Key::B, Key::C, Key::O, Key::T] {
+        h.key(k);
+        h.st.sdf_settle();
+        h.steps(1);
+    }
+    // laid out apart: a row of four
+    let id = h.st.sdf_target().unwrap();
+    let ns = nurbs_app::sdf::shapes(nurbs_app::sdf::scene_of(h.st.doc.feature(id).unwrap()).unwrap());
+    for (k, n) in ns.iter().enumerate() {
+        h.st.sdf_sel = Some((id, *n));
+        let x = k as f32 * 26.0 - 39.0;
+        h.st.sdf_edit_node("Place", move |nd| nd.transform.pos = Vec3::new(x, 10.0, 0.0));
+    }
+    h.st.sdf_settle();
+    h.key(Key::Escape);
+    h.st.sdf_leave();
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.yaw = 0.3;
+    h.st.camera.pitch = 0.5;
+    h.st.camera.dist *= 1.25;
+    h.steps(2);
+    let f = h.st.doc.feature(id).unwrap().clone();
+    let s = nurbs_app::sdf::scene_of(&f).unwrap().clone();
+    let at = |h: &Harness, n| h.screen_of(nurbs_app::sdf::node_world(&f, &s, n).transform_point3(Vec3::ZERO));
+    // entered on the cube, the sphere added by Shift + click
+    let (p0, p1, p2, p3) = (at(h, ns[0]), at(h, ns[1]), at(h, ns[2]), at(h, ns[3]));
+    h.steps(40);
+    h.press(p0, true);
+    h.press(p0, false);
+    h.steps(1);
+    h.press(p0, true);
+    h.press(p0, false);
+    h.steps(3);
+    eprintln!("entered: {:?}", h.st.sdf_all());
+    h.hold(Modifiers::SHIFT);
+    h.steps(30);
+    h.click(p2);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("Shift + click: {:?}", h.st.sdf_all());
+    h.shot("sdf-multi-01-two");
+    // a rectangle round the cylinder and the torus, Ctrl + Shift: added
+    h.hold(Modifiers::CTRL | Modifiers::SHIFT);
+    let (a, b) = (pos2(p1.x - 18.0, p1.y - 60.0), pos2(p3.x + 40.0, p3.y + 40.0));
+    h.drag(a, b, 12, false);
+    h.shot("sdf-multi-02-rectangle");
+    h.press(b, false);
+    h.step();
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("rectangle: {:?}", h.st.sdf_all());
+    h.shot("sdf-multi-03-four");
+    // Ctrl + click on the torus's ring (its middle is its hole): taken away
+    let ring = h.screen_of(nurbs_app::sdf::node_world(&f, &s, ns[3]).transform_point3(Vec3::X * 8.0));
+    h.hold(Modifiers::CTRL);
+    h.steps(30);
+    h.click(ring);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("Ctrl + click: {:?}", h.st.sdf_all());
+    let w = |h: &Harness, n| nurbs_app::sdf::node_world(h.st.doc.feature(id).unwrap(), nurbs_app::sdf::scene_of(h.st.doc.feature(id).unwrap()).unwrap(), n).transform_point3(Vec3::ZERO);
+    let before: Vec<Vec3> = ns.iter().map(|n| w(h, *n)).collect();
+    // W: the Y arrow pulled up
+    h.key(Key::W);
+    h.steps(2);
+    let pivot = h.st.pivot().unwrap();
+    let (a, b) = (h.screen_of(pivot.as_vec3()), h.screen_of(pivot.as_vec3() + Vec3::Y * 60.0));
+    if let Some(p) = find_handle(h, a, b, |x| x == Handle::Axis(1)) {
+        h.drag(p, p - egui::vec2(0.0, 80.0), 10, false);
+        h.steps(2);
+        h.shot("sdf-multi-04-moved");
+        h.press(p - egui::vec2(0.0, 80.0), false);
+        h.step();
+    } else {
+        eprintln!("!! no Y arrow");
+    }
+    h.st.sdf_settle();
+    let after: Vec<Vec3> = ns.iter().map(|n| w(h, *n)).collect();
+    eprintln!("moved by: {:?}", before.iter().zip(&after).map(|(a, b)| *b - *a).collect::<Vec<_>>());
+    // E: a quarter turn round Y about their middle
+    h.key(Key::E);
+    h.steps(2);
+    let pivot = h.st.pivot().unwrap();
+    let c = h.screen_of(pivot.as_vec3());
+    let ring = (0..72).map(|i| i as f32 * 5.0f32.to_radians()).flat_map(|t| (30..160).step_by(4).map(move |r| c + egui::vec2(t.cos(), t.sin()) * r as f32)).find(|p| nurbs_app::viewport::handle_at(&h.st, *p) == Some(Handle::Rot(1)));
+    if let Some(p) = ring {
+        let r = p - c;
+        let to = c + egui::vec2(-r.y, r.x);
+        let mid = c + (r + egui::vec2(-r.y, r.x)) * 0.6;
+        h.press(p, true);
+        for k in 1..=8 {
+            let t = k as f32 / 8.0;
+            let q = if t < 0.5 { p + (mid - p) * (t * 2.0) } else { mid + (to - mid) * (t * 2.0 - 1.0) };
+            h.move_to(q);
+        }
+        h.steps(2);
+        h.shot("sdf-multi-05-turned");
+        eprintln!("turn readout: {:?}", h.st.gizmo_readout);
+        h.press(to, false);
+        h.step();
+    } else {
+        eprintln!("!! no Y ring");
+    }
+    h.st.sdf_settle();
+    // R: the white cube dragged right (bigger about their middle)
+    h.key(Key::R);
+    h.steps(2);
+    let c = h.screen_of(h.st.pivot().unwrap().as_vec3());
+    if nurbs_app::viewport::handle_at(&h.st, c) == Some(Handle::ScaleAll) {
+        h.drag(c, c + egui::vec2(60.0, 0.0), 10, false);
+        h.steps(2);
+        eprintln!("scale readout: {:?}", h.st.gizmo_readout);
+        h.shot("sdf-multi-06-scaled");
+        h.press(c + egui::vec2(60.0, 0.0), false);
+        h.step();
+    } else {
+        eprintln!("!! the white cube is not under the pivot: {:?}", nurbs_app::viewport::handle_at(&h.st, c));
+    }
+    h.st.sdf_settle();
+    // Carve on all three, a material on all three
+    h.key(Key::X);
+    h.st.sdf_settle();
+    h.st.apply_material(3);
+    h.st.sdf_settle();
+    h.key(Key::W);
+    h.steps(2);
+    sdf_dump(h, "carved");
+    h.shot("sdf-multi-07-carved");
+    h.key(Key::A);
+    h.st.sdf_settle();
+    // Ctrl + D: three copies, picked
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::D);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    sdf_dump(h, "copied");
+    // Del: the copies go, Ctrl + Z: back
+    h.key_now(Key::Delete);
+    h.st.sdf_settle();
+    sdf_dump(h, "deleted");
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::Z);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(2);
+    sdf_dump(h, "undone");
+    h.shot("sdf-multi-08-undone");
+    h.st.settings.sdf_raymarch = true;
+    h.steps(3);
+    h.shot("sdf-multi-09-raymarched");
+    h.st.settings.sdf_raymarch = false;
+}
+
+fn sdf_cube(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF cube");
+    h.key(Key::F4);
+    h.steps(3);
+    h.key(Key::B);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.st.sdf_edit_node("Size", |n| {
+        if let Some(s) = n.shape_mut() {
+            s.size = Vec3::new(16.0, 10.0, 12.0);
+        }
+    });
+    h.st.sdf_settle();
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.dist *= 2.0;
+    h.steps(3);
+    let handle = |h: &Harness, k: Handle| h.st.sdf_part_handles().into_iter().find(|x| x.0 == k).map(|x| (x.1.as_vec3(), x.2.as_vec3()));
+    let world = |h: &Harness, v: Vec3| {
+        let (_, _, _, m) = h.st.sdf_cube().unwrap();
+        m.transform_point3(v)
+    };
+    // Face mode: the top face under the pointer, then picked
+    h.key_now(Key::Num3);
+    h.steps(2);
+    let top = h.screen_of(world(h, Vec3::new(5.0, 10.0, 4.0)));
+    h.move_to(top);
+    h.steps(2);
+    h.shot("sdf-cube-01-face-hover");
+    h.click(top);
+    h.steps(2);
+    eprintln!("face picked: {:?}", h.st.sdf_face());
+    h.shot("sdf-cube-02-face-top");
+    // its arrow dragged 6 mm up (the Cube's Y)
+    let (a, b) = handle(h, Handle::SdfMove).expect("the arrow");
+    let grab = a + (b - a) * 0.7;
+    let (pg, pt) = (h.screen_of(grab), h.screen_of(grab + Vec3::Y * 6.0));
+    h.drag(pg, pt, 10, false);
+    h.steps(1);
+    h.shot("sdf-cube-03-move-live");
+    h.press(pt, false);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.shot("sdf-cube-04-moved");
+    // its square dragged half way in: the top scaled to 50 %
+    let (mid, sq) = handle(h, Handle::SdfScale).expect("the square");
+    let (ps, pt) = (h.screen_of(sq), h.screen_of(mid + (sq - mid) * 0.5));
+    h.drag(ps, pt, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.shot("sdf-cube-05-scaled");
+    // the front face pulled out 5 mm along Z
+    let front = h.screen_of(world(h, Vec3::new(6.0, -4.0, 12.0)));
+    h.click(front);
+    h.steps(2);
+    let (a, b) = handle(h, Handle::SdfMove).expect("the front's arrow");
+    let grab = a + (b - a) * 0.7;
+    let (pg, pt) = (h.screen_of(grab), h.screen_of(grab + Vec3::Z * 5.0));
+    h.drag(pg, pt, 10, true);
+    h.st.sdf_settle();
+    h.steps(2);
+    eprintln!("cage: {:?}", h.st.sdf_cube().and_then(|c| c.2.cage));
+    h.shot("sdf-cube-06-front");
+    // Edge mode: the top / front edge picked, its dot dragged 3 mm in
+    h.key_now(Key::Num2);
+    h.steps(2);
+    let (_, _, sh, m) = h.st.sdf_cube().unwrap();
+    let pl = nurbs_app::sdf_cage::planes_of(&sh);
+    let [ea, eb] = forme_core::cage::edge_ends(&pl, 0).unwrap();
+    let em = m.transform_point3((ea + eb) * 0.5);
+    h.move_to(h.screen_of(em));
+    h.steps(2);
+    h.shot("sdf-cube-07-edge-hover");
+    h.click(h.screen_of(em));
+    h.steps(2);
+    eprintln!("edge picked: {:?} ({})", h.st.sdf_edge(), h.st.sdf_edge().map(forme_core::cage::edge_name).unwrap_or_default());
+    let inward = m.transform_vector3(forme_core::cage::edge_inward(&pl, 0)).normalize();
+    let (pa, pt) = (h.screen_of(em), h.screen_of(em + inward * 3.0));
+    h.drag(pa, pt, 10, false);
+    h.steps(1);
+    h.shot("sdf-cube-08-bevel-live");
+    h.press(pt, false);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.shot("sdf-cube-09-bevel");
+    // a vertical edge (front / right), chamfered: Ctrl held while dragged
+    let e = forme_core::cage::edge_between(0, 4).unwrap();
+    let [ea, eb] = forme_core::cage::edge_ends(&pl, e).unwrap();
+    let em = m.transform_point3((ea + eb) * 0.5);
+    h.click(h.screen_of(em));
+    h.steps(2);
+    // seen almost end on from here: the pointer's travel on screen sizes it
+    let pa = h.screen_of(em);
+    let pt = pa + egui::vec2(-36.0, -10.0);
+    h.press(pa, true);
+    h.hold(Modifiers::CTRL);
+    for i in 1..=10 {
+        h.move_to(pa + (pt - pa) * (i as f32 / 10.0));
+    }
+    h.steps(1);
+    h.shot("sdf-cube-10-chamfer-live");
+    h.press(pt, false);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(2);
+    eprintln!("edges: {:?}", h.st.sdf_cube().map(|c| (0..12).map(|k| c.2.edge_radius(k)).collect::<Vec<_>>()));
+    h.shot("sdf-cube-11-chamfer");
+    // Ctrl + Z twice: the chamfer, then the bevel gone
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::Z);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(2);
+    eprintln!("after undo: {:?}", h.st.sdf_cube().map(|c| (0..12).map(|k| c.2.edge_radius(k)).collect::<Vec<_>>()));
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::Y);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    // Object mode, the whole shape; then raymarched
+    h.key_now(Key::Num4);
+    h.steps(2);
+    h.st.camera.yaw += 0.5;
+    h.steps(2);
+    h.shot("sdf-cube-12-object");
+    h.st.settings.sdf_raymarch = true;
+    h.steps(3);
+    h.shot("sdf-cube-13-raymarch");
+    h.st.settings.sdf_raymarch = false;
+}
+
 fn sdf_tab(h: &mut Harness) {
     use egui::Key;
     use nurbs_app::state::{GizmoMode, Handle};
@@ -12857,14 +16400,14 @@ fn studio_lamp(h: &mut Harness) {
     );
     d.add_round(2.0, false, vec![EdgeRef { faces: [tag(lantern, 2), tag(lantern, 4)], at: at(0.0, 46.0, 15.0) }]);
     for (sub, p) in [(4u16, at(0.0, 22.0, 15.0)), (0, at(15.0, 22.0, 0.0)), (1, at(-15.0, 22.0, 0.0))] {
-        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: tag(lantern, sub), at: p }, inset: 5.0, depth: -3.0, keep: false });
+        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: tag(lantern, sub), at: p }, inset: 5.0, depth: -3.0, keep: false, draft: 0.0 });
     }
     // the Stand: a disc, its rim rounded and a post pulled up from its top
     let so = DVec3::new(-220.0, 0.0, 140.0);
     let stand = d.add(Op::Add, Prim::Cylinder { radius: 18.0, height: 6.0 }, so, DQuat::IDENTITY);
     d.feature_mut(stand).unwrap().name = "Stand".into();
     d.add_round(2.0, false, vec![EdgeRef { faces: [tag(stand, 0), tag(stand, 1)], at: so + DVec3::new(18.0, 6.0, 0.0) }]);
-    d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: tag(stand, 1), at: so + DVec3::new(0.0, 6.0, 0.0) }, inset: 10.0, depth: 14.0, keep: false });
+    d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: tag(stand, 1), at: so + DVec3::new(0.0, 6.0, 0.0) }, inset: 10.0, depth: 14.0, keep: false, draft: 0.0 });
     h.reset(d, "Bean lamp");
     h.st.touch.on = true;
     h.st.manual_only = true;
@@ -13285,4 +16828,3263 @@ fn ipad(h: &mut Harness) {
     h.shot("ipad/ipad-14-sdf");
     h.size = w0;
     h.ppp = p0;
+}
+
+// ---------------------------------------------------------------------
+// A pistol modelled in the Poly tab the box-modelling way (Romain 29 nov.:
+// "une modélisation polygonale de test… comme on vient de faire avec
+// NURBS mais dans l'espace Polygonale"): keys and pointer events only,
+// each gesture logged with the mesh's topology checked.
+
+/// The first Poly mesh of the document: its points (world) and faces.
+fn pgun_mesh(h: &Harness) -> Option<(nurbs_kernel::FeatureId, Vec<Vec3>, Vec<Vec<u32>>)> {
+    let f = h.st.doc.features.iter().find(|f| f.mesh.as_ref().map(|m| m.kind == nurbs_kernel::mesh::MeshKind::Poly).unwrap_or(false))?;
+    Some((f.id, nurbs_app::meshes::world_points(f), f.mesh.as_ref()?.faces.clone()))
+}
+
+/// What is wrong with a polygon mesh's topology (empty: nothing).
+fn pgun_check(pts: &[Vec3], faces: &[Vec<u32>]) -> (String, usize) {
+    use std::collections::HashMap;
+    let mut directed: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut undirected: HashMap<(u32, u32), usize> = HashMap::new();
+    let (mut degenerate, mut short, mut flat_bad) = (0, 0, 0);
+    let mut vol = 0.0f64;
+    let size = {
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for p in pts {
+            lo = lo.min(*p);
+            hi = hi.max(*p);
+        }
+        (hi - lo).length().max(1e-3)
+    };
+    let mut used = vec![false; pts.len()];
+    for f in faces {
+        let mut s = f.clone();
+        s.sort();
+        s.dedup();
+        if f.len() < 3 || s.len() != f.len() {
+            degenerate += 1;
+            continue;
+        }
+        let n = nurbs_kernel::mesh::poly_normal(pts, f).normalize_or_zero();
+        let mut area = Vec3::ZERO;
+        for i in 1..f.len() - 1 {
+            let (a, b, c) = (pts[f[0] as usize], pts[f[i] as usize], pts[f[i + 1] as usize]);
+            area += (b - a).cross(c - a);
+            vol += a.as_dvec3().dot(b.as_dvec3().cross(c.as_dvec3())) / 6.0;
+        }
+        if area.length() < 1e-6 * size * size {
+            degenerate += 1;
+        }
+        // a face far from flat (its points off its plane by 2 % of its size)
+        if f.len() > 4 {
+            let c = nurbs_kernel::mesh::poly_centre(pts, f);
+            let r = f.iter().map(|v| (pts[*v as usize] - c).length()).fold(0.0f32, f32::max);
+            let dev = f.iter().map(|v| (pts[*v as usize] - c).dot(n).abs()).fold(0.0f32, f32::max);
+            if dev > 0.02 * r.max(1e-3) + 1e-4 {
+                flat_bad += 1;
+                if std::env::var("FORME_PGUN_BENT").is_ok() {
+                    eprintln!("  bent {}-gon at ({:.2}, {:.2}, {:.2}) size {:.2} off its plane by {:.3}: {:?}", f.len(), c.x, c.y, c.z, r, dev, f.iter().map(|v| { let p = pts[*v as usize]; format!("({:.2},{:.2},{:.2})", p.x, p.y, p.z) }).collect::<Vec<_>>());
+                }
+            }
+        }
+        for i in 0..f.len() {
+            let (a, b) = (f[i], f[(i + 1) % f.len()]);
+            used[a as usize] = true;
+            *directed.entry((a, b)).or_default() += 1;
+            *undirected.entry((a.min(b), a.max(b))).or_default() += 1;
+            if (pts[a as usize] - pts[b as usize]).length() < 1e-4 * size {
+                short += 1;
+            }
+        }
+    }
+    let open = undirected.values().filter(|c| **c == 1).count();
+    let nonman = undirected.values().filter(|c| **c > 2).count();
+    let flips = directed.values().filter(|c| **c > 1).count();
+    let unused = used.iter().filter(|u| !**u).count();
+    let quads = faces.iter().filter(|f| f.len() == 4).count();
+    let tris = faces.iter().filter(|f| f.len() == 3).count();
+    let ngons = faces.iter().filter(|f| f.len() > 4).count();
+    let mut s = format!("{} faces ({} quads, {} tris, {} n-gons), {} points, volume {:.0} mm3", faces.len(), quads, tris, ngons, pts.len(), vol);
+    let mut bad = 0;
+    for (n, what) in [(open, "open edges"), (nonman, "edges of 3+ faces"), (flips, "edges turned the same way twice"), (degenerate, "degenerate faces"), (short, "zero-length edges"), (unused, "points of no face"), (flat_bad, "bent n-gons")] {
+        if n > 0 {
+            s += &format!(", {n} {what}");
+            bad += n;
+        }
+    }
+    if vol <= 0.0 && open == 0 {
+        s += ", turned inside out";
+        bad += 1;
+    }
+    (s, bad)
+}
+
+struct PLog {
+    lines: Vec<String>,
+    n: usize,
+    undo: usize,
+    problems: usize,
+}
+
+impl PLog {
+    /// One gesture done: its line in pgun.txt and a shot. `change`: the
+    /// gesture should have made one undo step; `open_ok`: open edges are
+    /// expected (faces deleted).
+    fn note(&mut self, h: &mut Harness, what: &str, shot: &str, change: bool, open_ok: bool) {
+        h.steps(3);
+        self.n += 1;
+        let labels = h.st.undo_labels();
+        let made = labels.len() > self.undo;
+        let top = labels.last().cloned().unwrap_or_default();
+        self.undo = labels.len();
+        let (topo, bad) = match pgun_mesh(h) {
+            Some((_, p, f)) => pgun_check(&p, &f),
+            None => ("no Poly mesh".into(), 1),
+        };
+        let toast = h.st.toast.as_ref().filter(|t| t.until > h.st.now).map(|t| format!(" | toast{}: {}", if t.warn { " WARN" } else { "" }, t.text)).unwrap_or_default();
+        let bad = if open_ok && topo.contains("open edges") && !topo.contains("edges of 3+") { 0 } else { bad };
+        let wrong = bad > 0 || (change && !made) || toast.contains("WARN");
+        if wrong {
+            self.problems += 1;
+        }
+        let sel = h.st.poly_sel.as_ref().map(|s| format!(" | picked {}v {}e {}f", s.verts.len(), s.edges.len(), s.faces.len())).unwrap_or_default();
+        let line = format!("{}{:02} {} | {} | undo: {}{}{}", if wrong { "!! " } else { "" }, self.n, what, topo, if made { top } else { "(none)".into() }, sel, toast);
+        eprintln!("PGUN {line}");
+        self.lines.push(line);
+        h.shot(&format!("pgun/{:02}-{shot}", self.n));
+    }
+}
+
+/// The screen point of the move gizmo's arrow `axis` (0 X, 1 Y, 2 Z),
+/// found by the view's own hit test along its line.
+fn pgun_arrow(h: &mut Harness, axis: usize) -> Option<Pos2> {
+    use nurbs_app::state::Handle;
+    h.steps(2);
+    let pivot = h.st.pivot()?.as_vec3();
+    let c = h.screen_of(pivot);
+    let d = h.screen_of(pivot + Vec3::AXES[axis] * 1.0) - c;
+    let d = d / d.length().max(1e-6);
+    for i in 4..200 {
+        let p = c + d * i as f32;
+        if nurbs_app::viewport::handle_at(&h.st, p) == Some(Handle::Axis(axis)) {
+            return Some(p + d * 6.0);
+        }
+    }
+    None
+}
+
+/// The arrow dragged by `mm` along its axis (the pointer moved on screen
+/// as that many millimetres there).
+fn pgun_move(h: &mut Harness, axis: usize, mm: f32) -> bool {
+    let Some(a) = pgun_arrow(h, axis) else { return false };
+    let pivot = h.st.pivot().unwrap().as_vec3();
+    let d = h.screen_of(pivot + Vec3::AXES[axis] * mm) - h.screen_of(pivot);
+    h.move_to(a);
+    h.steps(2);
+    h.drag(a, a + d, 14, true);
+    h.steps(2);
+    true
+}
+
+/// The face of the Poly mesh whose centre is nearest `at` among those
+/// facing `n`: its centre.
+fn pgun_face(h: &Harness, at: Vec3, n: Vec3) -> Option<Vec3> {
+    let (_, p, f) = pgun_mesh(h)?;
+    f.iter()
+        .filter(|q| nurbs_kernel::mesh::poly_normal(&p, q).dot(n) > 0.8)
+        .map(|q| nurbs_kernel::mesh::poly_centre(&p, q))
+        .min_by(|a, b| (*a - at).length().total_cmp(&(*b - at).length()))
+}
+
+/// The edge of the Poly mesh whose middle is nearest `at`: its ends.
+fn pgun_edge(h: &Harness, at: Vec3) -> Option<(Vec3, Vec3)> {
+    let (_, p, f) = pgun_mesh(h)?;
+    let mut best: Option<(f32, Vec3, Vec3)> = None;
+    for q in &f {
+        for i in 0..q.len() {
+            let (a, b) = (p[q[i] as usize], p[q[(i + 1) % q.len()] as usize]);
+            let d = ((a + b) * 0.5 - at).length();
+            if best.map(|x| d < x.0).unwrap_or(true) {
+                best = Some((d, a, b));
+            }
+        }
+    }
+    best.map(|x| (x.1, x.2))
+}
+
+fn pgun_vertex(h: &Harness, at: Vec3) -> Option<Vec3> {
+    let (_, p, _) = pgun_mesh(h)?;
+    p.iter().copied().min_by(|a, b| (*a - at).length().total_cmp(&(*b - at).length()))
+}
+
+fn pgun_cam(h: &mut Harness, target: Vec3, yaw: f32, pitch: f32, dist: f32) {
+    h.st.camera.target = target;
+    h.st.camera.yaw = yaw;
+    h.st.camera.pitch = pitch;
+    h.st.camera.dist = dist;
+    h.steps(3);
+}
+
+fn pgun(h: &mut Harness) {
+    use egui::Key;
+    let upto: usize = std::env::var("FORME_PGUN_UPTO").ok().and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
+    let mut log = PLog { lines: vec![], n: 0, undo: 0, problems: 0 };
+    h.reset(Doc::default(), "Poly gun");
+    h.key(Key::F3);
+    h.steps(2);
+    pgun_cam(h, Vec3::new(0.0, 10.0, 0.0), 0.45, 0.32, 200.0);
+    log.undo = h.st.undo_labels().len();
+    macro_rules! stop {
+        () => {
+            if log.n >= upto {
+                return pgun_end(h, log);
+            }
+        };
+    }
+    // 1. a cube, 20 mm, on the view's target
+    h.key(Key::B);
+    h.steps(2);
+    pgun_cam(h, Vec3::new(20.0, 5.0, 0.0), 0.45, 0.32, 200.0);
+    log.note(h, "B: a Poly cube", "cube", true, false);
+    stop!();
+    // 2. the receiver: its +X face moved 40 along X (Face mode, W)
+    h.key(Key::Num3);
+    h.key(Key::W);
+    let c = pgun_face(h, Vec3::new(10.0, 10.0, 0.0), Vec3::X).unwrap();
+    h.click(h.screen_of(c));
+    let ok = pgun_move(h, 0, 40.0);
+    log.note(h, &format!("Face mode, the +X face picked, its X arrow dragged 40 mm{}", if ok { "" } else { " (ARROW NOT FOUND)" }), "front-out", true, false);
+    stop!();
+    // 3. thinner: the +Z face moved in by 4, the -Z face by 4
+    let c = pgun_face(h, Vec3::new(30.0, 10.0, 10.0), Vec3::Z).unwrap();
+    h.click(h.screen_of(c));
+    pgun_move(h, 2, -4.0);
+    log.note(h, "the +Z face moved -4 along Z", "side-in", true, false);
+    stop!();
+    pgun_cam(h, Vec3::new(20.0, 5.0, 0.0), 0.45 + std::f32::consts::PI, 0.32, 200.0);
+    let c = pgun_face(h, Vec3::new(30.0, 10.0, -10.0), -Vec3::Z).unwrap();
+    h.click(h.screen_of(c));
+    pgun_move(h, 2, 4.0);
+    log.note(h, "seen from the back, the -Z face moved +4", "back-in", true, false);
+    stop!();
+    // 4. loops across the length: the Cut tool, Ctrl + click on the top
+    // front edge at x = -1, 13 and 28
+    pgun_cam(h, Vec3::new(20.0, 5.0, 0.0), 0.45, 0.32, 200.0);
+    h.key(Key::K);
+    h.hold(Modifiers::CTRL);
+    for x in [-1.0, 13.0, 28.0] {
+        let p = h.screen_of(Vec3::new(x, 20.0, 6.0));
+        h.move_to(p);
+        h.steps(2);
+        h.click(p);
+    }
+    h.hold(Modifiers::NONE);
+    h.key(Key::Enter);
+    log.note(h, "K, Ctrl + click on the top front edge at x -1, 13, 28: three loops", "loops", true, false);
+    stop!();
+    // 5. Ctrl + R on the front vertical edge, the pointer low on it
+    h.hold(Modifiers::CTRL);
+    h.key(Key::R);
+    h.hold(Modifiers::NONE);
+    let p = h.screen_of(Vec3::new(50.0, 5.0, 6.0));
+    h.move_to(p);
+    h.steps(2);
+    h.click(p);
+    let ys: Vec<String> = pgun_mesh(h).map(|(_, p, _)| p.iter().filter(|v| (v.x - 50.0).abs() < 0.01 && (v.z - 6.0).abs() < 0.01).map(|v| format!("{:.1}", v.y)).collect()).unwrap_or_default();
+    log.note(h, &format!("Ctrl + R, a click on the front's vertical edge at y = 5: points on that edge now at y {}", ys.join(", ")), "loop-r", true, false);
+    stop!();
+    // 6. the grip: seen from below, the bottom face between x -1 and 13
+    // extruded down 36 (Ctrl + E, the pointer down, a click)
+    pgun_cam(h, Vec3::new(10.0, -10.0, 0.0), 0.55, -0.35, 220.0);
+    h.key(Key::Num3);
+    let c = pgun_face(h, Vec3::new(6.0, 0.0, 0.0), -Vec3::Y).unwrap();
+    h.click(h.screen_of(c));
+    let a = h.screen_of(c);
+    let b = h.screen_of(c - Vec3::Y * 36.0);
+    h.move_to(a);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::E);
+    h.hold(Modifiers::NONE);
+    for i in 1..=12 {
+        h.move_to(a + (b - a) * (i as f32 / 12.0));
+    }
+    h.click(b);
+    let low = pgun_mesh(h).map(|(_, p, _)| p.iter().map(|v| v.y).fold(f32::MAX, f32::min)).unwrap_or(0.0);
+    log.note(h, &format!("from below, the bottom face at x -1..13 extruded down by Ctrl + E: lowest point y {low:.2}"), "grip", true, false);
+    stop!();
+    // 7. its bottom face moved back 10 along X (a slanted grip)
+    let c = pgun_face(h, Vec3::new(6.0, low, 0.0), -Vec3::Y).unwrap();
+    h.click(h.screen_of(c));
+    pgun_move(h, 0, -10.0);
+    log.note(h, "the grip's bottom face moved -10 along X", "grip-slant", true, false);
+    stop!();
+    // 8. a loop round the grip: Ctrl + R on its front edge
+    let (e0, e1) = pgun_edge(h, Vec3::new(8.0, -18.0, 6.0)).unwrap();
+    h.hold(Modifiers::CTRL);
+    h.key(Key::R);
+    h.hold(Modifiers::NONE);
+    let p = h.screen_of((e0 + e1) * 0.5);
+    h.move_to(p);
+    h.steps(2);
+    h.click(p);
+    log.note(h, "Ctrl + R on the grip's front edge: a loop round the grip", "grip-loop", true, false);
+    stop!();
+    // 9. the trigger: the bottom face at x 13..28 inset (I, the pointer in)
+    // then extruded down 9
+    h.key(Key::Num3);
+    let c = pgun_face(h, Vec3::new(20.5, 0.0, 0.0), -Vec3::Y).unwrap();
+    h.click(h.screen_of(c));
+    let cs = h.screen_of(c);
+    h.move_to(cs + vec2(110.0, 0.0));
+    h.key(Key::I);
+    for i in 1..=8 {
+        h.move_to(cs + vec2(110.0 - 50.0 * i as f32 / 8.0, 0.0));
+    }
+    h.click(cs + vec2(60.0, 0.0));
+    log.note(h, "the bottom face at x 13..28 inset by I", "trigger-inset", true, false);
+    stop!();
+    let a = h.screen_of(c);
+    let b = h.screen_of(c - Vec3::Y * 9.0);
+    h.move_to(a);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::E);
+    h.hold(Modifiers::NONE);
+    for i in 1..=8 {
+        h.move_to(a + (b - a) * (i as f32 / 8.0));
+    }
+    h.click(b);
+    log.note(h, "the inset face extruded down 9: the trigger", "trigger", true, false);
+    stop!();
+    // 10. the barrel: the upper front face inset then pulled 30 along X
+    pgun_cam(h, Vec3::new(40.0, 10.0, 0.0), 0.9, 0.25, 200.0);
+    let c = pgun_face(h, Vec3::new(50.0, 15.0, 0.0), Vec3::X).unwrap();
+    h.click(h.screen_of(c));
+    let cs = h.screen_of(c);
+    h.move_to(cs + vec2(90.0, 0.0));
+    h.key(Key::I);
+    for i in 1..=8 {
+        h.move_to(cs + vec2(90.0 - 30.0 * i as f32 / 8.0, 0.0));
+    }
+    h.click(cs + vec2(60.0, 0.0));
+    let a = h.screen_of(c);
+    let b = h.screen_of(c + Vec3::X * 30.0);
+    h.move_to(a);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::E);
+    h.hold(Modifiers::NONE);
+    for i in 1..=12 {
+        h.move_to(a + (b - a) * (i as f32 / 12.0));
+    }
+    h.click(b);
+    let front = pgun_mesh(h).map(|(_, p, _)| p.iter().map(|v| v.x).fold(f32::MIN, f32::max)).unwrap_or(0.0);
+    log.note(h, &format!("the upper front face inset (I) then extruded along X (Ctrl + E): front at x {front:.2}"), "barrel", true, false);
+    stop!();
+    // 11. the bore: the barrel's tip inset then pushed in 20
+    let c = pgun_face(h, Vec3::new(front, 15.0, 0.0), Vec3::X).unwrap();
+    h.click(h.screen_of(c));
+    let cs = h.screen_of(c);
+    h.move_to(cs + vec2(70.0, 0.0));
+    h.key(Key::I);
+    for i in 1..=8 {
+        h.move_to(cs + vec2(70.0 - 30.0 * i as f32 / 8.0, 0.0));
+    }
+    h.click(cs + vec2(40.0, 0.0));
+    let a = h.screen_of(c);
+    let b = h.screen_of(c - Vec3::X * 20.0);
+    h.move_to(a);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::E);
+    h.hold(Modifiers::NONE);
+    for i in 1..=12 {
+        h.move_to(a + (b - a) * (i as f32 / 12.0));
+    }
+    h.click(b);
+    log.note(h, "the barrel's tip inset then pushed in 20 (the bore)", "bore", true, false);
+    stop!();
+    // 12. the rail: the top face at x 28..50 inset, pulled up 3
+    pgun_cam(h, Vec3::new(30.0, 10.0, 0.0), 0.45, 0.55, 200.0);
+    let c = pgun_face(h, Vec3::new(39.0, 20.0, 0.0), Vec3::Y).unwrap();
+    h.click(h.screen_of(c));
+    let cs = h.screen_of(c);
+    h.move_to(cs + vec2(120.0, 0.0));
+    h.key(Key::I);
+    for i in 1..=8 {
+        h.move_to(cs + vec2(120.0 - 40.0 * i as f32 / 8.0, 0.0));
+    }
+    h.click(cs + vec2(80.0, 0.0));
+    let a = h.screen_of(c);
+    let b = h.screen_of(c + Vec3::Y * 3.0);
+    h.move_to(a);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::E);
+    h.hold(Modifiers::NONE);
+    for i in 1..=8 {
+        h.move_to(a + (b - a) * (i as f32 / 8.0));
+    }
+    h.click(b);
+    log.note(h, "the top face at x 28..50 inset and pulled up 3 (the rail)", "rail", true, false);
+    stop!();
+    // 13. a slot panel on the flank: the Cut tool across the +Z face at
+    // x 28..50, from the top-loop edge to the bottom one, twice
+    pgun_cam(h, Vec3::new(30.0, 10.0, 0.0), 0.2, 0.15, 170.0);
+    h.key(Key::K);
+    for y in [20.0f32, 5.0] {
+        let p = h.screen_of(Vec3::new(33.0, y, 6.0));
+        h.move_to(p);
+        h.steps(2);
+        h.click(p);
+    }
+    h.key(Key::Enter);
+    log.note(h, "K: two clicks on the flank's top edge and the loop at y 5, at x 33, Enter: a cut across the face", "cut", true, false);
+    stop!();
+    // 14. the receiver's back top edge bevelled: Edge mode, click, Ctrl + B,
+    // the pointer to the right, 3 segments, a click
+    pgun_cam(h, Vec3::new(10.0, 10.0, 0.0), -0.6, 0.35, 200.0);
+    h.key(Key::Q);
+    h.key(Key::Num2);
+    let (e0, e1) = pgun_edge(h, Vec3::new(-10.0, 20.0, 0.0)).unwrap();
+    let p = h.screen_of((e0 + e1) * 0.5);
+    h.click(p);
+    h.move_to(p);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::B);
+    h.hold(Modifiers::NONE);
+    for i in 1..=10 {
+        h.move_to(p + vec2(6.0 * i as f32, 0.0));
+    }
+    h.key(Key::CloseBracket);
+    h.key(Key::CloseBracket);
+    h.steps(2);
+    h.click(p + vec2(60.0, 0.0));
+    log.note(h, "Edge mode, the back top edge picked, Ctrl + B, the pointer 60 points right, ] twice, a click", "bevel-back", true, false);
+    stop!();
+    // 15. the receiver's two top long edges and the back's bevelled run: the
+    // top front edge and the top rear edge picked with Shift, Ctrl + B
+    pgun_cam(h, Vec3::new(20.0, 10.0, 0.0), 0.45, 0.45, 200.0);
+    h.key(Key::Num2);
+    let (e0, e1) = pgun_edge(h, Vec3::new(5.0, 20.0, 6.0)).unwrap();
+    let p0 = h.screen_of((e0 + e1) * 0.5);
+    h.click(p0);
+    let (e0, e1) = pgun_edge(h, Vec3::new(20.0, 20.0, 6.0)).unwrap();
+    h.hold(Modifiers::SHIFT);
+    h.click(h.screen_of((e0 + e1) * 0.5));
+    h.hold(Modifiers::NONE);
+    h.move_to(p0);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::B);
+    h.hold(Modifiers::NONE);
+    for i in 1..=8 {
+        h.move_to(p0 + vec2(5.0 * i as f32, 0.0));
+    }
+    h.click(p0 + vec2(40.0, 0.0));
+    log.note(h, "two pieces of the top front edge (x -1..13, 13..28) picked with Shift, Ctrl + B: their bevel meets the back's", "bevel-top", true, false);
+    stop!();
+    // 16. the muzzle: the barrel's ring face (Face mode) chamfered
+    pgun_cam(h, Vec3::new(60.0, 12.0, 0.0), 1.0, 0.2, 150.0);
+    h.key(Key::Num3);
+    let c = pgun_face(h, Vec3::new(front, 18.0, 0.0), Vec3::X).unwrap();
+    let cp = h.screen_of(c);
+    h.click(cp);
+    h.move_to(cp);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::B);
+    h.hold(Modifiers::NONE);
+    h.key(Key::C);
+    for i in 1..=6 {
+        h.move_to(cp + vec2(4.0 * i as f32, 0.0));
+    }
+    h.click(cp + vec2(24.0, 0.0));
+    log.note(h, "Face mode, a muzzle face picked, Ctrl + B, C (rounded), the pointer right, a click", "muzzle", true, false);
+    pgun_cam(h, Vec3::new(front, 15.0, 0.0), 1.1, 0.35, 45.0);
+    h.shot(&format!("pgun/{:02}b-muzzle-close", log.n));
+    stop!();
+    // 17. a vertex: the grip's back bottom corner pulled back 4
+    pgun_cam(h, Vec3::new(5.0, -15.0, 0.0), 0.45, -0.1, 200.0);
+    h.key(Key::Num1);
+    let v = pgun_vertex(h, Vec3::new(-11.0, -36.0, 6.0)).unwrap();
+    h.click(h.screen_of(v));
+    h.key(Key::W);
+    pgun_move(h, 0, -4.0);
+    log.note(h, &format!("Vertex mode, W, the grip's back bottom corner ({:.1}, {:.1}, {:.1}) pulled -4 along X", v.x, v.y, v.z), "vertex", true, false);
+    stop!();
+    // two faces apart inset together then pushed in (vents)
+    pgun_cam(h, Vec3::new(10.0, 3.0, 0.0), 0.3, 0.15, 160.0);
+    h.key(Key::Num3);
+    let c1 = pgun_face(h, Vec3::new(-5.5, 2.5, 6.0), Vec3::Z).unwrap();
+    let c2 = pgun_face(h, Vec3::new(20.5, 2.5, 6.0), Vec3::Z).unwrap();
+    h.click(h.screen_of(c1));
+    h.hold(Modifiers::SHIFT);
+    h.click(h.screen_of(c2));
+    h.hold(Modifiers::NONE);
+    let cs = h.screen_of(c2);
+    h.move_to(cs + vec2(80.0, 0.0));
+    h.key(Key::I);
+    for i in 1..=8 {
+        h.move_to(cs + vec2(80.0 - 40.0 * i as f32 / 8.0, 0.0));
+    }
+    h.click(cs + vec2(40.0, 0.0));
+    let a = h.screen_of(c2);
+    let b = h.screen_of(c2 - Vec3::Z * 1.5);
+    h.move_to(a);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::E);
+    h.hold(Modifiers::NONE);
+    let b = a + (b - a).normalized() * 40.0;
+    for i in 1..=8 {
+        h.move_to(a + (b - a) * (i as f32 / 8.0));
+    }
+    h.click(b);
+    log.note(h, "two flank faces apart picked (click, Shift + click), I, then Ctrl + E inwards: two vents", "vents", true, false);
+    stop!();
+    // the grip's front vertical edges rounded: Edge mode, both picked,
+    // Ctrl + B, C (rounded), ] twice (3 segments), a click
+    pgun_cam(h, Vec3::new(5.0, -18.0, 0.0), 0.9, 0.1, 170.0);
+    h.key(Key::Num2);
+    let mut first = true;
+    for z in [6.0f32, -6.0] {
+        if let Some((e0, e1)) = pgun_edge(h, Vec3::new(10.0, -27.0, z)) {
+            let p = h.screen_of((e0 + e1) * 0.5);
+            if !first {
+                h.hold(Modifiers::SHIFT);
+            }
+            h.click(p);
+            h.hold(Modifiers::NONE);
+            first = false;
+        }
+    }
+    let p0 = h.screen_of(Vec3::new(8.0, -27.0, 6.0));
+    h.move_to(p0);
+    h.hold(Modifiers::CTRL);
+    h.key(Key::B);
+    h.hold(Modifiers::NONE);
+    if h.st.poly_bevel.as_ref().map(|b| b.chamfer).unwrap_or(false) {
+        h.key(Key::C);
+    }
+    h.key(Key::CloseBracket);
+    h.key(Key::CloseBracket);
+    for i in 1..=8 {
+        h.move_to(p0 + vec2(4.0 * i as f32, 0.0));
+    }
+    h.click(p0 + vec2(32.0, 0.0));
+    let picked = h.st.poly_bevel.as_ref().map(|b| format!("{} edges, {} mm, {} segments, {}", b.edges.len(), crate_fmt(b.made), b.segments, if b.chamfer { "chamfer" } else { "rounded" })).unwrap_or_default();
+    log.note(h, &format!("Edge mode, the grip's two lower front edges picked, Ctrl + B, rounded, 3 segments, a click ({picked})"), "grip-round", true, false);
+    stop!();
+    // a loop round the grip through its rounded edges
+    let (e0, e1) = pgun_edge(h, Vec3::new(-9.0, -27.0, 6.0)).unwrap();
+    h.hold(Modifiers::CTRL);
+    h.key(Key::R);
+    h.hold(Modifiers::NONE);
+    let p = h.screen_of(e0.lerp(e1, 0.3));
+    h.move_to(p);
+    h.steps(2);
+    h.shot(&format!("pgun/{:02}b-loop-preview", log.n));
+    h.click(p);
+    log.note(h, "Ctrl + R on the grip's lower back edge: a loop round the grip through the rounded rows", "grip-loop2", true, false);
+    stop!();
+    // 18. a face deleted (the ejection port) then undone
+    pgun_cam(h, Vec3::new(20.0, 10.0, 0.0), 0.3, 0.3, 200.0);
+    h.key(Key::Num3);
+    let c = pgun_face(h, Vec3::new(20.5, 15.0, 6.0), Vec3::Z).unwrap();
+    h.click(h.screen_of(c));
+    h.key(Key::Delete);
+    log.note(h, "a flank face picked, Delete", "deleted", true, true);
+    stop!();
+    h.hold(Modifiers::CTRL);
+    h.key(Key::Z);
+    h.hold(Modifiers::NONE);
+    log.undo = h.st.undo_labels().len();
+    log.note(h, "Ctrl + Z: the face back", "undone", false, false);
+    stop!();
+    // 19. the smooth preview (Alt + S), Object mode
+    h.key(Key::Num4);
+    h.hold(Modifiers::ALT);
+    h.key(Key::S);
+    h.hold(Modifiers::NONE);
+    log.note(h, "Object mode, Alt + S: the smooth preview", "smooth", false, false);
+    stop!();
+    h.hold(Modifiers::ALT);
+    h.key(Key::S);
+    h.hold(Modifiers::NONE);
+    // the rail's SUBDIVIDE card (Catmull-Clark once), then undone
+    h.click(pos2(1507.0, 504.0));
+    log.note(h, "the rail's SUBDIVIDE card", "subdivided", true, false);
+    stop!();
+    h.hold(Modifiers::CTRL);
+    h.key(Key::Z);
+    h.hold(Modifiers::NONE);
+    log.undo = h.st.undo_labels().len();
+    // 20. the whole thing from three sides
+    h.st.selection.clear();
+    h.st.poly_sel = None;
+    pgun_cam(h, Vec3::new(25.0, -5.0, 0.0), 0.45, 0.3, 230.0);
+    log.note(h, "Q, nothing picked: the gun", "final-front", false, false);
+    pgun_cam(h, Vec3::new(25.0, -5.0, 0.0), 0.45 + std::f32::consts::PI, 0.3, 230.0);
+    log.note(h, "seen from the other side", "final-back", false, false);
+    pgun_cam(h, Vec3::new(25.0, -5.0, 0.0), 0.8, -0.45, 230.0);
+    log.note(h, "seen from below", "final-below", false, false);
+    pgun_end(h, log);
+}
+
+fn crate_fmt(x: f32) -> String {
+    format!("{x:.2}")
+}
+
+fn pgun_end(h: &mut Harness, log: PLog) {
+    let text = format!("{}\n{} gestures, {} with a problem\nundo: {:?}\n", log.lines.join("\n"), log.n, log.problems, h.st.undo_labels());
+    std::fs::write(format!("{}/pgun.txt", h.out), &text).ok();
+    eprintln!("PGUN {} gestures, {} with a problem", log.n, log.problems);
+    if let Ok(path) = std::env::var("FORME_SAVE") {
+        std::fs::write(&path, serde_json::to_string(&h.st.doc).unwrap_or_default()).ok();
+    }
+}
+
+/// Forme Poly in the main app's Poly tab (5 Dec. 2026): its objects are the
+/// document's. An old Poly mesh converted, a cube cut live by a cylinder
+/// and bevelled, Ctrl + Z / Y through the document, the Forme tab drawing
+/// them (the tool hidden), the tool moved there, saved and read again.
+fn fpoly_tab(h: &mut Harness) {
+    use egui::Key;
+    use nurbs_app::fpoly::host;
+    use nurbs_app::fpoly::state::{Mode, Prim};
+    h.reset(test_part(), "Poly objects");
+    // a Poly mesh of the tab before, beside the part
+    h.st.add_poly(nurbs_app::poly::PolyShape::Cube);
+    let old = *h.st.selection.last().unwrap();
+    h.st.edit("place", |d| d.feature_mut(old).unwrap().origin = DVec3::new(-50.0, 0.0, 0.0));
+    h.st.camera.target = Vec3::new(10.0, 8.0, 0.0);
+    h.st.camera.dist = 200.0;
+    h.st.camera.yaw = 0.55;
+    h.st.camera.pitch = 0.42;
+    // the navigation sphere on (a common element: in every tab)
+    h.st.settings.nav = true;
+    h.key(Key::F3);
+    h.steps(3);
+    let converted = h.st.doc.feature(old).map(host::is_ngon).unwrap_or(false);
+    eprintln!("fpoly: the old Poly cube converted: {converted}");
+    h.shot("fpoly/01-poly-tab");
+    // the common frame's mode keys (1 Object, 2 Vertex, 3 Edge, 4 Face)
+    for (k, want) in [(Key::Num2, Mode::Vertex), (Key::Num3, Mode::Edge), (Key::Num4, Mode::Face), (Key::Num1, Mode::Object)] {
+        h.key(k);
+        h.steps(1);
+        let m = h.st.fpoly.as_ref().unwrap().mode;
+        eprintln!("fpoly: key {k:?} → {m:?} (app {:?}){}", h.st.sel_mode, if m == want { "" } else { "  !! wrong" });
+    }
+    // a cube and a cylinder through it, Sub, live
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.create_at_origin(Prim::Cube);
+    let cube = p.sel_objs[0];
+    p.checkpoint("Move");
+    p.scene.get_mut(cube).unwrap().base.translate(glam::DVec3::new(50.0, 0.0, 0.0));
+    p.changed();
+    p.create_at_origin(Prim::Cylinder);
+    let cyl = p.sel_objs[0];
+    p.checkpoint("Move");
+    p.scene.get_mut(cyl).unwrap().base.translate(glam::DVec3::new(50.0, -5.0, 0.0));
+    p.changed();
+    p.refresh();
+    h.steps(2);
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.sel_objs = vec![cube, cyl];
+    p.active = Some(cube);
+    p.boolean(forme_poly::Op::Sub);
+    h.steps(2);
+    h.shot("fpoly/02-sub");
+    // its hard edges bevelled
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.sel_objs = vec![cube];
+    p.active = Some(cube);
+    p.set_mode(Mode::Edge);
+    p.select_hard(false);
+    h.steps(1);
+    h.key(Key::B);
+    h.key(Key::Enter);
+    h.steps(2);
+    let bevels = |h: &Harness| h.st.doc.feature(cube).and_then(|f| f.mesh.as_ref()).and_then(|m| m.ngon.as_ref()).map(|n| n.bevels.len()).unwrap_or(0);
+    eprintln!("fpoly: undo list {:?}", h.st.undo_labels());
+    eprintln!("fpoly: bevels on the cube {}", bevels(h));
+    h.shot("fpoly/03-bevel");
+    h.hold(Modifiers::CTRL);
+    h.key(Key::Z);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("fpoly: after Ctrl + Z, bevels {} · edges picked {}", bevels(h), h.st.fpoly.as_ref().unwrap().sel_edges.len());
+    h.shot("fpoly/04-undo");
+    h.hold(Modifiers::CTRL);
+    h.key(Key::Y);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("fpoly: after Ctrl + Y, bevels {}", bevels(h));
+    // the old cube moved by its gizmo's X arrow, at the pointer (W, Object mode)
+    h.key(Key::Num1);
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.sel_objs = vec![old];
+    p.active = Some(old);
+    h.key(Key::W);
+    h.steps(2);
+    let x0 = host::read(&h.st.doc).get(old).map(|o| o.base.pos[0].x).unwrap_or(0.0);
+    let (c, ends) = h.st.fpoly.as_ref().unwrap().gizmo_axes().unwrap();
+    let a = c + (ends[0] - c) * 0.8;
+    let n_undo = h.st.undo_labels().len();
+    h.drag(pos2(a.x, a.y), pos2(a.x + (ends[0] - c).normalize().x * 60.0, a.y + (ends[0] - c).normalize().y * 60.0), 12, true);
+    h.steps(2);
+    let x1 = host::read(&h.st.doc).get(old).map(|o| o.base.pos[0].x).unwrap_or(0.0);
+    eprintln!("fpoly: the old cube dragged on its X arrow: {:.2} mm in the document, {} undo step(s) ({:?})", x1 - x0, h.st.undo_labels().len() - n_undo, h.st.undo_labels().last());
+    h.shot("fpoly/04b-moved");
+    // a bevel face picked: its pop-up
+    h.key(Key::Num4);
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.active = Some(cube);
+    let m = p.mesh_of(cube).unwrap().clone();
+    let e = p.evals.get(&cube).unwrap();
+    let bf = (0..m.faces.len()).find(|&f| e.bevel_of.contains_key(&m.faces[f].id) && m.face_normal(f).y > 0.3 && m.face_normal(f).z > 0.3);
+    if let Some(f) = bf {
+        let at = m.face_centre(f).as_vec3();
+        let q = h.st.fpoly.as_ref().unwrap().view().project(at).unwrap();
+        h.click(pos2(q[0], q[1]));
+        h.steps(2);
+        eprintln!("fpoly: a bevel face clicked: pop-up {:?}", nurbs_app::fpoly::ui::popup_subject(h.st.fpoly.as_ref().unwrap()).map(|x| x.1));
+        h.shot("fpoly/04c-popup");
+    }
+    // every element tagged Common or Poly (Settings › Display)
+    h.st.settings.show_scopes = true;
+    h.steps(2);
+    h.shot("fpoly/04d-scopes");
+    h.st.settings.show_scopes = false;
+    // the Forme tab: the objects drawn with the part, the tool hidden
+    h.key(Key::F1);
+    h.settle();
+    h.shot("fpoly/05-forme-tab");
+    h.st.settings.show_scopes = true;
+    h.steps(2);
+    h.shot("fpoly/05b-forme-scopes");
+    h.st.settings.show_scopes = false;
+    // the tool moved there: the result made again
+    let n0 = h.st.doc.feature(cube).and_then(|f| f.mesh.as_ref()).map(|m| m.verts.len()).unwrap_or(0);
+    h.st.edit("Move", |d| d.feature_mut(cyl).unwrap().origin.z += 6.0);
+    h.steps(3);
+    let n1 = h.st.doc.feature(cube).and_then(|f| f.mesh.as_ref()).map(|m| m.verts.len()).unwrap_or(0);
+    let c0 = h.st.doc.feature(cube).and_then(|f| f.mesh.as_ref()).map(|m| m.ptr());
+    eprintln!("fpoly: tool moved in the Forme tab: the cube's result {n0} → {n1} points ({c0:?})");
+    h.shot("fpoly/06-tool-moved");
+    // saved and read again: the same scene
+    let text = serde_json::to_string(&h.st.doc).unwrap();
+    let back: Doc = serde_json::from_str(&text).unwrap();
+    let (a, b) = (host::read(&h.st.doc), host::read(&back));
+    let same = a.objects.len() == b.objects.len() && a.objects.iter().zip(&b.objects).all(|(x, y)| x.base.pos.len() == y.base.pos.len() && x.base.pos.iter().zip(&y.base.pos).all(|(p, q)| (*p - *q).length() < 1e-9) && x.bools == y.bools && x.bevels.len() == y.bevels.len());
+    eprintln!("fpoly: saved ({} kB) and read again: same scene {same}", text.len() / 1024);
+    h.key(Key::F3);
+    h.steps(3);
+    h.shot("fpoly/07-back-in-poly");
+}
+
+
+// ---- ptools: the Poly tab's Maya tools, by keys and pointer -------------
+
+/// Romain, 5 Dec.: "assure toi que les outils de modélisation polygonale
+/// fonctionnent bien… proche de Maya: Knife (S), Connect (Shift + C), Bevel,
+/// Extrude (Ctrl + E), Quick Edge extrude, Merge (Shift + M), Bridge
+/// (Shift + B), Fill Hole (Shift + A)". Each tool on a cube of its own,
+/// driven by keys and pointer events in the Poly tab; after each gesture a
+/// line in ptools.txt with the mesh's topology checked (open, bad,
+/// degenerate, bent faces), the undo step and the readout, and a shot.
+struct PtLog {
+    lines: Vec<String>,
+    bad: usize,
+    /// The shots' folder ("ptools", "pmaya").
+    dir: &'static str,
+}
+
+fn pt_obj(h: &Harness, obj: u32) -> forme_poly::Mesh {
+    h.st.fpoly.as_ref().unwrap().mesh_of(obj).cloned().unwrap_or_default()
+}
+
+fn pt_screen(h: &Harness, p: DVec3) -> Pos2 {
+    let q = h.st.fpoly.as_ref().unwrap().view().project(p.as_vec3()).unwrap_or([0.0, 0.0]);
+    pos2(q[0], q[1])
+}
+
+impl PtLog {
+    /// One line: what was done, the mesh's state, and whether it is as
+    /// wanted (`closed`: Some(true) must be closed, Some(false) open).
+    fn note(&mut self, h: &mut Harness, what: &str, obj: u32, closed: Option<bool>, shot: &str) {
+        h.steps(2);
+        let m = pt_obj(h, obj);
+        let c = forme_poly::check(&m);
+        let p = h.st.fpoly.as_ref().unwrap();
+        let undo = h.st.undo_labels().last().cloned().unwrap_or_default();
+        let toast = h.st.toast.as_ref().map(|t| format!("{}{}", if t.warn { "WARN " } else { "" }, t.text)).unwrap_or_default();
+        let readout = p.shown_readout().unwrap_or_default().to_string();
+        let mut flags = Vec::new();
+        if c.bad > 0 {
+            flags.push(format!("{} bad edges", c.bad));
+        }
+        if c.degenerate > 0 {
+            flags.push(format!("{} degenerate", c.degenerate));
+        }
+        if c.zero > 0 {
+            flags.push(format!("{} zero-length", c.zero));
+        }
+        if let Some(want) = closed {
+            if want != c.closed() {
+                flags.push(if want { format!("open ({} open edges)", c.open) } else { "closed".into() });
+            }
+        }
+        if closed == Some(true) && m.volume() < 0.0 {
+            flags.push("inside out".into());
+        }
+        let mark = if flags.is_empty() { "  " } else { "!!" };
+        if !flags.is_empty() {
+            self.bad += 1;
+        }
+        let line = format!("{mark} {what}: {c}; mode {:?}, picked {}f {}e {}v; undo «{undo}»; readout «{readout}»; toast «{toast}»{}", p.mode, p.sel_faces.len(), p.sel_edges.len(), p.sel_verts.len(), if flags.is_empty() { String::new() } else { format!(" · {}", flags.join(", ")) });
+        eprintln!("{}: {line}", self.dir);
+        self.lines.push(line);
+        h.shot(&format!("{}/{shot}", self.dir));
+        h.st.toast = None;
+    }
+}
+
+/// A fresh cube at x (20 mm, standing on the ground), picked, the camera on it.
+fn pt_cube(h: &mut Harness, x: f64) -> u32 {
+    use nurbs_app::fpoly::state::Prim;
+    h.key(egui::Key::Num1);
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.create_at_origin(Prim::Cube);
+    let id = p.sel_objs[0];
+    p.checkpoint("Move");
+    p.scene.get_mut(id).unwrap().base.translate(DVec3::new(x, 0.0, 0.0));
+    p.changed();
+    p.refresh();
+    p.active = Some(id);
+    let (lo, hi) = p.mesh_of(id).and_then(|m| m.bounds()).unwrap();
+    let c = (lo + hi) * 0.5;
+    pt_look(h, c.as_vec3(), 150.0, 0.6, 0.5);
+    id
+}
+
+/// The app's camera (the editor takes it each frame).
+fn pt_look(h: &mut Harness, target: Vec3, dist: f32, yaw: f32, pitch: f32) {
+    h.st.camera.target = target;
+    h.st.camera.dist = dist;
+    h.st.camera.yaw = yaw;
+    h.st.camera.pitch = pitch;
+    h.steps(2);
+}
+
+/// The face of the mesh whose normal is nearest `n` (index).
+fn pt_face(m: &forme_poly::Mesh, n: DVec3) -> usize {
+    (0..m.faces.len()).max_by(|&a, &b| m.face_normal(a).dot(n).total_cmp(&m.face_normal(b).dot(n))).unwrap()
+}
+
+/// The edge whose middle is nearest `p`.
+fn pt_edge(m: &forme_poly::Mesh, p: DVec3) -> (u32, u32) {
+    m.edges().into_iter().min_by(|&(a, b), &(c, d)| {
+        let ma = (m.pos[a as usize] + m.pos[b as usize]) * 0.5;
+        let mb = (m.pos[c as usize] + m.pos[d as usize]) * 0.5;
+        (ma - p).length().total_cmp(&(mb - p).length())
+    }).unwrap()
+}
+
+/// A click on a face's middle (Shift: added).
+fn pt_click_face(h: &mut Harness, obj: u32, f: usize, add: bool) -> bool {
+    let m = pt_obj(h, obj);
+    let id = m.faces[f].id;
+    let q = pt_screen(h, m.face_centre(f));
+    h.hold(if add { Modifiers::SHIFT } else { Modifiers::NONE });
+    h.click(q);
+    h.hold(Modifiers::NONE);
+    let ok = h.st.fpoly.as_ref().unwrap().sel_faces.contains(&id);
+    if !ok {
+        eprintln!("ptools: !! the click on face {id} did not pick it");
+    }
+    ok
+}
+
+/// A click on an edge's middle (Shift: added).
+fn pt_click_edge(h: &mut Harness, obj: u32, e: (u32, u32), add: bool) -> bool {
+    let m = pt_obj(h, obj);
+    let q = pt_screen(h, (m.pos[e.0 as usize] + m.pos[e.1 as usize]) * 0.5);
+    h.hold(if add { Modifiers::SHIFT } else { Modifiers::NONE });
+    h.click(q);
+    h.hold(Modifiers::NONE);
+    let k = forme_poly::mesh::ekey(e.0, e.1);
+    let ok = h.st.fpoly.as_ref().unwrap().sel_edges.iter().any(|&(a, b)| forme_poly::mesh::ekey(a, b) == k);
+    if !ok {
+        eprintln!("ptools: !! the click on edge {e:?} did not pick it");
+    }
+    ok
+}
+
+/// A click on a point (Shift: added).
+fn pt_click_vert(h: &mut Harness, obj: u32, v: u32, add: bool) -> bool {
+    let m = pt_obj(h, obj);
+    let q = pt_screen(h, m.pos[v as usize]);
+    h.hold(if add { Modifiers::SHIFT } else { Modifiers::NONE });
+    h.click(q);
+    h.hold(Modifiers::NONE);
+    let ok = h.st.fpoly.as_ref().unwrap().sel_verts.contains(&v);
+    if !ok {
+        eprintln!("ptools: !! the click on point {v} did not pick it");
+    }
+    ok
+}
+
+fn pt_keys(h: &mut Harness, m: Modifiers, k: egui::Key) {
+    h.hold(m);
+    h.key(k);
+    h.hold(Modifiers::NONE);
+    h.steps(1);
+}
+
+/// The middle button dragged across the view (the last operation's size;
+/// Shift: its segments).
+fn pt_mid(h: &mut Harness, dx: f32, shift: bool) {
+    let a = pos2(700.0, 650.0);
+    h.hold(if shift { Modifiers::SHIFT } else { Modifiers::NONE });
+    h.mpress(a, true);
+    for i in 1..=10 {
+        h.move_to(a + egui::vec2(dx * i as f32 / 10.0, 0.0));
+    }
+    h.mpress(a + egui::vec2(dx, 0.0), false);
+    h.hold(Modifiers::NONE);
+    h.steps(1);
+}
+
+/// Shift + drag on the move gizmo's arrow `axis` by `px` points.
+fn pt_gizmo_shift(h: &mut Harness, axis: usize, px: f32) {
+    h.key(egui::Key::W);
+    h.steps(2);
+    let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() else {
+        eprintln!("ptools: !! no gizmo");
+        return;
+    };
+    eprintln!("ptools: gizmo at {c:?}, arrow {axis} to {:?}", ends[axis]);
+    let d = (ends[axis] - c).normalize();
+    let a = c + (ends[axis] - c) * 0.8;
+    h.hold(Modifiers::SHIFT);
+    h.drag(pos2(a.x, a.y), pos2(a.x + d.x * px, a.y + d.y * px), 12, true);
+    h.hold(Modifiers::NONE);
+    h.key(egui::Key::Q);
+    h.steps(1);
+}
+
+/// A marking menu: the right button held at `at` (with `m`), the menu
+/// shown, then let go towards slot `k` (N, NE, E… clockwise).
+fn pm_mark(h: &mut Harness, at: Pos2, m: Modifiers, k: usize, shot: Option<&str>) {
+    h.hold(m);
+    h.rpress(at, true);
+    h.steps(18);
+    // k + 8: shown towards octant k, let go back in the middle (nothing run)
+    let a = (k % 8) as f32 * std::f32::consts::FRAC_PI_4;
+    let mut to = at + egui::vec2(a.sin(), -a.cos()) * 80.0;
+    for i in 1..=6 {
+        h.move_to(at + (to - at) * (i as f32 / 6.0));
+    }
+    if let Some(s) = shot {
+        h.steps(2);
+        h.shot(s);
+    }
+    if k >= 8 {
+        to = at;
+        h.move_to(to);
+    }
+    h.rpress(to, false);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+}
+
+/// Romain's list of 5 Dec., 18 h 37, in the Poly tab by keys and pointer:
+/// the bevel of his img2, Knife loops through pentagons and triangles
+/// (img1), the marking menus, the manipulator (an axis picked then the
+/// middle button, W held for its orientation), V snap, the extrusion's
+/// arrow, Bridge of faces and groups, Target Weld. Each gesture logged
+/// with the mesh's check in `pmaya.txt`, shots `pmaya/NN-…`.
+fn poly_maya(h: &mut Harness) {
+    use egui::Key;
+    h.reset(Doc::default(), "Poly Maya");
+    h.key(Key::F3);
+    h.steps(3);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "pmaya" };
+    let y = DVec3::Y;
+
+    // 1. img2: a post on a cube (its top inset and pulled up), two of the
+    // post's edges meeting at its corner bevelled
+    let o = pt_cube(h, 0.0);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    h.key(Key::I);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 60.0, false);
+    h.key(Key::Enter);
+    log.note(h, "the top inset and pulled up (I, Ctrl + E, middle drag)", o, Some(true), "01-post");
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let tops: Vec<u32> = (0..m.pos.len() as u32).filter(|&v| (m.pos[v as usize].y - hi.y).abs() < 1e-6).collect();
+    let px = tops.iter().map(|&v| m.pos[v as usize].x).fold(f64::MIN, f64::max);
+    let pz = tops.iter().map(|&v| m.pos[v as usize].z).fold(f64::MIN, f64::max);
+    let nx = tops.iter().map(|&v| m.pos[v as usize].x).fold(f64::MAX, f64::min);
+    let top_front = pt_edge(&m, DVec3::new((px + nx) * 0.5, hi.y, pz));
+    let upright = pt_edge(&m, DVec3::new(nx, (hi.y + lo.y + 20.0) * 0.5, pz));
+    pt_click_edge(h, o, top_front, false);
+    pt_click_edge(h, o, upright, true);
+    pt_keys(h, Modifiers::CTRL, Key::B);
+    pt_mid(h, 50.0, false);
+    log.note(h, "Ctrl + B on the post's top front edge and its front left upright (img2), middle drag", o, Some(true), "02-bevel-corner");
+    h.key(Key::Enter);
+
+    // 2. img1: a block chamfered along its right top edge, a Knife loop
+    // from the top's front edge (round through the pentagons)
+    let o = pt_cube(h, 60.0);
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    pt_click_edge(h, o, pt_edge(&m, DVec3::new(hi.x, hi.y, c.z)), false);
+    pt_keys(h, Modifiers::CTRL, Key::B);
+    pt_mid(h, 40.0, false);
+    h.key(Key::Enter);
+    log.note(h, "the right top edge chamfered (Ctrl + B)", o, Some(true), "03-chamfer");
+    let n0 = pt_obj(h, o).faces.len();
+    h.key(Key::S);
+    h.steps(1);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let at = pt_screen(h, DVec3::new(lo.x + (hi.x - lo.x) * 0.3, hi.y, hi.z - 1.0));
+    h.hold(Modifiers::CTRL);
+    h.move_to(at);
+    h.steps(2);
+    h.shot("pmaya/04a-loop-shown");
+    h.click(at);
+    h.hold(Modifiers::NONE);
+    h.key(Key::Enter);
+    log.note(h, &format!("S, Ctrl + click on the top's front edge: a loop round the chamfered block (faces {n0} → {})", pt_obj(h, o).faces.len()), o, Some(true), "04-loop-pentagons");
+
+    // 3. the top cut by a diagonal (two triangles), the loop across it
+    let o = pt_cube(h, 120.0);
+    h.key_now(Key::Num1);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let corner = |x: f64, z: f64| (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - DVec3::new(x, hi.y, z)).length().total_cmp(&(m.pos[b as usize] - DVec3::new(x, hi.y, z)).length())).unwrap();
+    pt_click_vert(h, o, corner(lo.x, lo.z), false);
+    pt_click_vert(h, o, corner(hi.x, hi.z), true);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    log.note(h, "Shift + C on two opposite top corners: the top in two triangles", o, Some(true), "05-diagonal");
+    let n0 = pt_obj(h, o).faces.len();
+    h.key(Key::S);
+    h.steps(1);
+    let at = pt_screen(h, DVec3::new(lo.x + (hi.x - lo.x) * 0.3, hi.y - 1.0, hi.z));
+    h.hold(Modifiers::CTRL);
+    h.move_to(at);
+    h.click(at);
+    h.hold(Modifiers::NONE);
+    h.key(Key::Enter);
+    log.note(h, &format!("S, Ctrl + click on the front face by its top edge: the loop crosses the triangles (faces {n0} → {})", pt_obj(h, o).faces.len()), o, Some(true), "06-loop-triangles");
+
+    // 4. the marking menus: the right button (components), Shift (tools),
+    // Ctrl (conversions); Face picked from the menu
+    let o = pt_cube(h, 180.0);
+    h.key_now(Key::Num4);
+    let m = pt_obj(h, o);
+    let top = pt_face(&m, y);
+    let at = pt_screen(h, m.face_centre(top));
+    pm_mark(h, at, Modifiers::NONE, 4, Some("pmaya/07-menu-select"));
+    log.note(h, "the right button held on the cube, let go down (Face)", o, Some(true), "08-menu-face");
+    pt_click_face(h, o, top, false);
+    pm_mark(h, at, Modifiers::SHIFT, 5 + 8, Some("pmaya/09-menu-tools"));
+    pm_mark(h, at, Modifiers::CTRL, 0, Some("pmaya/10-menu-convert"));
+    log.note(h, "Ctrl + right button, let go up (To Edges)", o, Some(true), "11-menu-to-edges");
+
+    // 5. the manipulator: an arrow clicked stays picked (yellow), then the
+    // middle button anywhere moves along it (Maya)
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let top = pt_face(&m, y);
+    pt_click_face(h, o, top, false);
+    h.key(Key::W);
+    h.steps(2);
+    if let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let a = c + (ends[1] - c) * 0.75;
+        h.click(pos2(a.x, a.y));
+        h.steps(2);
+        h.shot("pmaya/12-axis-picked");
+        let y0 = pt_obj(h, o).bounds().unwrap().1.y;
+        let p = pos2(560.0, 520.0);
+        h.mpress(p, true);
+        for i in 1..=10 {
+            h.move_to(p + egui::vec2(0.0, -6.0 * i as f32));
+        }
+        h.mpress(p + egui::vec2(0.0, -60.0), false);
+        let y1 = pt_obj(h, o).bounds().unwrap().1.y;
+        log.note(h, &format!("the Y arrow clicked, then the middle button dragged up off the gizmo: the top {:+.2} mm", y1 - y0), o, Some(true), "13-axis-mmb");
+    }
+    // W held and a click: the orientation's menu, let go right (Object)
+    if let Some((c, _)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let at = pos2(c.x + 160.0, c.y + 40.0);
+        h.key_hold(Key::W, true);
+        h.steps(2);
+        h.press(at, true);
+        h.steps(18);
+        let to = at + egui::vec2(80.0, 0.0);
+        for i in 1..=6 {
+            h.move_to(at + (to - at) * (i as f32 / 6.0));
+        }
+        h.steps(2);
+        h.shot("pmaya/14-orient-menu");
+        h.press(to, false);
+        h.key_hold(Key::W, false);
+        h.steps(2);
+        let o2 = h.st.fpoly.as_ref().unwrap().orient;
+        eprintln!("pmaya: orientation now {}", o2.name());
+    }
+    // R: the scale's side squares and centre cube; E: the rings
+    h.key(Key::R);
+    h.steps(2);
+    h.shot("pmaya/15-scale");
+    h.key(Key::E);
+    h.steps(2);
+    h.shot("pmaya/16-rotate");
+    h.key(Key::W);
+
+    // 6. V: a point dragged by its free handle snaps onto another point
+    let o = pt_cube(h, 240.0);
+    // set 4 mm beside the cube before (whose top went up 5.5 mm)
+    let prev = h.st.fpoly.as_ref().unwrap().scene.objects.iter().rev().nth(1).map(|ob| ob.id).unwrap();
+    let pm = pt_obj(h, prev);
+    let (_, phi) = pm.bounds().unwrap();
+    {
+        let (lo, _) = pt_obj(h, o).bounds().unwrap();
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.checkpoint("Move");
+        p.scene.get_mut(o).unwrap().base.translate(DVec3::new(phi.x + 4.0 - lo.x, 0.0, 0.0));
+        p.changed();
+        p.refresh();
+    }
+    h.key_now(Key::Num1);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let corner = |x: f64, y: f64, z: f64| (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - DVec3::new(x, y, z)).length().total_cmp(&(m.pos[b as usize] - DVec3::new(x, y, z)).length())).unwrap();
+    let v = corner(lo.x, hi.y, hi.z);
+    // the target: the cube before's front right top corner, 4 mm off
+    let tp = (0..pm.pos.len()).map(|i| pm.pos[i]).min_by(|a, b| (*a - phi).length().total_cmp(&(*b - phi).length())).unwrap();
+    pt_look(h, ((tp + m.pos[v as usize]) * 0.5).as_vec3(), 110.0, 0.6, 0.5);
+    pt_click_vert(h, o, v, false);
+    h.key(Key::W);
+    h.steps(2);
+    if let Some((c, _)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let target = pt_screen(h, tp);
+        h.key_hold(Key::V, true);
+        h.steps(1);
+        h.press(pos2(c.x, c.y), true);
+        for i in 1..=12 {
+            let q = pos2(c.x, c.y) + (target + egui::vec2(6.0, -5.0) - pos2(c.x, c.y)) * (i as f32 / 12.0);
+            h.move_to(q);
+        }
+        h.steps(2);
+        h.shot("pmaya/17-snap-v");
+        h.press(target + egui::vec2(6.0, -5.0), false);
+        h.key_hold(Key::V, false);
+        let m2 = pt_obj(h, o);
+        let gap = (m2.pos[v as usize] - tp).length();
+        log.note(h, &format!("V held, the front left top corner dragged by the gizmo's centre near the cube before's front right top corner: {:.3} mm from it", gap), o, Some(true), "18-snap-v-done");
+    }
+    pt_keys(h, Modifiers::CTRL, Key::Z);
+
+    // 7. Extrude: its arrow along the normal, dragged
+    let o = pt_cube(h, 300.0);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let f = pt_face(&m, DVec3::X);
+    pt_click_face(h, o, f, false);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    log.note(h, "Ctrl + E on the +X face: its arrow", o, Some(true), "19-extrude-arrow");
+    if let Some((a, b)) = h.st.fpoly.as_ref().unwrap().extrude_arrow() {
+        let (sa, sb) = (pt_screen(h, a), pt_screen(h, b));
+        let g = sa + (sb - sa) * 0.8;
+        let d = (sb - sa).normalized();
+        h.drag(g, g + d * 70.0, 12, true);
+        log.note(h, "its arrow dragged out 70 points", o, Some(true), "20-extrude-dragged");
+    }
+
+    // 8. Bridge: two faces looking up make a handle (6 rows by default),
+    // then a group of two faces with another
+    let o = pt_cube(h, 360.0);
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    pt_click_edge(h, o, pt_edge(&m, DVec3::new(c.x, hi.y, hi.z)), false);
+    pt_click_edge(h, o, pt_edge(&m, DVec3::new(c.x, hi.y, lo.z)), true);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    pt_mid(h, 24.0, true);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let ups: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.9).collect();
+    let left = ups.iter().copied().min_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+    let right = ups.iter().copied().max_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+    pt_click_face(h, o, left, false);
+    pt_click_face(h, o, right, true);
+    pt_keys(h, Modifiers::SHIFT, Key::B);
+    log.note(h, "Shift + B on the top's two outer strips (both look up): a handle", o, Some(true), "21-bridge-handle");
+    pt_mid(h, -72.0, false);
+    log.note(h, "middle drag left (fewer divisions)", o, Some(true), "22-bridge-fewer");
+    pt_keys(h, Modifiers::CTRL, Key::Z);
+    // two posts three storeys high (the outer strips pulled up three
+    // times); on each, its inner walls of the top two storeys: two groups
+    // of two faces looking at each other, bridged straight
+    let o = pt_cube(h, 420.0);
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    pt_click_edge(h, o, pt_edge(&m, DVec3::new(c.x, hi.y, hi.z)), false);
+    pt_click_edge(h, o, pt_edge(&m, DVec3::new(c.x, hi.y, lo.z)), true);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    pt_mid(h, 24.0, true);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let ups: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.9).collect();
+    let left = ups.iter().copied().min_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+    let right = ups.iter().copied().max_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+    pt_click_face(h, o, left, false);
+    pt_click_face(h, o, right, true);
+    for _ in 0..3 {
+        pt_keys(h, Modifiers::CTRL, Key::E);
+        pt_mid(h, 60.0, false);
+    }
+    {
+        let m = pt_obj(h, o);
+        let (lo, hi) = m.bounds().unwrap();
+        pt_look(h, ((lo + hi) * 0.5).as_vec3(), 190.0, 0.45, 0.3);
+    }
+    log.note(h, "the two outer strips pulled up three times (Ctrl + E, middle drag)", o, Some(true), "23a-posts");
+    let m = pt_obj(h, o);
+    let walls: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).x.abs() > 0.9 && m.face_centre(f).y > hi.y + 0.1 && (m.face_centre(f).x - c.x).abs() < (hi.x - lo.x) * 0.3).collect();
+    let mut ys: Vec<f64> = walls.iter().map(|&f| m.face_centre(f).y).collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() < 0.1);
+    let upper: Vec<usize> = walls.into_iter().filter(|&f| ys.len() >= 2 && m.face_centre(f).y > ys[ys.len() - 2] - 0.1).collect();
+    eprintln!("pmaya: {} upper inner walls", upper.len());
+    let mut all = true;
+    for (i, &f) in upper.iter().enumerate() {
+        all &= pt_click_face(h, o, f, i > 0);
+    }
+    if !all {
+        let ids: Vec<u32> = upper.iter().map(|&f| m.faces[f].id).collect();
+        h.st.fpoly.as_mut().unwrap().sel_faces = ids;
+        eprintln!("pmaya: the far walls picked by code (the near post hides them)");
+    }
+    pt_keys(h, Modifiers::SHIFT, Key::B);
+    log.note(h, &format!("Shift + B on two groups (each post's top two inner walls, {} faces picked)", upper.len()), o, Some(true), "23-bridge-groups");
+
+    // 9. Target Weld (Shift + right button, let go down): a corner dragged
+    // onto its neighbour
+    let o = pt_cube(h, 480.0);
+    h.key_now(Key::Num1);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let corner = |x: f64, y: f64, z: f64| (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - DVec3::new(x, y, z)).length().total_cmp(&(m.pos[b as usize] - DVec3::new(x, y, z)).length())).unwrap();
+    let a = corner(hi.x, hi.y, hi.z);
+    let b = corner(lo.x, hi.y, hi.z);
+    let at = pt_screen(h, (lo + hi) * 0.5);
+    pm_mark(h, at, Modifiers::SHIFT, 4, Some("pmaya/24-menu-weld"));
+    let (sa, sb) = (pt_screen(h, m.pos[a as usize]), pt_screen(h, m.pos[b as usize]));
+    h.press(sa, true);
+    for i in 1..=10 {
+        h.move_to(sa + (sb - sa) * (i as f32 / 10.0));
+    }
+    h.steps(2);
+    h.shot("pmaya/25-weld-drag");
+    h.press(sb, false);
+    log.note(h, "Target Weld: the front right top corner dragged onto the front left one", o, Some(true), "26-weld");
+    h.key(Key::Q);
+
+    pt_look(h, Vec3::new(240.0, 15.0, 0.0), 600.0, 0.35, 0.45);
+    h.key_now(Key::Num4);
+    h.steps(3);
+    h.shot("pmaya/27-all");
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/pmaya.txt", h.out), text);
+    eprintln!("pmaya: {} problem line(s)", log.bad);
+}
+
+/// The object's history as one line: each step, "off", "(left out)" past
+/// the marker, "FAILED" when the evaluation left it out.
+fn ph_steps(h: &Harness, obj: u32) -> String {
+    let p = h.st.fpoly.as_ref().unwrap();
+    let Some(o) = p.scene.get(obj) else { return String::new() };
+    let failed: Vec<_> = p.evals.get(&obj).map(|e| e.failed.iter().map(|(s, _)| *s).collect()).unwrap_or_default();
+    let steps = o.steps();
+    let marker = o.marker.unwrap_or(steps.len());
+    steps.iter().enumerate().map(|(i, &s)| {
+        let mut t = o.step_name(s);
+        if !o.step_on(s) {
+            t += " off";
+        }
+        if i >= marker {
+            t += " (left out)";
+        }
+        if failed.contains(&s) {
+            t += " FAILED";
+        }
+        t
+    }).collect::<Vec<_>>().join(" · ")
+}
+
+/// The highest face looking up and the middle of its hole (when it has one).
+fn ph_top(m: &forme_poly::Mesh) -> (f64, Option<DVec3>) {
+    let f = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.99).max_by(|&a, &b| m.face_centre(a).y.total_cmp(&m.face_centre(b).y).then(m.face_area(a).total_cmp(&m.face_area(b)))).unwrap();
+    let hole = m.faces[f].loops.get(1).map(|l| l.iter().map(|&v| m.pos[v as usize]).sum::<DVec3>() / l.len() as f64);
+    (m.face_centre(f).y, hole)
+}
+
+/// Romain, 5 Dec., 18 h 37: "Re-Active l'historique dynamique pour Poly
+/// comme on avait fait pour NURBS". In the Poly tab by keys and pointer: a
+/// block holed by a cylinder (Sub), its top's outer edges bevelled, its top
+/// pulled up, then the cylinder moved by the gizmo (the hole moves, the
+/// extrusion is made again round it), the bevel made wider (the extrusion
+/// stays on it), a corner moved by the gizmo (a Move step), the history in
+/// the docked strip: back to a step, a step off, all back, Ctrl + Z / Y,
+/// the document read again. Logged in phist.txt, shots phist/NN-…
+fn poly_history(h: &mut Harness) {
+    use egui::Key;
+    h.reset(Doc::default(), "Poly history");
+    h.key(Key::F3);
+    h.steps(3);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "phist" };
+
+    // 1. a block 40 × 20 × 40 and a cylinder through it, Sub (live)
+    let (block, cyl) = {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.checkpoint("Create Cube");
+        let block = p.scene.add("Block", forme_poly::mesh::cube(40.0, 20.0, 40.0));
+        let mut c = forme_poly::mesh::cylinder(4.0, 40.0, 24);
+        c.translate(DVec3::new(-8.0, -10.0, 0.0));
+        let cyl = p.scene.add("Cylinder", c);
+        p.changed();
+        p.refresh();
+        p.sel_objs = vec![block, cyl];
+        p.active = Some(block);
+        p.boolean(forme_poly::Op::Sub);
+        (block, cyl)
+    };
+    pt_look(h, Vec3::new(0.0, 12.0, 0.0), 170.0, 0.6, 0.55);
+    log.note(h, &format!("a block holed by a cylinder (Sub) · history: {}", ph_steps(h, block)), block, Some(true), "01-sub");
+
+    // 2. Edge mode: the top's four outer edges, Ctrl + B, middle drag
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, block);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    let es = [DVec3::new(c.x, hi.y, hi.z), DVec3::new(c.x, hi.y, lo.z), DVec3::new(hi.x, hi.y, c.z), DVec3::new(lo.x, hi.y, c.z)];
+    for (i, &e) in es.iter().enumerate() {
+        pt_click_edge(h, block, pt_edge(&m, e), i > 0);
+    }
+    pt_keys(h, Modifiers::CTRL, Key::B);
+    pt_mid(h, 30.0, false);
+    h.key(Key::Enter);
+    log.note(h, &format!("the top's four outer edges bevelled (Ctrl + B, middle drag) · history: {}", ph_steps(h, block)), block, Some(true), "02-bevel");
+
+    // 3. Face mode: the top (with its hole) pulled up (Ctrl + E, middle drag)
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, block);
+    let top = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.99).max_by(|&a, &b| m.face_centre(a).y.total_cmp(&m.face_centre(b).y)).unwrap();
+    pt_click_face(h, block, top, false);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 60.0, false);
+    h.key(Key::Enter);
+    let (ty0, hole0) = ph_top(&pt_obj(h, block));
+    log.note(h, &format!("the top pulled up (Ctrl + E, middle drag): top at {ty0:.2}, hole at x {:.2} · history: {}", hole0.map(|p| p.x).unwrap_or(f64::NAN), ph_steps(h, block)), block, Some(true), "03-extrude");
+
+    // 4. Object mode: the cylinder picked and dragged along X by its gizmo
+    h.key_now(Key::Num4);
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.sel_objs = vec![cyl];
+        p.active = Some(cyl);
+    }
+    h.key(Key::W);
+    h.steps(2);
+    if let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let a = c + (ends[0] - c) * 0.8;
+        let d = (ends[0] - c).normalize();
+        h.drag(pos2(a.x, a.y), pos2(a.x + d.x * 70.0, a.y + d.y * 70.0), 14, true);
+        h.steps(2);
+    }
+    let (ty1, hole1) = ph_top(&pt_obj(h, block));
+    let followed = hole1.is_some() && (ty1 - ty0).abs() < 1e-6;
+    log.note(h, &format!("the cylinder dragged along X by the gizmo: the hole at x {:.2} (was {:.2}), top at {ty1:.2}{} · history: {}", hole1.map(|p| p.x).unwrap_or(f64::NAN), hole0.map(|p| p.x).unwrap_or(f64::NAN), if followed { ", the extrusion made again round it" } else { " !! the extrusion did not follow" }, ph_steps(h, block)), block, Some(true), "04-tool-moved");
+    if !followed {
+        log.bad += 1;
+    }
+
+    // 5. the bevel made wider (its width in the modifiers card): the
+    // extrusion stays on the top it named
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.sel_objs = vec![block];
+        p.active = Some(block);
+        p.checkpoint("Bevel width");
+        let o = p.scene.get_mut(block).unwrap();
+        let w = o.bevels[0].opt.width;
+        o.bevels[0].opt.width = w * 2.5;
+        p.changed();
+        p.refresh();
+    }
+    h.steps(2);
+    let (ty2, _) = ph_top(&pt_obj(h, block));
+    log.note(h, &format!("the bevel made 2.5 × wider under the extrusion: top at {ty2:.2} · history: {}", ph_steps(h, block)), block, Some(true), "05-bevel-wider");
+
+    // 6. Vertex mode: a corner of the extrusion's top moved up by the gizmo
+    h.key_now(Key::Num1);
+    let m = pt_obj(h, block);
+    let (_, hi) = m.bounds().unwrap();
+    let v = (0..m.pos.len() as u32).filter(|&v| (m.pos[v as usize].y - hi.y).abs() < 1e-6).max_by(|&a, &b| {
+        let (p, q) = (m.pos[a as usize], m.pos[b as usize]);
+        (p.x + p.z).total_cmp(&(q.x + q.z))
+    }).unwrap();
+    let p0 = m.pos[v as usize];
+    pt_click_vert(h, block, v, false);
+    h.key(Key::W);
+    h.steps(2);
+    let n_undo = h.st.undo_labels().len();
+    if let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let a = c + (ends[1] - c) * 0.8;
+        let d = (ends[1] - c).normalize();
+        h.drag(pos2(a.x, a.y), pos2(a.x + d.x * 40.0, a.y + d.y * 40.0), 12, true);
+        h.steps(2);
+    }
+    let m = pt_obj(h, block);
+    let up = m.pos.iter().map(|q| q.y).fold(f64::MIN, f64::max) - p0.y;
+    log.note(h, &format!("a top corner dragged up by the gizmo's Y arrow: {up:+.2} mm, {} undo step(s) · history: {}", h.st.undo_labels().len() - n_undo, ph_steps(h, block)), block, Some(true), "06-corner-moved");
+
+    // 7. the history in the docked strip (Object mode, the block picked)
+    h.key_now(Key::Num4);
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.sel_objs = vec![block];
+        p.active = Some(block);
+    }
+    h.key(Key::Q);
+    h.steps(3);
+    log.note(h, "the block picked in Object mode: its history in the docked strip", block, Some(true), "07-history");
+
+    // 8. the Sub Outliner (common): its rows are the block's steps; the
+    // Extrude's row clicked picks the faces it made; then back to the
+    // bevel (the steps after it left out, kept), as its menu's Back to here
+    let items = h.st.element_items(block);
+    eprintln!("phist: the Sub Outliner's rows: {:?}", items.iter().map(|&it| format!("{} ({})", h.st.item_name(it), h.st.item_info(it).1)).collect::<Vec<_>>());
+    if let Some(&ext) = items.get(2) {
+        h.st.select_item(ext);
+        h.steps(3);
+        let p = h.st.fpoly.as_ref().unwrap();
+        eprintln!("phist: the Extrude's row clicked: mode {:?}, {} faces picked", p.mode, p.sel_faces.len());
+        h.shot("phist/07b-step-picked");
+        h.key_now(Key::Num4);
+        h.steps(2);
+    }
+    h.st.set_item_marker(block, 2);
+    let n = o_steps_len(h.st.fpoly.as_ref().unwrap(), block);
+    h.steps(2);
+    let (ty3, _) = ph_top(&pt_obj(h, block));
+    log.note(h, &format!("back to the bevel ({n} steps): top at {ty3:.2} · history: {}", ph_steps(h, block)), block, Some(true), "08-back-to-bevel");
+
+    // 9. all steps back, the bevel turned off (its row's tick)
+    let total = h.st.element_items(block).len();
+    h.st.set_item_marker(block, total);
+    h.steps(2);
+    h.st.toggle_item(nurbs_app::common::Item::Step(block, 1));
+    h.steps(2);
+    let fails = h.st.fpoly.as_ref().unwrap().failed_steps(block);
+    log.note(h, &format!("all steps back, the bevel turned off · history: {} · left out: {fails:?}", ph_steps(h, block)), block, Some(true), "09-bevel-off");
+
+    // 10. Ctrl + Z twice (the bevel on, the marker back), Ctrl + Y twice
+    let f_off = pt_obj(h, block).faces.len();
+    pt_keys(h, Modifiers::CTRL, Key::Z);
+    pt_keys(h, Modifiers::CTRL, Key::Z);
+    let f_z = pt_obj(h, block).faces.len();
+    log.note(h, &format!("Ctrl + Z twice: {} faces · history: {}", f_z, ph_steps(h, block)), block, Some(true), "10-undo");
+    pt_keys(h, Modifiers::CTRL, Key::Y);
+    pt_keys(h, Modifiers::CTRL, Key::Y);
+    let f_y = pt_obj(h, block).faces.len();
+    log.note(h, &format!("Ctrl + Y twice: {} faces (was {f_off}) · history: {}", f_y, ph_steps(h, block)), block, Some(true), "11-redo");
+    if f_y != f_off {
+        log.bad += 1;
+    }
+    // turned on again
+    h.st.toggle_item(nurbs_app::common::Item::Step(block, 1));
+    h.steps(2);
+
+    // 11. the document read again: the same steps, the same mesh
+    let before = pt_obj(h, block);
+    let doc = h.st.doc.clone();
+    let json = serde_json::to_string(&doc).unwrap();
+    let back: Doc = serde_json::from_str(&json).unwrap();
+    let sc = nurbs_app::fpoly::host::read(&back);
+    let ev = sc.evaluate();
+    let again = ev.get(&block).map(|e| e.mesh.clone()).unwrap_or_default();
+    let same = again.faces.len() == before.faces.len() && (again.volume() - before.volume()).abs() < 1e-6 * before.volume().abs().max(1.0);
+    let line = format!("{} the document saved and read again: {} steps, {} faces (on screen {}), volume {:.1} (on screen {:.1})", if same { "  " } else { "!!" }, sc.get(block).map(|o| o.steps().len()).unwrap_or(0), again.faces.len(), before.faces.len(), again.volume(), before.volume());
+    eprintln!("phist: {line}");
+    log.lines.push(line);
+    if !same {
+        log.bad += 1;
+    }
+    h.key_now(Key::Num4);
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.sel_objs = vec![block];
+        p.active = Some(block);
+    }
+    h.steps(3);
+    h.shot("phist/12-end");
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/phist.txt", h.out), text);
+    eprintln!("phist: {} problem line(s)", log.bad);
+}
+
+/// Booleans with open surfaces in the Poly tab (Romain, 5 Dec.: "Boolean
+/// possible sur surface ouverte"): a plane holed by a cylinder (live, the
+/// cylinder moved), a cube cut by a slanted plane (Sub, then Intersect),
+/// a box whose top was deleted holed through its walls, a plane mirrored.
+/// Logged in popen.txt, shots popen/NN-…
+fn poly_open(h: &mut Harness) {
+    use egui::Key;
+    use nurbs_app::fpoly::state::Prim;
+    h.reset(Doc::default(), "Poly open");
+    h.key(Key::F3);
+    h.steps(3);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "popen" };
+    let area = |m: &forme_poly::Mesh| (0..m.faces.len()).map(|f| m.face_area(f)).sum::<f64>();
+    let add = |h: &mut Harness, prim: Prim, f: &dyn Fn(&mut forme_poly::Mesh)| -> u32 {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.create_at_origin(prim);
+        let id = p.sel_objs[0];
+        f(&mut p.scene.get_mut(id).unwrap().base);
+        p.changed();
+        p.refresh();
+        id
+    };
+    let pick = |h: &mut Harness, objs: &[u32]| {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.sel_objs = objs.to_vec();
+        p.active = objs.first().copied();
+    };
+
+    // 1. a plane (30 mm) and a cylinder through it: Sub
+    let sheet = add(h, Prim::Plane, &|_| {});
+    let cyl = add(h, Prim::Cylinder, &|m| {
+        for v in &mut m.pos {
+            *v = DVec3::new(v.x * 0.4, v.y * 1.5 - 15.0, v.z * 0.4);
+        }
+    });
+    pick(h, &[sheet, cyl]);
+    h.st.fpoly.as_mut().unwrap().boolean(forme_poly::Op::Sub);
+    pt_look(h, Vec3::new(0.0, 0.0, 0.0), 110.0, 0.6, 0.75);
+    let a1 = area(&pt_obj(h, sheet));
+    log.note(h, &format!("a plane 30 × 30 holed by a cylinder r 4 (Sub, live): area {a1:.1} (900 less the hole)"), sheet, Some(false), "01-plane-holed");
+    if (a1 - 900.0).abs() < 1.0 {
+        log.bad += 1;
+    }
+
+    // 2. the cylinder dragged along X by its gizmo: the hole follows, half off
+    pick(h, &[cyl]);
+    h.key_now(Key::Num4);
+    h.key(Key::W);
+    h.steps(2);
+    if let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let a = c + (ends[0] - c) * 0.8;
+        let d = (ends[0] - c).normalize();
+        h.drag(pos2(a.x, a.y), pos2(a.x + d.x * 220.0, a.y + d.y * 220.0), 20, true);
+        h.steps(2);
+    }
+    let a2 = area(&pt_obj(h, sheet));
+    let cx = h.st.fpoly.as_ref().unwrap().mesh_of(cyl).and_then(|m| m.bounds()).map(|(l, h)| (l.x + h.x) * 0.5).unwrap_or(f64::NAN);
+    log.note(h, &format!("the cylinder dragged along X: its centre at x {cx:.2}, the plane's area {a2:.1} (was {a1:.1})"), sheet, Some(false), "02-hole-moved");
+
+    // 3. a cube cut by a plane slanted 20° through it: Sub takes away what
+    // lies behind the plane (under it)
+    let cube = add(h, Prim::Cube, &|m| m.translate(DVec3::new(60.0, 0.0, 0.0)));
+    let cut = add(h, Prim::Plane, &|m| {
+        let q = glam::DQuat::from_rotation_x(20f64.to_radians());
+        for v in &mut m.pos {
+            *v = q * (*v * 1.6) + DVec3::new(60.0, 10.0, 0.0);
+        }
+    });
+    pick(h, &[cube, cut]);
+    h.st.fpoly.as_mut().unwrap().boolean(forme_poly::Op::Sub);
+    pt_look(h, Vec3::new(60.0, 10.0, 0.0), 120.0, 0.7, 0.45);
+    let v3 = pt_obj(h, cube).volume();
+    log.note(h, &format!("a cube 20 cut by a plane slanted 20° (Sub): volume {v3:.1} of 8000, the part above kept"), cube, Some(true), "03-cube-cut");
+
+    // 4. the same boolean made Intersect: the part under the plane
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.checkpoint("Boolean op");
+        if let Some(b) = p.scene.get_mut(cube).and_then(|o| o.bools.last_mut()) {
+            b.op = forme_poly::Op::Intersect;
+        }
+        p.changed();
+        p.refresh();
+    }
+    let v4 = pt_obj(h, cube).volume();
+    log.note(h, &format!("made Intersect: volume {v4:.1}, with Sub's {:.1} in all", v3 + v4), cube, Some(true), "04-cube-intersect");
+    if (v3 + v4 - 8000.0).abs() > 1e-3 {
+        log.bad += 1;
+    }
+
+    // 5. a cube whose top face is deleted (Face mode, Del), then a cylinder
+    // through its walls along X: Sub, the walls holed
+    let boxo = add(h, Prim::Cube, &|m| m.translate(DVec3::new(0.0, 0.0, 60.0)));
+    pt_look(h, Vec3::new(0.0, 10.0, 60.0), 110.0, 0.6, 0.6);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, boxo);
+    let top = (0..m.faces.len()).find(|&f| m.face_normal(f).y > 0.99).unwrap();
+    pt_click_face(h, boxo, top, false);
+    h.key(Key::Delete);
+    h.steps(2);
+    log.note(h, "a cube's top deleted (Face mode, Del): an open box", boxo, Some(false), "05-box-open");
+    let bar = add(h, Prim::Cylinder, &|m| {
+        let q = glam::DQuat::from_rotation_z(90f64.to_radians());
+        for v in &mut m.pos {
+            let w = DVec3::new(v.x * 0.3, (v.y - 10.0) * 1.6, v.z * 0.3);
+            *v = q * w + DVec3::new(0.0, 9.0, 60.0);
+        }
+    });
+    h.key_now(Key::Num4);
+    pick(h, &[boxo, bar]);
+    h.st.fpoly.as_mut().unwrap().boolean(forme_poly::Op::Sub);
+    pt_look(h, Vec3::new(0.0, 10.0, 60.0), 110.0, 0.9, 0.6);
+    let m = pt_obj(h, boxo);
+    log.note(h, &format!("a cylinder r 3 through its walls (Sub): {} open edges (the top's 4 and the two holes)", forme_poly::boolean::open_edges(&m)), boxo, Some(false), "06-box-holed");
+
+    // 6. a plane across X = 0 mirrored (Alt + M, across the world's X): the
+    // side holding most of it kept, its image added, the two made one
+    let half = add(h, Prim::Plane, &|m| m.translate(DVec3::new(6.0, 0.0, -60.0)));
+    pick(h, &[half]);
+    pt_look(h, Vec3::new(0.0, 0.0, -60.0), 110.0, 0.4, 0.8);
+    let before = area(&pt_obj(h, half));
+    pt_keys(h, Modifiers::ALT, Key::M);
+    h.steps(2);
+    let after = area(&pt_obj(h, half));
+    log.note(h, &format!("a plane mirrored (Alt + M): area {after:.1} (was {before:.1})"), half, Some(false), "07-plane-mirrored");
+
+    // 7. Ctrl + Z back to before the box's boolean, then Ctrl + Y as many times
+    h.key_now(Key::Num4);
+    pick(h, &[boxo]);
+    pt_look(h, Vec3::new(0.0, 10.0, 60.0), 110.0, 0.9, 0.6);
+    let open = |h: &Harness| forme_poly::boolean::open_edges(&pt_obj(h, boxo));
+    let o0 = open(h);
+    let mut k = 0;
+    while open(h) != 4 && k < 12 {
+        pt_keys(h, Modifiers::CTRL, Key::Z);
+        k += 1;
+    }
+    let o1 = open(h);
+    for _ in 0..k {
+        pt_keys(h, Modifiers::CTRL, Key::Y);
+    }
+    let o2 = open(h);
+    log.note(h, &format!("Ctrl + Z {k} times (to before the box's Sub), Ctrl + Y as many: {o0} → {o1} → {o2} open edges"), boxo, Some(false), "08-undo-redo");
+    if o1 != 4 || o2 != o0 {
+        log.bad += 1;
+    }
+    h.steps(2);
+    pt_look(h, Vec3::new(0.0, 0.0, 20.0), 220.0, 0.6, 0.55);
+    pick(h, &[]);
+    h.steps(2);
+    h.shot("popen/09-all");
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/popen.txt", h.out), text);
+    eprintln!("popen: {} problem line(s)", log.bad);
+}
+
+// ---- p5tools: Live symmetry, Slide, Solidify, Circularize, Array ---------
+
+/// The middle button dragged by `d` points from the view's lower middle
+/// (Shift held: a Slide on picked points or edges).
+fn p5_mid(h: &mut Harness, d: egui::Vec2, shift: bool) {
+    let a = pos2(700.0, 650.0);
+    h.hold(if shift { Modifiers::SHIFT } else { Modifiers::NONE });
+    h.mpress(a, true);
+    for i in 1..=12 {
+        h.move_to(a + d * (i as f32 / 12.0));
+    }
+    h.mpress(a + d, false);
+    h.hold(Modifiers::NONE);
+    h.steps(1);
+}
+
+/// The move gizmo's arrow `axis` dragged `px` points along it.
+fn p5_arrow(h: &mut Harness, axis: usize, px: f32) -> bool {
+    h.key(egui::Key::W);
+    h.steps(2);
+    let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() else {
+        eprintln!("p5tools: !! no gizmo");
+        return false;
+    };
+    let d = (ends[axis] - c).normalize();
+    let a = c + (ends[axis] - c) * 0.8;
+    h.drag(pos2(a.x, a.y), pos2(a.x + d.x * px, a.y + d.y * px), 12, true);
+    h.steps(2);
+    true
+}
+
+/// A fresh primitive at x, picked, the camera on it.
+fn p5_prim(h: &mut Harness, prim: nurbs_app::fpoly::state::Prim, x: f64) -> u32 {
+    h.key(egui::Key::Num4);
+    let p = h.st.fpoly.as_mut().unwrap();
+    p.create_at_origin(prim);
+    let id = p.sel_objs[0];
+    p.checkpoint("Move");
+    p.scene.get_mut(id).unwrap().base.translate(DVec3::new(x, 0.0, 0.0));
+    p.changed();
+    p.refresh();
+    p.active = Some(id);
+    let (lo, hi) = p.mesh_of(id).and_then(|m| m.bounds()).unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 150.0, 0.6, 0.5);
+    id
+}
+
+/// Romain, 6 Dec., 8 h 39: "Ok pour : Symétrie Live / Slide à la Maya /
+/// Solidify / Circulize / Array à la Blender". Each in the Poly tab by
+/// keys and pointer (the symmetry switched on and an Array made Radial
+/// through the calls their controls make); each gesture logged with the
+/// mesh's check in `p5tools.txt`, shots `p5tools/NN-…`.
+fn poly_five(h: &mut Harness) {
+    use egui::Key;
+    use nurbs_app::fpoly::state::Prim;
+    use nurbs_app::fpoly::sym::{SymSpace, Symmetry};
+    h.reset(Doc::default(), "Poly five tools");
+    h.key(Key::F3);
+    h.steps(3);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "p5tools" };
+    let (x, y, z) = (DVec3::X, DVec3::Y, DVec3::Z);
+
+    // 1. Live symmetry across the object's X: a face picked brings its
+    // twin, the gizmo moves both the mirrored way; points likewise
+    let o = pt_cube(h, 0.0);
+    h.st.fpoly.as_mut().unwrap().set_symmetry(Some(Symmetry { axis: 0, space: SymSpace::Object }));
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, x), false);
+    let n = h.st.fpoly.as_ref().unwrap().sel_faces.len();
+    log.note(h, &format!("symmetry X (Object) on, a click on the +X face: {n} faces picked (its twin)"), o, Some(true), "01-sym-faces");
+    p5_arrow(h, 0, 40.0);
+    let (lo, hi) = pt_obj(h, o).bounds().unwrap();
+    log.note(h, &format!("the X arrow dragged out: x from {:.2} to {:.2} (both sides)", lo.x, hi.x), o, Some(true), "02-sym-move");
+    if (lo.x + hi.x).abs() > 1e-6 || hi.x < 10.5 {
+        log.bad += 1;
+        log.lines.push("!! the two sides did not move the mirrored way".into());
+    }
+    h.key(Key::Q);
+    h.key_now(Key::Num1);
+    let m = pt_obj(h, o);
+    let (_, hi) = m.bounds().unwrap();
+    let corner = (0..m.pos.len() as u32).min_by(|&a, &b| (m.pos[a as usize] - DVec3::new(hi.x, hi.y, hi.z)).length().total_cmp(&(m.pos[b as usize] - DVec3::new(hi.x, hi.y, hi.z)).length())).unwrap();
+    pt_click_vert(h, o, corner, false);
+    let n = h.st.fpoly.as_ref().unwrap().sel_verts.len();
+    p5_arrow(h, 1, 30.0);
+    let m = pt_obj(h, o);
+    let up: Vec<String> = m.pos.iter().filter(|p| p.y > hi.y + 0.1).map(|p| format!("({:.2}, {:.2}, {:.2})", p.x, p.y, p.z)).collect();
+    log.note(h, &format!("a top corner clicked ({n} points picked), the Y arrow dragged up: {} up {}", up.len(), up.join(" ")), o, Some(true), "03-sym-points");
+    h.key(Key::Q);
+    h.st.fpoly.as_mut().unwrap().set_symmetry(None);
+
+    // 2. Slide: a loop round the sides (S, Ctrl + click), picked by a
+    // double-click; Shift + right: the list under the menu, Slide; the
+    // middle button slides it; Shift + middle drag slides a point
+    let o = pt_cube(h, 60.0);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    h.key(Key::S);
+    h.steps(1);
+    let at = pt_screen(h, DVec3::new(hi.x - 1.0, c.y, hi.z));
+    h.hold(Modifiers::CTRL);
+    h.move_to(at);
+    h.click(at);
+    h.hold(Modifiers::NONE);
+    h.key(Key::Enter);
+    h.key_now(Key::Num2);
+    let e = pt_screen(h, DVec3::new(c.x, c.y, hi.z));
+    // half a second after the Knife's click (else egui counts a triple click)
+    h.steps(30);
+    h.click(e);
+    h.click(e);
+    h.steps(2);
+    let n = h.st.fpoly.as_ref().unwrap().sel_edges.len();
+    log.note(h, &format!("a loop cut round the sides, double-clicked: {n} edges picked"), o, Some(true), "04-loop");
+    h.hold(Modifiers::SHIFT);
+    h.rpress(e, true);
+    h.steps(18);
+    let to = e + egui::vec2(0.0, 117.0);
+    for i in 1..=8 {
+        h.move_to(e + (to - e) * (i as f32 / 8.0));
+    }
+    h.steps(2);
+    h.shot("p5tools/05-menu-list");
+    h.rpress(to, false);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    p5_mid(h, egui::vec2(0.0, -50.0), false);
+    let ys: Vec<String> = {
+        let m = pt_obj(h, o);
+        let p = h.st.fpoly.as_ref().unwrap();
+        p.sel_edges.iter().flat_map(|&(a, b)| [a, b]).map(|v| format!("{:.2}", m.pos[v as usize].y)).collect()
+    };
+    log.note(h, &format!("Shift + right, Slide in the list, then the middle button up: the loop at y {}", ys.join(" ")), o, Some(true), "06-slide-edges");
+    p5_mid(h, egui::vec2(0.0, 30.0), true);
+    log.note(h, "Shift + middle drag down: a second Slide, back a little", o, Some(true), "07-slide-again");
+    // a point of the front face's loop edge slid along the edge going right
+    h.key_now(Key::Num1);
+    let m = pt_obj(h, o);
+    let (_, hi) = m.bounds().unwrap();
+    let pts: Vec<u32> = (0..m.pos.len() as u32).filter(|&v| (m.pos[v as usize].z - hi.z).abs() < 1e-6 && m.pos[v as usize].y > lo.y + 1e-6 && m.pos[v as usize].y < hi.y - 1e-6).collect();
+    let left = pts.iter().copied().min_by(|&a, &b| m.pos[a as usize].x.total_cmp(&m.pos[b as usize].x)).unwrap();
+    pt_click_vert(h, o, left, false);
+    let before = pt_obj(h, o).pos[left as usize];
+    p5_mid(h, egui::vec2(0.0, -40.0), true);
+    let after = pt_obj(h, o).pos[left as usize];
+    log.note(h, &format!("Vertex mode, the loop's front left point, Shift + middle drag up: moved ({:+.2}, {:+.2}, {:+.2}) along its edge", after.x - before.x, after.y - before.y, after.z - before.z), o, Some(true), "08-slide-point");
+
+    // 3. Circularize: the top inset, crossed (Shift + C), its four quads
+    // made round (Alt + C), smaller by the middle button, pulled up
+    let o = pt_cube(h, 120.0);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    h.key(Key::I);
+    pt_mid(h, -20.0, false);
+    h.key(Key::Enter);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let top = m.bounds().unwrap().1.y;
+    let mut tops: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.99 && (m.face_centre(f).y - top).abs() < 1e-6).collect();
+    // the four nearest the top's middle (the ring's quads lie round them)
+    let (lo, hi) = m.bounds().unwrap();
+    let mid = (lo + hi) * 0.5;
+    let off = |f: usize| {
+        let c = m.face_centre(f);
+        (c.x - mid.x).hypot(c.z - mid.z)
+    };
+    tops.sort_by(|&a, &b| off(a).total_cmp(&off(b)));
+    for (i, &f) in tops.iter().take(4).enumerate() {
+        pt_click_face(h, o, f, i > 0);
+    }
+    log.note(h, &format!("the top inset and crossed (I, Shift + C), its {} middle quads picked", h.st.fpoly.as_ref().unwrap().sel_faces.len()), o, Some(true), "09-crossed");
+    pt_keys(h, Modifiers::ALT, Key::C);
+    log.note(h, "Alt + C: their border on a circle", o, Some(true), "10-circularize");
+    pt_mid(h, -40.0, false);
+    log.note(h, "the middle button: a smaller circle", o, Some(true), "11-circle-smaller");
+    h.key(Key::Enter);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 70.0, false);
+    h.key(Key::Enter);
+    log.note(h, "Ctrl + E, the middle button: a round boss", o, Some(true), "12-boss");
+
+    // 4. Solidify: a plane given a thickness (Alt + S), thicker by the
+    // middle button; a box whose top was deleted, hollow with even walls
+    let o = p5_prim(h, Prim::Plane, 180.0);
+    pt_keys(h, Modifiers::ALT, Key::S);
+    log.note(h, "a plane, Alt + S", o, Some(true), "13-solidify-plane");
+    pt_mid(h, 60.0, false);
+    log.note(h, "the middle button: thicker", o, Some(true), "14-solidify-thicker");
+    h.key(Key::Enter);
+    let o = pt_cube(h, 240.0);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    h.key(Key::Delete);
+    h.steps(2);
+    h.key_now(Key::Num4);
+    pt_keys(h, Modifiers::ALT, Key::S);
+    let v = pt_obj(h, o).volume();
+    log.note(h, &format!("a cube's top deleted, Alt + S: volume {v:.1} mm³ (walls all round)"), o, Some(true), "15-solidify-box");
+    let (lo, hi) = pt_obj(h, o).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 110.0, 0.6, 1.0);
+    h.shot("p5tools/16-solidify-box-above");
+
+    // 5. Array: Ctrl + Shift + D, more copies by the middle button, a face
+    // of the fourth copy inset and pushed in (made on the source: every
+    // copy has it), then made Radial
+    let o = pt_cube(h, 320.0);
+    pt_keys(h, Modifiers::CTRL | Modifiers::SHIFT, Key::D);
+    log.note(h, "Ctrl + Shift + D: an Array of 3", o, Some(true), "17-array");
+    pt_mid(h, 48.0, false);
+    let (lo, hi) = pt_obj(h, o).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 240.0, 0.35, 0.45);
+    log.note(h, &format!("the middle button: x from {:.1} to {:.1}", lo.x, hi.x), o, Some(true), "18-array-more");
+    h.key(Key::Enter);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let fronts: Vec<usize> = {
+        let mut f: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).z > 0.99).collect();
+        f.sort_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x));
+        f
+    };
+    let fourth = fronts[3.min(fronts.len() - 1)];
+    pt_click_face(h, o, fourth, false);
+    h.key(Key::I);
+    h.key(Key::Enter);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, -50.0, false);
+    h.key(Key::Enter);
+    let p = h.st.fpoly.as_ref().unwrap();
+    let steps: Vec<String> = p.scene.get(o).unwrap().edits.iter().map(|e| e.op.name().to_string()).collect();
+    log.note(h, &format!("the fourth copy's front inset and pushed in: made on the source (steps {})", steps.join(", ")), o, Some(true), "19-array-edit");
+    {
+        use forme_poly::tools::{Array, ArrayKind};
+        let p = h.st.fpoly.as_mut().unwrap();
+        let key = p.scene.get(o).unwrap().edits.iter().find(|e| matches!(e.op, forme_poly::history::EditOp::Array(_))).unwrap().key;
+        let a = match p.edit_op(o, key) {
+            Some(forme_poly::history::EditOp::Array(a)) => a.clone(),
+            _ => unreachable!(),
+        };
+        p.last = Some(nurbs_app::fpoly::state::Last::Array { obj: o, key, a: a.clone(), more: vec![] });
+        p.last_picked = Some(p.picked());
+        let (mid, size) = p.array_source().unwrap();
+        p.set_array(Array { kind: ArrayKind::Radial, count: 8, axis: [0.0, 1.0, 0.0], centre: (mid - x * size.x.max(size.z) * 1.6).to_array(), angle: 360.0, ..a });
+    }
+    let (lo, hi) = pt_obj(h, o).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 220.0, 0.6, 0.9);
+    log.note(h, "its card: Radial, 8 round Y", o, Some(true), "20-array-radial");
+    let _ = z;
+
+    pt_look(h, Vec3::new(180.0, 10.0, 0.0), 420.0, 0.5, 0.6);
+    h.key_now(Key::Num4);
+    h.shot("p5tools/21-all");
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/p5tools.txt", h.out), text);
+    eprintln!("p5tools: {} problem line(s)", log.bad);
+}
+
+// ---- p6list: Romain's list of 6 Dec., 12 h 53 ---------------------------
+
+/// Romain, 6 Dec., 12 h 53: Tab Raycast (Softimage's), the middle button
+/// taking a gizmo's axis, XSI's look, the Extrude's inset dot, Connect
+/// without its slide, Edge mode's pre-selection from afar, the bevel's
+/// corners as Maya's (his cube), Ctrl + G / Ctrl + Shift + G, the Array
+/// from the selection bar. By keys and pointer, each gesture logged with
+/// the mesh's check in `p6list.txt`, shots `p6list/NN-…`.
+fn poly_six(h: &mut Harness) {
+    use egui::Key;
+    use nurbs_app::fpoly::state::{Hover, Last};
+    h.reset(Doc::default(), "Poly list of 6 Dec.");
+    h.key(Key::F3);
+    h.steps(30);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "p6list" };
+    let (x, y, z) = (DVec3::X, DVec3::Y, DVec3::Z);
+    let bad = |log: &mut PtLog, ok: bool, what: &str| {
+        if !ok {
+            log.bad += 1;
+            log.lines.push(format!("!! {what}"));
+            eprintln!("p6list: !! {what}");
+        }
+    };
+
+    // 1. Tab held: Raycast (Softimage's supra mode, 15 h 48: "un maintien
+    // pas un switch"), the selection painted under a stroke (faces, then
+    // edges); Tab let go: the rectangle
+    let o = pt_cube(h, 0.0);
+    h.key_now(Key::Num3);
+    h.key_now(Key::Tab);
+    h.steps(2);
+    let tapped = h.st.fpoly.as_ref().unwrap().raycast;
+    bad(&mut log, !tapped, "Tab pressed and let go left Raycast on");
+    h.key_hold(Key::Tab, true);
+    h.steps(2);
+    let on = h.st.fpoly.as_ref().unwrap().raycast;
+    bad(&mut log, on, "Tab held did not turn Raycast on");
+    let m = pt_obj(h, o);
+    let (a, b, c) = (pt_screen(h, m.face_centre(pt_face(&m, y))), pt_screen(h, m.face_centre(pt_face(&m, z))), pt_screen(h, m.face_centre(pt_face(&m, x))));
+    h.press(a, true);
+    for i in 1..=12 {
+        h.move_to(a + (b - a) * (i as f32 / 12.0));
+    }
+    for i in 1..=12 {
+        h.move_to(b + (c - b) * (i as f32 / 12.0));
+    }
+    h.shot("p6list/01-raycast-stroke");
+    h.press(c, false);
+    h.steps(2);
+    let n = h.st.fpoly.as_ref().unwrap().sel_faces.len();
+    bad(&mut log, n == 3, &format!("the stroke over the top, front and right faces picked {n} faces"));
+    log.note(h, &format!("Tab held (Raycast on: {on}; a tap left it on: {tapped}), a stroke over the top, the front and the right faces: {n} faces picked"), o, Some(true), "02-raycast-faces");
+    h.key_now(Key::Num2);
+    let top_front = pt_edge(&m, DVec3::new(m.face_centre(pt_face(&m, z)).x, m.bounds().unwrap().1.y, m.bounds().unwrap().1.z));
+    let (p0, p1) = (pt_screen(h, m.pos[top_front.0 as usize]), pt_screen(h, m.pos[top_front.1 as usize]));
+    let (s0, s1) = (p0 + (p1 - p0) * 0.15, p0 + (p1 - p0) * 0.85);
+    h.drag(s0, s1, 14, true);
+    h.steps(2);
+    let es = h.st.fpoly.as_ref().unwrap().sel_edges.clone();
+    let has = es.iter().any(|&(a, b)| forme_poly::mesh::ekey(a, b) == forme_poly::mesh::ekey(top_front.0, top_front.1));
+    bad(&mut log, has, "the stroke along the top front edge did not pick it");
+    log.note(h, &format!("Edge mode, a stroke along the top front edge: {} edges picked (that one: {has})", es.len()), o, Some(true), "03-raycast-edges");
+    h.key_hold(Key::Tab, false);
+    h.steps(2);
+    let off = !h.st.fpoly.as_ref().unwrap().raycast;
+    bad(&mut log, off, "Tab let go did not turn Raycast off");
+
+    // 2. The middle button on a gizmo's arrow: that axis taken (yellow),
+    // the drag moves along it only
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    h.key(Key::W);
+    h.steps(2);
+    let top0 = pt_obj(h, o).face_centre(pt_face(&pt_obj(h, o), y));
+    if let Some((c, ends)) = h.st.fpoly.as_ref().unwrap().gizmo_axes() {
+        let d = (ends[1] - c).normalize();
+        let a = c + (ends[1] - c) * 0.8;
+        let a = pos2(a.x, a.y);
+        h.mpress(a, true);
+        for i in 1..=10 {
+            h.move_to(a + egui::vec2(d.x, d.y) * (4.0 * i as f32) + egui::vec2(12.0 * i as f32 / 10.0, 0.0));
+        }
+        h.shot("p6list/04-mmb-axis");
+        h.mpress(a + egui::vec2(d.x, d.y) * 40.0 + egui::vec2(12.0, 0.0), false);
+        h.steps(2);
+    } else {
+        bad(&mut log, false, "no gizmo for the middle button");
+    }
+    let top1 = pt_obj(h, o).face_centre(pt_face(&pt_obj(h, o), y));
+    let dv = top1 - top0;
+    bad(&mut log, dv.y > 0.5 && dv.x.abs() < 1e-6 && dv.z.abs() < 1e-6, &format!("the middle drag on the Y arrow moved the top by {dv:?}"));
+    log.note(h, &format!("W, the middle button pressed on the Y arrow and dragged (a little sideways too): the top moved ({:+.2}, {:+.2}, {:+.2})", dv.x, dv.y, dv.z), o, Some(true), "05-mmb-moved");
+    h.key(Key::Q);
+
+    // 3. XSI's look: Object mode, a white-yellow wire on the object picked,
+    // the edges behind it hidden
+    h.key_now(Key::Num4);
+    let m = pt_obj(h, o);
+    let at = pt_screen(h, m.face_centre(pt_face(&m, z)));
+    h.move_to(at + egui::vec2(300.0, 0.0));
+    h.click(at);
+    h.move_to(at + egui::vec2(300.0, 200.0));
+    h.steps(2);
+    log.note(h, "Object mode, the cube clicked: its wire yellow, no edge seen through it", o, Some(true), "06-xsi-object");
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, o);
+    pt_click_edge(h, o, pt_edge(&m, DVec3::new(m.bounds().unwrap().1.x, m.face_centre(pt_face(&m, x)).y, m.bounds().unwrap().1.z)), false);
+    let hov = pt_screen(h, m.face_centre(pt_face(&m, z)));
+    h.move_to(hov);
+    h.steps(2);
+    let hv = h.st.fpoly.as_ref().unwrap().hover.clone();
+    bad(&mut log, matches!(hv, Hover::Edge(..)), &format!("Edge mode, the pointer in the middle of the front face: hover {hv:?}"));
+    log.note(h, &format!("Edge mode, an edge picked (red), the pointer in the middle of the front face, far from its edges: pre-selected {}", if matches!(hv, Hover::Edge(..)) { "its nearest edge (light red)" } else { "nothing" }), o, Some(true), "07-edge-preselect");
+
+    // 4. The Extrude's inset dot: Ctrl + E on the top, pulled up, then the
+    // dot dragged in
+    h.key_now(Key::Num3);
+    let o = pt_cube(h, 60.0);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 60.0, false);
+    h.steps(2);
+    let dot = h.st.fpoly.as_ref().unwrap().extrude_dot();
+    bad(&mut log, dot.is_some(), "no inset dot on the extrusion");
+    if let Some((_, w, k)) = dot {
+        let a = pt_screen(h, k);
+        h.move_to(a);
+        h.steps(2);
+        log.note(h, "Ctrl + E on the top, the middle button: pulled up; the pointer on the inset dot", o, Some(true), "08-extrude-dot");
+        let b = pt_screen(h, k + w * 4.0);
+        h.drag(a, b, 12, false);
+        h.shot("p6list/09-inset-drag");
+        h.press(b, false);
+        h.steps(2);
+    }
+    let off = match &h.st.fpoly.as_ref().unwrap().last {
+        Some(Last::Extrude { off, .. }) => *off,
+        _ => -1.0,
+    };
+    let m = pt_obj(h, o);
+    let t = pt_face(&m, y);
+    bad(&mut log, off > 1.0, &format!("the dot dragged in: inset {off:.2}"));
+    log.note(h, &format!("the dot dragged 4 mm in: inset {off:.2} mm, the top {:.2} mm² (20 × 20 before)", m.face_area(t)), o, Some(true), "10-extrude-inset");
+    h.key(Key::Enter);
+
+    // 5. Connect with no slide: two opposite edges of the front, Shift + C,
+    // the middle button: more segments, evenly spaced
+    let o = pt_cube(h, 120.0);
+    h.key_now(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let cx = (lo.x + hi.x) * 0.5;
+    let e1 = pt_edge(&m, DVec3::new(cx, hi.y, hi.z));
+    let e2 = pt_edge(&m, DVec3::new(cx, lo.y, hi.z));
+    pt_click_edge(h, o, e1, false);
+    pt_click_edge(h, o, e2, true);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    log.note(h, "Edge mode, the front's top and bottom edges, Shift + C: one line across", o, Some(true), "11-connect");
+    pt_mid(h, 50.0, false);
+    let segs = match &h.st.fpoly.as_ref().unwrap().last {
+        Some(Last::Connect { segs, .. }) => *segs,
+        _ => 0,
+    };
+    let m = pt_obj(h, o);
+    let mut xs: Vec<f64> = m.pos.iter().filter(|p| (p.y - hi.y).abs() < 1e-6 && (p.z - hi.z).abs() < 1e-6).map(|p| p.x).collect();
+    xs.sort_by(|a, b| a.total_cmp(b));
+    let gaps: Vec<String> = xs.windows(2).map(|w| format!("{:.2}", w[1] - w[0])).collect();
+    bad(&mut log, segs >= 3, &format!("the middle drag gave {segs} segments"));
+    log.note(h, &format!("the middle button right: {segs} segments, the top edge's pieces {} mm (even: no slide)", gaps.join(" ")), o, Some(true), "12-connect-segments");
+    h.key(Key::Enter);
+
+    // 6. His cube of 6 Dec.: the corners where the rounds meet edges not
+    // bevelled, quads round a pole as Maya's
+    let his: forme_poly::scene::Object = serde_json::from_str(include_str!("../../../forme-poly/tests/data/cube-6dec.json")).unwrap();
+    // a cube made by the app (its id the document's), then given his
+    // cube's base and steps, moved as a whole 420 mm along X
+    let o = pt_cube(h, 420.0);
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        p.checkpoint("His cube");
+        let ob = p.scene.get_mut(o).unwrap();
+        ob.name = his.name.clone();
+        ob.base = his.base.clone();
+        ob.bools = his.bools.clone();
+        ob.bevels = his.bevels.clone();
+        ob.edits = his.edits.clone();
+        ob.next_key = his.next_key;
+        ob.marker = None;
+        ob.transform(&|q| q + DVec3::new(420.0, 0.0, 0.0), glam::DMat3::IDENTITY);
+        p.changed();
+        p.refresh();
+        p.active = Some(o);
+        p.sel_objs = vec![o];
+    }
+    h.key_now(Key::Num4);
+    let m = pt_obj(h, o);
+    let tris = m.faces.iter().filter(|f| f.loops[0].len() == 3).count();
+    bad(&mut log, tris == 0, &format!("his cube has {tris} triangles"));
+    let (lo, hi) = m.bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 230.0, 0.6, 0.45);
+    log.note(h, &format!("his cube of 6 Dec. (19 edges bevelled at 2.09 in 2 segments): {tris} triangles"), o, Some(true), "13-his-cube");
+    pt_look(h, Vec3::new(21.2 + 420.0, 70.3, 5.9), 9.0, 0.75, 0.6);
+    h.shot("p6list/14-corner-t");
+    pt_look(h, Vec3::new(-21.2 + 420.0, 50.6, 5.9), 9.0, -0.75, 0.6);
+    h.shot("p6list/15-corner-foot");
+
+    // 7. Ctrl + G: two cubes grouped (closed: a click takes both), then
+    // Ctrl + Shift + G
+    let a = pt_cube(h, 180.0);
+    let b = pt_cube(h, 215.0);
+    pt_look(h, Vec3::new(197.5, 10.0, 0.0), 200.0, 0.6, 0.5);
+    h.key_now(Key::Num4);
+    let (ma, mb) = (pt_obj(h, a), pt_obj(h, b));
+    let (qa, qb) = (pt_screen(h, ma.face_centre(pt_face(&ma, z))), pt_screen(h, mb.face_centre(pt_face(&mb, z))));
+    h.click(qa);
+    h.hold(Modifiers::SHIFT);
+    h.click(qb);
+    h.hold(Modifiers::NONE);
+    pt_keys(h, Modifiers::CTRL, Key::G);
+    let groups = h.st.doc.groups.len();
+    h.click(pos2(1300.0, 820.0));
+    h.steps(2);
+    h.click(qa);
+    h.steps(2);
+    let both = h.st.fpoly.as_ref().unwrap().sel_objs.len();
+    bad(&mut log, groups == 1 && both == 2, &format!("Ctrl + G: {groups} groups, a click took {both} objects"));
+    log.note(h, &format!("two cubes picked, Ctrl + G: {groups} group; a click on one takes {both}"), a, Some(true), "16-group");
+    pt_keys(h, Modifiers::CTRL | Modifiers::SHIFT, Key::G);
+    let groups = h.st.doc.groups.len();
+    bad(&mut log, groups == 0, "Ctrl + Shift + G left a group");
+    log.note(h, &format!("Ctrl + Shift + G: {groups} group"), a, Some(true), "17-ungroup");
+
+    // 8. The Array from the selection bar's button
+    h.click(pos2(1300.0, 820.0));
+    h.click(qb);
+    h.steps(3);
+    let btn = h.ctx.data(|d| d.get_temp::<Pos2>(egui::Id::new("ctx-array")));
+    bad(&mut log, btn.is_some(), "no Array button in the selection bar");
+    if let Some(at) = btn {
+        h.move_to(at);
+        h.steps(2);
+        h.shot("p6list/18-bar-array-button");
+        h.click(at);
+        h.steps(3);
+    }
+    let arr = h.st.fpoly.as_ref().unwrap().scene.get(b).map(|o| o.edits.iter().any(|e| matches!(e.op, forme_poly::history::EditOp::Array(_)))).unwrap_or(false);
+    bad(&mut log, arr, "the bar's Array button made no Array");
+    let (lo, hi) = pt_obj(h, b).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 220.0, 0.5, 0.45);
+    log.note(h, &format!("the second cube, the bar's Array button: an Array {arr}, x from {:.1} to {:.1}", lo.x, hi.x), b, Some(true), "19-bar-array");
+
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/p6list.txt", h.out), text);
+    eprintln!("p6list: {} problem line(s)", log.bad);
+}
+
+/// Romain, 6 Dec., 15 h 48: Raycast held (no buttons, no trail, the
+/// arrow for a cursor), the symmetry's plane drawn as the Forme tab's
+/// Mirror plane, border edges thick and blue (XSI), the Array with
+/// Plasticity's grips and its attribute window. By keys and pointer, each
+/// gesture logged in `p6b.txt`, shots `p6b/NN-…`.
+fn poly_six_b(h: &mut Harness) {
+    use egui::Key;
+    use forme_poly::history::EditOp;
+    use forme_poly::tools::{Array, ArrayKind};
+    use nurbs_app::fpoly::arrays::Grip;
+    use nurbs_app::fpoly::state::Prim;
+    use nurbs_app::fpoly::sym::{SymSpace, Symmetry};
+    h.reset(Doc::default(), "Poly list of 6 Dec., 15 h 48");
+    h.key(Key::F3);
+    h.steps(30);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "p6b" };
+    let y = DVec3::Y;
+    let bad = |log: &mut PtLog, ok: bool, what: &str| {
+        if !ok {
+            log.bad += 1;
+            log.lines.push(format!("!! {what}"));
+            eprintln!("p6b: !! {what}");
+        }
+    };
+    // the object's Array step (none: an empty one, count 0)
+    let array_of = |h: &Harness, o: u32| -> Array {
+        let none = Array { kind: ArrayKind::Linear, count: 0, axis: [1.0, 0.0, 0.0], rel: 0.0, gap: 0.0, angle: 0.0, centre: [0.0; 3], merge: false };
+        h.st.fpoly.as_ref().unwrap().scene.get(o).and_then(|o| {
+            o.edits.iter().find_map(|e| match &e.op {
+                EditOp::Array(a) => Some(a.clone()),
+                _ => None,
+            })
+        }).unwrap_or(none)
+    };
+    let grip = |h: &Harness, g: Grip| -> Option<Pos2> { h.st.fpoly.as_ref().unwrap().array_grips().iter().find(|x| x.grip == g).map(|x| pt_screen(h, x.at)) };
+
+    // 1. Raycast held: Tab down, the pointer over the cube (the arrow, no
+    // ring, no trail), a stroke; let go: off
+    let o = pt_cube(h, 0.0);
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o);
+    let a = pt_screen(h, m.face_centre(pt_face(&m, y)));
+    let b = pt_screen(h, m.face_centre(pt_face(&m, DVec3::Z)));
+    h.move_to(a);
+    h.key_hold(Key::Tab, true);
+    h.press(a, true);
+    for i in 1..=10 {
+        h.move_to(a + (b - a) * (i as f32 / 10.0));
+    }
+    let on = h.st.fpoly.as_ref().unwrap().raycast;
+    bad(&mut log, on, "Tab held did not turn Raycast on");
+    h.shot("p6b/01-raycast-held");
+    h.press(b, false);
+    h.key_hold(Key::Tab, false);
+    h.steps(2);
+    let n = h.st.fpoly.as_ref().unwrap().sel_faces.len();
+    let off = !h.st.fpoly.as_ref().unwrap().raycast;
+    bad(&mut log, n == 2 && off, &format!("Raycast held: {n} faces, off after: {off}"));
+    log.note(h, &format!("Tab held, a stroke from the top to the front: {n} faces picked, no ring, no trail; Tab let go: Raycast off ({off})"), o, Some(true), "02-raycast-let-go");
+
+    // 2. The symmetry's plane: World X through the origin, then Object X
+    // through a cube moved off it
+    h.key_now(Key::Num4);
+    h.st.fpoly.as_mut().unwrap().set_symmetry(Some(Symmetry { axis: 0, space: SymSpace::World }));
+    pt_look(h, Vec3::new(0.0, 10.0, 0.0), 170.0, 0.7, 0.45);
+    log.note(h, "symmetry X (World): its plane drawn red, dashed, round the objects", o, Some(true), "03-sym-world");
+    let o2 = pt_cube(h, 70.0);
+    h.st.fpoly.as_mut().unwrap().sel_faces.clear();
+    h.st.fpoly.as_mut().unwrap().set_symmetry(Some(Symmetry { axis: 2, space: SymSpace::Object }));
+    h.key_now(Key::Num3);
+    pt_look(h, Vec3::new(70.0, 10.0, 0.0), 150.0, 0.7, 0.45);
+    log.note(h, "symmetry Z (Object) on the second cube: its plane blue through its middle", o2, Some(true), "04-sym-object");
+    h.st.fpoly.as_mut().unwrap().set_symmetry(None);
+    h.steps(2);
+
+    // 3. Border edges: a cube's top deleted, a plane
+    h.key_now(Key::Num3);
+    let m = pt_obj(h, o2);
+    pt_click_face(h, o2, pt_face(&m, y), false);
+    h.key(Key::Delete);
+    h.steps(2);
+    let nb = nurbs_app::fpoly::draw::borders(&pt_obj(h, o2)).len();
+    bad(&mut log, nb == 4, &format!("the open box has {nb} border edges"));
+    pt_look(h, Vec3::new(70.0, 10.0, 0.0), 130.0, 0.7, 0.8);
+    log.note(h, &format!("the second cube's top deleted: {nb} border edges, thick and blue"), o2, Some(false), "05-borders-box");
+    let pl = p5_prim(h, Prim::Plane, 150.0);
+    let np = nurbs_app::fpoly::draw::borders(&pt_obj(h, pl)).len();
+    bad(&mut log, np >= 4, &format!("the plane has {np} border edges"));
+    h.key_now(Key::Num4);
+    let m = pt_obj(h, pl);
+    h.click(pt_screen(h, m.face_centre(0)));
+    log.note(h, &format!("a plane, picked in Object mode: {np} border edges blue over its yellow wire"), pl, Some(false), "06-borders-plane");
+    let nc = nurbs_app::fpoly::draw::borders(&pt_obj(h, o)).len();
+    bad(&mut log, nc == 0, &format!("the closed cube has {nc} border edges"));
+
+    // 4. The Array (Ctrl + Shift + D): its grips and its window beside it
+    let c = pt_cube(h, 260.0);
+    h.key_now(Key::Num4);
+    pt_keys(h, Modifiers::CTRL | Modifiers::SHIFT, Key::D);
+    h.steps(3);
+    let (lo, hi) = pt_obj(h, c).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 200.0, 0.45, 0.45);
+    let open = h.st.fpoly.as_ref().unwrap().open_array().is_some();
+    let gs = h.st.fpoly.as_ref().unwrap().array_grips().len();
+    bad(&mut log, open && gs == 2, &format!("the Array open: {open}, {gs} grips"));
+    let a0 = array_of(h, c);
+    log.note(h, &format!("Ctrl + Shift + D: an Array of {} ({} grips, its window beside it, no move gizmo)", a0.count, gs), c, Some(true), "07-array-open");
+    // the step's square dragged out along X
+    if let Some(s) = grip(h, Grip::Step) {
+        h.move_to(s);
+        h.steps(2);
+        h.shot("p6b/08-step-hover");
+        h.drag(s, s + egui::vec2(60.0, 0.0), 12, false);
+        h.shot("p6b/09-step-drag");
+        h.press(s + egui::vec2(60.0, 0.0), false);
+        h.steps(2);
+    } else {
+        bad(&mut log, false, "no step grip");
+    }
+    let a1 = array_of(h, c);
+    bad(&mut log, a1.gap > a0.gap + 1.0, &format!("the step dragged: gap {:.2} → {:.2}", a0.gap, a1.gap));
+    log.note(h, &format!("the step's square dragged 60 points right: gap {:.2} → {:.2} mm", a0.gap, a1.gap), c, Some(true), "10-step-done");
+    // the count's arrow pulled out
+    let (lo, hi) = pt_obj(h, c).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3() + Vec3::new(40.0, 0.0, 0.0), 300.0, 0.45, 0.45);
+    if let Some(s) = grip(h, Grip::Count) {
+        let to = s + egui::vec2(160.0, 0.0);
+        h.drag(s, to, 16, false);
+        h.shot("p6b/11-count-drag");
+        h.press(to, false);
+        h.steps(2);
+    } else {
+        bad(&mut log, false, "no count grip");
+    }
+    let a2 = array_of(h, c);
+    bad(&mut log, a2.count > a1.count, &format!("the count's arrow pulled: {} → {}", a1.count, a2.count));
+    let (lo, hi) = pt_obj(h, c).bounds().unwrap();
+    pt_look(h, ((lo + hi) * 0.5).as_vec3(), 360.0, 0.45, 0.45);
+    log.note(h, &format!("the arrow pulled out 160 points: {} → {} copies, x from {:.1} to {:.1}", a1.count, a2.count, lo.x, hi.x), c, Some(true), "12-count-done");
+    // one undo step per drag
+    pt_keys(h, Modifiers::CTRL, Key::Z);
+    h.steps(3);
+    let a3 = array_of(h, c);
+    bad(&mut log, a3.count == a1.count && (a3.gap - a1.gap).abs() < 1e-9, &format!("Ctrl + Z after the count drag: {} copies, gap {:.2}", a3.count, a3.gap));
+    log.note(h, &format!("Ctrl + Z: back to {} copies, gap {:.2} (one step per drag)", a3.count, a3.gap), c, Some(true), "13-undo");
+    pt_keys(h, Modifiers::CTRL, Key::Y);
+    h.steps(3);
+
+    // 5. Radial (its window's switch, set here as a click would): the
+    // first copy's square sets the count, the arrow the angle, the dot the
+    // centre
+    {
+        let p = h.st.fpoly.as_mut().unwrap();
+        if let Some((obj, key, a)) = p.open_array() {
+            let (mid, size) = p.array_source().unwrap();
+            p.checkpoint("Array");
+            p.set_array(Array { kind: ArrayKind::Radial, count: 6, axis: [0.0, 1.0, 0.0], centre: (mid - DVec3::X * size.x.max(size.z) * 1.8).to_array(), angle: 360.0, ..a });
+            let _ = (obj, key);
+        } else {
+            log.bad += 1;
+            log.lines.push("!! the Array was not open for Radial".into());
+        }
+    }
+    h.steps(3);
+    let ar = array_of(h, c);
+    let ctr = DVec3::from_array(ar.centre);
+    // far enough that the arc's arrow is not under the help box
+    pt_look(h, ctr.as_vec3() + Vec3::new(10.0, 10.0, 0.0), 380.0, 0.6, 1.0);
+    log.note(h, &format!("Radial, {} round Y: the first copy's square, the arc's arrow, the centre's dot", ar.count), c, Some(true), "14-radial");
+    if let (Some(s), Some(cs)) = (grip(h, Grip::Count), Some(pt_screen(h, ctr))) {
+        // turned closer to the source: more copies
+        let v = s - cs;
+        let rot = |v: egui::Vec2, t: f32| egui::vec2(v.x * t.cos() - v.y * t.sin(), v.x * t.sin() + v.y * t.cos());
+        let mut last = s;
+        for i in 1..=12 {
+            last = cs + rot(v, 0.5 * i as f32 / 12.0);
+            if i == 1 {
+                h.press(s, true);
+            }
+            h.move_to(last);
+        }
+        h.shot("p6b/15-radial-count-drag");
+        h.press(last, false);
+        h.steps(2);
+    }
+    let ar2 = array_of(h, c);
+    bad(&mut log, ar2.count != ar.count, &format!("the first copy turned: {} → {}", ar.count, ar2.count));
+    log.note(h, &format!("the first copy's square turned towards the source: {} → {} copies", ar.count, ar2.count), c, Some(true), "16-radial-count");
+    if let (Some(s), Some(cs)) = (grip(h, Grip::Angle), Some(pt_screen(h, ctr))) {
+        let v = s - cs;
+        let rot = |v: egui::Vec2, t: f32| egui::vec2(v.x * t.cos() - v.y * t.sin(), v.x * t.sin() + v.y * t.cos());
+        h.press(s, true);
+        let mut last = s;
+        for i in 1..=16 {
+            last = cs + rot(v, 1.6 * i as f32 / 16.0);
+            h.move_to(last);
+        }
+        h.shot("p6b/17-radial-angle-drag");
+        h.press(last, false);
+        h.steps(2);
+    }
+    let ar3 = array_of(h, c);
+    bad(&mut log, (ar3.angle - ar2.angle).abs() > 10.0, &format!("the arc's arrow turned: {:.0}° → {:.0}°", ar2.angle, ar3.angle));
+    log.note(h, &format!("the arc's arrow turned back: {:.0}° → {:.0}° ({} copies)", ar2.angle, ar3.angle, ar3.count), c, Some(true), "18-radial-angle");
+    if let Some(s) = grip(h, Grip::Centre) {
+        h.drag(s, s + egui::vec2(-50.0, 0.0), 10, true);
+        h.steps(2);
+    }
+    let ar4 = array_of(h, c);
+    let moved = (DVec3::from_array(ar4.centre) - DVec3::from_array(ar3.centre)).length();
+    bad(&mut log, moved > 1.0, &format!("the centre's dot dragged: moved {moved:.2} mm"));
+    log.note(h, &format!("the centre's dot dragged 50 points left: moved {moved:.2} mm"), c, Some(true), "19-radial-centre");
+
+    // 6. Closed (Enter, a click on nothing), then opened again from its
+    // step in the Sub Outliner
+    h.key(Key::Enter);
+    h.click(pos2(1300.0, 820.0));
+    h.steps(3);
+    let closed = h.st.fpoly.as_ref().unwrap().open_array().is_none();
+    bad(&mut log, closed, "the Array stayed open after a click on nothing");
+    let i = h.st.fpoly.as_ref().unwrap().scene.get(c).map(|o| o.steps().iter().position(|s| matches!(s, forme_poly::scene::Step::Edit(k) if matches!(o.edits[*k].op, EditOp::Array(_))))).flatten();
+    if let Some(i) = i {
+        h.st.select_item(nurbs_app::common::Item::Step(c, i));
+        h.steps(3);
+    }
+    let again = h.st.fpoly.as_ref().unwrap().open_array().is_some();
+    bad(&mut log, again, "the Sub Outliner's Array step did not open it again");
+    log.note(h, &format!("closed by a click on nothing ({closed}), its step clicked in the Sub Outliner: open again ({again})"), c, Some(true), "20-reopened");
+
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/p6b.txt", h.out), text);
+    eprintln!("p6b: {} problem line(s)", log.bad);
+}
+
+fn o_steps_len(p: &nurbs_app::fpoly::AppState, obj: u32) -> usize {
+    p.scene.get(obj).map(|o| o.steps().len()).unwrap_or(0)
+}
+
+fn poly_tools(h: &mut Harness) {
+    use egui::Key;
+    h.reset(Doc::default(), "Poly tools");
+    h.key(Key::F3);
+    h.steps(3);
+    let mut log = PtLog { lines: Vec::new(), bad: 0, dir: "ptools" };
+    let (x, y, z) = (DVec3::X, DVec3::Y, DVec3::Z);
+
+    // 1. Extrude (Ctrl + E) on the top face, then the middle button
+    let o = pt_cube(h, 0.0);
+    h.key(Key::Num4);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    log.note(h, "Ctrl + E on the top face", o, Some(true), "01-extrude");
+    pt_mid(h, 80.0, false);
+    log.note(h, "middle drag right 80", o, Some(true), "02-extrude-mid");
+
+    // 2. Shift + drag on the gizmo's Y arrow: extruded, the copy moved up
+    let o = pt_cube(h, 60.0);
+    h.key(Key::Num4);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    let n0 = pt_obj(h, o).faces.len();
+    pt_gizmo_shift(h, 1, 60.0);
+    log.note(h, &format!("Shift + drag on the gizmo's Y arrow (faces {n0} → {})", pt_obj(h, o).faces.len()), o, Some(true), "03-gizmo-extrude");
+    // and on its X arrow with a side face: the copy goes along X
+    let m = pt_obj(h, o);
+    h.key(Key::Num4);
+    pt_click_face(h, o, pt_face(&m, x), false);
+    pt_gizmo_shift(h, 0, 50.0);
+    log.note(h, "Shift + drag on the gizmo's X arrow, the +X face", o, Some(true), "04-gizmo-extrude-x");
+
+    // 2b. 3ds Max's Smart Extrude (Romain 18 Dec.): an inset face pushed
+    // in by Shift + the Y arrow (along its normal, a closed part) cuts a
+    // pocket; pushed further, a hole through
+    for (x, px, what, shot) in [(-80.0, -30.0, "a pocket", "04b-smart-pocket"), (-140.0, -260.0, "through: a hole", "04c-smart-hole")] {
+        let o = pt_cube(h, x);
+        h.key(Key::Num4);
+        let m = pt_obj(h, o);
+        pt_click_face(h, o, pt_face(&m, y), false);
+        h.key(Key::I);
+        h.steps(2);
+        let v0 = pt_obj(h, o).volume();
+        pt_gizmo_shift(h, 1, px);
+        let m = pt_obj(h, o);
+        log.note(h, &format!("Smart Extrude, the inset top pushed in by Shift + the Y arrow, {what} (volume {:.1} → {:.1})", v0, m.volume()), o, Some(true), shot);
+    }
+
+    // 3. Quick edge extrude, Ctrl + E on edges, Fill Hole
+    let o = pt_cube(h, 120.0);
+    h.key(Key::Num4);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    h.key(Key::Delete);
+    log.note(h, "the top face deleted", o, Some(false), "05-top-deleted");
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let front_top = pt_edge(&m, DVec3::new((lo.x + hi.x) * 0.5, hi.y, hi.z));
+    pt_click_edge(h, o, front_top, false);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    log.note(h, "Ctrl + E on the front top border edge", o, Some(false), "06-edge-extrude");
+    pt_mid(h, 60.0, false);
+    log.note(h, "middle drag right 60", o, Some(false), "07-edge-extrude-mid");
+    // Shift + drag on the picked (new) edge, off the gizmo
+    let m = pt_obj(h, o);
+    let e = h.st.fpoly.as_ref().unwrap().sel_edges.first().copied();
+    if let Some(e) = e {
+        let mid = (m.pos[e.0 as usize] + m.pos[e.1 as usize]) * 0.5;
+        let a = pt_screen(h, mid);
+        let b = pt_screen(h, mid + DVec3::new(0.0, 8.0, 0.0));
+        h.hold(Modifiers::SHIFT);
+        h.drag(a, a + (b - a), 12, true);
+        h.hold(Modifiers::NONE);
+        log.note(h, "Shift + drag on the picked border edge (quick edge extrude)", o, Some(false), "08-quick-edge");
+    }
+    // Shift + drag on the gizmo's Y arrow with the border edge picked
+    // (the camera lower: the arrow clear of the top bar)
+    let m = pt_obj(h, o);
+    if let Some((lo, hi)) = m.bounds() {
+        pt_look(h, DVec3::new((lo.x + hi.x) * 0.5, hi.y + 25.0, (lo.z + hi.z) * 0.5).as_vec3(), 190.0, 0.6, 0.25);
+    }
+    pt_gizmo_shift(h, 1, 50.0);
+    log.note(h, "Shift + drag on the gizmo's Y arrow, the border edge picked", o, Some(false), "09-gizmo-edge");
+    // an inner edge: refused, said so
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let inner = pt_edge(&m, DVec3::new(hi.x.min(130.0), lo.y + 10.0, 10.0));
+    let _ = inner;
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    if let Some((lo, hi)) = m.bounds() {
+        pt_look(h, ((lo + hi) * 0.5).as_vec3(), 150.0, 0.6, 0.5);
+    }
+    let bottom_front = pt_edge(&m, DVec3::new(120.0, 0.0, 10.0));
+    pt_click_edge(h, o, bottom_front, false);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    log.note(h, "Ctrl + E on an inner edge (refused)", o, Some(false), "10-inner-edge");
+    let _ = (lo, hi);
+    // Fill Hole: the border closed
+    h.key(Key::Num3);
+    pt_keys(h, Modifiers::SHIFT, Key::A);
+    log.note(h, "Shift + A (Fill Hole)", o, Some(true), "11-fill-hole");
+
+    // 4. Connect an edge ring (Shift + C), segments and slide
+    let o = pt_cube(h, 180.0);
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    // the front face's two upright edges and the right face's back one: a ring of three
+    let e1 = pt_edge(&m, DVec3::new(lo.x, c.y, hi.z));
+    let e2 = pt_edge(&m, DVec3::new(hi.x, c.y, hi.z));
+    let e3 = pt_edge(&m, DVec3::new(hi.x, c.y, lo.z));
+    pt_click_edge(h, o, e1, false);
+    pt_click_edge(h, o, e2, true);
+    pt_click_edge(h, o, e3, true);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    log.note(h, "Shift + C on three upright edges (a ring over two faces)", o, Some(true), "12-connect");
+    pt_mid(h, 48.0, true);
+    log.note(h, "Shift + middle drag (segments)", o, Some(true), "13-connect-segs");
+    pt_mid(h, -60.0, false);
+    log.note(h, "middle drag left (no slide since 6 Dec.: nothing changes)", o, Some(true), "14-connect-slide");
+    // the card's sliders: the same operation
+    h.st.settings.show_scopes = true;
+    h.steps(2);
+    h.shot("ptools/14b-connect-card");
+    h.st.settings.show_scopes = false;
+    // Connect on a face: a cross
+    h.key(Key::Num4);
+    let m = pt_obj(h, o);
+    pt_click_face(h, o, pt_face(&m, y), false);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    log.note(h, "Shift + C on the top face (a cross)", o, Some(true), "15-connect-face");
+    // Connect two points: a fresh cube's right face, its diagonal
+    let o = pt_cube(h, -60.0);
+    h.key(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    let rf = pt_face(&m, x);
+    let l = m.faces[rf].loops[0].clone();
+    let corners: Vec<u32> = l.iter().copied().filter(|&v| {
+        let p = m.pos[v as usize];
+        (p.y - lo.y).abs() < 1e-6 || (p.y - hi.y).abs() < 1e-6
+    }).filter(|&v| {
+        let p = m.pos[v as usize];
+        (p.z - lo.z).abs() < 1e-6 || (p.z - hi.z).abs() < 1e-6
+    }).collect();
+    let pick = corners.iter().copied().find(|&v| m.pos[v as usize].y > c.y && m.pos[v as usize].z < c.z);
+    let pick2 = corners.iter().copied().find(|&v| m.pos[v as usize].y < c.y && m.pos[v as usize].z > c.z);
+    if let (Some(a), Some(b)) = (pick, pick2) {
+        pt_click_vert(h, o, a, false);
+        pt_click_vert(h, o, b, true);
+        pt_keys(h, Modifiers::SHIFT, Key::C);
+        log.note(h, "Shift + C on two points of a face", o, Some(true), "16-connect-points");
+    }
+
+    // 5. Merge (Shift + M): an edge's two points, the threshold lowered,
+    // then an edge by piece in Edge mode
+    let o = pt_cube(h, 240.0);
+    h.key(Key::Num2);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let ft = pt_edge(&m, DVec3::new((lo.x + hi.x) * 0.5, hi.y, hi.z));
+    pt_click_vert(h, o, ft.0, false);
+    pt_click_vert(h, o, ft.1, true);
+    pt_keys(h, Modifiers::SHIFT, Key::M);
+    log.note(h, "Shift + M on the front top edge's two points", o, Some(true), "17-merge");
+    pt_mid(h, -200.0, false);
+    log.note(h, "middle drag left (the threshold under their distance: nothing merged)", o, Some(true), "18-merge-threshold");
+    pt_keys(h, Modifiers::CTRL, Key::Z);
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    let rt = pt_edge(&m, DVec3::new(hi.x, hi.y, (lo.z + hi.z) * 0.5));
+    pt_click_edge(h, o, rt, false);
+    pt_keys(h, Modifiers::SHIFT, Key::M);
+    log.note(h, "Shift + M on the right top edge (Edge mode)", o, Some(true), "19-merge-edge");
+
+    // 6. Bridge (Shift + B): an arch. The top cut in three along X
+    // (Connect, 2 segments), the two outer strips extruded up, their facing
+    // walls bridged, then divisions
+    let o = pt_cube(h, 300.0);
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    let tf = pt_edge(&m, DVec3::new(c.x, hi.y, hi.z));
+    let tb = pt_edge(&m, DVec3::new(c.x, hi.y, lo.z));
+    pt_click_edge(h, o, tf, false);
+    pt_click_edge(h, o, tb, true);
+    pt_keys(h, Modifiers::SHIFT, Key::C);
+    pt_mid(h, 24.0, true);
+    log.note(h, "Shift + C on the top's front and back edges, 2 segments", o, Some(true), "20-arch-connect");
+    h.key(Key::Num4);
+    let m = pt_obj(h, o);
+    let tops: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).y > 0.9).collect();
+    let left = tops.iter().copied().min_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+    let right = tops.iter().copied().max_by(|&a, &b| m.face_centre(a).x.total_cmp(&m.face_centre(b).x)).unwrap();
+    pt_click_face(h, o, left, false);
+    pt_click_face(h, o, right, true);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 120.0, false);
+    // a second storey: its facing walls are bridged (the first storey's
+    // would lie on the middle strip, a face already there)
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 80.0, false);
+    log.note(h, "the two outer strips extruded twice (Ctrl + E, middle drag)", o, Some(true), "21-arch-posts");
+    let m = pt_obj(h, o);
+    let inner: Vec<usize> = (0..m.faces.len()).filter(|&f| m.face_normal(f).x.abs() > 0.9 && m.face_centre(f).y > hi.y + 0.1 && (m.face_centre(f).x - c.x).abs() < (hi.x - lo.x) * 0.3).collect();
+    let top_y = inner.iter().map(|&f| m.face_centre(f).y).fold(f64::MIN, f64::max);
+    let walls: Vec<usize> = inner.into_iter().filter(|&f| m.face_centre(f).y > top_y - 0.1).collect();
+    eprintln!("ptools: facing walls {}", walls.len());
+    if walls.len() == 2 {
+        let a = pt_click_face(h, o, walls[0], false);
+        let b = pt_click_face(h, o, walls[1], true);
+        if !(a && b) {
+            // the far wall hidden by the near post: picked by code (said)
+            let ids: Vec<u32> = walls.iter().map(|&f| m.faces[f].id).collect();
+            h.st.fpoly.as_mut().unwrap().sel_faces = ids;
+            eprintln!("ptools: the facing walls picked by code (one hides the other)");
+        }
+        pt_keys(h, Modifiers::SHIFT, Key::B);
+        log.note(h, "Shift + B on the two facing walls (an arch)", o, Some(true), "22-bridge");
+        pt_mid(h, 72.0, false);
+        log.note(h, "middle drag right (divisions)", o, Some(true), "23-bridge-div");
+    }
+    // Bridge between border edges: two holes' rims facing each other
+    let o = pt_cube(h, 360.0);
+    h.key(Key::Num4);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let top = pt_face(&m, y);
+    pt_click_face(h, o, top, false);
+    h.key(Key::I);
+    pt_keys(h, Modifiers::CTRL, Key::E);
+    pt_mid(h, 80.0, false);
+    let _ = (lo, hi, z);
+    log.note(h, "a post: the top inset and extruded", o, Some(true), "24-post");
+
+    // 7. Multi-Cut (S): a cut across the front face, then Enter
+    let o = pt_cube(h, 420.0);
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let c = (lo + hi) * 0.5;
+    h.key(Key::S);
+    h.steps(1);
+    let a = pt_screen(h, DVec3::new(lo.x, c.y + 3.0, hi.z));
+    let b = pt_screen(h, DVec3::new(hi.x, c.y - 3.0, hi.z));
+    h.click(a);
+    h.click(b);
+    h.key(Key::Enter);
+    log.note(h, "S, two clicks across the front face, Enter", o, Some(true), "25-knife");
+
+    // 8. Bevel (B and Ctrl + B) on the front top edge
+    let o = pt_cube(h, 480.0);
+    h.key(Key::Num3);
+    let m = pt_obj(h, o);
+    let (lo, hi) = m.bounds().unwrap();
+    let ft = pt_edge(&m, DVec3::new((lo.x + hi.x) * 0.5, hi.y, hi.z));
+    pt_click_edge(h, o, ft, false);
+    pt_keys(h, Modifiers::CTRL, Key::B);
+    pt_mid(h, 40.0, false);
+    h.key(Key::Enter);
+    log.note(h, "Ctrl + B on the front top edge, middle drag", o, Some(true), "26-bevel");
+
+    // the whole scene
+    pt_look(h, Vec3::new(240.0, 15.0, 0.0), 560.0, 0.35, 0.45);
+    h.key(Key::Num1);
+    h.steps(3);
+    h.shot("ptools/27-all");
+    let text = format!("{} problem line(s)\n{}\n", log.bad, log.lines.join("\n"));
+    let _ = std::fs::write(format!("{}/ptools.txt", h.out), text);
+    eprintln!("ptools: {} problem line(s)", log.bad);
+}
+
+
+/// The SDF tab's 7 Dec. 22 h 51 list (Romain): Vertex / Edge / Face modes
+/// as Poly's (1 2 3, Maya's combos, conversion, marking menus), XSI's red,
+/// the bevel dragged straight on an edge, the white centre of R, the
+/// transparency, the raymarcher's edges, a shape dragged from one SDF
+/// object to another in the Sub Outliner, the eye, the outliner's bottom.
+/// The SDF Cube's Knife and Extrude (7 Dec., night: "sur le cube… un Knife
+/// et Extrude tool comme ceux de Poly"), by keys and pointer: K, loops
+/// across three edges, regions of the top picked, Ctrl + E, the arrow up,
+/// Ctrl + E again from its end, a pocket in the front, raymarched, undo.
+fn sdf_knife(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    h.reset(Doc::default(), "SDF Knife");
+    h.key(Key::F4);
+    h.steps(3);
+    h.key(Key::B);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.st.sdf_edit_node("Size", |n| {
+        if let Some(s) = n.shape_mut() {
+            s.size = Vec3::new(16.0, 10.0, 12.0);
+        }
+    });
+    h.st.sdf_settle();
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.dist *= 2.2;
+    // the Cube lower on screen, clear of the docked window (its extrusion's
+    // arrow sat under it, so the drag moved nothing)
+    h.st.camera.target += Vec3::Y * h.st.camera.dist * 0.12;
+    h.steps(3);
+    let world = |h: &Harness, v: Vec3| {
+        let (_, _, _, m) = h.st.sdf_cube().unwrap();
+        m.transform_point3(v)
+    };
+    let handle = |h: &Harness, k: Handle| h.st.sdf_part_handles().into_iter().find(|x| x.0 == k).map(|x| (x.1.as_vec3(), x.2.as_vec3()));
+    let log = |h: &Harness, what: &str| {
+        let c = h.st.sdf_cube().and_then(|c| c.2.cage);
+        eprintln!("{what}: loops {:?} cells {:?} faces {:?} extrude {:?} toast {:?}", c.map(|c| [c.cuts.along(0), c.cuts.along(1), c.cuts.along(2)]), h.st.sdf_cells, h.st.sdf_faces, h.st.sdf_extrude.as_ref().map(|x| (x.parts.len(), x.depth)), h.st.toast.as_ref().map(|t| t.text.clone()));
+    };
+    h.key_now(Key::Num3);
+    h.steps(2);
+    // K: across the top front edge at 3/10, the right front edge in its
+    // middle, the top right edge in its middle
+    h.key_now(Key::K);
+    h.steps(2);
+    let p = h.screen_of(world(h, Vec3::new(-6.4, 10.0, 12.0)));
+    h.move_to(p);
+    h.steps(2);
+    h.shot("sdf-knife-01-hover");
+    h.click(p);
+    for v in [Vec3::new(16.0, 0.0, 12.0), Vec3::new(16.0, 10.0, 0.0)] {
+        let p = h.screen_of(world(h, v));
+        h.move_to(p);
+        h.steps(1);
+        h.click(p);
+    }
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "three loops");
+    h.shot("sdf-knife-02-loops");
+    h.key_now(Key::Escape);
+    h.steps(2);
+    // the top's two +X regions, the second with Shift: one block
+    h.click(h.screen_of(world(h, Vec3::new(4.0, 10.0, 6.0))));
+    h.hold(Modifiers::SHIFT);
+    h.click(h.screen_of(world(h, Vec3::new(4.0, 10.0, -6.0))));
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    log(h, "regions picked");
+    h.shot("sdf-knife-03-regions");
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::E);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "extruded");
+    h.shot("sdf-knife-04-extruded");
+    if let Some((a0, b0)) = handle(h, Handle::SdfExtrude) {
+        let g = a0 + (b0 - a0) * 0.7;
+        h.drag(h.screen_of(g), h.screen_of(g + Vec3::Y * 4.0), 10, false);
+        h.steps(1);
+        h.shot("sdf-knife-05-arrow-live");
+        h.press(h.screen_of(g + Vec3::Y * 4.0), false);
+        h.st.sdf_settle();
+        h.steps(2);
+    }
+    log(h, "arrow dragged");
+    // again: from its end, narrower step
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::E);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(2);
+    log(h, "again");
+    h.shot("sdf-knife-06-again");
+    h.key_now(Key::Escape);
+    h.steps(1);
+    // the front's lower right region pushed in: a pocket
+    h.click(h.screen_of(world(h, Vec3::new(8.0, -5.0, 12.0))));
+    h.steps(1);
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::E);
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(2);
+    if let Some((a0, b0)) = handle(h, Handle::SdfExtrude) {
+        let g = a0 + (b0 - a0) * 0.7;
+        h.drag(h.screen_of(g), h.screen_of(g - Vec3::Z * 9.0), 12, true);
+        h.st.sdf_settle();
+        h.steps(2);
+    }
+    log(h, "pocket");
+    h.shot("sdf-knife-07-pocket");
+    h.key_now(Key::Escape);
+    h.st.settings.sdf_raymarch = true;
+    h.steps(3);
+    h.shot("sdf-knife-08-ray");
+    h.st.camera.yaw -= 0.35;
+    h.st.camera.pitch = (h.st.camera.pitch - 0.15).max(0.1);
+    h.st.camera.dist *= 0.7;
+    h.steps(3);
+    h.shot("sdf-knife-09-ray-turned");
+    h.st.settings.sdf_raymarch = false;
+    // the shapes in the Sub Outliner, then undo the pocket and its depth
+    h.key_now(Key::Num4);
+    h.steps(3);
+    h.shot("sdf-knife-10-object");
+    // Ctrl + Z goes back through the selections too: until the pocket goes
+    let id = h.st.selection.first().copied();
+    let count = |h: &Harness| id.and_then(|id| h.st.doc.feature(id)).and_then(nurbs_app::sdf::scene_of).map(|s| nurbs_app::sdf::shapes(s).len()).unwrap_or(0);
+    let n0 = count(h);
+    h.hold(Modifiers::CTRL);
+    for _ in 0..6 {
+        if count(h) < n0 {
+            break;
+        }
+        h.key_now(Key::Z);
+    }
+    h.hold(Modifiers::NONE);
+    h.st.sdf_settle();
+    h.steps(3);
+    eprintln!("after the undos: {} shapes", id.and_then(|id| h.st.doc.feature(id)).and_then(nurbs_app::sdf::scene_of).map(|s| nurbs_app::sdf::shapes(s).len()).unwrap_or(0));
+    h.shot("sdf-knife-11-undone");
+}
+
+fn sdf_7dec(h: &mut Harness) {
+    use egui::{Key, Modifiers};
+    use nurbs_app::state::Handle;
+    let shapes_of = |h: &Harness, id: u32| h.st.doc.feature(id).and_then(nurbs_app::sdf::scene_of).map(|s| nurbs_app::sdf::shapes(s).len()).unwrap_or(0);
+    h.reset(Doc::default(), "SDF 7 Dec");
+    h.key(Key::F4);
+    h.steps(3);
+    h.key(Key::B);
+    h.st.sdf_settle();
+    h.steps(2);
+    h.st.sdf_edit_node("Size", |n| {
+        if let Some(s) = n.shape_mut() {
+            s.size = Vec3::new(16.0, 10.0, 12.0);
+        }
+    });
+    h.st.sdf_settle();
+    h.st.frame_current();
+    h.settle();
+    h.st.camera.dist *= 2.0;
+    h.steps(3);
+    let a = h.st.selection[0];
+    let world = |h: &Harness, v: Vec3| {
+        let (_, _, _, m) = h.st.sdf_cube().unwrap();
+        m.transform_point3(v)
+    };
+    let handle = |h: &Harness, k: Handle| h.st.sdf_part_handles().into_iter().find(|x| x.0 == k).map(|x| (x.1.as_vec3(), x.2.as_vec3()));
+    // 1: the corners
+    h.key_now(Key::Num1);
+    h.steps(2);
+    h.shot("sdf7-01-vertex");
+    let c = h.screen_of(world(h, Vec3::new(16.0, 10.0, 12.0)));
+    h.click(c);
+    h.steps(2);
+    eprintln!("corner picked: {:?}", h.st.sdf_verts);
+    h.shot("sdf7-02-corner");
+    if let Some((a0, b0)) = handle(h, Handle::SdfCorner(0)) {
+        let g = a0 + (b0 - a0) * 0.7;
+        h.drag(h.screen_of(g), h.screen_of(g + Vec3::X * 4.0), 10, true);
+        h.st.sdf_settle();
+        h.steps(2);
+        eprintln!("cage after corner +X: {:?}", h.st.sdf_cube().and_then(|c| c.2.cage));
+        h.shot("sdf7-03-corner-moved");
+    }
+    // 3: two faces, the second with Shift (Maya: toggle)
+    h.key_now(Key::Num3);
+    h.steps(2);
+    h.click(h.screen_of(world(h, Vec3::new(4.0, 10.0, 3.0))));
+    h.hold(Modifiers::SHIFT);
+    h.click(h.screen_of(world(h, Vec3::new(4.0, -3.0, 12.0))));
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("faces picked: {:?}", h.st.sdf_faces);
+    h.shot("sdf7-04-two-faces");
+    // Ctrl + 2: converted to their edges
+    h.hold(Modifiers::CTRL);
+    h.key_now(Key::Num2);
+    h.hold(Modifiers::NONE);
+    h.steps(2);
+    eprintln!("converted to edges: {:?} mode {:?}", h.st.sdf_edges, h.st.sel_mode);
+    h.shot("sdf7-05-to-edges");
+    // the marking menus: alone, Shift, Ctrl
+    let on = h.screen_of(world(h, Vec3::new(4.0, 2.0, 12.0)));
+    for (m, name) in [(Modifiers::NONE, "sdf7-06-menu"), (Modifiers::SHIFT, "sdf7-07-menu-shift"), (Modifiers::CTRL, "sdf7-08-menu-ctrl")] {
+        h.hold(m);
+        h.rpress(on, true);
+        h.steps(15);
+        h.move_to(on + vec2(0.0, -70.0));
+        h.steps(2);
+        eprintln!("menu {name}: open {} ctx {:?}", h.st.marking.is_open(), h.st.marking.menu.as_ref().map(|m| m.ctx));
+        h.shot(name);
+        h.move_to(on);
+        h.steps(2);
+        h.rpress(on, false);
+        h.hold(Modifiers::NONE);
+        h.steps(2);
+    }
+    // Edge mode, nothing picked: a press on an edge and a drag = its bevel
+    h.st.sdf_edges.clear();
+    h.steps(1);
+    let (_, _, sh, m) = h.st.sdf_cube().unwrap();
+    let pl = nurbs_app::sdf_cage::planes_of(&sh);
+    let e = forme_core::cage::edge_between(2, 4).unwrap_or(0);
+    let [ea, eb] = forme_core::cage::edge_ends(&pl, e).unwrap();
+    let em = m.transform_point3((ea + eb) * 0.5);
+    let inward = m.transform_vector3(forme_core::cage::edge_inward(&pl, e)).normalize();
+    let (pa, pt) = (h.screen_of(em), h.screen_of(em + inward * 3.0));
+    h.drag(pa, pt, 10, false);
+    h.steps(1);
+    h.shot("sdf7-09-direct-bevel-live");
+    h.press(pt, false);
+    h.st.sdf_settle();
+    h.steps(2);
+    eprintln!("direct bevel: edge {e} {:?}", h.st.sdf_cube().map(|c| c.2.edge_radius(e)));
+    h.shot("sdf7-10-direct-bevel");
+    // 4, R: the white centre scales all three ways
+    h.key_now(Key::Num4);
+    h.key_now(Key::R);
+    h.steps(2);
+    let before = h.st.sdf_cube().map(|c| c.2.size);
+    if let Some(p) = h.st.sdf_pivot() {
+        let c = h.screen_of(p.as_vec3());
+        h.drag(c, c + egui::vec2(60.0, 0.0), 10, true);
+        h.st.sdf_settle();
+        h.steps(2);
+    }
+    eprintln!("scale all: {:?} → {:?}", before, h.st.sdf_cube().map(|c| c.2.size));
+    h.shot("sdf7-11-scale-all");
+    h.key_now(Key::W);
+    // the object's ball see-through: mesh, then raymarched
+    let mat = h.st.doc.feature(a).map(|f| f.material).unwrap_or(0);
+    h.st.edit_look(mat, "Transparency", |l| l.transparency = 0.55);
+    h.st.end_look();
+    h.steps(3);
+    h.shot("sdf7-12-glass-mesh");
+    h.st.settings.sdf_raymarch = true;
+    h.steps(3);
+    h.shot("sdf7-13-glass-ray");
+    h.st.edit_look(mat, "Transparency", |l| l.transparency = 0.0);
+    h.st.end_look();
+    h.st.selection.clear();
+    h.st.sdf_sel = None;
+    h.steps(3);
+    h.shot("sdf7-14-ray-edges");
+    h.st.settings.sdf_raymarch = false;
+    h.steps(3);
+    h.shot("sdf7-14b-mesh-edges");
+    h.st.selection = vec![a];
+    h.st.settings.sdf_raymarch = false;
+    // a second object (a cylinder and a sphere), beside the first
+    h.st.selection.clear();
+    h.st.sdf_sel = None;
+    h.steps(1);
+    h.key(Key::C);
+    h.st.sdf_settle();
+    let b = h.st.selection[0];
+    h.st.edit("Place", |d| {
+        if let Some(f) = d.feature_mut(b) {
+            f.origin += glam::DVec3::new(46.0, 0.0, 0.0);
+        }
+    });
+    h.key(Key::O);
+    h.st.sdf_settle();
+    h.st.frame_all();
+    h.settle();
+    h.st.selection = vec![b];
+    h.st.sdf_sel = None;
+    h.st.outline_focus = Some(b);
+    h.steps(4);
+    eprintln!("A {} shapes, B {} shapes", shapes_of(h, a), shapes_of(h, b));
+    h.shot("sdf7-15-two-objects");
+    // the sphere's row in the Sub Outliner dragged onto A's row
+    let items = h.st.element_items(b);
+    let rect_of = |h: &Harness, it: nurbs_app::common::Item| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(("item-rect", it))));
+    let row_of = |h: &Harness, id: u32| h.ctx.data(|d| d.get_temp::<(egui::Rect, u64)>(egui::Id::new(("row-rect", id))).map(|(r, _)| r));
+    let drag_rows = |h: &mut Harness, from: Pos2, to: Pos2, shot: &str| {
+        h.press(from, true);
+        for i in 1..=12 {
+            h.move_to(from + (to - from) * (i as f32 / 12.0));
+        }
+        h.steps(1);
+        h.shot(shot);
+        h.press(to, false);
+        h.st.sdf_settle();
+        h.steps(3);
+    };
+    if let (Some(it), Some(to)) = (items.last().copied(), row_of(h, a)) {
+        match rect_of(h, it) {
+            Some(fr) => drag_rows(h, fr.center(), to.center(), "sdf7-16-drag-live"),
+            None => eprintln!("!! the sphere's row is not drawn"),
+        }
+    }
+    eprintln!("after the drag: A {} shapes, B {} shapes", shapes_of(h, a), shapes_of(h, b));
+    h.shot("sdf7-17-moved");
+    // B's last shape too: B goes
+    h.st.selection = vec![b];
+    h.st.sdf_sel = None;
+    h.st.outline_focus = Some(b);
+    h.steps(3);
+    let items = h.st.element_items(b);
+    if let (Some(it), Some(to)) = (items.first().copied(), row_of(h, a)) {
+        if let Some(fr) = rect_of(h, it) {
+            drag_rows(h, fr.center(), to.center(), "sdf7-18-drag-last");
+        }
+    }
+    eprintln!("after the last: A {} shapes, B there {}", shapes_of(h, a), h.st.doc.feature(b).is_some());
+    h.shot("sdf7-19-b-gone");
+    // the eye on A's row: hidden, then shown again (mesh and raymarched)
+    for ray in [false, true] {
+        h.st.settings.sdf_raymarch = ray;
+        h.steps(2);
+        if let Some(r) = row_of(h, a) {
+            let eye = Pos2::new(r.max.x - 18.0, r.center().y);
+            h.click(eye);
+            h.steps(3);
+            eprintln!("eye (ray {ray}): visible {:?}, shown meshes {}", h.st.doc.feature(a).map(|f| f.visible), h.st.shown_meshes().len());
+            h.shot(if ray { "sdf7-21-hidden-ray" } else { "sdf7-20-hidden" });
+            h.click(eye);
+            h.steps(3);
+        }
+    }
+    h.st.settings.sdf_raymarch = false;
+    // many objects: the outliner's last row in sight
+    for i in 0..9 {
+        h.st.selection.clear();
+        h.st.sdf_sel = None;
+        h.key(if i % 2 == 0 { Key::O } else { Key::B });
+        h.st.sdf_settle();
+    }
+    h.st.selection.clear();
+    h.steps(4);
+    h.shot("sdf7-22-outliner-bottom");
+}
+
+/// `sdf-car`: an SDF asset read from a JSON file (`FORME_CAR`: `objects`,
+/// each its `name`, `material` and forme_core `scene`; `looks`, the balls'
+/// colours), saved as a document (`FORME_SAVE`), then raymarched without
+/// the interface from the views of `FORME_CAR_VIEWS`
+/// ("name:tx,ty,tz,dist,yaw,pitch[,fov];…", at `FORME_CAR_SIZE` "w,h"
+/// pixels, 1:1) and once with the interface (`sdf-car/ui`). Made to model
+/// the front of Romain's police car (14 Dec.) against his picture.
+fn sdf_car(h: &mut Harness) {
+    let Ok(path) = std::env::var("FORME_CAR") else {
+        eprintln!("sdf-car: set FORME_CAR to the asset's JSON file");
+        return;
+    };
+    let t0 = Instant::now();
+    let v: serde_json::Value = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string())) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("sdf-car: {path}: {e}");
+            return;
+        }
+    };
+    let mut d = Doc::default();
+    let mut shapes = 0;
+    for o in v["objects"].as_array().cloned().unwrap_or_default() {
+        let name = o["name"].as_str().unwrap_or("SDF").to_string();
+        let scene: forme_core::Scene = match serde_json::from_value(o["scene"].clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("sdf-car: {name}: {e}");
+                return;
+            }
+        };
+        shapes += scene.nodes.len().saturating_sub(1);
+        let fid = d.add_mesh(nurbs_kernel::mesh::MeshKind::Sdf, &[], vec![], DVec3::ZERO, DQuat::IDENTITY, &name);
+        let f = d.feature_mut(fid).unwrap();
+        f.material = o["material"].as_u64().unwrap_or(0) as u32;
+        if let Some(m) = f.mesh.as_mut() {
+            let mut model = nurbs_kernel::mesh::SdfModel::new();
+            model.scene = scene;
+            m.make_mut().sdf = Some(model);
+        }
+    }
+    for l in v["looks"].as_array().cloned().unwrap_or_default() {
+        let c: Vec<f32> = l["color"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default();
+        if c.len() == 3 {
+            nurbs_app::materials::set_look(&mut d, l["material"].as_u64().unwrap_or(0) as u32, [c[0], c[1], c[2]], l["specular"].as_f64().unwrap_or(0.5) as f32, 0.0);
+        }
+    }
+    h.reset(d, "Police car");
+    h.key(egui::Key::F4);
+    h.st.settings.sdf_raymarch = true;
+    h.st.settings.sdf_ray_scale = 1;
+    h.st.settings.grid = std::env::var("FORME_CAR_GRID").is_ok();
+    h.st.sdf_settle();
+    h.st.frame_all();
+    h.settle();
+    h.st.sdf_settle();
+    h.steps(3);
+    eprintln!("sdf-car: {} objects, {shapes} shapes, opened and meshed in {:.0} ms", h.st.doc.features.len(), t0.elapsed().as_secs_f64() * 1e3);
+    if let Ok(p) = std::env::var("FORME_SAVE") {
+        // the app's own format, read back as the app opens it
+        std::fs::write(&p, h.st.doc.to_json()).ok();
+        let back = std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| Doc::from_json(&s));
+        match back {
+            Ok(d) => eprintln!("sdf-car: saved {p}, read back: {} features", d.features.len()),
+            Err(e) => eprintln!("sdf-car: saved {p}, NOT read back: {e}"),
+        }
+    }
+    car_views(h, "sdf-car");
+}
+
+/// `nurbs-car`: a document of the Forme tab (`FORME_DOC`, a .fnurbs made
+/// by a script) opened and built by the kernel, its errors printed, saved
+/// as the app has it (`FORME_SAVE`), its edges written with their faces'
+/// tags (`FORME_CAR_DUMP`, to name an edge in a fillet), then the views of
+/// `sdf-car` (`FORME_CAR_VIEWS`, `FORME_CAR_SIZE`, `FORME_CAR_UI`). Made to
+/// model the front of Romain's police car in NURBS (14 Dec., 20 h 59:
+/// "fait le meme exercice mais avec NURBS").
+fn nurbs_car(h: &mut Harness) {
+    let Ok(path) = std::env::var("FORME_DOC") else {
+        eprintln!("nurbs-car: set FORME_DOC to the document (.fnurbs)");
+        return;
+    };
+    let t0 = Instant::now();
+    let mut d = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Doc::from_json(&s)) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("nurbs-car: {path}: {e}");
+            return;
+        }
+    };
+    d.regen_curves();
+    let name = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or("Car".into());
+    h.reset(d, &name);
+    // a first build may take minutes (the harness waits 20 s at a time)
+    let wait: f64 = std::env::var("FORME_CAR_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(600.0);
+    while h.st.building() && t0.elapsed().as_secs_f64() < wait {
+        h.settle();
+    }
+    h.st.settings.grid = std::env::var("FORME_CAR_GRID").is_ok();
+    h.st.frame_all();
+    h.settle();
+    let (faces, edges, tris, ms, errors) = h.st.model.as_ref().map(|m| (m.faces.len(), m.edges.len(), m.triangles.len(), m.ms, m.errors.clone())).unwrap_or_default();
+    eprintln!("nurbs-car: {} features, {} objects, {faces} faces, {edges} edges, {tris} triangles, built in {:.1} s (kernel {:.0} ms){}", h.st.doc.features.len(), h.st.doc.objects.len(), t0.elapsed().as_secs_f64(), ms, if h.st.building() { ", STILL BUILDING" } else { "" });
+    for e in &errors {
+        eprintln!("nurbs-car: error: {e}");
+    }
+    if let Ok(p) = std::env::var("FORME_CAR_DUMP") {
+        // each edge: its two faces' packed tags (-1: none), its middle
+        let mut out = vec![];
+        if let Some(m) = h.st.model.as_ref() {
+            let tag = |i: i32| if i < 0 { -1 } else { m.faces.get(i as usize).and_then(|f| f.tag).map(|t| t.pack()).unwrap_or(-1) };
+            for e in m.edges.iter().filter(|e| !e.seam && !e.pts.is_empty()) {
+                let q = e.pts[e.pts.len() / 2];
+                out.push(serde_json::json!({ "faces": [tag(e.faces[0]), tag(e.faces[1])], "at": [q[0], q[1], q[2]], "from": e.pts[0], "to": e.pts[e.pts.len() - 1] }));
+            }
+        }
+        std::fs::write(&p, serde_json::Value::Array(out).to_string()).ok();
+    }
+    if let Ok(p) = std::env::var("FORME_SAVE") {
+        std::fs::write(&p, h.st.doc.to_json()).ok();
+        match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| Doc::from_json(&s)) {
+            Ok(d) => eprintln!("nurbs-car: saved {p}, read back: {} features", d.features.len()),
+            Err(e) => eprintln!("nurbs-car: saved {p}, NOT read back: {e}"),
+        }
+    }
+    car_views(h, "nurbs-car");
+}
+
+/// The views of a car scenario: bare ones from `FORME_CAR_VIEWS` at
+/// `FORME_CAR_SIZE`, then one with the interface (`FORME_CAR_UI`).
+fn car_views(h: &mut Harness, prefix: &str) {
+    // the pointer away from the part: nothing hovered
+    h.move_to(pos2(2.0, 2.0));
+    h.steps(2);
+    let size: Vec<u32> = std::env::var("FORME_CAR_SIZE").unwrap_or("1401,653".into()).split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let (w, hh) = (size.first().copied().unwrap_or(1401), size.get(1).copied().unwrap_or(653));
+    let views = std::env::var("FORME_CAR_VIEWS").unwrap_or_default();
+    for item in views.split(';').filter(|x| !x.trim().is_empty()) {
+        let Some((name, nums)) = item.split_once(':') else { continue };
+        let n: Vec<f32> = nums.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if n.len() < 6 {
+            continue;
+        }
+        h.st.camera.target = Vec3::new(n[0], n[1], n[2]);
+        h.st.camera.dist = n[3];
+        h.st.camera.yaw = n[4];
+        h.st.camera.pitch = n[5];
+        if let Some(f) = n.get(6) {
+            h.st.camera.fov_y = *f;
+        }
+        h.steps(2);
+        let t = Instant::now();
+        car_bare(h, &format!("{prefix}/{}", name.trim()), w, hh);
+        eprintln!("{prefix}: {} in {:.0} ms", name.trim(), t.elapsed().as_secs_f64() * 1e3);
+    }
+    if let Ok(ui) = std::env::var("FORME_CAR_UI") {
+        // "tx,ty,tz,dist,yaw,pitch[,fov]" for the camera, else framed on all
+        let n: Vec<f32> = ui.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        if n.len() >= 6 {
+            h.st.camera.target = Vec3::new(n[0], n[1], n[2]);
+            h.st.camera.dist = n[3];
+            h.st.camera.yaw = n[4];
+            h.st.camera.pitch = n[5];
+            if let Some(f) = n.get(6) {
+                h.st.camera.fov_y = *f;
+            }
+        } else {
+            h.st.frame_all();
+        }
+        h.settle();
+        h.shot(&format!("{prefix}/ui"));
+    }
+}
+
+/// The 3D view alone, `w` × `hh` pixels, with the camera as it is (the
+/// interface left out, as the link's captures are).
+fn car_bare(h: &mut Harness, name: &str, w: u32, hh: u32) {
+    let keep = (h.st.screen, h.st.view_rect);
+    h.st.screen = [w as f32, hh as f32];
+    h.st.view_rect = [0.0, 0.0, w as f32, hh as f32];
+    let tex = h.gpu.target(w, hh);
+    let view = tex.create_view(&Default::default());
+    h.drawer.render(&h.gpu.device, &h.gpu.queue, &view, [w, hh], 1.0, &h.st, &[], &mut egui::TexturesDelta::default());
+    let px = h.gpu.read_rgba(&tex);
+    (h.st.screen, h.st.view_rect) = keep;
+    let path = format!("{}/{}.png", h.out, name);
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
+    image::save_buffer(&path, &px, w, hh, image::ExtendedColorType::Rgba8).expect("png");
 }

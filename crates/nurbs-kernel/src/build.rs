@@ -6,7 +6,7 @@
 //! result after each feature (by the content of everything up to it). While
 //! one feature moves, only the booleans from it onwards are made again.
 
-use crate::doc::{Comp, Doc, EdgeRef, FaceRef, Feature, FeatureId, Knife, Makes, Mirror, Op, Prim, Push, Round, Shell, Sim, Tweak};
+use crate::doc::{Comp, Doc, EdgeRef, FaceRef, Feature, FeatureId, Knife, Makes, Mirror, Modifier, Object, Op, Prim, Push, Round, Shell, Sim, Tweak};
 use crate::model::{Edge, EdgeKind, Face, FaceTag, Model, SurfKind};
 use crate::proto::step;
 use forme_occt::{CutKind, Shape, SurfKind as OccSurf};
@@ -176,6 +176,13 @@ pub struct Cache {
     /// searched again (Romain 25 nov.: a vertex dragged before a fillet of
     /// three edges that fails, 2 s of searches at each step of the drag).
     ways: HashMap<FeatureId, RoundWay>,
+    /// The Objects' modifiers made (`modified`), by their input's key and
+    /// settings: the shape, the size made when smaller, the error.
+    mods: HashMap<u64, (Rc<Shape>, Option<f64>, Option<String>)>,
+    /// What the last fine build found for each modifier (its Object, its
+    /// place): the size that works, or 0 when none; a coarse build takes
+    /// it at once and searches nothing.
+    mod_ways: HashMap<(FeatureId, usize), ModWay>,
 }
 
 /// What the searches of a fillet or chamfer refused in one go gave: its
@@ -198,7 +205,7 @@ thread_local! {
 /// and its island's are kept under keys of their own, so the fine build
 /// after the gesture searches again.
 fn remembered(f: &Feature) -> bool {
-    f.round.is_some() && REMEMBERED.with(|c| c.borrow().contains(&f.id))
+    (f.round.is_some() || (f.is_solid() && f.blend > 0.0)) && REMEMBERED.with(|c| c.borrow().contains(&f.id))
 }
 
 /// A fillet's edges made one at a time: the order they were made in, how
@@ -336,10 +343,23 @@ fn sub_of(f: &Feature, kind: OccSurf, n: DVec3, at: DVec3) -> u16 {
                 5
             }
         }
-        Prim::Cylinder { .. } => {
+        Prim::Cylinder { .. } | Prim::Cone { .. } => {
             if kind != OccSurf::Plane {
                 0
             } else if n.y > 0.0 {
+                1
+            } else {
+                2
+            }
+        }
+        // a ball and a ring: one face
+        Prim::Sphere { .. } | Prim::Torus { .. } => 0,
+        // a capsule: its side, its top cap, its bottom cap (with no
+        // straight part left it is a ball: one face)
+        Prim::Capsule { radius, height } => {
+            if kind != OccSurf::Sphere || height <= radius * 2.0 + 1e-7 {
+                0
+            } else if at.y > 0.0 {
                 1
             } else {
                 2
@@ -350,6 +370,9 @@ fn sub_of(f: &Feature, kind: OccSurf, n: DVec3, at: DVec3) -> u16 {
                 1
             } else if kind == OccSurf::Plane && n.y < -0.5 {
                 2
+            } else if f.text.is_some() {
+                // a text's sides: one tag
+                3
             } else {
                 // the piece nearest the side's middle, seen from above
                 let q = [at.x, at.z];
@@ -483,6 +506,21 @@ fn revolve_tool(doc: &Doc, f: &Feature) -> Result<Shape, String> {
 fn loft_tool(doc: &Doc, f: &Feature) -> Result<Shape, String> {
     let l = f.loft.as_ref().ok_or("not a loft")?;
     let secs: Vec<&Feature> = l.sections.iter().filter_map(|id| doc.feature(*id)).collect();
+    // a Sweep: its sections along its path
+    if let Some(pid) = l.path {
+        let path = doc.feature(pid).ok_or("its path is gone")?;
+        if secs.is_empty() {
+            return Err("a sweep needs a curve to sweep".into());
+        }
+        let closed = secs.iter().all(|g| doc.is_closed_curve(g.id));
+        if !closed && secs.iter().any(|g| doc.is_closed_curve(g.id)) {
+            return Err("the curves swept must be all closed or all open".into());
+        }
+        let shapes: Vec<Shape> = secs.iter().map(|g| section(doc, g)).collect::<Result<_, _>>()?;
+        let refs: Vec<&Shape> = shapes.iter().collect();
+        let spine = section(doc, path)?;
+        return Ok(tag_all(Shape::sweep(&refs, &spine, closed)?, f.id));
+    }
     if secs.len() < 2 {
         return Err("a loft needs 2 curves at least".into());
     }
@@ -641,6 +679,21 @@ fn tool(f: &Feature) -> Result<Shape, String> {
     let s = match f.prim {
         Prim::Box { x, z, .. } => Shape::cuboid(x.max(0.01), h, z.max(0.01))?,
         Prim::Cylinder { radius, .. } => Shape::cylinder(radius.max(0.01), h)?,
+        Prim::Sphere { .. } => Shape::sphere(h * 0.5)?,
+        Prim::Capsule { radius, .. } => Shape::capsule(radius.clamp(0.005, h * 0.5), h)?,
+        Prim::Torus { radius, .. } => Shape::torus(radius.max(h * 0.51), h * 0.5)?,
+        Prim::Cone { radius, top, .. } => {
+            let (r1, r2) = (radius.max(0.0), top.max(0.0));
+            Shape::cone(if r1.max(r2) < 0.01 { 0.01 } else { r1 }, r2, h)?
+        }
+        // a text: its letters' faces (the letters' up its local −Z, which
+        // the turn below makes the plane's +Y) extruded through its depth
+        Prim::Profile { x, z, .. } if f.text.is_some() => {
+            let t = f.text.as_ref().unwrap();
+            let d = crate::text::encode(&crate::text::regions(t), x.max(0.01), z.max(0.01));
+            let s = Shape::glyphs(&d, -h * 0.5, h)?;
+            s.transformed(rows(DMat4::from_rotation_x(-std::f64::consts::FRAC_PI_2)))?
+        }
         Prim::Profile { x, z, .. } => {
             let pr = f.profile.as_ref().ok_or("a sketch without its outline")?;
             let (pts, smooth, cuts) = occ_outline(pr, x.max(0.01), z.max(0.01));
@@ -678,7 +731,7 @@ const PAST: f64 = 0.1;
 /// it sits on (facing each other) put on it. None when nothing moves. Each
 /// face moves at most a quarter of the shape's size across it.
 fn settle(acc: &Shape, f: &Feature, t: &Shape) -> Option<Feature> {
-    if !f.is_solid() || f.is_path() || f.is_sheet() || f.shape_bool.is_some() || f.form.is_some() || f.cable.is_some() || f.frozen.is_some() {
+    if !f.is_solid() || f.is_path() || f.is_sheet() || f.shape_bool.is_some() || f.form.is_some() || f.cable.is_some() || f.frozen.is_some() || f.text.is_some() {
         return None;
     }
     let rot = f.rot;
@@ -688,7 +741,9 @@ fn settle(acc: &Shape, f: &Feature, t: &Shape) -> Option<Feature> {
     let (sx, sz) = match f.prim {
         Prim::Box { x, z, .. } | Prim::Profile { x, z, .. } => (x, z),
         Prim::Cylinder { radius, .. } => (radius * 2.0, radius * 2.0),
-        Prim::Path { .. } => return None,
+        Prim::Cone { radius, top, .. } => (radius.max(top) * 2.0, radius.max(top) * 2.0),
+        // no flat face to settle
+        Prim::Sphere { .. } | Prim::Capsule { .. } | Prim::Torus { .. } | Prim::Path { .. } => return None,
     };
     let is_box = matches!(f.prim, Prim::Box { .. });
     let local = |sub: u16| -> Option<(DVec3, f64)> {
@@ -757,7 +812,7 @@ fn settle(acc: &Shape, f: &Feature, t: &Shape) -> Option<Feature> {
                 *z += d;
                 g.origin += w * d * 0.5;
             }
-            (Prim::Box { y, .. } | Prim::Profile { y, .. } | Prim::Cylinder { height: y, .. }, v) => {
+            (Prim::Box { y, .. } | Prim::Profile { y, .. } | Prim::Cylinder { height: y, .. } | Prim::Cone { height: y, .. }, v) => {
                 *y += d;
                 if v.y < 0.0 {
                     g.origin += w * d;
@@ -927,6 +982,10 @@ fn plain_error(e: &str) -> String {
 /// A fillet or chamfer of `edges` on `acc` at `size`: with Only Selected,
 /// cut back to them (`only_selected`).
 fn made_on(acc: &Shape, edges: &[i32], r: &Round, size: f64, fresh: i64) -> Result<Shape, String> {
+    if r.two_sizes() {
+        let s = two_sized(acc, edges, r, size, fresh)?;
+        return if r.only { only_selected(acc, edges, size.max(r.size2 * size / r.size.max(1e-9)), fresh, s) } else { Ok(s) };
+    }
     let s = match if r.chamfer { acc.chamfer(edges, size, fresh) } else { acc.fillet(edges, size, fresh) } {
         Ok(s) => s,
         Err(e) => unlined(acc, edges, r, size, fresh).ok_or(e)?,
@@ -936,6 +995,30 @@ fn made_on(acc: &Shape, edges: &[i32], r: &Round, size: f64, fresh: i64) -> Resu
     } else {
         Ok(s)
     }
+}
+
+/// A fillet whose radius goes from `size` to its second size along its run
+/// (from its end nearest `Round.from`), or a chamfer cut `size` on each
+/// edge's first face (`flip`: its second) and its second size on the other
+/// (Romain's list of 18 Dec.). A smaller size asked (a size search) scales
+/// both alike.
+fn two_sized(acc: &Shape, edges: &[i32], r: &Round, size: f64, fresh: i64) -> Result<Shape, String> {
+    let size2 = if r.size > 1e-9 { r.size2 * size / r.size } else { r.size2 };
+    if r.chamfer {
+        let faces = acc.edge_faces();
+        let list: Vec<(i32, f64, f64, i64)> = edges
+            .iter()
+            .map(|&i| {
+                let tags = faces.get(i as usize - 1).map(|f| [acc.face_tag(f[0].max(0) as usize), acc.face_tag(f[1].max(0) as usize)]).unwrap_or([-1, -1]);
+                let key = if tags[0] <= tags[1] { tags } else { [tags[1], tags[0]] };
+                let named = r.edges.iter().find(|e| e.key() == key).map(|e| e.faces[r.flip as usize]);
+                (i, size, size2, named.unwrap_or(tags[r.flip as usize]))
+            })
+            .collect();
+        return acc.chamfer_two(&list, fresh);
+    }
+    let from = r.from.map(|p| p.to_array()).or_else(|| edges.first().and_then(|&i| acc.edge(i, 2)).map(|e| e.pts[0])).unwrap_or([0.0; 3]);
+    acc.fillet_var(&edges.iter().map(|&i| (i, size, size2, from)).collect::<Vec<_>>(), fresh)
 }
 
 /// A fillet or chamfer OpenCascade cannot make where lines drawn on flat
@@ -1137,6 +1220,81 @@ fn piece_box(pts: &[DVec3], w: f64) -> (DVec3, DVec3) {
     (lo, hi)
 }
 
+pub use crate::model::{BEVEL_SUB, BLEND_SUB};
+
+/// What a shape's blend gave: the part, the size it was made at when the
+/// one asked is too big, why it could not be made, and the way found for
+/// the next live builds (None: made at its size).
+struct Blended {
+    shape: Rc<Shape>,
+    limit: Option<f64>,
+    error: Option<String>,
+    way: Option<RoundWay>,
+}
+
+/// The edges a shape's boolean made on the part: between one of its faces
+/// and one that is not (its own edges, the part's, and its blend's borders,
+/// tangent, are left out).
+fn seam_edges(s: &Shape, id: FeatureId) -> Vec<i32> {
+    let adj = s.edge_faces();
+    let smooth = s.edges_smooth();
+    let tags: Vec<i64> = (0..s.face_count()).map(|i| s.face_tag(i)).collect();
+    let tag = |f: i32| if f >= 0 { tags.get(f as usize).copied().filter(|t| *t >= 0) } else { None };
+    adj.iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let (a, b) = (tag(f[0])?, tag(f[1])?);
+            let (fa, fb) = (FaceTag::unpack(a)?, FaceTag::unpack(b)?);
+            let mine = (fa.feature == id) != (fb.feature == id);
+            let sharp = smooth.get(i).copied().flatten() == Some(false);
+            // the shape's own blend made already (an Array's copy before
+            // this one carries its id) is not a seam; another shape's blend
+            // is part of the part
+            let own = if fa.feature == id { fa } else { fb };
+            (mine && sharp && own.sub != BLEND_SUB).then_some(i as i32 + 1)
+        })
+        .collect()
+}
+
+/// A shape's blend (Romain 18 Dec., "une option sur Add / Sub"): the edges
+/// its boolean made rounded in one fillet at its blend radius, its faces
+/// tagged (shape, `BLEND_SUB`); too big, the largest that works (as a
+/// fillet's, `round_search`); when nothing works, the boolean as it was and
+/// the reason. `way`: a gesture live, what the last search found.
+fn blended(s: &Rc<Shape>, f: &Feature, way: Option<&RoundWay>) -> Blended {
+    let plain = |error: Option<String>, way: Option<RoundWay>| Blended { shape: s.clone(), limit: None, error, way };
+    let edges = seam_edges(s, f.id);
+    if edges.is_empty() {
+        return plain(None, None);
+    }
+    let fresh = FaceTag { feature: f.id, sub: BLEND_SUB }.pack();
+    let r = Round { size: f.blend, chamfer: false, edges: vec![], blend: false, tension: 0.0, only: false, images: 0, size2: 0.0, from: None, flip: false };
+    let size = |x: f64| (x * 1000.0).round() / 1000.0;
+    match made_on(s, &edges, &r, f.blend, fresh) {
+        Ok(d) => return Blended { shape: Rc::new(d), limit: None, error: None, way: None },
+        Err(e) => {
+            let why = format!("its blend cannot be made at {} mm ({})", size(f.blend), plain_error(&e));
+            match way {
+                Some(RoundWay::Limit(l)) => {
+                    if let Ok(d) = made_on(s, &edges, &r, *l, fresh) {
+                        return Blended { shape: Rc::new(d), limit: Some(*l), error: None, way: Some(RoundWay::Limit(*l)) };
+                    }
+                    return plain(Some(why), Some(RoundWay::Failed));
+                }
+                Some(_) => return plain(Some(why), Some(RoundWay::Failed)),
+                None => {}
+            }
+            if !s.is_valid() {
+                return plain(Some(format!("its blend: {NOT_VALID}")), Some(RoundWay::Failed));
+            }
+            match round_search(s, &edges, &r, fresh) {
+                Some((d, l)) => Blended { shape: Rc::new(d), limit: Some(l), error: None, way: Some(RoundWay::Limit(l)) },
+                None => plain(Some(why), Some(RoundWay::Failed)),
+            }
+        }
+    }
+}
+
 /// The largest size that works for a fillet too big, by halves: at most 12
 /// tries (a count, so the same document gives the same size whatever the
 /// load), and a last stop after 6 s (next to a face curved tighter than the
@@ -1300,6 +1458,10 @@ fn blend(befores: &[(&Feature, Stage)], f: &Feature, r: &Round) -> Option<(Shape
     let mut tensions = vec![];
     for (g, _) in &befores[k + first..=n] {
         let gr = g.round.as_ref()?;
+        // (a fillet of two sizes is made on its own)
+        if gr.two_sizes() {
+            return None;
+        }
         if g.id != f.id && gr.tension > 0.0 {
             tensions.push((g.id, gr.tension));
         }
@@ -1477,13 +1639,56 @@ fn push_batch(feats: &[&Feature], i: usize, island: bool) -> usize {
         n += 1;
     }
     // (never an original without its image)
-    if n > 0 && feats.get(i + 1 + n).is_some_and(|_| twin_of(feats, i + 1 + n).is_some()) {
+    while n > 0 && feats.get(i + 1 + n).is_some_and(|_| twin_of(feats, i + 1 + n).is_some()) {
         n -= 1;
     }
     if std::env::var_os("FORME_BATCH_DEBUG").is_some() {
         eprintln!("push_batch at {} ({}): {n}", feats[i].id, feats[i].name);
     }
     n
+}
+
+thread_local! {
+    /// The build under way is a fine one (no gesture live).
+    static FINE_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// A STEP export under way (`build_export`): each Object's result as
+    /// put in place, then the whole part (None) last.
+    static EXPORT_PARTS: std::cell::RefCell<Option<Vec<(Option<FeatureId>, Rc<Shape>)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The document built (fine) and written to a STEP file: each Object a
+/// named product with the colour the app gives it (`Export.colours`, by
+/// Object id), else the whole part as one. The model says how it went
+/// (`Model.exported`: empty when written, else the reason).
+pub fn build_export(doc: &Doc, skip: &[String], cache: &mut Cache, export: &crate::proto::Export) -> Model {
+    EXPORT_PARTS.with(|p| *p.borrow_mut() = Some(vec![]));
+    let mut model = build(doc, true, false, skip, cache);
+    let parts = EXPORT_PARTS.with(|p| p.borrow_mut().take()).unwrap_or_default();
+    let objects: Vec<(String, Rc<Shape>, Option<[f64; 3]>)> = parts
+        .iter()
+        .filter_map(|(k, sh)| {
+            let id = (*k)?;
+            let name = doc.object(id).map(|o| o.name.clone()).unwrap_or_else(|| format!("Object {id}"));
+            let colour = export.colours.iter().find(|c| c.0 == id).map(|c| c.1);
+            Some((name, sh.clone(), colour))
+        })
+        .collect();
+    let whole = parts.iter().rev().find(|(k, _)| k.is_none()).map(|(_, s)| s.clone());
+    let list: Vec<(String, Rc<Shape>, Option<[f64; 3]>)> = if objects.is_empty() {
+        whole.into_iter().map(|s| (export.name.clone(), s, export.colours.first().map(|c| c.1))).collect()
+    } else {
+        objects
+    };
+    let refs: Vec<(&Shape, &str, Option<[f64; 3]>)> = list.iter().map(|(n, s, c)| (s.as_ref(), n.as_str(), *c)).collect();
+    model.exported = Some(if refs.is_empty() {
+        "the part is empty".into()
+    } else {
+        match forme_occt::write_step(&refs, &export.path) {
+            Ok(()) => String::new(),
+            Err(e) => e,
+        }
+    });
+    model
 }
 
 thread_local! {
@@ -1570,8 +1775,18 @@ fn push_tool(acc: &Shape, f: &Feature, p: &Push, limit: &mut Option<f64>) -> Res
     let o = DVec3::from_array(info.point);
     // carving: from a little outside the face, so no face of the tool lies on it
     let start = if p.depth < 0.0 { 0.1 } else { 0.0 };
-    let base = if start > 0.0 { inner.transformed(rows(DMat4::from_translation(n * start)))? } else { inner };
-    let mut prism = base.extrude((n * (p.depth - start)).to_array())?;
+    let draft = p.draft.clamp(-80.0, 80.0);
+    let mut prism = if draft.abs() > 1e-6 {
+        // a draft (Romain's list of 18 Dec.): the sides lean from the
+        // face's outline as they go, out or in; a pocket's tool stands
+        // straight over the face where it starts outside it, so its mouth
+        // is the outline exactly
+        let leaned = inner.extrude_draft(p.depth, draft.to_radians())?;
+        if start > 0.0 { leaned.fuse(&inner.extrude((n * start).to_array())?)? } else { leaned }
+    } else {
+        let base = if start > 0.0 { inner.transformed(rows(DMat4::from_translation(n * start)))? } else { inner };
+        base.extrude((n * (p.depth - start)).to_array())?
+    };
     let mut side = 2u16;
     let tags: Vec<i64> = (0..prism.face_count())
         .map(|i| {
@@ -2044,10 +2259,14 @@ fn bridge(acc: &Shape, f: &Feature, b: &crate::doc::Bridge) -> Result<Shape, Str
         return Err("it needs two different faces".into());
     }
     let (ia, ib) = (acc.face_info(fa).ok_or("its first face is gone")?, acc.face_info(fb).ok_or("its second face is gone")?);
-    if ia.kind != OccSurf::Plane || ib.kind != OccSurf::Plane {
-        return Err("only flat faces can be bridged for now".into());
-    }
     mark(&step("bridge", f));
+    // a curved face (19 Dec.): the ruled sides closed by the faces themselves
+    if ia.kind != OccSurf::Plane || ib.kind != OccSurf::Plane {
+        let mut tool = acc.bridge_faces(fa, fb)?;
+        let tags: Vec<i64> = (0..tool.face_count()).map(|i| FaceTag { feature: f.id, sub: (i + 1).min(u16::MAX as usize) as u16 }.pack()).collect();
+        tool.set_tags(&tags);
+        return acc.fuse(&tool);
+    }
     let (a, c) = (acc.inset_face(fa, 0.0)?, acc.inset_face(fb, 0.0)?);
     let (na, nb) = (DVec3::from_array(ia.normal).normalize_or_zero(), DVec3::from_array(ib.normal).normalize_or_zero());
     let (pa, pb) = (DVec3::from_array(ia.point), DVec3::from_array(ib.point));
@@ -2520,8 +2739,11 @@ fn local_doc(doc: &Doc) -> Option<Doc> {
         if let Some(pj) = f.project.as_ref().filter(|_| !f.one_side) {
             let mut g = f.clone();
             for s in syms.iter().filter(|s| pj.shapes.contains(&s.id)) {
-                if let (Some(r), Some(gp)) = (s.sym_rows(), g.project.as_mut()) {
-                    gp.add_image(r);
+                // (one map per plane: `add_image` makes the group)
+                for (_, _, a) in s.sym_planes() {
+                    if let (Some(r), Some(gp)) = (s.sym_rows(1 << a), g.project.as_mut()) {
+                        gp.add_image(r);
+                    }
                 }
             }
             out.features.push(g);
@@ -2539,7 +2761,18 @@ fn local_doc(doc: &Doc) -> Option<Doc> {
         }
         if let Some(r) = &f.round {
             let mut g = f.clone();
-            let images: Vec<EdgeRef> = r.edges.iter().filter(|e| e.faces.iter().any(|t| *t >= 0 && ids[k].contains(&((*t >> 16) as FeatureId)))).map(|e| EdgeRef { at: s.sym_reflect(e.at), faces: e.faces.map(|t| s.sym_image_tag(t)) }).filter(|e| r.edges.iter().all(|x| x.at.distance(e.at) > 1e-6)).collect();
+            // its edges' images across each plane and each pair of them
+            // (an edge on a plane is its own image there)
+            let masks = s.sym.map(|y| y.images()).unwrap_or_default();
+            let mut images: Vec<EdgeRef> = vec![];
+            for e in r.edges.iter().filter(|e| e.faces.iter().any(|t| *t >= 0 && ids[k].contains(&((*t >> 16) as FeatureId)))) {
+                for &m in &masks {
+                    let x = EdgeRef { at: s.sym_point(m, e.at), faces: e.faces.map(|t| s.sym_tag(m, t)) };
+                    if r.edges.iter().chain(&images).all(|y| y.at.distance(x.at) > 1e-6) {
+                        images.push(x);
+                    }
+                }
+            }
             if let Some(gr) = g.round.as_mut() {
                 gr.images += images.len();
                 gr.edges.extend(images);
@@ -2547,11 +2780,18 @@ fn local_doc(doc: &Doc) -> Option<Doc> {
             out.features.push(g);
         } else if f.push.is_some() || f.tweak.is_some() || f.cut.is_some() || f.bridge.is_some() {
             out.features.push(f.clone());
-            let mut g = f.carried_by(&|p| s.sym_reflect(p));
-            g.map_tags(&|t| s.sym_image_tag(t));
-            if g != *f {
-                g.name = format!("{}{MIRROR_SIDE}", f.name);
-                out.features.push(g);
+            // its image across each plane and each pair of them, one after
+            // the other (each `twin_of` the step before: one that names
+            // what an earlier one of the run named is passed over in `run`)
+            let mut made: Vec<Feature> = vec![f.clone()];
+            for m in s.sym.map(|y| y.images()).unwrap_or_default() {
+                let mut g = f.carried_by(&|p| s.sym_point(m, p));
+                g.map_tags(&|t| s.sym_tag(m, t));
+                if !made.contains(&g) {
+                    made.push(g.clone());
+                    g.name = format!("{}{MIRROR_SIDE}", f.name);
+                    out.features.push(g);
+                }
             }
         } else {
             out.features.push(f.clone());
@@ -2561,35 +2801,52 @@ fn local_doc(doc: &Doc) -> Option<Doc> {
 }
 
 /// A shape with its own symmetry (`sym`): as it is when it is its own
-/// image across its plane (a box or a cylinder: None), else cut at the
-/// plane, the side kept mirrored and joined to it (as a Mirror does, in the
-/// shape's own frame).
+/// image across its planes (a box or a cylinder: None), else cut at each
+/// plane it is not its own image across, the side kept mirrored and joined
+/// to it (as a Mirror does, in the shape's own frame), one plane after the
+/// other.
 fn sym_tool(t: &Shape, f: &Feature) -> Result<Option<Shape>, String> {
-    let (Some(s), Some(rw), Some((c, _))) = (f.sym, f.sym_rows(), f.sym_plane()) else { return Ok(None) };
-    let image = t.transformed(rw)?;
-    // (only a box or a cylinder keeps its own faces on both sides: their
-    // tags across the plane are known, `sym_image_tag`)
-    let plain = f.frozen.is_none() && matches!(f.prim, Prim::Box { .. } | Prim::Cylinder { .. });
-    if plain {
-        if let (Some((lo, hi)), Some((lo2, hi2))) = (shape_box(t), shape_box(&image)) {
-        let tol = 1e-4 * (hi - lo).length() + 1e-5;
-        if lo.distance(lo2) < tol && hi.distance(hi2) < tol {
-            let v = t.volume();
-            if let Ok(x) = t.common(&image) {
-                if v > 0.0 && (x.volume() - v).abs() < 1e-4 * v {
-                    return Ok(None);
+    let Some(s) = f.sym else { return Ok(None) };
+    // (only a box or a round primitive keeps its own faces on both sides:
+    // their tags across the plane are known, `sym_tag`; a cone is its own
+    // image across its X and Z only, which the volume says)
+    let plain = f.frozen.is_none() && (matches!(f.prim, Prim::Box { .. }) || f.prim.is_round());
+    let mut cur: Option<Shape> = None;
+    for (c, _, a) in f.sym_planes() {
+        let now = cur.as_ref().unwrap_or(t);
+        if plain {
+            let rw = f.sym_rows(1 << a).expect("a plane");
+            let image = now.transformed(rw)?;
+            if let (Some((lo, hi)), Some((lo2, hi2))) = (shape_box(now), shape_box(&image)) {
+                let tol = 1e-4 * (hi - lo).length() + 1e-5;
+                if lo.distance(lo2) < tol && hi.distance(hi2) < tol {
+                    let v = now.volume();
+                    if let Ok(x) = now.common(&image) {
+                        if v > 0.0 && (x.volume() - v).abs() < 1e-4 * v {
+                            continue;
+                        }
+                    }
                 }
             }
         }
+        let frame = DMat4::from_rotation_translation(f.rot, c);
+        let local = now.transformed(rows(frame.inverse()))?;
+        let m = Mirror { axis: a, offset: 0.0, flip: s.flipped(a), single: false };
+        if let Some(x) = mirror_part(&local, f.id, &m, false)? {
+            cur = Some(x.transformed(rows(frame))?);
         }
     }
-    let frame = DMat4::from_rotation_translation(f.rot, c);
-    let local = t.transformed(rows(frame.inverse()))?;
-    let m = Mirror { axis: s.axis.min(2), offset: 0.0, flip: s.flip, single: false };
-    match mirror_part(&local, f.id, &m, false)? {
-        Some(x) => Ok(Some(x.transformed(rows(frame))?)),
-        None => Ok(None),
+    Ok(cur)
+}
+
+/// The first step of the run of images `i` is in (`twin_of`, after a
+/// Mirror or across a shape's own planes): `i` itself when it is no image.
+fn twin_start(feats: &[&Feature], i: usize) -> usize {
+    let mut k = i;
+    while twin_of(feats, k).is_some() {
+        k -= 1;
     }
+    k
 }
 
 /// The image of the step before it (`mirrored_doc`): the same id (an
@@ -2740,7 +2997,7 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
             key = hash2(key, 0x69736c616e64);
         }
         let skipped = |what: &str| skip.iter().any(|s| *s == step(what, f));
-        if skipped("tool") || skipped("boolean") || skipped("round") || skipped("push") || skipped("tweak") || skipped("cut") || skipped("mirror") || skipped("shell") || skipped("project") {
+        if skipped("tool") || skipped("boolean") || skipped("round") || skipped("push") || skipped("tweak") || skipped("cut") || skipped("mirror") || skipped("shell") || skipped("project") || skipped("blend") {
             key = hash2(key, 1);
         }
         // (extrusions made with this one in one boolean: their stage is
@@ -2829,7 +3086,11 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
             // (a move that failed: its image would fail the same way, one
             // error says it)
             let failed = a.tweak.is_some() && befores[i].1.errors.len() > befores[i - 1].1.errors.len();
-            if stage.paired || failed || twin_same(befores[i - 1].1.shape.as_deref(), a, f) {
+            // (compared with every step of its run: across two planes the
+            // third image may name what the original named)
+            let k0 = twin_start(feats, i);
+            let before = befores[k0].1.shape.as_deref();
+            if stage.paired || failed || twin_same(before, a, f) || (k0..i - 1).any(|k| twin_same(before, feats[k], f)) {
                 // a move of components across the plane, made once: it may
                 // leave the part lopsided (the same Mirror again would even
                 // it out)
@@ -2846,7 +3107,7 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
         if let Some(r) = &f.round {
             if let Some(acc) = stage.shape.clone() {
                 let name_of = |id: u32| doc.feature(id).map(|g| g.name.clone()).unwrap_or_default();
-                let own = (r.tension > 0.0 && !r.chamfer && !skipped("round")).then_some((f.id, r.tension));
+                let own = (r.tension > 0.0 && !r.chamfer && !r.two_sizes() && !skipped("round")).then_some((f.id, r.tension));
                 // the tensions `ts` put back on a solid made circular, this
                 // step's own too, in one go: the solid, the fillets whose
                 // faces all took it, how many tensions are lost (of `ts`
@@ -2872,7 +3133,7 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
                 // turn round because one is made next to it (or because
                 // its corner is blended)
                 let mut partial = None;
-                if r.blend && !r.chamfer && !r.only && !skipped("round") {
+                if r.blend && !r.chamfer && !r.only && !r.two_sizes() && !skipped("round") {
                     if let Some((b, run)) = blend(&befores, f, r) {
                         let (t, full, lost, errs) = finish(b, &run);
                         if lost == 0 {
@@ -3297,7 +3558,10 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
                         used_tools.push(lh);
                         (d.clone(), lh)
                     }
-                    None => match h.sym_rows().map(|rw| twin_rows(&t, rw)).unwrap_or(Ok(None)) {
+                    None => match h.sym_planes().iter().try_fold(None::<Shape>, |cur, (_, _, a)| {
+                        let now = cur.as_ref().unwrap_or(&*t);
+                        Ok::<_, String>(twin_rows(now, h.sym_rows(1 << a).expect("a plane"))?.or(cur))
+                    }) {
                         Ok(d) => {
                             let d = d.map(Rc::new).unwrap_or_else(|| t.clone());
                             cache.tools.insert(lh, d.clone());
@@ -3362,7 +3626,15 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
         // the boolean
         let next = match (&stage.shape, f.op) {
             (None, Op::Add) => Some(Ok(t)),
-            (None, Op::Carve | Op::Intersect) => None,
+            (None, Op::Carve | Op::Intersect) => {
+                // nothing before it in this island: it cuts nothing here,
+                // but where it reaches must be known, so the island it
+                // meets (a part pulled out to it by extrusions) is joined
+                // with it after the build (Romain 30 nov.: three of his
+                // five Sub cubes cut nothing)
+                boxes_add(&mut stage.ext, &t.lump_boxes());
+                None
+            }
             (Some(_), _) if skipped("boolean") => Some(Err("skipped, it crashed the kernel".to_string())),
             (Some(acc), op) => {
                 mark(&step("boolean", f));
@@ -3381,6 +3653,27 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
             }
         };
         let first = stage.shape.is_none();
+        // Blend: where it meets the part rounded (the boolean made, not the
+        // shape alone)
+        let next = match next {
+            Some(Ok(s)) if !first && f.blend > 1e-6 && !skipped("blend") => {
+                mark(&step("blend", f));
+                let way = if remembered(f) { cache.ways.get(&f.id).cloned() } else { None };
+                let b = blended(&s, f, way.as_ref());
+                if way.is_none() && !REPLAYING.with(|c| c.get()) {
+                    match &b.way {
+                        Some(w) => drop(cache.ways.insert(f.id, w.clone())),
+                        None => drop(cache.ways.remove(&f.id)),
+                    }
+                }
+                stage.limits.extend(b.limit.map(|l| (f.id, l)));
+                if let Some(e) = b.error {
+                    stage.errors.push(format!("{}: {e}", f.name));
+                }
+                Some(Ok(b.shape))
+            }
+            n => n,
+        };
         match next {
             Some(Ok(s)) => {
                 stage.shape = Some(s);
@@ -3800,7 +4093,8 @@ fn build_objects<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache
             keys.push(*p);
         }
     }
-    if keys.len() <= 1 && !keys.iter().any(|k| k.is_some()) && !keys.iter().any(placed) {
+    let modded = |k: &Option<FeatureId>| k.and_then(|id| doc.object(id)).is_some_and(|o| o.mods.iter().any(|m| m.real()));
+    if keys.len() <= 1 && !keys.iter().any(|k| k.is_some()) && !keys.iter().any(placed) && !keys.iter().any(modded) {
         return build_islands(doc, feats, skip, cache, model, used_tools, used_stages);
     }
     let shared_names: Vec<String> = feats.iter().filter(|f| f.mirror.is_some()).map(|f| format!("{}: ", f.name)).collect();
@@ -3821,9 +4115,11 @@ fn build_objects<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache
             // same way, so its first move finds what was built before it
             let inv = ob.frame.inverse();
             let mut features: Vec<Feature> = sub.iter().map(|f| rounded(&f.similar_by(&inv))).collect();
-            // the curves its projections read (in no Object), brought back too
+            // the curves its projections, lofts, sweeps and 2D booleans read
+            // (in no Object), brought back too
             for f in sub.iter() {
-                if let Some(c) = f.project.as_ref().and_then(|p| doc.feature(p.curve)) {
+                let read = f.project.as_ref().map(|p| p.curve).into_iter().chain(doc.with_operands(&[f.id]).into_iter().filter(|id| *id != f.id));
+                for c in read.filter_map(|id| doc.feature(id)) {
                     if !features.iter().any(|g| g.id == c.id) {
                         features.push(rounded(&c.similar_by(&inv)));
                     }
@@ -3845,7 +4141,14 @@ fn build_objects<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache
             }
             None => (build_islands(doc, sub, skip, cache, model, used_tools, used_stages), None),
         };
-        let _ = k;
+        // its modifiers, on its whole result (before it is put in place)
+        if let Some(ob) = k.and_then(|id| doc.object(id)).filter(|o| o.mods.iter().any(|m| m.real())) {
+            let key = match local {
+                Some((ld, _)) => ld.features.iter().fold(0x6d6f64u64, |h, f| hash2(h, deep_hash(ld, f))),
+                None => sub.iter().fold(0x6d6f64u64, |h, f| hash2(h, hash_of(doc, f))),
+            };
+            modified(&mut s, ob, sim.map_or(1.0, |t| t.s), key, cache);
+        }
         let m = sim.map(|t| t.matrix()).unwrap_or(DMat4::IDENTITY);
         if !m.abs_diff_eq(DMat4::IDENTITY, 1e-12) {
             if let Some(sh) = s.shape.take() {
@@ -3861,6 +4164,13 @@ fn build_objects<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache
             if let Some(t) = sim {
                 s.limits.iter_mut().for_each(|l| l.1 *= t.s);
             }
+        }
+        if let (Some(id), Some(sh)) = (k, &s.shape) {
+            EXPORT_PARTS.with(|p| {
+                if let Some(v) = p.borrow_mut().as_mut() {
+                    v.push((Some(*id), sh.clone()));
+                }
+            });
         }
         out.shape = match (out.shape.take(), s.shape) {
             (Some(a), Some(b)) => match a.compound(&b) {
@@ -3882,6 +4192,230 @@ fn build_objects<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache
         boxes_add(&mut out.ext, &s.ext.iter().map(|b| ([b[0], b[1], b[2]], [b[3], b[4], b[5]])).collect::<Vec<_>>());
     }
     out
+}
+
+/// An Object's modifiers that the kernel makes (`Modifier::real`), in
+/// order, on its whole result (in its own frame: `scale` its frame's scale,
+/// so a size in the world is the same whatever it was scaled by). Cached by
+/// the Object's history (`key`) and the settings; a coarse build takes the
+/// size its last fine build found and searches nothing.
+fn modified(s: &mut Stage, ob: &Object, scale: f64, key: u64, cache: &mut Cache) {
+    let Some(mut shape) = s.shape.clone() else { return };
+    let fine = FINE_BUILD.with(|c| c.get());
+    let scale = if scale > 1e-9 { scale } else { 1.0 };
+    for (i, m) in ob.mods.iter().enumerate().filter(|(_, m)| m.real()) {
+        let size = m.size / scale;
+        let k = [m.size, m.angle, scale, if m.chamfer { 1.0 } else { 0.0 }, i as f64].iter().fold(hash2(key, shape.face_count() as u64), |h, x| hash2(h, x.to_bits()));
+        let (made, limit, error) = match cache.mods.get(&k) {
+            Some(c) => c.clone(),
+            None => {
+                let way = cache.mod_ways.get(&(ob.id, i)).copied();
+                let (out, found) = bevel_all(&shape, ob, m, size, if fine { None } else { way });
+                if fine {
+                    cache.mod_ways.insert((ob.id, i), found);
+                }
+                // a coarse build made the remembered way is not kept: the
+                // fine one searches again
+                if fine || way.is_none() || found == ModWay::Whole {
+                    if cache.mods.len() > 32 {
+                        cache.mods.clear();
+                    }
+                    cache.mods.insert(k, out.clone());
+                }
+                out
+            }
+        };
+        shape = made;
+        if let Some(l) = limit {
+            s.limits.push((ob.id, l * scale));
+        }
+        if let Some(e) = error {
+            s.errors.push(format!("{} modifier of {}: {e}", m.label(), ob.name));
+        }
+    }
+    s.shape = Some(shape);
+}
+
+/// How a Bevel modifier was made the last time (a fine build), so a
+/// gesture live makes it the same way at once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ModWay {
+    /// every hard edge at the size asked
+    Whole,
+    /// each edge at most what the edges round its ends leave it
+    /// (`bevel_room`), all of those halved `n` times
+    Room(u8),
+    /// the largest size that works for all of them
+    Smaller(f64),
+    /// nothing worked
+    Nothing,
+}
+
+/// How much an edge (1-based) can be rounded without running into what is
+/// round it: 0.45 of the shortest edge meeting it at either end (itself
+/// included; a closed edge only where another edge ends on it), and of its
+/// distance to any other hard edge it does not touch (a 1 mm wall between a
+/// hole and a slot: each rim gets under half of it). A fillet or chamfer of
+/// a whole part is then smaller only where there is no room, as Blender's
+/// Bevel modifier clamps where its rows would overlap. Only distances under
+/// `size` / 0.45 are looked for.
+fn bevel_room(s: &Shape, edges: &[i32], size: f64) -> Vec<f64> {
+    let count = s.edge_faces().len() as i32;
+    let key = |p: [f64; 3]| ((p[0] * 1e4).round() as i64, (p[1] * 1e4).round() as i64, (p[2] * 1e4).round() as i64);
+    type V = (i64, i64, i64);
+    let mut ends: Vec<Option<(V, V, f64)>> = vec![None; count as usize + 1];
+    let mut shortest: HashMap<V, f64> = HashMap::new();
+    for i in 1..=count {
+        let Some(e) = s.edge(i, 17) else { continue };
+        let len: f64 = e.pts.windows(2).map(|w| DVec3::from_array(w[0]).distance(DVec3::from_array(w[1]))).sum();
+        if len < 1e-9 {
+            continue;
+        }
+        let (a, b) = (key(e.pts[0]), key(*e.pts.last().unwrap()));
+        ends[i as usize] = Some((a, b, len));
+        if a != b {
+            for v in [a, b] {
+                let x = shortest.entry(v).or_insert(f64::MAX);
+                *x = x.min(len);
+            }
+        }
+    }
+    let mut room: Vec<f64> = edges
+        .iter()
+        .map(|&i| match ends.get(i as usize).copied().flatten() {
+            Some((a, b, len)) => {
+                let near = shortest.get(&a).copied().unwrap_or(f64::MAX).min(shortest.get(&b).copied().unwrap_or(f64::MAX));
+                0.45 * if a == b { near } else { near.min(len) }
+            }
+            None => f64::MAX,
+        })
+        .collect();
+    // the hard edges' polylines, each with its box grown by the reach
+    let reach = size / 0.45;
+    let lines: Vec<Option<(Vec<DVec3>, DVec3, DVec3)>> = edges
+        .iter()
+        .map(|&i| {
+            let e = s.edge(i, 33)?;
+            let pts: Vec<DVec3> = e.pts.iter().map(|p| DVec3::from_array(*p)).collect();
+            let lo = pts.iter().fold(DVec3::splat(f64::MAX), |a, p| a.min(*p)) - DVec3::splat(reach);
+            let hi = pts.iter().fold(DVec3::splat(f64::MIN), |a, p| a.max(*p)) + DVec3::splat(reach);
+            Some((pts, lo, hi))
+        })
+        .collect();
+    let seg_dist = |p: DVec3, a: DVec3, b: DVec3| {
+        let ab = b - a;
+        let t = if ab.length_squared() > 1e-18 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+        p.distance(a + ab * t)
+    };
+    for x in 0..edges.len() {
+        for y in x + 1..edges.len() {
+            let (Some((pa, la, ha)), Some((pb, lb, hb))) = (&lines[x], &lines[y]) else { continue };
+            if la.cmpgt(*hb).any() || lb.cmpgt(*ha).any() {
+                continue;
+            }
+            // edges meeting at one end are the lengths' business; two that
+            // meet at both ends (a lens: a slot's ceiling cut into a boss)
+            // are as far apart as their widest gap
+            let (ea, eb) = (ends[edges[x] as usize], ends[edges[y] as usize]);
+            let mut lens = false;
+            if let (Some((a0, a1, _)), Some((b0, b1, _))) = (ea, eb) {
+                let shared = [a0 == b0 || a0 == b1, a1 == b0 || a1 == b1];
+                if a0 != a1 && shared[0] && shared[1] {
+                    lens = true;
+                } else if shared[0] || shared[1] {
+                    continue;
+                }
+            }
+            let gap = |p: &DVec3, poly: &[DVec3]| poly.windows(2).map(|w| seg_dist(*p, w[0], w[1])).fold(f64::MAX, f64::min);
+            let d = if lens {
+                pa.iter().map(|p| gap(p, pb)).chain(pb.iter().map(|p| gap(p, pa))).fold(0.0, f64::max)
+            } else {
+                pa.iter().map(|p| gap(p, pb)).chain(pb.iter().map(|p| gap(p, pa))).fold(f64::MAX, f64::min)
+            };
+            if d < reach {
+                room[x] = room[x].min(0.45 * d);
+                room[y] = room[y].min(0.45 * d);
+            }
+        }
+    }
+    room
+}
+
+/// A Bevel modifier: every edge whose faces meet at more than its angle
+/// rounded (or cut) in one go, its faces tagged (the Object's first shape,
+/// `BEVEL_SUB`). When that fails, each edge is made at most what its room
+/// gives (`bevel_room`; the rooms halved up to three times, the edges
+/// with room left at the size asked), else all at the largest
+/// size that works (`round_search`). `way`: a coarse build, the way the
+/// last fine build found. Gives the shape, the smallest size made when it
+/// is smaller than asked, the error, and the way.
+fn bevel_all(s: &Rc<Shape>, ob: &Object, m: &Modifier, size: f64, way: Option<ModWay>) -> ((Rc<Shape>, Option<f64>, Option<String>), ModWay) {
+    let plain = |e: Option<String>| ((s.clone(), None, e.clone()), if e.is_some() { ModWay::Nothing } else { ModWay::Whole });
+    let angles = s.edge_angles();
+    let edges: Vec<i32> = angles.iter().enumerate().filter_map(|(i, a)| a.filter(|a| *a >= m.angle.max(1.0)).map(|_| i as i32 + 1)).collect();
+    if edges.is_empty() {
+        return plain(None);
+    }
+    let master = ob.members.first().copied().unwrap_or(ob.id);
+    let fresh = FaceTag { feature: master, sub: BEVEL_SUB }.pack();
+    let r = Round { size, chamfer: m.chamfer, edges: vec![], blend: false, tension: 0.0, only: false, images: 0, size2: 0.0, from: None, flip: false };
+    let mm = |x: f64| (x * 1000.0).round() / 1000.0;
+    let why = format!("OpenCascade cannot round its {} hard edges at {} mm", edges.len(), mm(size));
+    let rooms = std::cell::OnceCell::new();
+    let room = |halved: u8| -> Option<(Shape, f64)> {
+        let k = 0.5f64.powi(halved as i32);
+        let rooms = rooms.get_or_init(|| bevel_room(s, &edges, size));
+        let sizes: Vec<f64> = rooms.iter().map(|&w| size.min(w * k).max(0.005)).collect();
+        let least = sizes.iter().cloned().fold(f64::MAX, f64::min);
+        let made = if m.chamfer {
+            s.chamfer_multi(&edges.iter().zip(&sizes).map(|(&e, &d)| (e, d)).collect::<Vec<_>>(), fresh)
+        } else {
+            s.fillet_multi(&edges.iter().zip(&sizes).map(|(&e, &d)| (e, d, fresh)).collect::<Vec<_>>(), fresh)
+        };
+        if std::env::var_os("FORME_BEVEL_DEBUG").is_some() {
+            let clamped = sizes.iter().filter(|x| **x < size - 1e-9).count();
+            eprintln!("bevel room x{k}: {} edges, {clamped} smaller, least {least:.3}: {}", edges.len(), match &made { Ok(_) => "ok".to_string(), Err(e) => e.clone() });
+        }
+        made.ok().map(|d| (d, least))
+    };
+    let whole = || made_on(s, &edges, &r, size, fresh).ok();
+    match way {
+        Some(ModWay::Whole) => match whole() {
+            Some(d) => return ((Rc::new(d), None, None), ModWay::Whole),
+            None => return plain(Some(why)),
+        },
+        Some(ModWay::Room(n)) => {
+            return match room(n) {
+                Some((d, l)) => ((Rc::new(d), (l < size).then_some(l), None), ModWay::Room(n)),
+                None => plain(Some(why)),
+            }
+        }
+        Some(ModWay::Smaller(l)) => {
+            return match made_on(s, &edges, &r, l.min(size), fresh) {
+                Ok(d) => ((Rc::new(d), (l < size).then_some(l), None), ModWay::Smaller(l)),
+                Err(_) => plain(Some(why)),
+            }
+        }
+        Some(ModWay::Nothing) => return plain(Some(why)),
+        None => {}
+    }
+    if let Some(d) = whole() {
+        return ((Rc::new(d), None, None), ModWay::Whole);
+    }
+    if !s.is_valid() {
+        return plain(Some("the part is not a valid solid".into()));
+    }
+    if std::env::var_os("FORME_BEVEL_UNIFORM").is_none() {
+        for n in 0..4u8 {
+            if let Some((d, l)) = room(n) {
+                return ((Rc::new(d), (l < size).then_some(l), None), ModWay::Room(n));
+            }
+        }
+    }
+    match round_search(s, &edges, &r, fresh) {
+        Some((d, l)) => ((Rc::new(d), Some(l), None), ModWay::Smaller(l)),
+        None => plain(Some(why)),
+    }
 }
 
 /// A box (lo, hi) taken through an affine map: the box round its corners.
@@ -4265,7 +4799,7 @@ fn reach(doc: &Doc, f: &Feature, depth: u32) -> Option<(DVec3, DVec3)> {
     if f.cut.is_some() || f.bridge.is_some() {
         return named(f)?.map(|b| grow(b, 0.5));
     }
-    Some(grow(f.bounds(), 0.5))
+    Some(grow(f.bounds(), 0.5 + f.blend.max(0.0) * 2.0))
 }
 
 /// Whether a feature made after this Mirror instead of before it (on both
@@ -4319,6 +4853,12 @@ fn mirror_safe(doc: &Doc, f: &Feature, m: &Mirror, depth: u32) -> bool {
     }
     if f.tweak.is_some() || f.cut.is_some() || f.array.is_some() {
         return kept(reach(doc, f, 0));
+    }
+    // (a blend follows the part round it, which need not be symmetric)
+    if f.blend > 0.0 {
+        let g = f.blend * 2.0 + 0.5;
+        let (lo, hi) = f.bounds();
+        return kept(Some((lo - DVec3::splat(g), hi + DVec3::splat(g))));
     }
     kept(Some(f.bounds())) || sym_axis(f, m).is_some()
 }
@@ -4409,6 +4949,7 @@ fn bake(doc: &Doc, f: &Feature, skip: &[String], cache: &mut Cache) -> crate::mo
 pub fn build(doc: &Doc, fine: bool, quads: bool, skip: &[String], cache: &mut Cache) -> Model {
     let t0 = Instant::now();
     let mut model = Model { fine, ..Default::default() };
+    FINE_BUILD.with(|c| c.set(fine || quads));
     LIVE.with(|l| l.borrow_mut().clear());
     REMEMBERED.with(|c| *c.borrow_mut() = if fine || quads { Default::default() } else { cache.ways.keys().copied().collect() });
     // the elements the app asks to freeze (Delete History): each built
@@ -4568,6 +5109,11 @@ pub fn build(doc: &Doc, fine: bool, quads: bool, skip: &[String], cache: &mut Ca
     model.limits = stage.limits.clone();
     model.tension_limits = stage.tension_limits.clone();
     if let Some(s) = &stage.shape {
+        EXPORT_PARTS.with(|p| {
+            if let Some(v) = p.borrow_mut().as_mut() {
+                v.push((None, s.clone()));
+            }
+        });
         let (defl, angle) = if fine { FINE } else { COARSE };
         mark("mesh:0:0");
         match s.topo(defl, angle) {
@@ -4765,8 +5311,8 @@ mod tests {
                 d.add_round(2.0, false, vec![e(2, 0, DVec3::new(30.0, 8.0, 0.0)), e(2, 1, DVec3::new(-10.0, 8.0, 0.0)), e(2, 4, DVec3::new(10.0, 8.0, 10.0)), e(2, 5, DVec3::new(10.0, 8.0, -10.0))]);
             }
             if with.contains(&2) {
-                let i = d.add_push(Push { face: FaceRef { tag: tag(b, 2), at: DVec3::new(10.0, 8.0, 0.0) }, inset: 4.0, depth: 0.0, keep: false });
-                d.add_push(Push { face: FaceRef { tag: tag(i, 1), at: DVec3::new(10.0, 8.0, 0.0) }, inset: 0.0, depth: -3.0, keep: true });
+                let i = d.add_push(Push { face: FaceRef { tag: tag(b, 2), at: DVec3::new(10.0, 8.0, 0.0) }, inset: 4.0, depth: 0.0, keep: false, draft: 0.0 });
+                d.add_push(Push { face: FaceRef { tag: tag(i, 1), at: DVec3::new(10.0, 8.0, 0.0) }, inset: 0.0, depth: -3.0, keep: true, draft: 0.0 });
             }
             if with.contains(&3) {
                 d.add(Op::Carve, Prim::Cylinder { radius: 2.5, height: 20.0 }, DVec3::new(-5.0, -2.0, 0.0), DQuat::IDENTITY);
@@ -4796,7 +5342,7 @@ mod tests {
         let q = DQuat::from_rotation_y(30f64.to_radians());
         let o = DVec3::new(60.0, 0.0, 0.0);
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 10.0, z: 20.0 }, o, q);
-        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 0, flip: false });
+        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 0, flip: false, ..Default::default() });
         let other = d.add(Op::Add, Prim::Box { x: 10.0, y: 10.0, z: 10.0 }, DVec3::new(-40.0, 0.0, 0.0), DQuat::IDENTITY);
         let w = |l: DVec3| o + q * l;
         let h = d.add(Op::Carve, Prim::Cylinder { radius: 3.0, height: 20.0 }, w(DVec3::new(12.0, -5.0, 0.0)), q);
@@ -4814,7 +5360,7 @@ mod tests {
         // the +X end pushed out by 3: the −X end too (its face 8 high under
         // the fillet)
         let v1 = mesh_volume(&m);
-        let p = d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: w(DVec3::new(20.0, 3.0, 5.0)) }, inset: 0.0, depth: 3.0, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: w(DVec3::new(20.0, 3.0, 5.0)) }, inset: 0.0, depth: 3.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: p, sub: 1 })).count(), 2);
@@ -4840,13 +5386,75 @@ mod tests {
         d.feature_mut(l).unwrap().profile = Some(crate::doc::Profile { points: vec![[-0.5, -0.5], [0.5, -0.5], [0.5, 0.0], [0.0, 0.0], [0.0, 0.5], [-0.5, 0.5]], smooth: vec![false; 6], corner: vec![], tension: vec![], open: false, spline: false });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!((mesh_volume(&m) - 3000.0).abs() < 1.0, "{}", mesh_volume(&m));
-        d.feature_mut(l).unwrap().sym = Some(Sym { axis: 0, flip: false });
+        d.feature_mut(l).unwrap().sym = Some(Sym { axis: 0, flip: false, ..Default::default() });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert!((mesh_volume(&m) - 2000.0).abs() < 1.0, "{}", mesh_volume(&m));
-        d.feature_mut(l).unwrap().sym = Some(Sym { axis: 0, flip: true });
+        d.feature_mut(l).unwrap().sym = Some(Sym { axis: 0, flip: true, ..Default::default() });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!((mesh_volume(&m) - 4000.0).abs() < 1.0, "{}", mesh_volume(&m));
+    }
+
+    #[test]
+    fn local_symmetry_on_several_axes() {
+        use crate::doc::Sym;
+        // a block turned 30° round Y with its own symmetry across its X and
+        // Z: a hole near one corner of its top makes four, a fillet on the
+        // upright edge of that corner rounds all four, a face pushed on the
+        // +X end (off its middle) pushes both ends once each
+        let mut d = Doc::default();
+        let q = DQuat::from_rotation_y(30f64.to_radians());
+        let o = DVec3::new(60.0, 0.0, 0.0);
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 10.0, z: 30.0 }, o, q);
+        let s = Sym::of(0b101, 0).unwrap();
+        assert_eq!((s.axis, s.more, s.axis_name().as_str(), s.images()), (0, 4, "X + Z", vec![1, 4, 5]));
+        d.feature_mut(b).unwrap().sym = Some(s);
+        let w = |l: DVec3| o + q * l;
+        let h = d.add(Op::Carve, Prim::Cylinder { radius: 3.0, height: 20.0 }, w(DVec3::new(12.0, -5.0, 8.0)), q);
+        let mut cache = Cache::default();
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(h)).count(), 4);
+        let v0 = 40.0 * 10.0 * 30.0 - 4.0 * std::f64::consts::PI * 9.0 * 10.0;
+        assert!((mesh_volume(&m) - v0).abs() < 3.0, "{} {v0}", mesh_volume(&m));
+        let r = d.add_round(2.0, false, vec![EdgeRef { faces: [tag(b, 0), tag(b, 4)], at: w(DVec3::new(20.0, 5.0, 15.0)) }]);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(r)).count(), 4);
+        d.remove(&[r]);
+        let p = d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: w(DVec3::new(20.0, 3.0, 8.0)) }, inset: 0.0, depth: 3.0, keep: false, draft: 0.0 });
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: p, sub: 1 })).count(), 2);
+        assert!((mesh_volume(&m) - (v0 + 2.0 * 3.0 * 10.0 * 30.0)).abs() < 3.0, "{}", mesh_volume(&m));
+        // across its three axes: a ball carved near a corner inside it
+        // leaves eight cavities
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, q);
+        d.feature_mut(b).unwrap().sym = Some(Sym::of(7, 0).unwrap());
+        let ball = d.add(Op::Carve, Prim::Sphere { radius: 2.0 }, q * DVec3::new(12.0, 13.0, 8.0), q);
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(ball)).count(), 8);
+        let v = 40.0 * 20.0 * 30.0 - 8.0 * 4.0 / 3.0 * std::f64::consts::PI * 8.0;
+        assert!((mesh_volume(&m) - v).abs() < 3.0, "{} {v}", mesh_volume(&m));
+        // a sketch not symmetric (an L, its +X +Z quarter missing) made so
+        // from its +X side then its −Z side: the whole square
+        let mut d = Doc::default();
+        let l = d.add(Op::Add, Prim::Profile { x: 20.0, y: 10.0, z: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        d.feature_mut(l).unwrap().profile = Some(crate::doc::Profile { points: vec![[-0.5, -0.5], [0.5, -0.5], [0.5, 0.0], [0.0, 0.0], [0.0, 0.5], [-0.5, 0.5]], smooth: vec![false; 6], corner: vec![], tension: vec![], open: false, spline: false });
+        d.feature_mut(l).unwrap().sym = Some(Sym::of(0b101, 0b100).unwrap());
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!((mesh_volume(&m) - 4000.0).abs() < 1.0, "{}", mesh_volume(&m));
+        // from its +X side then its +Z side: nothing left there, said so
+        d.feature_mut(l).unwrap().sym = Some(Sym::of(0b101, 0).unwrap());
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(!m.errors.is_empty());
+        // one axis is saved as before
+        let j = serde_json::to_string(&Sym::across(2)).unwrap();
+        assert_eq!(j, r#"{"axis":2}"#);
+        assert_eq!(serde_json::from_str::<Sym>(&j).unwrap(), Sym::across(2));
     }
 
     #[test]
@@ -4885,7 +5493,7 @@ mod tests {
         // a push of the front face on the mirror side alone
         d.feature_mut(mi).unwrap().mirror.as_mut().unwrap().single = true;
         let front = FaceRef { tag: tag(b, 4), at: DVec3::new(-20.0, 5.0, 10.0) };
-        let p = d.add_push(Push { face: front, inset: 4.0, depth: 2.0, keep: false });
+        let p = d.add_push(Push { face: front, inset: 4.0, depth: 2.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(h)).count(), 1);
@@ -4903,7 +5511,7 @@ mod tests {
         d.remove(&[c]);
         // the front face (across the plane) pushed out by 3: once, not twice
         let front = FaceRef { tag: tag(b, 4), at: DVec3::new(-20.0, 5.0, 10.0) };
-        let p = d.add_push(Push { face: front, inset: 0.0, depth: 3.0, keep: false });
+        let p = d.add_push(Push { face: front, inset: 0.0, depth: 3.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         let (lo, hi) = m.bounds().unwrap();
@@ -5063,7 +5671,7 @@ mod tests {
             let m = build(&d, true, false, &[], &mut cache);
             eprintln!("mirrored {mirrored}: {} faces {:?}", m.faces.len(), m.errors);
             let front = FaceRef { tag: tag(b, 4), at: DVec3::new(-20.0, 5.0, 10.0) };
-            d.add_push(Push { face: front, inset: 0.0, depth: 3.0, keep: false });
+            d.add_push(Push { face: front, inset: 0.0, depth: 3.0, keep: false, draft: 0.0 });
             let t0 = Instant::now();
             let m = build(&d, true, false, &[], &mut cache);
             eprintln!("  push: {} faces {:?} {:.0} ms", m.faces.len(), m.errors, t0.elapsed().as_secs_f64() * 1e3);
@@ -5396,7 +6004,7 @@ mod tests {
         assert!((mesh_volume(&m) - full).abs() < 1.0);
         // its smaller side (the −X +Z corner) extruded up by 4 from a point in it
         let mut e = d.clone();
-        e.add_push(Push { face: FaceRef { tag: top, at: DVec3::new(-15.0, 20.0, 10.0) }, inset: 0.0, depth: 4.0, keep: false });
+        e.add_push(Push { face: FaceRef { tag: top, at: DVec3::new(-15.0, 20.0, 10.0) }, inset: 0.0, depth: 4.0, keep: false, draft: 0.0 });
         let m = build(&e, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         let v = mesh_volume(&m) - full;
@@ -5477,14 +6085,14 @@ mod tests {
         // across its Y (its middle, y = 10): the image projected up onto the
         // bottom, split as the top is
         d.feature_mut(p).unwrap().project.as_mut().unwrap().cut = false;
-        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 1, flip: false });
+        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 1, flip: false, ..Default::default() });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(m.faces.len(), 8, "{:?}", m.faces.iter().map(|f| f.tag).collect::<Vec<_>>());
         assert_eq!(m.faces.iter().filter(|f| f.tag.map(|t| t.pack()) == Some(tag(b, 3))).count(), 2, "the bottom split");
         // across its X: the curve and its image cross on the top at
         // (0, 20, −2.6), one vertex, the top in four pieces
-        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 0, flip: false });
+        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 0, flip: false, ..Default::default() });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(tops(&m, b), 4, "{:?}", m.faces.iter().map(|f| f.tag).collect::<Vec<_>>());
@@ -5516,7 +6124,7 @@ mod tests {
         // "en miroir un point au milieu de la coupe doit fusionner")
         let mut d = Doc::default();
         let b = block(&mut d);
-        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 2, flip: false });
+        d.feature_mut(b).unwrap().sym = Some(Sym { axis: 2, flip: false, ..Default::default() });
         let mut t = Tweak::new(vec![Comp::Vertex(DVec3::new(20.0, 0.0, 15.0))]).unwrap();
         t.delta = DVec3::new(0.0, 0.0, -15.0);
         d.add_tweak(t);
@@ -5669,7 +6277,7 @@ mod tests {
         d.feature_mut(c).unwrap().curve = Some(CurveKind::Polygon.new_curve());
         d.regen_curves();
         let l = d.add(Op::Add, Prim::Path { x: 1.0, z: 1.0 }, DVec3::ZERO, DQuat::IDENTITY);
-        d.feature_mut(l).unwrap().loft = Some(Loft { sections: vec![a, b, c], ruled: false });
+        d.feature_mut(l).unwrap().loft = Some(Loft { sections: vec![a, b, c], ruled: false, path: None });
         d.regen_curves();
         let f = d.feature(l).unwrap();
         assert!(!f.is_path());
@@ -5699,12 +6307,142 @@ mod tests {
         let s1 = path_of(&mut d, &[[-10.0, 0.0], [0.0, -4.0], [10.0, 0.0]], true, true, DVec3::ZERO);
         let s2 = path_of(&mut d, &[[-10.0, 0.0], [0.0, 4.0], [10.0, 0.0]], true, true, DVec3::new(0.0, 15.0, 0.0));
         let l = d.add(Op::Add, Prim::Path { x: 1.0, z: 1.0 }, DVec3::ZERO, DQuat::IDENTITY);
-        d.feature_mut(l).unwrap().loft = Some(Loft { sections: vec![s1, s2], ruled: false });
+        d.feature_mut(l).unwrap().loft = Some(Loft { sections: vec![s1, s2], ruled: false, path: None });
         d.regen_curves();
         assert_eq!(d.makes(d.feature(l).unwrap()), Makes::Sheet);
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(m.faces.len(), 2, "one face per span");
+    }
+
+    #[test]
+    fn text_letters_built() {
+        use crate::doc::Prim;
+        use crate::text::{regions, Text, TextFont};
+        // "Bob" raised 2 mm on a block's top, 10 mm high: its volume the
+        // letters' area × 2 (holes taken out); its faces (id, 1 top / 2
+        // bottom / 3 sides); its box as wide as the text says; then carved
+        // 1 mm into the block: the block loses the letters' area × 1
+        let shoelace = |p: &[[f64; 2]]| p.windows(2).map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1]).sum::<f64>() * 0.5;
+        let area = |t: &Text, x: f64, z: f64| -> f64 {
+            regions(t).iter().map(|r| {
+                let a = |l: &crate::text::Loop| shoelace(&l.polyline().iter().map(|q| [q[0] * x, q[1] * z]).collect::<Vec<_>>()).abs();
+                a(&r.outer) - r.holes.iter().map(|h| a(h)).sum::<f64>()
+            }).sum()
+        };
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 80.0, y: 10.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let block = build(&d, true, false, &[], &mut Cache::default());
+        let v0 = mesh_volume(&block);
+        let t = d.add(Op::Add, Prim::Profile { x: 1.0, y: 2.0, z: 10.0 }, DVec3::new(0.0, 10.0, 0.0), DQuat::IDENTITY);
+        d.feature_mut(t).unwrap().text = Some(Text::new("Bob"));
+        d.regen_curves();
+        let f = d.feature(t).unwrap();
+        assert_eq!(f.kind_label(), "Text");
+        let Prim::Profile { x, z, .. } = f.prim else { panic!() };
+        assert!(x > 10.0 && x < 30.0, "its width from its letters: {x}");
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let want = area(&Text::new("Bob"), x, z) * 2.0;
+        let got = mesh_volume(&m) - v0;
+        eprintln!("Bob: {got:.1} mm³ added (letters' area × 2 = {want:.1}), width {x:.2}");
+        assert!((got - want).abs() < 0.03 * want, "{got} vs {want}");
+        let subs: std::collections::BTreeSet<u16> = m.faces.iter().filter_map(|fc| fc.tag).filter(|tg| tg.feature == t).map(|tg| tg.sub).collect();
+        assert!(subs.contains(&1) && subs.contains(&3) && subs.iter().all(|s| [1, 2, 3].contains(s)), "{subs:?}");
+        let (lo, hi) = m.positions.iter().filter(|p| p[1] > 10.01).fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])]));
+        assert!(hi[0] as f64 <= x * 0.5 + 0.05 && lo[0] as f64 >= -x * 0.5 - 0.05 && (hi[1] - 12.0).abs() < 0.01 && (hi[2] as f64) <= z * 0.5 + 0.05, "{lo:?} {hi:?}");
+        // read from the top, B on the left: the letters' up is −Z, their
+        // first letter at −X (the B's stem is its leftmost point)
+        // carved 1 mm, the other fonts too
+        for font in TextFont::ALL {
+            let mut e = Doc::default();
+            e.add(Op::Add, Prim::Box { x: 80.0, y: 10.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+            let mut tx = Text::new("A8 g?");
+            tx.font = font;
+            let c = e.add(Op::Carve, Prim::Profile { x: 1.0, y: 1.1, z: 10.0 }, DVec3::new(0.0, 9.0, 0.0), DQuat::IDENTITY);
+            e.feature_mut(c).unwrap().text = Some(tx.clone());
+            e.regen_curves();
+            let Prim::Profile { x, z, .. } = e.feature(c).unwrap().prim else { panic!() };
+            let m = build(&e, true, false, &[], &mut Cache::default());
+            assert!(m.errors.is_empty(), "{font:?}: {:?}", m.errors);
+            let want = area(&tx, x, z) * 1.0;
+            let got = v0 - mesh_volume(&m);
+            eprintln!("{font:?}: {got:.1} mm³ carved (want {want:.1})");
+            assert!((got - want).abs() < 0.03 * want, "{font:?}: {got} vs {want}");
+        }
+        let _ = b;
+    }
+
+    #[test]
+    fn sweep_curves() {
+        use crate::doc::{CurveKind, Loft, Prim};
+        // a circle (r 3) swept along an L on the ground (40 then 30 mm, a
+        // sharp corner): a solid about π r² × 70; a rectangle along a
+        // curved path; an open line along it: a sheet; the path deleted:
+        // gone (one section); a section deleted: gone too
+        let mut d = Doc::default();
+        let c = d.add(Op::Add, Prim::Path { x: 6.0, z: 6.0 }, DVec3::new(-20.0, 0.0, 0.0), DQuat::IDENTITY);
+        d.feature_mut(c).unwrap().curve = Some(CurveKind::Circle.new_curve());
+        let p = path_of(&mut d, &[[-20.0, 0.0], [20.0, 0.0], [20.0, 30.0]], true, false, DVec3::ZERO);
+        d.feature_mut(p).unwrap().profile.as_mut().unwrap().smooth = vec![false; 3];
+        d.regen_curves();
+        let s = d.add(Op::Add, Prim::Path { x: 1.0, z: 1.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        d.feature_mut(s).unwrap().loft = Some(Loft { sections: vec![c], ruled: false, path: Some(p) });
+        d.regen_curves();
+        let f = d.feature(s).unwrap();
+        assert_eq!(f.kind_label(), "Sweep");
+        assert_eq!(d.makes(f), Makes::Solid);
+        assert_eq!(d.with_operands(&[s]).len(), 3);
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v = mesh_volume(&m);
+        let want = std::f64::consts::PI * 9.0 * 70.0;
+        let (lo, hi) = m.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])]));
+        eprintln!("tube {v:.0} mm³ (π r² × 70 = {want:.0}), {lo:?} {hi:?}");
+        assert!((v - want).abs() < 0.02 * want, "the tube's volume {v:.0}, about {want:.0}");
+        assert!((lo[0] + 20.0).abs() < 0.05 && (hi[2] - 30.0).abs() < 0.05 && (hi[0] - 23.0).abs() < 0.05 && (hi[1] - 3.0).abs() < 0.05, "its ends at the path's: {lo:?} {hi:?}");
+        // in an Object (its curves in none): the same tube
+        let mut o = d.clone();
+        o.settle_objects(None);
+        assert!(o.object_of(s).is_some(), "the sweep is in an Object");
+        let m = build(&o, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty() && (mesh_volume(&m) - v).abs() < 1.0, "in an Object: {:?} {}", m.errors, mesh_volume(&m));
+        // a rectangle along a curve
+        let mut e = d.clone();
+        let r = e.add(Op::Add, Prim::Path { x: 8.0, z: 4.0 }, DVec3::new(-20.0, 0.0, 0.0), DQuat::IDENTITY);
+        e.feature_mut(r).unwrap().curve = Some(CurveKind::Rectangle.new_curve());
+        let q = path_of(&mut e, &[[-20.0, 0.0], [0.0, 15.0], [20.0, 0.0]], true, true, DVec3::ZERO);
+        e.feature_mut(s).unwrap().loft = Some(Loft { sections: vec![r], ruled: false, path: Some(q) });
+        e.regen_curves();
+        let m = build(&e, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "a rectangle along a curve: {:?}", m.errors);
+        assert!(mesh_volume(&m) > 8.0 * 4.0 * 40.0, "{}", mesh_volume(&m));
+        // a circle far wider than the curve's bend: refused, not a pipe
+        // folded through itself
+        let big = e.add(Op::Add, Prim::Path { x: 60.0, z: 60.0 }, DVec3::new(-20.0, 0.0, 0.0), DQuat::IDENTITY);
+        e.feature_mut(big).unwrap().curve = Some(CurveKind::Circle.new_curve());
+        e.feature_mut(s).unwrap().loft = Some(Loft { sections: vec![big], ruled: false, path: Some(q) });
+        e.regen_curves();
+        let m = build(&e, true, false, &[], &mut Cache::default());
+        eprintln!("too wide: {:?} {}", m.errors, mesh_volume(&m));
+        assert!(m.errors.iter().any(|x| x.contains("bend")) || m.errors.iter().any(|x| x.contains("sweep")), "{:?}", m.errors);
+        // an open line swept: a sheet
+        let mut e = d.clone();
+        let o = path_of(&mut e, &[[-24.0, 0.0], [-20.0, 3.0], [-16.0, 0.0]], true, true, DVec3::ZERO);
+        e.feature_mut(s).unwrap().loft = Some(Loft { sections: vec![o], ruled: false, path: Some(p) });
+        e.regen_curves();
+        assert_eq!(e.makes(e.feature(s).unwrap()), Makes::Sheet);
+        let m = build(&e, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "an open line swept: {:?}", m.errors);
+        assert!(!m.faces.is_empty());
+        // the path deleted: one section left, no sweep
+        let mut e = d.clone();
+        e.remove(&[p]);
+        assert!(e.feature(s).is_none(), "a sweep without its path goes");
+        let mut e = d.clone();
+        e.remove(&[c]);
+        assert!(e.feature(s).is_none(), "a sweep without a curve goes");
+        assert!(e.feature(p).is_some(), "its path stays");
     }
 
     #[test]
@@ -6695,7 +7433,7 @@ mod tests {
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
         let mut ids = vec![];
         for (sub, at) in [(0u16, DVec3::new(20.0, 10.0, 0.0)), (1, DVec3::new(-20.0, 10.0, 0.0)), (2, DVec3::new(0.0, 20.0, 0.0)), (4, DVec3::new(0.0, 10.0, 15.0))] {
-            ids.push(d.add_push(Push { face: FaceRef { tag: tag(b, sub), at }, inset: 3.0, depth: 4.0, keep: false }));
+            ids.push(d.add_push(Push { face: FaceRef { tag: tag(b, sub), at }, inset: 3.0, depth: 4.0, keep: false, draft: 0.0 }));
         }
         let mut cache = Cache::default();
         let m = build(&d, true, false, &[], &mut cache);
@@ -6740,7 +7478,7 @@ mod tests {
         // a block, its front inset 2 mm as a line
         let mut d = Doc::default();
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::new(100.0, 0.0, 0.0), DQuat::IDENTITY);
-        let i = d.add_push(Push { face: FaceRef { tag: tag(b, 4), at: DVec3::new(100.0, 10.0, 15.0) }, inset: 2.0, depth: 0.0, keep: false });
+        let i = d.add_push(Push { face: FaceRef { tag: tag(b, 4), at: DVec3::new(100.0, 10.0, 15.0) }, inset: 2.0, depth: 0.0, keep: false, draft: 0.0 });
         // its inside: 36 × 16, the ring round it still the block's front
         let line = |m: &Model| {
             let inner: Vec<usize> = (0..m.faces.len()).filter(|k| m.faces[*k].tag == Some(FaceTag { feature: i, sub: 1 })).collect();
@@ -6882,7 +7620,7 @@ mod tests {
         let top = d.feature(b).unwrap().matrix().transform_point3(DVec3::new(0.0, 10.0, 10.0));
         let f = d.add_round(2.0, false, vec![edge_near(&m, top)]);
         let side = d.feature(b).unwrap().matrix().transform_point3(DVec3::new(10.0, 5.0, 0.0));
-        let p = d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: side }, inset: 3.0, depth: 4.0, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: side }, inset: 3.0, depth: 4.0, keep: false, draft: 0.0 });
         let m0 = build(&d, true, false, &[], &mut Cache::default());
         assert!(m0.errors.is_empty(), "{:?}", m0.errors);
         d.feature_mut(b).unwrap().bake = vec![f, p];
@@ -6986,6 +7724,25 @@ mod tests {
         assert!((mesh_volume(&m3) - mesh_volume(&m0)).abs() < 1.0);
     }
 
+
+    #[test]
+    fn carve_reaching_only_an_extrusion() {
+        // Romain, 30 nov.: a block pulled out along X by an extrusion, then
+        // Sub cubes laid across the pulled part only: each was an island of
+        // its own (its box meets no shape's), built alone it cut nothing
+        let mut d = Doc::default();
+        let a = d.add(Op::Add, Prim::Box { x: 20.0, y: 10.0, z: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        d.add_push(Push { face: FaceRef { tag: tag(a, 0), at: DVec3::new(10.0, 5.0, 0.0) }, inset: 0.0, depth: 40.0, keep: false, draft: 0.0 });
+        let cuts: Vec<FeatureId> = [0.0, 18.0, 30.0, 42.0].iter().map(|x| d.add(Op::Carve, Prim::Box { x: 3.0, y: 4.0, z: 30.0 }, DVec3::new(*x, 7.0, 0.0), DQuat::IDENTITY)).collect();
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        for c in &cuts {
+            let n = m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(*c)).count();
+            assert_eq!(n, 3, "cut {c}: {n} faces");
+        }
+        assert_eq!(islands_against_one(&d), Vec::<String>::new());
+    }
+
     #[test]
     fn islands_live() {
         use crate::doc::Mirror;
@@ -7034,7 +7791,7 @@ mod tests {
         // the first block's +X face pulled out into the second: they are one
         // lump, as in one history (found by their boxes once built)
         let mut e = d.clone();
-        e.add_push(Push { face: FaceRef { tag: tag(a, 0), at: DVec3::new(10.0, 4.0, 0.0) }, inset: 0.0, depth: 45.0, keep: false });
+        e.add_push(Push { face: FaceRef { tag: tag(a, 0), at: DVec3::new(10.0, 4.0, 0.0) }, inset: 0.0, depth: 45.0, keep: false, draft: 0.0 });
         let mut cache = Cache::default();
         let m = build(&e, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
@@ -7666,7 +8423,7 @@ mod tests {
         assert_eq!(m.faces.len(), 7, "the block and a sheet");
         // a leg pushed down from the bottom, its faces copied forward
         let mut leg = d.clone();
-        leg.add_push(Push { face: FaceRef { tag: tag(b, 3), at: DVec3::new(0.0, 0.0, 0.0) }, inset: 0.0, depth: 10.0, keep: false });
+        leg.add_push(Push { face: FaceRef { tag: tag(b, 3), at: DVec3::new(0.0, 0.0, 0.0) }, inset: 0.0, depth: 10.0, keep: false, draft: 0.0 });
         let mid = build(&leg, true, false, &[], &mut Cache::default());
         assert!(mid.errors.is_empty(), "{:?}", mid.errors);
         let pid = leg.features.last().unwrap().id;
@@ -7852,6 +8609,43 @@ mod tests {
     }
 
     #[test]
+    fn curved_faces_bridged() {
+        // 19 Dec. (the list's "Bridge sur faces courbes"): two blocks apart,
+        // the facing top edge of each rounded; the two fillets' faces bridged
+        let mut d = Doc::default();
+        let a = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::new(-30.0, 0.0, 0.0), DQuat::IDENTITY);
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::new(30.0, 0.0, 0.0), DQuat::IDENTITY);
+        let fa = d.add_round(6.0, false, vec![EdgeRef { faces: [tag(a, 0), tag(a, 2)], at: DVec3::new(-10.0, 20.0, 0.0) }]);
+        let fb = d.add_round(6.0, false, vec![EdgeRef { faces: [tag(b, 1), tag(b, 2)], at: DVec3::new(10.0, 20.0, 0.0) }]);
+        let m0 = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m0.errors.is_empty(), "{:?}", m0.errors);
+        let v0 = mesh_volume(&m0).abs();
+        let at = |x: f64| DVec3::new(x, 20.0 - 6.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2), 0.0);
+        let k = d.add_bridge([FaceRef { tag: tag(fa, 0), at: at(-10.0 - 6.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2)) }, FaceRef { tag: tag(fb, 0), at: at(10.0 + 6.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2)) }]);
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v = mesh_volume(&m).abs();
+        // the bridge spans the 20 mm gap and the fillets' depth, 30 mm long
+        assert!(v > v0 + 20.0 * 30.0 * 2.0, "volume {v0} -> {v}");
+        assert!(v < v0 + 32.0 * 30.0 * 8.0, "volume {v0} -> {v}");
+        assert!(m.faces.iter().any(|f| f.tag.map(|t| t.feature == k).unwrap_or(false)), "the bridge's faces are its own");
+        // one piece: no face left at the gap's middle below the bridge
+        let (lo, hi) = m.bounds().unwrap();
+        assert!(lo[0] < -49.0 && hi[0] > 49.0, "bounds {lo:?} {hi:?}");
+        // the blocks in two Objects (as the app makes them): the bridge puts
+        // them in one, else it could not find its second face
+        let mut d2 = d.clone();
+        d2.remove(&[k]);
+        d2.settle_objects(None);
+        assert_eq!(d2.objects.len(), 2, "{:?}", d2.objects);
+        d2.add_bridge([FaceRef { tag: tag(fa, 0), at: at(-10.0 - 6.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2)) }, FaceRef { tag: tag(fb, 0), at: at(10.0 + 6.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2)) }]);
+        assert_eq!(d2.objects.len(), 1, "{:?}", d2.objects);
+        let m2 = build(&d2, true, false, &[], &mut Cache::default());
+        assert!(m2.errors.is_empty(), "{:?}", m2.errors);
+        assert!((mesh_volume(&m2).abs() - v).abs() < 1.0, "volume {} against {v}", mesh_volume(&m2).abs());
+    }
+
+    #[test]
     fn holes_filled() {
         // 23 nov., 14 h 52 ("Il faut un tool fillHole"): two faces of a block
         // deleted, then its holes filled one by one or both in one step;
@@ -8028,7 +8822,7 @@ mod tests {
                 d.feature_mut(r).unwrap().round.as_mut().unwrap().tension = tension;
             })
         };
-        let push = |face: FaceRef, inset: f64, depth: f64| -> Op_ { Box::new(move |d: &mut Doc| { d.add_push(Push { face: face.clone(), inset, depth, keep: false }); }) };
+        let push = |face: FaceRef, inset: f64, depth: f64| -> Op_ { Box::new(move |d: &mut Doc| { d.add_push(Push { face: face.clone(), inset, depth, keep: false, draft: 0.0 }); }) };
         let tweak = |comp: Comp, delta: DVec3| -> Op_ { Box::new(move |d: &mut Doc| { d.add_tweak(Tweak { comp: comp.clone(), delta , more: vec![], scale: DVec3::ONE, copy: false, about: None, sweep: true, bend: true }); }) };
         vec![
             ("fillet top-front", round(2.0, false, 0.0, er(tag(b, 2), tag(b, 4), -12.0, 20.0, 15.0))),
@@ -8831,7 +9625,7 @@ mod tests {
             for (inset, depth) in [(2.0, 0.0), (2.0, 3.0), (2.0, -2.0), (0.5, -1.0), (6.0, 0.0), (0.0, 2.0)] {
                 let mut d = doc.clone();
                 let base = build(&d, true, false, &[], &mut Cache::default());
-                let p = d.add_push(Push { face: face.clone(), inset, depth, keep: false });
+                let p = d.add_push(Push { face: face.clone(), inset, depth, keep: false, draft: 0.0 });
                 let m = build(&d, true, false, &[], &mut Cache::default());
                 let mine = m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(p)).count();
                 let ok = m.errors.is_empty() && mine > 0;
@@ -8852,7 +9646,7 @@ mod tests {
         let mut d = Doc::default();
         let c = d.add(Op::Add, Prim::Cylinder { radius: 10.0, height: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
         let side = FaceRef { tag: tag(c, 0), at: DVec3::new(10.0, 10.0, 0.0) };
-        let p = d.add_push(Push { face: side, inset: 0.0, depth: 3.0, keep: false });
+        let p = d.add_push(Push { face: side, inset: 0.0, depth: 3.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         let (lo, hi) = m.bounds().unwrap();
@@ -8871,7 +9665,7 @@ mod tests {
         let r = d.add_round(5.0, false, vec![EdgeRef { faces: [tag(b, 2), tag(b, 4)], at: DVec3::new(0.0, 20.0, 15.0) }]);
         let m1 = build(&d, true, false, &[], &mut Cache::default());
         let fl = m1.faces.iter().find(|f| f.tag.map(|t| t.feature) == Some(r)).unwrap();
-        let p = d.add_push(Push { face: FaceRef { tag: tag(r, 0), at: DVec3::from_array(fl.point) }, inset: 0.0, depth: 1.0, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(r, 0), at: DVec3::from_array(fl.point) }, inset: 0.0, depth: 1.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: p, sub: 1 }) && f.kind == SurfKind::Cylinder), "{:?}", m.faces.iter().map(|f| (f.tag, f.kind)).collect::<Vec<_>>());
@@ -8997,7 +9791,7 @@ mod tests {
         d.add(Op::Carve, Prim::Cylinder { radius: 5.0, height: 30.0 }, DVec3::new(-8.0, -5.0, 0.0), DQuat::IDENTITY);
         let e = EdgeRef { faces: [tag(b, 2), tag(b, 4)], at: DVec3::new(0.0, 20.0, 15.0) };
         d.add_round(3.0, false, vec![e]);
-        d.add_push(Push { face: FaceRef { tag: tag(b, 2), at: DVec3::new(10.0, 20.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false });
+        d.add_push(Push { face: FaceRef { tag: tag(b, 2), at: DVec3::new(10.0, 20.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
         d.add(Op::Add, Prim::Box { x: 5.0, y: 5.0, z: 5.0 }, DVec3::new(100.0, 0.0, 0.0), DQuat::IDENTITY);
         assert!(d.settle_objects(None));
         let o = d.object_of(b).unwrap();
@@ -9069,7 +9863,7 @@ mod tests {
         assert_eq!(planes, 6, "{:?}", m0.faces.iter().map(|f| (f.tag, f.kind)).collect::<Vec<_>>());
         // a hole after it, through the stretched block (now 10 high)
         let h = d.add(Op::Carve, Prim::Cylinder { radius: 4.0, height: 20.0 }, DVec3::new(-10.0, -5.0, 0.0), DQuat::IDENTITY);
-        let ins = d.add_push(Push { face: FaceRef { tag: tag(b, 2), at: DVec3::new(15.0, 10.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false });
+        let ins = d.add_push(Push { face: FaceRef { tag: tag(b, 2), at: DVec3::new(15.0, 10.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
         assert!(d.settle_objects(None) || d.object_of(h) == Some(o));
         assert_eq!(d.object_of(h), Some(o));
         let m1 = build(&d, true, false, &[], &mut cache);
@@ -9109,7 +9903,7 @@ mod tests {
         let mut d = Doc::default();
         let c = d.add(Op::Add, Prim::Cylinder { radius: 10.0, height: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
         let side = FaceRef { tag: tag(c, 0), at: DVec3::new(10.0, 10.0, 0.0) };
-        let p = d.add_push(Push { face: side, inset: 2.0, depth: 0.0, keep: false });
+        let p = d.add_push(Push { face: side, inset: 2.0, depth: 0.0, keep: false, draft: 0.0 });
         let mut cache = Cache::default();
         fn mine(m: &Model, p: FeatureId, sub: u16) -> Vec<&crate::model::Face> {
             m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: p, sub })).collect()
@@ -9133,7 +9927,7 @@ mod tests {
         let mut d = Doc::default();
         d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
         let boss = d.add(Op::Add, Prim::Cylinder { radius: 7.0, height: 10.0 }, DVec3::new(10.0, 20.0, 0.0), DQuat::IDENTITY);
-        let p = d.add_push(Push { face: FaceRef { tag: tag(boss, 0), at: DVec3::new(10.0, 25.0, 7.0) }, inset: 2.0, depth: 1.0, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(boss, 0), at: DVec3::new(10.0, 25.0, 7.0) }, inset: 2.0, depth: 1.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert!(mine(&m, p, 1).iter().any(|f| f.kind == SurfKind::Cylinder && (f.radius - 8.0).abs() < 1e-3));
@@ -9145,7 +9939,7 @@ mod tests {
         let m1 = build(&d, true, false, &[], &mut Cache::default());
         assert!(m1.errors.is_empty(), "{:?}", m1.errors);
         let fl = m1.faces.iter().find(|f| f.tag.map(|t| t.feature) == Some(r)).unwrap();
-        let p = d.add_push(Push { face: FaceRef { tag: tag(r, 0), at: DVec3::from_array(fl.point) }, inset: 0.5, depth: 0.5, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(r, 0), at: DVec3::from_array(fl.point) }, inset: 0.5, depth: 0.5, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert!(!mine(&m, p, 1).is_empty());
@@ -9157,7 +9951,7 @@ mod tests {
         let r = d.add_round(5.0, false, vec![EdgeRef { faces: [tag(b, 2), tag(b, 4)], at: DVec3::new(0.0, 20.0, 15.0) }]);
         let m1 = build(&d, true, false, &[], &mut Cache::default());
         let fl = m1.faces.iter().find(|f| f.tag.map(|t| t.feature) == Some(r)).unwrap();
-        let p = d.add_push(Push { face: FaceRef { tag: tag(r, 0), at: DVec3::from_array(fl.point) }, inset: 1.0, depth: 0.0, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(r, 0), at: DVec3::from_array(fl.point) }, inset: 1.0, depth: 0.0, keep: false, draft: 0.0 });
         let mine = |m: &Model, sub: u16| m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: p, sub })).count();
         let mut cache = Cache::default();
         let m = build(&d, true, false, &[], &mut cache);
@@ -9190,7 +9984,7 @@ mod tests {
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
         d.add(Op::Carve, Prim::Cylinder { radius: 5.0, height: 30.0 }, DVec3::new(0.0, -5.0, 0.0), DQuat::IDENTITY);
         let top = FaceRef { tag: tag(b, 2), at: DVec3::new(12.0, 20.0, 8.0) };
-        let p = d.add_push(Push { face: top, inset: 3.0, depth: 0.0, keep: false });
+        let p = d.add_push(Push { face: top, inset: 3.0, depth: 0.0, keep: false, draft: 0.0 });
         assert_eq!(d.feature(p).unwrap().kind_label(), "Inset");
         let mut cache = Cache::default();
         let mine = |m: &Model, sub: u16| m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: p, sub })).count();
@@ -9248,7 +10042,7 @@ mod tests {
         assert!(l > 0.0 && l < 20.0, "{l}");
         // a round face (the hole's wall): moved along its normals; an inset
         // on it too since 23 nov. (its outline moved in on its surface)
-        d.feature_mut(p).unwrap().push = Some(Push { face: FaceRef { tag: tag(2, 0), at: DVec3::new(5.0, 10.0, 0.0) }, inset: 0.0, depth: 1.0, keep: false });
+        d.feature_mut(p).unwrap().push = Some(Push { face: FaceRef { tag: tag(2, 0), at: DVec3::new(5.0, 10.0, 0.0) }, inset: 0.0, depth: 1.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         d.feature_mut(p).unwrap().push.as_mut().unwrap().inset = 1.0;
@@ -9270,6 +10064,509 @@ mod tests {
         let (lo, hi) = m.bounds().unwrap();
         assert!((lo[0] + 15.0).abs() < 0.01 && (hi[0] - 15.0).abs() < 0.01, "{lo:?} {hi:?}");
         assert!((hi[1] - 25.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn round_primitives_in_booleans() {
+        // Romain 18 Dec.: what the Forme tab lacked next to SDF: "Pas de
+        // Sphère, Capsule, Tore, cône". A 60 x 20 x 60 block; a ball
+        // standing on its top, a capsule sunk through its top (a hole with
+        // a round floor), a ring half sunk in its top (a groove), a cone on
+        // it: exact solids, their faces tagged
+        use std::f64::consts::PI;
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 60.0, y: 20.0, z: 60.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let mut cache = Cache::default();
+        let v0 = 60.0 * 20.0 * 60.0;
+        let ball = d.add(Op::Add, Prim::Sphere { radius: 8.0 }, DVec3::new(-18.0, 16.0, -18.0), DQuat::IDENTITY);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        // the ball's centre is 4 above the top: a cap of height 4 is sunk
+        let cap = PI * 16.0 * (3.0 * 8.0 - 4.0) / 3.0;
+        let want = v0 + 4.0 / 3.0 * PI * 512.0 - cap;
+        assert!((mesh_volume(&m) - want).abs() < want * 0.002, "ball: {} for {want}", mesh_volume(&m));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: ball, sub: 0 }) && f.kind == SurfKind::Sphere));
+        // the capsule from y 8 to 28, radius 4: its side and its bottom cap
+        // are in the block, its top cap in the air
+        let caps = d.add(Op::Carve, Prim::Capsule { radius: 4.0, height: 20.0 }, DVec3::new(18.0, 8.0, -18.0), DQuat::IDENTITY);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let hole = PI * 16.0 * 8.0 + 2.0 / 3.0 * PI * 64.0;
+        let want2 = want - hole;
+        assert!((mesh_volume(&m) - want2).abs() < want2 * 0.002, "capsule: {} for {want2}", mesh_volume(&m));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: caps, sub: 0 }) && f.kind == SurfKind::Cylinder));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: caps, sub: 2 }) && f.kind == SurfKind::Sphere));
+        assert!(!m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: caps, sub: 1 })));
+        // the ring's middle in the top's plane: half of it is cut away
+        let ring = d.add(Op::Carve, Prim::Torus { radius: 10.0, tube: 3.0 }, DVec3::new(-15.0, 17.0, 15.0), DQuat::IDENTITY);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let want3 = want2 - PI * PI * 10.0 * 9.0;
+        assert!((mesh_volume(&m) - want3).abs() < want3 * 0.002, "ring: {} for {want3}", mesh_volume(&m));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: ring, sub: 0 }) && f.kind == SurfKind::Torus));
+        // a cone closing on a point, then made a taper: its top appears
+        let cone = d.add(Op::Add, Prim::Cone { radius: 8.0, top: 0.0, height: 15.0 }, DVec3::new(15.0, 20.0, 15.0), DQuat::IDENTITY);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let want4 = want3 + PI * 64.0 * 15.0 / 3.0;
+        assert!((mesh_volume(&m) - want4).abs() < want4 * 0.002, "cone: {} for {want4}", mesh_volume(&m));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: cone, sub: 0 }) && f.kind == SurfKind::Cone));
+        assert!(!m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: cone, sub: 1 })));
+        d.feature_mut(cone).unwrap().prim = Prim::Cone { radius: 8.0, top: 4.0, height: 15.0 };
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let want5 = want3 + PI * 15.0 / 3.0 * (64.0 + 32.0 + 16.0);
+        assert!((mesh_volume(&m) - want5).abs() < want5 * 0.002, "taper: {} for {want5}", mesh_volume(&m));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: cone, sub: 1 }) && f.kind == SurfKind::Plane));
+        // a fillet round the taper's foot (its side and the block's top)
+        // and round its top rim, named by their faces' tags
+        let top_tag = FaceTag { feature: b, sub: 2 }.pack();
+        let side = FaceTag { feature: cone, sub: 0 }.pack();
+        let lid = FaceTag { feature: cone, sub: 1 }.pack();
+        let foot = EdgeRef { faces: [side, top_tag], at: DVec3::new(23.0, 20.0, 15.0) };
+        let rim = EdgeRef { faces: [side, lid], at: DVec3::new(19.0, 35.0, 15.0) };
+        let fil = d.add_round(1.5, false, vec![foot, rim]);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!(m.faces.iter().filter(|f| f.tag.is_some_and(|t| t.feature == fil)).count() >= 2);
+        // sizes: each kind's height and reach, carried by an Object's scale
+        let t = Prim::Torus { radius: 10.0, tube: 3.0 };
+        assert_eq!((t.height(), t.half_xz()), (6.0, (13.0, 13.0)));
+        assert_eq!(Prim::Sphere { radius: 8.0 }.height(), 16.0);
+        assert_eq!(Prim::Capsule { radius: 5.0, height: 4.0 }.height(), 10.0);
+        // a tube as wide as its ring is built just under it
+        assert!(Prim::Torus { radius: 5.0, tube: 9.0 }.tube() < 5.0);
+        let sim = crate::doc::Sim { t: DVec3::ZERO, q: DQuat::IDENTITY, s: 2.0 };
+        assert_eq!(d.feature(ring).unwrap().similar_by(&sim).prim, Prim::Torus { radius: 20.0, tube: 6.0 });
+        assert_eq!(d.feature(cone).unwrap().similar_by(&sim).prim, Prim::Cone { radius: 16.0, top: 8.0, height: 30.0 });
+        // saved and read again
+        let back: Doc = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        for id in [ball, caps, ring, cone] {
+            assert_eq!(back.feature(id).unwrap().prim, d.feature(id).unwrap().prim);
+        }
+        // a scale across takes none of the round ones exactly, but the
+        // taper when it is the same both ways across its axis
+        let across = DMat4::from_scale(DVec3::new(1.5, 1.0, 1.5));
+        assert!(d.feature(cone).unwrap().absorbs(across));
+        assert!(!d.feature(ball).unwrap().absorbs(across) && !d.feature(caps).unwrap().absorbs(across) && !d.feature(ring).unwrap().absorbs(across));
+    }
+
+    #[test]
+    fn smart_extrude_goes_in_and_through() {
+        // Romain 18 Dec., 18 h 53: "smart extrude comme dans 3dsMax ou ça
+        // rentre l'extrusion par l'intérieur en enlevant la matière". The
+        // Extrude in is a cut: a 40 x 20 x 40 block, its top inset 5 then
+        // pushed 8 in (a pocket), then 30 in (deeper than the block: a hole
+        // through it); out, it is a union
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let top = FaceRef { tag: FaceTag { feature: b, sub: 2 }.pack(), at: DVec3::new(0.0, 20.0, 0.0) };
+        let p = d.add_push(Push { face: top, inset: 5.0, depth: -8.0, keep: false, draft: 0.0 });
+        let mut cache = Cache::default();
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v0 = 40.0 * 20.0 * 40.0;
+        let v = mesh_volume(&m);
+        assert!((v - (v0 - 30.0 * 30.0 * 8.0)).abs() < 1.0, "pocket {v}");
+        d.feature_mut(p).unwrap().push.as_mut().unwrap().depth = -30.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v = mesh_volume(&m);
+        assert!((v - (v0 - 30.0 * 30.0 * 20.0)).abs() < 1.0, "through {v}");
+        // the bottom face is a frame now: it has a hole (its middle is gone)
+        assert!(!m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: b, sub: 3 }) && f.kind == SurfKind::Plane && m.triangles.iter().enumerate().any(|(i, t)| m.tri_face[i] as usize == m.faces.iter().position(|g| std::ptr::eq(g, f)).unwrap() && t.iter().all(|&k| { let q = m.positions[k as usize]; q[0].abs() < 10.0 && q[2].abs() < 10.0 }))));
+        d.feature_mut(p).unwrap().push.as_mut().unwrap().depth = 6.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!((mesh_volume(&m) - (v0 + 30.0 * 30.0 * 6.0)).abs() < 1.0);
+    }
+
+    #[test]
+    fn drafts_variable_fillets_and_chamfers_of_two_distances() {
+        // Romain's list of 18 Dec.: a draft on an extrusion, a fillet whose
+        // radius varies along its edge, a chamfer of two distances
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let tag = |sub: u16| FaceTag { feature: b, sub }.pack();
+        let top = FaceRef { tag: tag(2), at: DVec3::new(0.0, 20.0, 0.0) };
+        let p = d.add_push(Push { face: top, inset: 5.0, depth: 6.0, keep: false, draft: 10.0 });
+        let mut cache = Cache::default();
+        let v0 = 40.0 * 20.0 * 40.0;
+        // a frustum of a square base `a`, `h` high, its sides leaning `deg`
+        let frustum = |a: f64, h: f64, deg: f64| {
+            let s = a - 2.0 * h * deg.to_radians().tan();
+            h / 3.0 * (a * a + s * s + a * s)
+        };
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v = mesh_volume(&m);
+        assert!((v - (v0 + frustum(30.0, 6.0, 10.0))).abs() < 1.0, "a boss drafted 10°: {v}");
+        // its end keeps its tag, narrower
+        let end: Vec<[f32; 3]> = m.triangles.iter().enumerate().filter(|(i, _)| m.faces[m.tri_face[*i] as usize].tag == Some(FaceTag { feature: p, sub: 1 })).flat_map(|(_, t)| t.iter().map(|&k| m.positions[k as usize])).collect();
+        let half = 15.0 - 6.0 * 10f64.to_radians().tan();
+        assert!(!end.is_empty() && end.iter().all(|q| (q[1] - 26.0).abs() < 1e-3 && q[0].abs() < half as f32 + 1e-3), "its end at 26, {half} across");
+        // a pocket drafted in, then a hole through it, tapering
+        d.feature_mut(p).unwrap().push.as_mut().unwrap().depth = -8.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v = mesh_volume(&m);
+        assert!((v - (v0 - frustum(30.0, 8.0, 10.0))).abs() < 1.0, "a pocket drafted 10°: {v}");
+        {
+            let q = d.feature_mut(p).unwrap().push.as_mut().unwrap();
+            q.depth = -30.0;
+            q.draft = 5.0;
+        }
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v = mesh_volume(&m);
+        assert!((v - (v0 - frustum(30.0, 20.0, 5.0))).abs() < 1.0, "a hole drafted 5°: {v}");
+        // leaning out (< 0): wider at its end
+        {
+            let q = d.feature_mut(p).unwrap().push.as_mut().unwrap();
+            q.depth = 6.0;
+            q.draft = -10.0;
+        }
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!(mesh_volume(&m) > v0 + 30.0 * 30.0 * 6.0 + 1.0);
+        d.remove(&[p]);
+        // the top front edge: 1 mm at −X going to 4 mm at +X
+        let edge = EdgeRef { faces: [tag(2), tag(4)], at: DVec3::new(0.0, 20.0, 20.0) };
+        let f = d.add_round(1.0, false, vec![edge.clone()]);
+        let solo = |d: &Doc, cache: &mut Cache| {
+            let m = build(d, true, false, &[], cache);
+            assert!(m.errors.is_empty(), "{:?}", m.errors);
+            m
+        };
+        let (small, big) = {
+            let a = mesh_volume(&solo(&d, &mut cache));
+            d.feature_mut(f).unwrap().round.as_mut().unwrap().size = 4.0;
+            let z = mesh_volume(&solo(&d, &mut cache));
+            (a, z)
+        };
+        {
+            let r = d.feature_mut(f).unwrap().round.as_mut().unwrap();
+            r.size = 1.0;
+            r.size2 = 4.0;
+            r.from = Some(DVec3::new(-20.0, 20.0, 20.0));
+        }
+        let m = solo(&d, &mut cache);
+        let v = mesh_volume(&m);
+        assert!(v < small - 1.0 && v > big + 1.0, "{v} between {big} and {small}");
+        // the front face's top: 19 at −X, 16 at +X
+        let front_top = |m: &Model, x: f32| m.positions.iter().filter(|q| (q[2] - 20.0).abs() < 1e-4 && (q[0] - x).abs() < 1e-3).map(|q| q[1]).fold(f32::MIN, f32::max);
+        assert!((front_top(&m, -20.0) - 19.0).abs() < 1e-3 && (front_top(&m, 20.0) - 16.0).abs() < 1e-3);
+        d.feature_mut(f).unwrap().round.as_mut().unwrap().from = Some(DVec3::new(20.0, 20.0, 20.0));
+        let m = solo(&d, &mut cache);
+        assert!((front_top(&m, 20.0) - 19.0).abs() < 1e-3 && (front_top(&m, -20.0) - 16.0).abs() < 1e-3, "turned round");
+        // scaled with its Object: both sizes and its start
+        let sim = Sim { t: DVec3::new(5.0, 0.0, 0.0), q: DQuat::IDENTITY, s: 2.0 };
+        let g = d.feature(f).unwrap().similar_by(&sim);
+        let r = g.round.as_ref().unwrap();
+        assert_eq!((r.size, r.size2, r.from), (2.0, 8.0, Some(DVec3::new(45.0, 40.0, 40.0))));
+        // a chamfer: 1 on the top, 4 down the front; flipped the other way
+        {
+            let r = d.feature_mut(f).unwrap().round.as_mut().unwrap();
+            r.chamfer = true;
+            r.from = None;
+        }
+        let m = solo(&d, &mut cache);
+        assert!((mesh_volume(&m) - (v0 - 80.0)).abs() < 0.5);
+        assert!((front_top(&m, -20.0) - 16.0).abs() < 1e-3, "4 down the front {}", front_top(&m, -20.0));
+        d.feature_mut(f).unwrap().round.as_mut().unwrap().flip = true;
+        let m = solo(&d, &mut cache);
+        assert!((front_top(&m, -20.0) - 19.0).abs() < 1e-3, "1 down the front");
+        // saved and read again; one size: written as before
+        let back: Doc = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert_eq!(back.feature(f).unwrap().round, d.feature(f).unwrap().round);
+        let plain = Round { size: 1.0, chamfer: false, edges: vec![edge], blend: true, tension: 0.0, only: false, images: 0, size2: 0.0, from: None, flip: false };
+        let txt = serde_json::to_string(&plain).unwrap();
+        assert!(!txt.contains("size2") && !txt.contains("from") && !txt.contains("flip"));
+    }
+
+    #[test]
+    fn round_primitives_with_their_own_symmetry() {
+        // each new shape alone with its own symmetry across its Y (the
+        // plane through its middle): a ball, a capsule and a ring are their
+        // own images (the capsule's caps swap), a cone is cut at the plane
+        // and its lower half mirrored (two frustums back to back)
+        use std::f64::consts::PI;
+        for (prim, want) in [
+            (Prim::Sphere { radius: 6.0 }, 4.0 / 3.0 * PI * 216.0),
+            (Prim::Capsule { radius: 3.0, height: 16.0 }, PI * 9.0 * 10.0 + 4.0 / 3.0 * PI * 27.0),
+            (Prim::Torus { radius: 8.0, tube: 2.0 }, 2.0 * PI * PI * 8.0 * 4.0),
+            // the half kept is the top one (its +Y side): the cone's tip,
+            // of radius 4 at the plane and height 6, twice
+            (Prim::Cone { radius: 8.0, top: 0.0, height: 12.0 }, 2.0 * PI * 16.0 * 6.0 / 3.0),
+        ] {
+            let mut d = Doc::default();
+            let id = d.add(Op::Add, prim, DVec3::ZERO, DQuat::IDENTITY);
+            d.feature_mut(id).unwrap().sym = Some(crate::doc::Sym { axis: 1, flip: false, ..Default::default() });
+            let mut cache = Cache::default();
+            let m = build(&d, true, false, &[], &mut cache);
+            assert!(m.errors.is_empty(), "{prim:?}: {:?}", m.errors);
+            let v = mesh_volume(&m);
+            // (the mesh's facets: a small ball reads half a percent under)
+            assert!((v - want).abs() < want * 0.01, "{prim:?}: {v} for {want}");
+        }
+        // a hole drilled in a capsule's top cap is drilled in its bottom
+        // cap too: twice what one hole takes with no symmetry (each volume
+        // read on the same mesh, so its facets cancel out)
+        let take = |sym: bool| -> f64 {
+            let mut d = Doc::default();
+            let c = d.add(Op::Add, Prim::Capsule { radius: 6.0, height: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
+            if sym {
+                d.feature_mut(c).unwrap().sym = Some(crate::doc::Sym { axis: 1, flip: false, ..Default::default() });
+            }
+            let mut cache = Cache::default();
+            let m = build(&d, true, false, &[], &mut cache);
+            assert!(m.errors.is_empty(), "{:?}", m.errors);
+            let whole = mesh_volume(&m);
+            d.add(Op::Carve, Prim::Cylinder { radius: 1.5, height: 6.0 }, DVec3::new(0.0, 26.0, 0.0), DQuat::IDENTITY);
+            let m = build(&d, true, false, &[], &mut cache);
+            assert!(m.errors.is_empty(), "{:?}", m.errors);
+            whole - mesh_volume(&m)
+        };
+        let (one, both) = (take(false), take(true));
+        assert!(one > PI * 2.25 * 3.0 && one < PI * 2.25 * 4.5, "one hole takes {one}");
+        assert!((both - 2.0 * one).abs() < 0.05 * one, "both sides take {both}, one {one}");
+    }
+
+    #[test]
+    fn step_export_writes_each_object() {
+        // the test part as one Object, a pin moved off as another: two
+        // named, coloured products, exact surfaces
+        use crate::doc::Object;
+        let (mut d, _, _) = test_part();
+        let members: Vec<u32> = d.features.iter().map(|f| f.id).collect();
+        let pin = d.add(Op::Add, Prim::Cylinder { radius: 3.0, height: 12.0 }, DVec3::new(60.0, 0.0, 0.0), DQuat::IDENTITY);
+        let (a, b) = (d.next_id, d.next_id + 1);
+        d.next_id += 2;
+        d.objects.push(Object::new(a, "Bracket".into(), members));
+        d.objects.push(Object::new(b, "Pin".into(), vec![pin]));
+        let dir = std::env::temp_dir().join("forme-step-export");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two.step");
+        let _ = std::fs::remove_file(&path);
+        let export = crate::proto::Export { path: path.to_string_lossy().into_owned(), name: "Two".into(), colours: vec![(a, [0.2, 0.5, 0.6]), (b, [0.9, 0.4, 0.1])] };
+        let mut cache = Cache::default();
+        let m = build_export(&d, &[], &mut cache, &export);
+        assert_eq!(m.exported.as_deref(), Some(""), "{:?}", m.exported);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("'Bracket'") && text.contains("'Pin'"), "the Objects' names");
+        assert_eq!(text.matches("MANIFOLD_SOLID_BREP").count(), 2, "one solid each");
+        assert!(text.matches("COLOUR_RGB").count() >= 2, "their colours");
+        assert!(text.contains("CYLINDRICAL_SURFACE"), "exact surfaces");
+        // the same model as a fine build, and the next build exports nothing
+        assert_eq!(m.faces.len(), build(&d, true, false, &[], &mut cache).faces.len());
+        assert!(build(&d, true, false, &[], &mut cache).exported.is_none());
+        // a folder that cannot be written: said
+        let bad = crate::proto::Export { path: "/no/such/folder/x.step".into(), ..export };
+        assert!(build_export(&d, &[], &mut cache, &bad).exported.is_some_and(|e| !e.is_empty()));
+    }
+
+    #[test]
+    fn bevel_modifier_smaller_only_where_there_is_no_room() {
+        // the test part: a 1 mm wall between the hole and the slot, a 1 mm
+        // notch of the slot in the boss; 1 mm asked: the block's outer
+        // edges take it, the wall's and the notch's edges less
+        use crate::doc::{Modifier, Object};
+        let (mut d, b, _) = test_part();
+        let oid = d.next_id;
+        d.next_id += 1;
+        let members: Vec<u32> = d.features.iter().map(|f| f.id).collect();
+        d.objects.push(Object::new(oid, "Part".into(), members));
+        d.objects[0].mods.push(Modifier::bevel(1.0));
+        let mut cache = Cache::default();
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let limit = m.limits.iter().find(|l| l.0 == oid).map(|l| l.1);
+        assert!(limit.is_some_and(|l| l > 0.2 && l < 0.5), "{limit:?}");
+        let rounds: Vec<f64> = m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: b, sub: BEVEL_SUB }) && f.kind == SurfKind::Cylinder).map(|f| f.radius).collect();
+        assert!(rounds.iter().any(|r| (r - 1.0).abs() < 1e-3), "{rounds:?}");
+        assert!(rounds.iter().any(|r| *r < 0.5), "{rounds:?}");
+        // made each at its room, not all at the smallest
+        assert!(matches!(cache.mod_ways.get(&(oid, 0)), Some(ModWay::Room(_))), "{:?}", cache.mod_ways);
+    }
+
+    #[test]
+    fn bevel_modifier_rounds_every_hard_edge() {
+        // Romain 19 Dec., 10 h 55: a modifier that affects everything for
+        // good, a Bevel on every hard edge with an on / off switch
+        use crate::doc::{Modifier, Object};
+        use std::f64::consts::PI;
+        let bevel_faces = |m: &Model, id: FeatureId| m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: id, sub: BEVEL_SUB })).count();
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let oid = d.next_id;
+        d.next_id += 1;
+        d.objects.push(Object::new(oid, "Part".into(), vec![b]));
+        let mut cache = Cache::default();
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v0 = mesh_volume(&m);
+        // 2 mm on the block's 12 edges, its 8 corners
+        d.objects[0].mods.push(Modifier::bevel(2.0));
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!(bevel_faces(&m, b) >= 12, "{} faces", bevel_faces(&m, b));
+        let r: f64 = 2.0;
+        let edges = 4.0 * (40.0 - 2.0 * r) * 2.0 + 4.0 * (20.0 - 2.0 * r);
+        let gone = edges * r * r * (1.0 - PI / 4.0) + 8.0 * (r * r * r - PI / 6.0 * r * r * r) * 0.5;
+        let v1 = mesh_volume(&m);
+        assert!((v0 - v1 - gone).abs() < gone * 0.15, "it takes {} for {gone}", v0 - v1);
+        // a coarse build gives the same part
+        let m = build(&d, false, false, &[], &mut cache);
+        assert_eq!(bevel_faces(&m, b), bevel_faces(&build(&d, true, false, &[], &mut cache), b));
+        // what is made after it takes it too: a boss and a hole
+        let boss = d.add(Op::Add, Prim::Cylinder { radius: 6.0, height: 10.0 }, DVec3::new(-8.0, 20.0, -8.0), DQuat::IDENTITY);
+        let hole = d.add(Op::Carve, Prim::Cylinder { radius: 4.0, height: 22.0 }, DVec3::new(10.0, -1.0, 10.0), DQuat::IDENTITY);
+        d.objects[0].members.extend([boss, hole]);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let with_boss = bevel_faces(&m, b);
+        assert!(with_boss >= 12 + 4, "{with_boss} faces");
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: b, sub: BEVEL_SUB }) && f.kind == SurfKind::Torus));
+        // off, a look only, or an angle no edge reaches: the part as it is
+        let plain = |d: &Doc| {
+            let mut e = d.clone();
+            e.objects[0].mods.clear();
+            mesh_volume(&build(&e, true, false, &[], &mut Cache::default()))
+        };
+        let vp = plain(&d);
+        for change in [|m: &mut Modifier| m.on = false, |m: &mut Modifier| m.look = true, |m: &mut Modifier| m.angle = 95.0] {
+            let mut e = d.clone();
+            change(&mut e.objects[0].mods[0]);
+            let m = build(&e, true, false, &[], &mut cache);
+            assert_eq!(bevel_faces(&m, b), 0);
+            assert!((mesh_volume(&m) - vp).abs() < 1.0);
+        }
+        // a chamfer: flat faces
+        d.objects[0].mods[0].chamfer = true;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!(m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: b, sub: BEVEL_SUB })).all(|f| f.kind != SurfKind::Torus));
+        d.objects[0].mods[0].chamfer = false;
+        // too big: the largest that works, the size asked kept
+        d.objects[0].mods[0].size = 30.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        let l = m.limits.iter().find(|l| l.0 == oid).map(|l| l.1).expect("a limit");
+        assert!(l > 0.5 && l < 6.0, "limit {l}");
+        assert_eq!(d.objects[0].mods[0].size, 30.0);
+        // saved and read again
+        let back: Doc = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert_eq!(back.objects[0].mods, d.objects[0].mods);
+        let mut none = d.clone();
+        none.objects[0].mods.clear();
+        assert!(!serde_json::to_string(&none).unwrap().contains("mods"));
+    }
+
+    #[test]
+    fn blend_rounds_where_a_shape_meets_the_part() {
+        // Romain 18 Dec., what the Forme tab lacked next to SDF: a Blend
+        // option on Add / Sub, the edges the boolean makes rounded live
+        use std::f64::consts::PI;
+        let spandrel = |r: f64| r * r * (1.0 - PI / 4.0);
+        // its centroid's distance from each of its two straight sides
+        let off = |r: f64| r * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+        let blend_faces = |m: &Model, id: FeatureId| m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: id, sub: BLEND_SUB })).count();
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        // a blend on the first shape: nothing to meet, nothing made
+        d.feature_mut(b).unwrap().blend = 3.0;
+        let mut cache = Cache::default();
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(blend_faces(&m, b), 0);
+        // a boss on the top: its foot filled round (a concave fillet), its
+        // own top rim left sharp
+        let boss = d.add(Op::Add, Prim::Cylinder { radius: 6.0, height: 10.0 }, DVec3::new(-8.0, 20.0, -8.0), DQuat::IDENTITY);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v1 = mesh_volume(&m);
+        d.feature_mut(boss).unwrap().blend = 2.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(blend_faces(&m, boss), 1);
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: boss, sub: BLEND_SUB }) && f.kind == SurfKind::Torus));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: boss, sub: 1 }) && f.kind == SurfKind::Plane));
+        let foot = 2.0 * PI * (6.0 + off(2.0)) * spandrel(2.0);
+        let v2 = mesh_volume(&m);
+        assert!((v2 - v1 - foot).abs() < foot * 0.1, "the foot adds {} for {foot}", v2 - v1);
+        // a hole through the block: both rims rounded (convex), the
+        // material taken away
+        let hole = d.add(Op::Carve, Prim::Cylinder { radius: 4.0, height: 22.0 }, DVec3::new(10.0, -1.0, 10.0), DQuat::IDENTITY);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v3 = mesh_volume(&m);
+        d.feature_mut(hole).unwrap().blend = 1.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(blend_faces(&m, hole), 2);
+        let rims = 2.0 * 2.0 * PI * (4.0 + off(1.0)) * spandrel(1.0);
+        let v4 = mesh_volume(&m);
+        assert!((v3 - v4 - rims).abs() < rims * 0.1, "the rims take {} for {rims}", v3 - v4);
+        // the block's own edges and the boss's top rim: no blend there
+        assert!(m.limits.is_empty(), "{:?}", m.limits);
+        // too big: the largest that works, said in the limits
+        d.feature_mut(hole).unwrap().blend = 30.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let l = m.limits.iter().find(|x| x.0 == hole).map(|x| x.1).expect("a limit for the hole's blend");
+        assert!(l > 0.5 && l < 30.0, "limit {l}");
+        assert!(blend_faces(&m, hole) >= 2);
+        // a box straddling the block's edge, added: its seams with the
+        // block's top and side rounded
+        d.feature_mut(hole).unwrap().blend = 1.0;
+        let tab = d.add(Op::Add, Prim::Box { x: 10.0, y: 8.0, z: 10.0 }, DVec3::new(20.0, 16.0, -10.0), DQuat::IDENTITY);
+        d.feature_mut(tab).unwrap().blend = 1.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!(blend_faces(&m, tab) >= 2, "{} blend faces", blend_faces(&m, tab));
+        // sharp again: as before
+        d.feature_mut(hole).unwrap().blend = 0.0;
+        d.remove(&[tab]);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!((mesh_volume(&m) - v3).abs() < 1e-6 * v3);
+        // a shape with no blend is written as before; a scale carries it
+        d.feature_mut(boss).unwrap().blend = 0.0;
+        let json = serde_json::to_string(d.feature(boss).unwrap()).unwrap();
+        assert!(!json.contains("blend"), "{json}");
+        d.feature_mut(boss).unwrap().blend = 2.0;
+        let sim = crate::doc::Sim { t: DVec3::ZERO, q: DQuat::IDENTITY, s: 1.5 };
+        assert_eq!(d.feature(boss).unwrap().similar_by(&sim).blend, 3.0);
+        // an Array's copies each blended once (they carry the pin's id: a
+        // copy's blend is not a seam for the next copy), and a step after a
+        // Mirror on both sides
+        let mut d = Doc::default();
+        d.add(Op::Add, Prim::Box { x: 100.0, y: 6.0, z: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let pin = d.add(Op::Add, Prim::Cylinder { radius: 3.0, height: 6.0 }, DVec3::new(-30.0, 6.0, 0.0), DQuat::IDENTITY);
+        let mut cache = Cache::default();
+        let v0 = mesh_volume(&build(&d, true, false, &[], &mut cache));
+        d.feature_mut(pin).unwrap().blend = 1.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let one = mesh_volume(&m) - v0;
+        let pin_foot = 2.0 * PI * (3.0 + off(1.0)) * spandrel(1.0);
+        assert!((one - pin_foot).abs() < pin_foot * 0.1, "the pin's foot adds {one} for {pin_foot}");
+        d.add_array(crate::doc::Array { sources: vec![pin], kind: crate::doc::ArrayKind::Line, count: 4, step: DVec3::new(20.0, 0.0, 0.0), count2: 1, step2: DVec3::ZERO, axis: 1, centre: DVec3::ZERO, angle: 360.0 });
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(blend_faces(&m, pin), 4);
+        let v = mesh_volume(&m);
+        d.feature_mut(pin).unwrap().blend = 0.0;
+        let feet = v - mesh_volume(&build(&d, true, false, &[], &mut cache));
+        assert!((feet - 4.0 * one).abs() < one * 0.1, "four feet add {feet} for {}", 4.0 * one);
+        let mut d = Doc::default();
+        d.add_mirror(Mirror { axis: 0, offset: 0.0, flip: false, single: false });
+        d.add(Op::Add, Prim::Box { x: 100.0, y: 6.0, z: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let pin = d.add(Op::Add, Prim::Cylinder { radius: 3.0, height: 6.0 }, DVec3::new(20.0, 6.0, 0.0), DQuat::IDENTITY);
+        d.feature_mut(pin).unwrap().blend = 1.0;
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(blend_faces(&m, pin), 2);
     }
 }
 

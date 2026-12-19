@@ -313,7 +313,6 @@ impl AppState {
     /// Where the sample would go for the pointer at `p`.
     pub fn place_spot(&self, p: [f32; 2]) -> Option<Spot> {
         let angle = self.place.as_ref()?.angle;
-        let (ro, _) = self.ray(p);
         let turn = |n: DVec3| -> DVec3 {
             // its x along the world's X laid on the face (Z when the face
             // looks along X), turned round the normal
@@ -321,6 +320,15 @@ impl AppState {
             let x = (r - n * r.dot(n)).normalize_or(n.any_orthonormal_vector());
             DQuat::from_axis_angle(n, angle.to_radians()) * x
         };
+        self.spot_at(p, turn)
+    }
+
+    /// The spot under the pointer at `p` (a hole's or boss's centre, a flat
+    /// face's centre or an edge's middle catches it; else the face hit,
+    /// else the ground), its x given by `turn` from its normal (shared by
+    /// the Library's place tool and the Text tool).
+    pub fn spot_at(&self, p: [f32; 2], turn: impl Fn(DVec3) -> DVec3) -> Option<Spot> {
+        let (ro, _) = self.ray(p);
         let face_n = |face: usize, at: DVec3| -> DVec3 {
             let n = self.normal_near(face, at).unwrap_or(DVec3::Y).normalize_or(DVec3::Y);
             if n.dot(ro - at) < 0.0 {
@@ -496,7 +504,7 @@ impl AppState {
                     b.operands.iter_mut().for_each(|o| *o = map.get(o).copied().unwrap_or(*o));
                 }
                 if let Some(l) = g.loft.as_mut() {
-                    l.sections.iter_mut().for_each(|o| *o = map.get(o).copied().unwrap_or(*o));
+                    l.sections.iter_mut().chain(l.path.as_mut()).for_each(|o| *o = map.get(o).copied().unwrap_or(*o));
                 }
                 let base = f.name.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ').to_string();
                 g.name = d.fresh_name(if base.is_empty() { f.kind_label() } else { &base });

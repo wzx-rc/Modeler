@@ -49,6 +49,11 @@ pub enum Tool {
     Cable,
     /// A Library sample placed with clicks on the faces (`library.rs`).
     Place,
+    /// Text: a click places letters on a face or the ground (`text.rs`).
+    Text,
+    /// Measure: what is under the pointer read, two clicks a distance
+    /// (`measure.rs`); nothing is changed.
+    Measure,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,6 +442,18 @@ pub enum Handle {
     /// Y on a vertex alone: its arrow along the n-th edge leaving it
     /// (`slide_dirs`); dragged, a move along that edge.
     Slide(u8),
+    /// The SDF tab's Cube in Face mode: the picked face's arrow (along the
+    /// Cube's own axis) and its square (scale about its middle).
+    SdfMove,
+    SdfScale,
+    /// The SDF tab's Cube in Edge mode: the picked edge's dot (its own
+    /// bevel or chamfer).
+    SdfEdge,
+    /// The SDF tab's Cube in Vertex mode: the picked corner's arrow along
+    /// the Cube's axis X, Y or Z (its three faces follow).
+    SdfCorner(u8),
+    /// The SDF Cube's extrusion just made: its depth along the face's axis.
+    SdfExtrude,
 }
 
 /// The directions a move handle may take: along its axis, in its plane, or
@@ -698,6 +715,8 @@ pub struct SelState {
     pub verts: Vec<DVec3>,
     /// The SDF tab's picked shape (its object, its node).
     pub shape: Option<(FeatureId, forme_core::NodeId)>,
+    /// The other SDF shapes picked with it (`sdf_multi.rs`).
+    pub more: Vec<(FeatureId, forme_core::NodeId)>,
 }
 
 /// One undo step: the document before it (None: a selection change only)
@@ -781,6 +800,14 @@ pub struct AppState {
     /// The next cable's radius and slack; the points of the one being drawn.
     pub cable: crate::cable::CableSettings,
     pub cable_draw: Option<Vec<DVec3>>,
+    /// The next text's settings (`text.rs`).
+    pub text: crate::text::TextSettings,
+    /// A text just placed: its window's string field takes the keys once.
+    pub text_focus: Option<FeatureId>,
+    /// The Measure tool's first point, and the measures taken (not in the
+    /// document: drawn until cleared).
+    pub measure_from: Option<crate::measure::MeasureEnd>,
+    pub measures: Vec<crate::measure::Measure>,
     /// The last Library copy placed (its sample, its frame): the same again
     /// at the same place is refused.
     pub last_place: Option<(usize, DMat4)>,
@@ -794,6 +821,12 @@ pub struct AppState {
     /// A look being changed (a slider held, the colour picker open): one
     /// undo step when it ends (`end_look`).
     pub look_live: Option<(String, Doc, SelState)>,
+    /// The reference images' pictures (`images.rs`) and the one selected
+    /// (its card in the operation strip).
+    pub images: crate::images::Images,
+    pub image_sel: Option<FeatureId>,
+    /// An image being changed (a slider held): one undo step when it ends.
+    pub image_live: Option<(String, Doc, SelState)>,
     /// Align (`align.rs`): the target to click, then its window.
     pub align: Option<crate::align::Align>,
     /// The Slot drawn by hand.
@@ -851,6 +884,14 @@ pub struct AppState {
     pub tool: Tool,
     /// Add or Carve for new shapes.
     pub mode: Op,
+    /// Blend of new shapes (mm, 0: sharp; the top bar's BLEND), and the
+    /// size the BLEND pill gives (the last one set).
+    pub blend_next: f64,
+    pub blend_size: f64,
+    /// The radius of the last Bevel modifier set (`modifiers`).
+    pub bevel_mod_size: f64,
+    /// A STEP export sent to the kernel, until its model comes (`export.rs`).
+    pub step_waiting: Option<std::path::PathBuf>,
     /// Material of new shapes (index in `materials::MATERIALS`).
     pub material: u32,
     pub creation: Option<Creation>,
@@ -901,7 +942,7 @@ pub struct AppState {
     /// Which of Vertex mode's vertices the part hides, for a model, an eye
     /// and a list of vertices (`visible_vertices`).
     pub vert_hidden: std::cell::RefCell<((u64, [u32; 3], u64), Vec<bool>)>,
-    submitted: u64,
+    pub(crate) submitted: u64,
     /// Each request sent lately, with its shapes' frames (the drag's
     /// preview, `drag_preview`).
     sent_frames: Vec<(u64, Vec<(FeatureId, DMat4)>)>,
@@ -1050,10 +1091,41 @@ pub struct AppState {
     pub sdf: crate::sdf::SdfSettings,
     pub sdf_sel: Option<(FeatureId, forme_core::NodeId)>,
     pub sdf_drag: Option<crate::sdf::SdfDrag>,
+    /// The SDF tab's Cube in Vertex / Face / Edge mode (`sdf_cage.rs`): the
+    /// corners, faces or edges picked (the last one carries the handles),
+    /// the one under the pointer, the drag on its handle, and Chamfer
+    /// (flat) rather than Bevel (round) for the next edge.
+    pub sdf_verts: Vec<usize>,
+    pub sdf_faces: Vec<usize>,
+    pub sdf_edges: Vec<usize>,
+    /// The regions of faces parted by the Knife's loops, picked in Face
+    /// mode (`forme_core::cage::cell`), the Knife (K) armed with where its
+    /// loop would go under the pointer, and the extrusion just made
+    /// (Ctrl + E), whose arrow sets its depth.
+    pub sdf_cells: Vec<usize>,
+    pub sdf_knife: bool,
+    pub sdf_knife_at: Option<crate::sdf_cage::KnifeAt>,
+    pub sdf_extrude: Option<crate::sdf_cage::SdfExtrude>,
+    pub sdf_hover_part: Option<(FeatureId, forme_core::NodeId, usize)>,
+    pub sdf_part_drag: Option<crate::sdf_cage::CageDrag>,
+    /// A shape armed to be drawn on the scan (`sdf_draw.rs`).
+    pub sdf_draw: Option<crate::sdf_draw::SdfDraw>,
+    /// A 2D profile being drawn (L, `sdf_profile.rs`).
+    pub sdf_profile: Option<crate::sdf_profile::ProfileDraw>,
+    /// The other shapes picked with `sdf_sel` (the lead) in the object
+    /// entered (`sdf_multi.rs`): Shift / Ctrl clicks and the rectangle.
+    pub sdf_more: Vec<(FeatureId, forme_core::NodeId)>,
+    /// The lead `sdf_more` was picked with (another lead drops them).
+    pub sdf_more_lead: Option<(FeatureId, forme_core::NodeId)>,
+    pub sdf_chamfer: bool,
     pub sdf_meshed: std::collections::HashMap<FeatureId, (u64, bool)>,
     /// The resolution the SDF objects were meshed at (`Settings.sdf_res`).
     pub sdf_res: u8,
     pub sdf_jobs: Vec<crate::sdf::SdfJob>,
+    /// Each SDF object's grid of bricks for the raymarcher, by its meshing
+    /// key (`sdf::key_of`), and those being made.
+    pub sdf_bricks: std::collections::HashMap<FeatureId, (u64, std::sync::Arc<forme_core::bricks::Bricks>)>,
+    pub sdf_brick_jobs: Vec<(FeatureId, u64, std::sync::mpsc::Receiver<forme_core::bricks::Bricks>)>,
     /// Each SDF object's triangles' materials as last meshed: the engine's,
     /// so a shape's material shows on its part of the surface and a Carve's
     /// on the walls it cuts.
@@ -1061,6 +1133,10 @@ pub struct AppState {
     /// Bumped when a mesh changes without a new document version (a
     /// sculpt stroke): the renderer uploads the meshes again.
     pub mesh_gen: u64,
+    /// Forme Poly's editor in the Poly tab (`fpoly::host`), made when the
+    /// tab is first shown, and what it knows of the document.
+    pub fpoly: Option<Box<crate::fpoly::AppState>>,
+    pub fpoly_host: crate::fpoly::host::Host,
 }
 
 impl AppState {
@@ -1077,7 +1153,7 @@ impl AppState {
             redo: vec![],
             live_before: None,
             live_sel: None,
-            sel_seen: SelState { mode: SelMode::Object, selection: vec![], faces: vec![], edges: vec![], verts: vec![], shape: None },
+            sel_seen: SelState { mode: SelMode::Object, selection: vec![], faces: vec![], edges: vec![], verts: vec![], shape: None, more: vec![] },
             sel_version: u64::MAX,
             selection: vec![],
             sel_mode: SelMode::Object,
@@ -1097,12 +1173,19 @@ impl AppState {
             form_brush: None,
             cable: Default::default(),
             cable_draw: None,
+            text: Default::default(),
+            text_focus: None,
+            measure_from: None,
+            measures: vec![],
             last_place: None,
             library: Default::default(),
             place: None,
             form_shown: None,
             looks_rev: 0,
             look_live: None,
+            images: Default::default(),
+            image_sel: None,
+            image_live: None,
             align: None,
             slot_draw: None,
             curve_pull: None,
@@ -1128,6 +1211,10 @@ impl AppState {
             hover_hit: None,
             tool: Tool::Select,
             mode: Op::Add,
+            blend_next: 0.0,
+            blend_size: 2.0,
+            bevel_mod_size: 0.5,
+            step_waiting: None,
             material: 0,
             creation: None,
             sketch: None,
@@ -1226,10 +1313,28 @@ impl AppState {
             sdf: Default::default(),
             sdf_sel: None,
             sdf_drag: None,
+            sdf_verts: vec![],
+            sdf_faces: vec![],
+            sdf_edges: vec![],
+            sdf_cells: vec![],
+            sdf_knife: false,
+            sdf_knife_at: None,
+            sdf_extrude: None,
+            sdf_hover_part: None,
+            sdf_part_drag: None,
+            sdf_draw: None,
+            sdf_profile: None,
+            sdf_more: vec![],
+            sdf_more_lead: None,
+            sdf_chamfer: false,
             sdf_meshed: Default::default(),
             sdf_res: 1,
             sdf_jobs: vec![],
+            sdf_bricks: Default::default(),
+            sdf_brick_jobs: vec![],
             sdf_mats: Default::default(),
+            fpoly: None,
+            fpoly_host: Default::default(),
             poly_loop: vec![],
             mesh_gen: 0,
         }
@@ -1257,6 +1362,13 @@ impl AppState {
         if let Some(r) = self.reference.as_ref().filter(|_| self.ref_shown) {
             let (lo, hi) = (r.lo.as_vec3(), r.hi.as_vec3());
             b = Some(b.map(|(a, c)| (a.min(lo), c.max(hi))).unwrap_or((lo, hi)));
+        }
+        // the reference images shown
+        for img in self.doc.images.iter().filter(|i| !i.hidden) {
+            for c in img.corners() {
+                let c = c.as_vec3();
+                b = Some(b.map(|(a, h)| (a.min(c), h.max(c))).unwrap_or((c, c)));
+            }
         }
         // the meshes (Sculpt, Poly) by their points
         for f in self.shown_meshes() {
@@ -1463,8 +1575,8 @@ impl AppState {
             }
         }
         // the SDF tab's picked shape: its outline
-        if let Some((id, n)) = self.sdf_sel.filter(|_| self.sdf_comp()) {
-            let p = self.item_points(crate::common::Item::Shape(id, n));
+        if self.sdf_comp() {
+            let p: Vec<DVec3> = self.sdf_all().into_iter().flat_map(|(id, n)| self.item_points(crate::common::Item::Shape(id, n))).collect();
             if !p.is_empty() {
                 return bounds(&p.iter().map(|q| q.as_vec3()).collect::<Vec<_>>());
             }
@@ -1805,7 +1917,7 @@ impl AppState {
 
     /// The selection now, as an undo step keeps it.
     pub fn sel_state(&self) -> SelState {
-        SelState { mode: self.sel_mode, selection: self.selection.clone(), faces: self.face_sel.clone(), edges: self.edge_sel.clone(), verts: self.vert_sel.clone(), shape: self.sdf_sel }
+        SelState { mode: self.sel_mode, selection: self.selection.clone(), faces: self.face_sel.clone(), edges: self.edge_sel.clone(), verts: self.vert_sel.clone(), shape: self.sdf_sel, more: self.sdf_all().into_iter().skip(1).collect() }
     }
 
     fn set_sel_state(&mut self, s: &SelState) {
@@ -1815,6 +1927,8 @@ impl AppState {
         self.edge_sel = s.edges.clone();
         self.vert_sel = s.verts.clone();
         self.sdf_sel = s.shape;
+        self.sdf_more = s.more.clone();
+        self.sdf_more_lead = if s.more.is_empty() { None } else { s.shape };
         self.group_sel = None;
         self.clean_selection_ids();
     }
@@ -1830,6 +1944,10 @@ impl AppState {
     /// with the document (an edit, an undo) goes with that step. Not while
     /// a gesture is under way (it ends as one step).
     fn sync_selection(&mut self) {
+        // an image is selected alone: anything picked leaves it
+        if self.image_sel.is_some() && (!self.selection.is_empty() || !self.face_sel.is_empty() || !self.edge_sel.is_empty() || !self.vert_sel.is_empty()) {
+            self.image_sel = None;
+        }
         // the element last worked on
         let tag = self.face_sel.first().map(|r| r.tag).or_else(|| self.edge_sel.first().map(|e| e.faces[0]));
         if let Some(x) = tag.and_then(FaceTag::unpack) {
@@ -1848,6 +1966,7 @@ impl AppState {
                 self.open_object = None;
             }
         }
+        self.sdf_more_clean();
         let now = self.sel_state();
         if self.version != self.sel_version {
             self.sel_version = self.version;
@@ -1894,6 +2013,24 @@ impl AppState {
         self.live_before.is_some()
     }
 
+    /// A gesture that ends its own live edit is under way (a panel must
+    /// not end it when no button is down: a Poly cut, pull or bevel lasts
+    /// over several clicks and moves with no button held).
+    pub fn gesture_live(&self) -> bool {
+        self.drag.is_some()
+            || self.creation.is_some()
+            || self.push.is_some()
+            || self.curve_pull.is_some()
+            || self.round_drag.is_some()
+            || self.face_drag.is_some()
+            || self.stroke.is_some()
+            || self.poly_drag.is_some()
+            || self.poly_pull.is_some()
+            || self.poly_cut.is_some()
+            || self.poly_bevel.as_ref().map(|b| b.live).unwrap_or(false)
+            || self.sdf_drag.is_some()
+    }
+
     /// The name of the live change under way.
     pub fn live_label(&self) -> Option<&str> {
         self.live_before.as_ref().map(|(l, _)| l.as_str())
@@ -1936,7 +2073,7 @@ impl AppState {
             // part is not built again
             // (an Object's members and transform are built: Romain 24 nov.,
             // 13 h 09, a Scale undone stayed on screen)
-            let same_objects = d.objects.len() == self.doc.objects.len() && d.objects.iter().zip(&self.doc.objects).all(|(a, b)| a.id == b.id && a.members == b.members && a.frame == b.frame && a.stretch == b.stretch);
+            let same_objects = d.objects.len() == self.doc.objects.len() && d.objects.iter().zip(&self.doc.objects).all(|(a, b)| a.id == b.id && a.members == b.members && a.frame == b.frame && a.stretch == b.stretch && a.mods.iter().filter(|m| m.real()).eq(b.mods.iter().filter(|m| m.real())));
             let quiet = d.features == self.doc.features && same_objects && d.paint == self.doc.paint && d.looks == self.doc.looks && d.reference == self.doc.reference;
             let now = std::mem::replace(&mut self.doc, d);
             if quiet {
@@ -2003,6 +2140,48 @@ impl AppState {
             [id] => self.doc.feature(*id),
             _ => None,
         }
+    }
+
+    /// The plain shapes picked together in Object mode in the Forme tab:
+    /// two or more, and nothing else selected (no curve, surface, mesh,
+    /// loft or operation). Their operation window sets them all
+    /// (`ui::shapes_card`). Empty otherwise.
+    pub fn shapes_together(&self) -> Vec<FeatureId> {
+        if self.workspace != crate::workspace::Workspace::Forme || self.sel_mode != SelMode::Object || self.selection.len() < 2 {
+            return vec![];
+        }
+        let plain = |id: &FeatureId| self.doc.feature(*id).map(|f| f.is_solid() && !f.is_path() && !f.is_sheet() && !f.is_mesh() && f.loft.is_none()).unwrap_or(false);
+        if self.selection.iter().all(plain) { self.selection.clone() } else { vec![] }
+    }
+
+    /// Whether a feature's boolean can be blended (plan point 81): a solid
+    /// shape made in the part (not a curve, a sheet, a mesh nor a cable).
+    pub fn can_blend(f: &Feature) -> bool {
+        f.is_solid() && !f.is_path() && !f.is_sheet() && !f.is_mesh() && f.cable.is_none()
+    }
+
+    /// The shapes picked whose boolean can be blended.
+    pub fn blendable_selection(&self) -> Vec<FeatureId> {
+        if self.tool != Tool::Select || self.sel_mode != SelMode::Object {
+            return vec![];
+        }
+        self.selection.iter().copied().filter(|id| self.doc.feature(*id).is_some_and(Self::can_blend)).collect()
+    }
+
+    /// Their blend set (0: sharp), one undo step; a size above 0 is the one
+    /// the BLEND pill gives next.
+    pub fn set_shape_blend(&mut self, ids: &[FeatureId], size: f64) {
+        let size = size.max(0.0);
+        if size > 0.0 {
+            self.blend_size = size;
+        }
+        self.edit(if size > 0.0 { "Blend" } else { "Sharp" }, |d| {
+            for id in ids {
+                if let Some(f) = d.feature_mut(*id) {
+                    f.blend = size;
+                }
+            }
+        });
     }
 
     pub fn delete_selected(&mut self) {
@@ -2415,15 +2594,24 @@ impl AppState {
                     d.features.push(f);
                 }
             }
+            let mut gmap: std::collections::HashMap<FeatureId, FeatureId> = std::collections::HashMap::new();
             for g in &groups {
                 let members: Vec<FeatureId> = g.members.iter().filter_map(|m| map.get(m).copied()).collect();
                 if members.len() == g.members.len() {
                     let id = d.next_id;
                     d.next_id += 1;
+                    gmap.insert(g.id, id);
                     d.groups.push(nurbs_kernel::Group { id, name: d.fresh_group_name(), members, origin: g.origin + offset, ..g.clone() });
                     new_groups.push(id);
                 }
             }
+            // a subgroup copied with its group is in the copy; copied alone,
+            // it stands at the top
+            for g in d.groups.iter_mut().filter(|g| new_groups.contains(&g.id)) {
+                g.parent = g.parent.and_then(|p| gmap.get(&p).copied());
+            }
+            let tops: Vec<FeatureId> = d.groups.iter().filter(|g| new_groups.contains(&g.id) && g.parent.is_none()).map(|g| g.id).collect();
+            new_groups = tops;
             // a whole Object copied is a new Object; a shape of one copied
             // alone stays in it
             let srcs: Vec<FeatureId> = plan.iter().map(|p| p.0).collect();
@@ -2594,12 +2782,21 @@ impl AppState {
                 let (hx, hz) = b.prim.half_xz();
                 // a quarter of the base's smaller side, at most 5 mm
                 let r = (hx.min(hz) * 0.5).clamp(0.2, 5.0);
-                let prim = match kind {
-                    PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => Prim::Box { x: 2.0 * r, y: h + 2.0, z: 2.0 * r },
-                    PrimKind::Cylinder => Prim::Cylinder { radius: r, height: h + 2.0 },
+                // (prim, how far above the top it starts): through the
+                // base, or a dimple, a groove, a countersink in its top
+                let (prim, above, how) = match kind {
+                    PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => (Prim::Box { x: 2.0 * r, y: h + 2.0, z: 2.0 * r }, 1.0, "through"),
+                    PrimKind::Cylinder => (Prim::Cylinder { radius: r, height: h + 2.0 }, 1.0, "through"),
+                    PrimKind::Capsule => (Prim::Capsule { radius: r, height: h + 2.0 + r }, 1.0 + r, "through"),
+                    PrimKind::Sphere => (Prim::Sphere { radius: r }, r, "into"),
+                    PrimKind::Torus => {
+                        let t = r * 0.4;
+                        (Prim::Torus { radius: (hx.min(hz) * 0.6).max(t * 1.5), tube: t }, t, "into")
+                    }
+                    PrimKind::Cone => (Prim::Cone { radius: r + 1.0, top: 0.0, height: r + 1.0 }, 1.0, "into"),
                 };
-                // from 1 mm above the top, down through the base
-                (prim, b.origin + b.axis() * (h + 1.0), b.rot * DQuat::from_rotation_x(std::f64::consts::PI), "through")
+                // from above the top, down into the base
+                (prim, b.origin + b.axis() * (h + above), b.rot * DQuat::from_rotation_x(std::f64::consts::PI), how)
             }
             // Intersect: centred on the base, so what they share shows
             (Some(b), Op::Intersect) => (kind.default_prim(), b.origin, b.rot, "over"),
@@ -2607,10 +2804,12 @@ impl AppState {
         };
         let mat = self.material;
         let mut id = 0;
+        let blend = self.blend_next;
         self.edit(&format!("New {}", kind.label()), |d| {
             id = d.add(op, prim, origin, rot);
             if let Some(f) = d.feature_mut(id) {
                 f.material = mat;
+                f.blend = blend;
             }
         });
         self.tool = Tool::Select;
@@ -2791,6 +2990,9 @@ impl AppState {
         }
         // the SDF tab's picked shape: its own material (as a face's in Face
         // mode: the object's other shapes keep theirs)
+        if self.sdf_material_many(m) {
+            return;
+        }
         if let Some((id, n)) = self.sdf_sel.filter(|_| self.sdf_comp()) {
             self.set_shape_material(id, n, m);
             return;
@@ -2989,8 +3191,18 @@ impl AppState {
             // in the Poly tab a Poly mesh stays selected (Maya): its
             // components are the ones the mode picks
             let poly_tab = self.workspace == crate::workspace::Workspace::Poly;
+            // the SDF tab: an SDF object stays selected, its Cube's faces
+            // or edges are the ones the mode picks (`sdf_cage.rs`)
+            let sdf_tab = self.workspace == crate::workspace::Workspace::Sdf;
+            self.sdf_verts.clear();
+            self.sdf_faces.clear();
+            self.sdf_edges.clear();
+            self.sdf_cells.clear();
+            self.sdf_extrude = None;
+            self.sdf_hover_part = None;
             let keep = |f: &Feature| {
-                (poly_tab && f.mesh.as_ref().map(|m| m.kind == nurbs_kernel::mesh::MeshKind::Poly).unwrap_or(false) && !crate::linked::shows_nurbs(f))
+                (sdf_tab && crate::sdf::is_sdf(f))
+                    || (poly_tab && f.mesh.as_ref().map(|m| m.kind == nurbs_kernel::mesh::MeshKind::Poly).unwrap_or(false) && !crate::linked::shows_nurbs(f))
                     || match m {
                         SelMode::Object => true,
                         SelMode::Edge => f.round.is_some(),
@@ -3086,18 +3298,21 @@ impl AppState {
         None
     }
 
-    /// A click in Edge mode on an edge (or on nothing): picks it, adds it
-    /// (Shift / Ctrl), or adds it to the selected fillet.
-    pub fn click_edge(&mut self, edge: Option<usize>, add: bool) {
+    /// A click in Edge mode on an edge (or on nothing), with Maya's combos
+    /// (`select::Combo`: plain picks it alone, Shift toggles it, Ctrl takes
+    /// it away, Ctrl + Shift adds it); with a fillet selected, Shift adds
+    /// the edge to that fillet.
+    pub fn click_edge(&mut self, edge: Option<usize>, shift: bool, ctrl: bool) {
+        let how = crate::select::Combo::of(shift, ctrl);
         let Some(r) = edge.and_then(|i| self.edge_ref(i)) else {
-            if !add {
+            if how == crate::select::Combo::Replace {
                 self.edge_sel.clear();
                 self.selection.clear();
             }
             return;
         };
-        // a fillet selected and Shift / Ctrl: the edge joins it
-        if add {
+        // a fillet selected and Shift: the edge joins it
+        if shift {
             if let Some(id) = self.single().filter(|f| f.round.is_some()).map(|f| f.id) {
                 let label = self.single().map(|f| f.kind_label()).unwrap_or("Fillet");
                 self.edit(&format!("{label}: one more edge"), |d| {
@@ -3110,16 +3325,8 @@ impl AppState {
         }
         self.selection.clear();
         let key = r.key();
-        let same = |x: &EdgeRef| x.key() == key && x.at.distance(r.at) < 1e-3;
-        if add {
-            if let Some(i) = self.edge_sel.iter().position(same) {
-                self.edge_sel.remove(i);
-            } else {
-                self.edge_sel.push(r);
-            }
-        } else {
-            self.edge_sel = vec![r];
-        }
+        let at = self.edge_sel.iter().position(|x| x.key() == key && x.at.distance(r.at) < 1e-3);
+        how.click(&mut self.edge_sel, at, r);
     }
 
     /// The selected fillet or chamfer, if one is.
@@ -3249,6 +3456,7 @@ impl AppState {
         self.slot_draw = None;
         self.scan_box_from = None;
         self.sketch = None;
+        self.measure_from = None;
         self.knife = None;
         self.knife_hover = None;
         self.knife_hover_point = false;
@@ -3353,10 +3561,6 @@ impl AppState {
             }
         }
         let (ro, rd) = self.ray(p);
-        if cube_on_scan && self.part_in_front_of_scan(p).is_none() {
-            let g = self.scan_middle_plane()?;
-            return g.hit(ro, rd).map(|q| (g, q));
-        }
         // a linked surface in front of the part: the plane through the point
         // under the pointer, square to the world axis nearest its normal
         let part_t = self.pick_at(p).map(|h| h.t as f64).unwrap_or(f64::MAX);
@@ -3371,6 +3575,10 @@ impl AppState {
                 plane.sheet = true;
                 return plane.hit(ro, rd).map(|q| (plane, q));
             }
+        }
+        if cube_on_scan && self.part_in_front_of_scan(p).is_none() {
+            let g = self.scan_middle_plane()?;
+            return g.hit(ro, rd).map(|q| (g, q));
         }
         if let (Some(m), Some(h)) = (&self.model, self.pick_at(p)) {
             let f = &m.faces[h.face];
@@ -3579,14 +3787,20 @@ impl AppState {
         let prim = match kind {
             PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => Prim::Box { x: 0.01, y: 0.01, z: 0.01 },
             PrimKind::Cylinder => Prim::Cylinder { radius: 0.01, height: 0.01 },
+            PrimKind::Sphere => Prim::Sphere { radius: 0.01 },
+            PrimKind::Capsule => Prim::Capsule { radius: 0.01, height: 0.02 },
+            PrimKind::Torus => Prim::Torus { radius: 0.01, tube: 0.0025 },
+            PrimKind::Cone => Prim::Cone { radius: 0.01, top: 0.0, height: 0.01 },
         };
         let mut id = 0;
         let mat = self.material;
         self.live(|d| id = d.add(op, prim, origin, rot));
         // hidden until it has a size
+        let blend = self.blend_next;
         if let Some(f) = self.doc.feature_mut(id) {
             f.visible = false;
             f.material = mat;
+            f.blend = blend;
         }
         self.creation = Some(Creation { kind, id, plane, a, b: a, height: 0.0, phase: Phase::Base, height_from: p, profile: None, curve: None, fit: None });
         self.selection = vec![id];
@@ -3658,10 +3872,10 @@ impl AppState {
         if c.curve.map(|k| k.from_centre()).unwrap_or(false) {
             return c.plane.at(c.a);
         }
-        match c.kind {
-            PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => c.plane.at([(c.a[0] + c.b[0]) * 0.5, (c.a[1] + c.b[1]) * 0.5]),
-            PrimKind::Cylinder => c.plane.at(c.a),
+        if c.kind.is_round() {
+            return c.plane.at(c.a);
         }
+        c.plane.at([(c.a[0] + c.b[0]) * 0.5, (c.a[1] + c.b[1]) * 0.5])
     }
 
     /// Writes the creation into its feature.
@@ -3674,10 +3888,7 @@ impl AppState {
         use crate::snap::tidy;
         let (w, dpt) = (tidy((c.b[0] - c.a[0]).abs()), tidy((c.b[1] - c.a[1]).abs()));
         let r = tidy(((c.b[0] - c.a[0]).powi(2) + (c.b[1] - c.a[1]).powi(2)).sqrt());
-        let base_ok = match c.kind {
-            PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => w > 1e-6 && dpt > 1e-6,
-            PrimKind::Cylinder => r > 1e-6,
-        };
+        let base_ok = if c.kind.is_round() { r > 1e-6 } else { w > 1e-6 && dpt > 1e-6 };
         let h = match c.phase {
             Phase::Base => 0.0,
             Phase::Height => c.height,
@@ -3689,18 +3900,30 @@ impl AppState {
         let both = c.plane.centred && c.kind == PrimKind::Box && h.abs() > 1e-6;
         let (centre, shown_h, down) = if both { (centre - c.plane.n * h.abs(), 2.0 * h.abs(), false) } else { (centre, shown_h, down) };
         let rot = basis_rotation(c.plane.u, c.plane.n);
-        let rot = if down { rot * DQuat::from_rotation_x(std::f64::consts::PI) } else { rot };
+        // a ball and a ring are the same either way up: never turned over
+        let still = matches!(c.kind, PrimKind::Sphere | PrimKind::Torus);
+        let rot = if down && !still { rot * DQuat::from_rotation_x(std::f64::consts::PI) } else { rot };
+        let rr = r.max(0.01);
+        let prim = match c.kind {
+            PrimKind::Box => Prim::Box { x: w.max(0.01), y: shown_h, z: dpt.max(0.01) },
+            PrimKind::Cylinder => Prim::Cylinder { radius: rr, height: shown_h },
+            PrimKind::Sphere => Prim::Sphere { radius: rr },
+            PrimKind::Capsule => Prim::Capsule { radius: rr, height: shown_h.max(2.0 * rr) },
+            // the base drag sets the ring, the height its tube
+            PrimKind::Torus => Prim::Torus { radius: rr, tube: if h.abs() < 1e-6 { rr * 0.25 } else { h.abs() * 0.5 } },
+            PrimKind::Cone => Prim::Cone { radius: rr, top: 0.0, height: shown_h },
+            PrimKind::Profile => Prim::Profile { x: w.max(0.01), y: shown_h, z: dpt.max(0.01) },
+            PrimKind::Path | PrimKind::Surface => Prim::Path { x: w.max(0.01), z: dpt.max(0.01) },
+        };
+        // a ball or a ring stands on the plane as an Add, else its middle
+        // lies on it (a dimple, a groove)
+        let centre = if still && self.mode != Op::Add { centre - c.plane.n * prim.height() * 0.5 } else { centre };
         let id = c.id;
         self.live(|d| {
             if let Some(f) = d.feature_mut(id) {
                 f.origin = centre;
                 f.rot = rot;
-                f.prim = match c.kind {
-                    PrimKind::Box => Prim::Box { x: w.max(0.01), y: shown_h, z: dpt.max(0.01) },
-                    PrimKind::Cylinder => Prim::Cylinder { radius: r.max(0.01), height: shown_h },
-                    PrimKind::Profile => Prim::Profile { x: w.max(0.01), y: shown_h, z: dpt.max(0.01) },
-                    PrimKind::Path | PrimKind::Surface => Prim::Path { x: w.max(0.01), z: dpt.max(0.01) },
-                };
+                f.prim = prim;
                 // turned over to grow down: the outline mirrored stays in place
                 if let Some(pr) = &c.profile {
                     f.profile = Some(if down { pr.flipped() } else { pr.clone() });
@@ -3714,22 +3937,26 @@ impl AppState {
     /// places a 20 mm shape).
     pub fn base_released(&mut self, p: [f32; 2]) {
         let Some(mut c) = self.creation.clone() else { return };
-        let tiny = match c.kind {
-            PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => (c.b[0] - c.a[0]).abs() < 0.5 || (c.b[1] - c.a[1]).abs() < 0.5,
-            PrimKind::Cylinder => ((c.b[0] - c.a[0]).powi(2) + (c.b[1] - c.a[1]).powi(2)).sqrt() < 0.5,
+        let tiny = if c.kind.is_round() {
+            ((c.b[0] - c.a[0]).powi(2) + (c.b[1] - c.a[1]).powi(2)).sqrt() < 0.5
+        } else {
+            (c.b[0] - c.a[0]).abs() < 0.5 || (c.b[1] - c.a[1]).abs() < 0.5
         };
         if tiny {
             // direct: a default shape, centred on the click
-            let s = 10.0;
-            match c.kind {
-                PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => {
-                    c.b = [c.a[0] + s, c.a[1] + s];
-                    c.a = [c.a[0] - s, c.a[1] - s];
-                }
-                PrimKind::Cylinder => c.b = [c.a[0] + s, c.a[1]],
+            let d = c.kind.default_prim();
+            if c.kind.is_round() {
+                c.b = [c.a[0] + d.radius().unwrap_or(10.0), c.a[1]];
+            } else {
+                let s = 10.0;
+                c.b = [c.a[0] + s, c.a[1] + s];
+                c.a = [c.a[0] - s, c.a[1] - s];
             }
             c.phase = Phase::Height;
             c.height = if self.mode == Op::Carve && c.plane.on_face() { -20.0 } else { 20.0 };
+            if c.kind == PrimKind::Torus {
+                c.height = d.height();
+            }
             if c.kind == PrimKind::Box && c.plane.centred {
                 self.centre_on_scan(&mut c);
                 c.height = c.fit.unwrap_or(10.0);
@@ -3749,6 +3976,14 @@ impl AppState {
         c.phase = Phase::Height;
         c.height_from = p;
         c.height = 0.0;
+        // a ball has no height to pull: made as it was let go
+        if c.kind == PrimKind::Sphere {
+            c.height = 2.0 * (((c.b[0] - c.a[0]).powi(2) + (c.b[1] - c.a[1]).powi(2)).sqrt());
+            self.creation = Some(c.clone());
+            self.apply_creation(&c);
+            self.finish_creation();
+            return;
+        }
         if c.kind == PrimKind::Box && c.plane.centred {
             self.centre_on_scan(&mut c);
             c.height = c.fit.unwrap_or(0.0);
@@ -3789,7 +4024,7 @@ impl AppState {
                     let up = f.rot * DVec3::Y;
                     let h = match &mut f.prim {
                         Prim::Box { y, .. } | Prim::Profile { y, .. } => Some(y),
-                        Prim::Cylinder { height, .. } => Some(height),
+                        Prim::Cylinder { height, .. } | Prim::Capsule { height, .. } | Prim::Cone { height, .. } => Some(height),
                         _ => None,
                     };
                     if let Some(h) = h {
@@ -4353,6 +4588,7 @@ impl AppState {
         self.begin_live("New Sketch");
         let op = self.mode;
         let mat = self.material;
+        let blend = self.blend_next;
         let (origin, rot) = (k.plane.at(c), basis_rotation(k.plane.u, k.plane.n));
         let mut id = 0;
         let pr = profile.clone();
@@ -4360,6 +4596,7 @@ impl AppState {
             id = d.add(op, Prim::Profile { x: w, y: 0.2, z: dp }, origin, rot);
             if let Some(f) = d.feature_mut(id) {
                 f.material = mat;
+                f.blend = blend;
                 f.profile = Some(pr);
             }
         });
@@ -4668,6 +4905,18 @@ impl AppState {
                         }
                     }
                 }
+                Prim::Sphere { .. } | Prim::Capsule { .. } | Prim::Torus { .. } | Prim::Cone { .. } => {
+                    // its outline in (radius, height), turned round its axis
+                    let section = round_section(&f.prim);
+                    let n = 48;
+                    let at = |q: (f64, f64), a: f64| m.transform_point3(DVec3::new(q.0 * a.cos(), q.1, q.0 * a.sin()));
+                    for i in 0..n {
+                        let (a0, a1) = (std::f64::consts::TAU * i as f64 / n as f64, std::f64::consts::TAU * (i + 1) as f64 / n as f64);
+                        for w in section.windows(2) {
+                            quad(&mut out, at(w[0], a0), at(w[1], a0), at(w[1], a1), at(w[0], a1));
+                        }
+                    }
+                }
                 Prim::Path { .. } => {}
             }
         }
@@ -4854,7 +5103,7 @@ impl AppState {
                 let n = (self.view().eye.as_dvec3() - pivot).try_normalize()?;
                 BasePlane::new(pivot, n, None).hit(ro, rd)
             }
-            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) => None,
+            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) | Handle::SdfMove | Handle::SdfScale | Handle::SdfEdge | Handle::SdfCorner(_) | Handle::SdfExtrude => None,
             Handle::Rot(a) => BasePlane::new(pivot, self.gizmo_rot() * DVec3::AXES[a], None).hit(ro, rd),
             Handle::Scale(a) => {
                 let axis = self.scale_frame()? * DVec3::AXES[a];
@@ -4904,12 +5153,12 @@ impl AppState {
             self.begin_poly_drag(h, p);
             return;
         }
-        if self.sdf_comp() {
-            self.begin_sdf_drag(h, p);
-            return;
-        }
         if matches!(h, Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle) {
             self.begin_array_drag(h, p);
+            return;
+        }
+        if self.sdf_comp() {
+            self.begin_sdf_drag(h, p);
             return;
         }
         if h == Handle::ShellThick {
@@ -5076,7 +5325,7 @@ impl AppState {
                     crate::objects::put_objects(doc, &d.objects, Some(nurbs_kernel::Sim { t: delta, ..Default::default() }), None, None);
                 });
             }
-            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) => {}
+            Handle::PushInset | Handle::PushDepth | Handle::ArrayStep(_) | Handle::ArrayCount(_) | Handle::ArrayAngle | Handle::ShellThick | Handle::Slide(_) | Handle::SdfMove | Handle::SdfScale | Handle::SdfEdge | Handle::SdfCorner(_) | Handle::SdfExtrude => {}
             Handle::Rot(a) => {
                 // the world's axis (E), the box's own (Y: its frame)
                 let axis = self.gizmo_rot() * DVec3::AXES[a];
@@ -5410,6 +5659,10 @@ impl AppState {
             self.toast = None;
         }
         while let Some(b) = self.kernel.take() {
+            // a STEP export's outcome
+            if let Some(e) = b.model.exported.clone() {
+                self.step_answer(&e);
+            }
             if self.model.as_ref().map(|m| b.model.serial >= m.serial).unwrap_or(true) {
                 self.picker = Picker::new(&b.model);
                 self.round_ms = b.round_ms;
@@ -5445,6 +5698,7 @@ impl AppState {
         self.remesh_tick();
         self.sdf_tick();
         self.reference_tick();
+        self.images_tick();
         self.deviation_tick();
         let fine = !self.is_live();
         // quads only for a finished state (not while a gesture is live)
@@ -5493,6 +5747,9 @@ impl AppState {
                 let name = f.name.clone();
                 if let Some(r) = f.round.as_mut() {
                     if r.size > l + 1e-6 {
+                        // (a second size made smaller alike: the kernel's
+                        // search scales both)
+                        r.size2 *= *l / r.size;
                         r.size = *l;
                         said = Some(format!("{name}: {} mm is its largest size", crate::widgets::fmt_mm(*l as f32)));
                     }
@@ -5508,6 +5765,11 @@ impl AppState {
                         sh.thickness = *l;
                         said = Some(format!("{name}: {} mm is its thickest wall here", crate::widgets::fmt_mm(*l as f32)));
                     }
+                }
+                // a shape's blend (where it meets the part)
+                if f.is_solid() && f.blend > l + 1e-6 {
+                    f.blend = *l;
+                    said = Some(format!("{name}: {} mm is its largest blend here", crate::widgets::fmt_mm(*l as f32)));
                 }
             }
         }
@@ -5923,11 +6185,44 @@ pub(crate) fn retag(f: &mut Feature, map: &std::collections::HashMap<FeatureId, 
     }
 }
 
+/// A round shape's outline from its axis's foot round to its top, as
+/// (distance from the axis, height): turned round the axis it is the
+/// shape (a ring's closes on itself).
+pub fn round_section(p: &Prim) -> Vec<(f64, f64)> {
+    let arc = |c: (f64, f64), r: f64, a0: f64, a1: f64, n: usize| -> Vec<(f64, f64)> {
+        (0..=n).map(|i| {
+            let a = a0 + (a1 - a0) * i as f64 / n as f64;
+            (c.0 + r * a.cos(), c.1 + r * a.sin())
+        }).collect()
+    };
+    use std::f64::consts::{FRAC_PI_2, PI};
+    match *p {
+        Prim::Sphere { radius } => arc((0.0, radius), radius, -FRAC_PI_2, FRAC_PI_2, 24),
+        Prim::Capsule { radius, .. } => {
+            let h = p.height();
+            let r = radius.min(h * 0.5);
+            let mut l = arc((0.0, r), r, -FRAC_PI_2, 0.0, 12);
+            l.extend(arc((0.0, h - r), r, 0.0, FRAC_PI_2, 12));
+            l
+        }
+        Prim::Torus { radius, .. } => {
+            let t = p.tube();
+            arc((radius, t), t, -PI, PI, 32)
+        }
+        Prim::Cone { radius, top, height } => vec![(0.0, 0.0), (radius, 0.0), (top, height), (0.0, height)],
+        Prim::Cylinder { radius, height } => vec![(0.0, 0.0), (radius, 0.0), (radius, height), (0.0, height)],
+        _ => vec![],
+    }
+}
+
 /// A shape's sizes along its own X, Y, Z.
 fn size3(f: &Feature) -> DVec3 {
     match f.prim {
         Prim::Box { x, y, z } | Prim::Profile { x, y, z } => DVec3::new(x, y, z),
-        Prim::Cylinder { radius, height } => DVec3::new(radius * 2.0, height, radius * 2.0),
+        Prim::Cylinder { .. } | Prim::Sphere { .. } | Prim::Capsule { .. } | Prim::Torus { .. } | Prim::Cone { .. } => {
+            let (hx, hz) = f.prim.half_xz();
+            DVec3::new(hx * 2.0, f.prim.height(), hz * 2.0)
+        }
         Prim::Path { x, z } => DVec3::new(x, 1.0, z),
     }
     .max(DVec3::splat(1e-6))
@@ -5959,10 +6254,29 @@ pub fn scaled(s: &Feature, pivot: DVec3, frame: DQuat, k: DVec3) -> Feature {
             *y = (*y * k.y).max(0.1);
             *z = (*z * k.z).max(0.1);
         }
-        Prim::Cylinder { radius, height } => {
+        Prim::Cylinder { radius, height } | Prim::Capsule { radius, height } => {
             let r = if (k.x - 1.0).abs() > 1e-9 { k.x } else { k.z };
             *radius = (*radius * r).max(0.05);
             *height = (*height * k.y).max(0.1);
+        }
+        Prim::Cone { radius, top, height } => {
+            let r = if (k.x - 1.0).abs() > 1e-9 { k.x } else { k.z };
+            *radius = (*radius * r).max(0.0);
+            *top = (*top * r).max(0.0);
+            if radius.max(*top) < 0.05 {
+                *radius = 0.05;
+            }
+            *height = (*height * k.y).max(0.1);
+        }
+        // a ball and a ring stay round: the axis that changed most
+        Prim::Sphere { radius } => {
+            let r = [k.x, k.y, k.z].into_iter().fold(1.0f64, |a, b| if (b - 1.0).abs() > (a - 1.0).abs() { b } else { a });
+            *radius = (*radius * r).max(0.05);
+        }
+        Prim::Torus { radius, tube } => {
+            let r = if (k.x - 1.0).abs() > 1e-9 { k.x } else { k.z };
+            *radius = (*radius * r).max(0.05);
+            *tube = (*tube * if (k.y - 1.0).abs() > 1e-9 { k.y } else { r }).max(0.02);
         }
         Prim::Path { x, z } => {
             *x = (*x * k.x).max(0.1);
@@ -5995,7 +6309,7 @@ pub fn size_handle_pos(f: &Feature, h: Handle) -> Option<DVec3> {
         (Handle::Size(0), Prim::Box { .. } | Prim::Profile { .. } | Prim::Path { .. }) => DVec3::new(hx, hh * 0.5, 0.0),
         (Handle::Size(2), Prim::Box { .. } | Prim::Profile { .. } | Prim::Path { .. }) => DVec3::new(0.0, hh * 0.5, hz),
         (Handle::Size(1), _) => DVec3::new(0.0, hh, 0.0),
-        (Handle::Size(3), Prim::Cylinder { .. }) => DVec3::new(hx, hh * 0.5, 0.0),
+        (Handle::Size(3), p) if p.is_round() => DVec3::new(hx, hh * 0.5, 0.0),
         _ => return None,
     };
     Some(m.transform_point3(local))
@@ -6009,7 +6323,8 @@ pub fn size_handles(f: &Feature) -> Vec<Handle> {
     }
     match f.prim {
         Prim::Box { .. } | Prim::Profile { .. } => vec![Handle::Size(0), Handle::Size(1), Handle::Size(2)],
-        Prim::Cylinder { .. } => vec![Handle::Size(3), Handle::Size(1)],
+        Prim::Cylinder { .. } | Prim::Capsule { .. } | Prim::Torus { .. } | Prim::Cone { .. } => vec![Handle::Size(3), Handle::Size(1)],
+        Prim::Sphere { .. } => vec![Handle::Size(3)],
         Prim::Path { .. } => vec![Handle::Size(0), Handle::Size(2)],
     }
 }
@@ -6019,7 +6334,12 @@ pub fn size_handles(f: &Feature) -> Vec<Handle> {
 pub fn shape_frame(f: &Feature) -> DMat4 {
     let k = match f.prim {
         Prim::Box { x, y, z } | Prim::Profile { x, y, z } => DVec3::new(x, y, z),
-        Prim::Cylinder { radius, height } => DVec3::new(radius, height, radius),
+        Prim::Cylinder { radius, height } | Prim::Capsule { radius, height } => DVec3::new(radius, height, radius),
+        Prim::Sphere { radius } => DVec3::splat(radius),
+        Prim::Torus { .. } | Prim::Cone { .. } => {
+            let (hx, _) = f.prim.half_xz();
+            DVec3::new(hx, f.prim.height(), hx)
+        }
         Prim::Path { x, z } => DVec3::new(x, 1.0, z),
     };
     f.matrix() * DMat4::from_scale(k.max(DVec3::splat(1e-6)))

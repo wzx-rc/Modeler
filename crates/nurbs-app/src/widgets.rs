@@ -286,6 +286,11 @@ pub fn value_field(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32
         let (esc, enter) = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
         if te.lost_focus() || enter {
             ui.data_mut(|d| d.remove::<String>(edit_key));
+            // the Enter that kept the value is the field's: the view's keys
+            // (Enter: what an operation made picked) no longer see it
+            if enter {
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            }
             if !esc {
                 let t = text.trim().trim_end_matches(suffix).trim().replace(',', ".");
                 if let Ok(x) = t.parse::<f64>() {
@@ -505,6 +510,12 @@ pub fn keypad(ctx: &egui::Context) {
     }
     ctx.request_repaint();
 }
+/// The key under which an operation window's `slider_row` keeps its rect
+/// (label and field on its first 24 points, the slider on its last 22),
+/// with its label: `Id::new((SLIDER_ROW, label.to_string()))`.
+pub const SLIDER_ROW: &str = "slider-row";
+/// Each `toggle_row`'s switch rect, by its label: `Id::new((TOGGLE_ROW, label.to_string()))`.
+pub const TOGGLE_ROW: &str = "toggle-row";
 
 /// label · slider · value. Returns (changed, gesture started).
 pub fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, suffix: &str) -> (bool, bool) {
@@ -566,7 +577,7 @@ pub fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeI
         // went to the top of the next column, away from its label
         let w = ui.available_width();
         let h = 2.0 + 22.0 + ui.spacing().item_spacing.y + 22.0;
-        ui.allocate_ui_with_layout(vec2(w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+        let block = ui.allocate_ui_with_layout(vec2(w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_size(vec2(w, h));
             ui.add_space(2.0);
             ui.horizontal(|ui| {
@@ -586,6 +597,10 @@ pub fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeI
                 out.1 = true;
             }
         });
+        // where the row is, by its label: the harness presses the strip's
+        // sliders and fields by name (`SLIDER_ROW`)
+        let rect = block.response.rect;
+        ui.data_mut(|d| d.insert_temp(Id::new((SLIDER_ROW, label.to_string())), rect));
         *v = v.clamp(min, max);
         return out;
     }
@@ -637,6 +652,8 @@ pub fn toggle_row(ui: &mut Ui, label: &str, on: bool) -> bool {
         let (lr, _) = ui.allocate_exact_size(vec2(ui.available_width() - tw - ui.spacing().item_spacing.x, row - 4.0), Sense::hover());
         ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, label, regular(if desk() { 12.5 } else { 13.0 }), LABEL());
         let (r, resp) = ui.allocate_exact_size(vec2(tw, th), Sense::click());
+        // (its switch's rect by its label, as `SLIDER_ROW`'s)
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new((TOGGLE_ROW, label.to_string())), r));
         let p = ui.painter();
         p.rect_filled(r, th * 0.5, if on { accent() } else { RAISED() });
         let knob = if on { r.right_center() - vec2(th * 0.5, 0.0) } else { r.left_center() + vec2(th * 0.5, 0.0) };
@@ -681,6 +698,12 @@ pub fn seg_inline<T: PartialEq + Copy>(ui: &mut Ui, id: &str, items: &[(T, &str,
 /// `seg_inline` whose active item is lightly tinted with its own colour
 /// (`colors[i]`; none: the plain raised look), e.g. X / Y / Z in the axes'.
 pub fn seg_inline_tinted<T: PartialEq + Copy>(ui: &mut Ui, id: &str, items: &[(T, &str, &str)], current: T, colors: &[Color32]) -> Option<T> {
+    seg_inline_lit(ui, id, items, &|v| v == current, colors)
+}
+
+/// `seg_inline_tinted` with several items lit at once (`lit`): toggles, a
+/// click gives the item clicked.
+pub fn seg_inline_lit<T: PartialEq + Copy>(ui: &mut Ui, id: &str, items: &[(T, &str, &str)], lit: &dyn Fn(T) -> bool, colors: &[Color32]) -> Option<T> {
     let font = medium(12.5);
     let widths: Vec<f32> = items
         .iter()
@@ -695,7 +718,9 @@ pub fn seg_inline_tinted<T: PartialEq + Copy>(ui: &mut Ui, id: &str, items: &[(T
         let r = Rect::from_min_size(pos2(x, well.min.y + 2.0), vec2(w, 26.0));
         x += w + 2.0;
         let resp = ui.interact(r, Id::new((id, i)), Sense::click());
-        let on = *v == current;
+        // (where each item is, for the capture harness)
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new((id, i, "rect")), r));
+        let on = lit(*v);
         let p = ui.painter();
         let col = colors.get(i).copied();
         if on {

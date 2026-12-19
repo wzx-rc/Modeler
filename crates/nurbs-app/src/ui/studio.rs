@@ -721,15 +721,15 @@ fn element_row(ui: &mut Ui, st: &mut AppState, f: &Feature, indent: f32, focus: 
 
 /// A tap on an element's row: as the classic list's (`tree_row`).
 fn element_click(ui: &Ui, st: &mut AppState, f: &Feature) {
-    let add = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl);
+    let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl));
     if f.is_solid() {
         st.set_sel_mode(SelMode::Object);
         st.outline_focus = Some(f.id);
-        st.click_shape(Some(f.id), add);
+        st.click_shape(Some(f.id), shift, ctrl);
     } else {
         st.select_tool();
         st.edge_sel.clear();
-        st.select(Some(f.id), add);
+        st.select(Some(f.id), shift || ctrl);
     }
 }
 
@@ -767,7 +767,7 @@ fn item_line(ui: &mut Ui, st: &mut AppState, it: crate::common::Item, indent: f3
             let note = if blend > 0.0 { format!("{word} · {}", fmt3(blend as f64)) } else { word.to_string() };
             (note, mode)
         }
-        Item::Feature(_) => (st.item_info(it).1, forme_core::CombineMode::Add),
+        Item::Feature(_) | Item::Step(..) => (st.item_info(it).1, forme_core::CombineMode::Add),
     };
     let col = if selected { accent_text() } else { tint(item_look(st, it).1, dim) };
     match (it, mark) {
@@ -785,7 +785,7 @@ fn item_line(ui: &mut Ui, st: &mut AppState, it: crate::common::Item, indent: f3
         (Item::Shape(..), _) => {
             p.circle_filled(c, 4.5, col);
         }
-        (Item::Feature(_), _) => {
+        (Item::Feature(_) | Item::Step(..), _) => {
             p.rect_filled(Rect::from_center_size(c, vec2(9.0, 3.0)), 1.5, col);
         }
     }
@@ -867,6 +867,10 @@ fn solid_word(f: &Feature) -> &'static str {
         Prim::Cylinder { .. } => "Tube",
         Prim::Profile { .. } => "Sketch",
         Prim::Path { .. } => "Path",
+        Prim::Sphere { .. } => "Ball",
+        Prim::Capsule { .. } => "Capsule",
+        Prim::Torus { .. } => "Ring",
+        Prim::Cone { .. } => "Cone",
     }
 }
 
@@ -915,7 +919,7 @@ fn solid_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
                 live = true;
             }
         }
-        Prim::Path { .. } => {}
+        _ => {}
     }
     label(ui, "Material");
     swatches(ui, st);
@@ -1960,7 +1964,7 @@ fn size_chips(ctx: &egui::Context, st: &mut AppState) {
     let (bx, by, bz, cyl) = match f.prim {
         Prim::Box { x, y, z } | Prim::Profile { x, y, z } => (x, y, z, false),
         Prim::Cylinder { radius, height } => (radius * 2.0, height, radius * 2.0, true),
-        Prim::Path { .. } => return,
+        _ => return,
     };
     let Some(centre) = scr(DVec3::new(0.0, by * 0.5, 0.0)) else { return };
     let away = |p: egui::Pos2| {
@@ -2016,7 +2020,7 @@ fn size_chips(ctx: &egui::Context, st: &mut AppState) {
                         *height = x;
                     }
                 }
-                Prim::Path { .. } => {}
+                _ => {}
             });
             st.end_live();
         }
@@ -2089,7 +2093,7 @@ fn actions_pill(ctx: &egui::Context, st: &mut AppState) {
                         }
                         if pill_btn(ui, Icon::Loop, "Loop", TEXT(), false).clicked() {
                             if let Some(i) = st.edge_sel.first().and_then(|r| st.model_edge_of(r)) {
-                                st.pick_linked_edges(i, true);
+                                st.pick_linked_edges(i, true, true);
                             }
                         }
                         deselect(ui, st);

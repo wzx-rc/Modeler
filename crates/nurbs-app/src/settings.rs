@@ -102,6 +102,26 @@ pub struct Settings {
     /// 28 nov. took 1.7 s a build in Apple's simulator, more on his A10X).
     #[serde(default = "live_drag_default")]
     pub live_drag: bool,
+    /// Each element of the interface tagged with what it belongs to:
+    /// Common or one tab's own (`scope.rs`; Romain 5 Dec.: "Ça facilitera
+    /// l'identification").
+    #[serde(default)]
+    pub show_scopes: bool,
+    /// SDF objects raymarched (the old Forme SDF's raymarcher, Romain 7 Dec.
+    /// "implémente juste ça") instead of drawn from their dual-contouring
+    /// mesh; off by default (7 Dec.: "en option ON / OFF, ça avait l'air
+    /// mieux avant"). The mesh stays for picking either way.
+    #[serde(default)]
+    pub sdf_raymarch: bool,
+    /// The raymarch's resolution: 1 every pixel, 2 a pixel in 2 each way,
+    /// 4 one in 4 (Romain 8 Dec., 11 h 19: "la correction par résolution
+    /// seulement… 1:1 / 1:2 / 1:4"); scaled up onto the view.
+    #[serde(default = "ray_scale_default")]
+    pub sdf_ray_scale: u32,
+}
+
+fn ray_scale_default() -> u32 {
+    2
 }
 
 fn live_drag_default() -> bool {
@@ -113,7 +133,7 @@ pub const VERSION: u32 = 1;
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { light: false, grid: true, origin: true, snap: true, step: 1.0, points: true, show_tree: true, help: true, sub_fixed: false, tab_anim: true, left_handed: false, pencil_only: false, hold_time: 0.45, studio: cfg!(target_os = "ios"), sdf_res: 1, show_perf: false, version: VERSION, nav: cfg!(target_os = "ios"), mirror_bar: false, mirror_plane: true, select_through: true, ui_scale: 1.0, move_normal: false, history_off: cfg!(target_os = "ios"), scale_legacy: false, live_drag: live_drag_default() }
+        Settings { light: false, grid: true, origin: true, snap: true, step: 1.0, points: true, show_tree: true, help: true, sub_fixed: false, tab_anim: true, left_handed: false, pencil_only: false, hold_time: 0.45, studio: cfg!(target_os = "ios"), sdf_res: 1, show_perf: false, version: VERSION, nav: cfg!(target_os = "ios"), mirror_bar: false, mirror_plane: true, select_through: true, ui_scale: 1.0, move_normal: false, history_off: cfg!(target_os = "ios"), scale_legacy: false, live_drag: live_drag_default(), show_scopes: false, sdf_raymarch: false, sdf_ray_scale: 2 }
     }
 }
 

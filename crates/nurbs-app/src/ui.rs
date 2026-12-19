@@ -27,8 +27,8 @@ const EDGE: f32 = 14.0;
 /// Height of the top islands.
 const ISLAND_H: f32 = 40.0;
 /// The tabs at the very top (Forme, Sculpt, Poly), then the islands' row.
-const TABS_H: f32 = 30.0;
-const TOP: f32 = 8.0 + TABS_H + 6.0;
+pub const TABS_H: f32 = 30.0;
+pub const TOP: f32 = 8.0 + TABS_H + 6.0;
 /// Width of the left inspector.
 const LEFT_W: f32 = 296.0;
 /// Width of the tool cards.
@@ -174,6 +174,10 @@ pub fn prim_icon(k: PrimKind) -> Icon {
     match k {
         PrimKind::Box => Icon::Box,
         PrimKind::Cylinder => Icon::Cylinder,
+        PrimKind::Sphere => Icon::Sphere,
+        PrimKind::Capsule => Icon::Capsule,
+        PrimKind::Torus => Icon::Torus,
+        PrimKind::Cone => Icon::Cone,
         PrimKind::Profile => Icon::Sketch,
         PrimKind::Path | PrimKind::Surface => Icon::Path,
     }
@@ -183,9 +187,61 @@ pub fn prim_key(k: PrimKind) -> &'static str {
     match k {
         PrimKind::Box => "B",
         PrimKind::Cylinder => "C",
+        // no key of their own: the rail's row under the Cylinder
+        PrimKind::Sphere | PrimKind::Capsule | PrimKind::Torus | PrimKind::Cone => "",
         PrimKind::Profile => "L",
         PrimKind::Path => "P",
         PrimKind::Surface => "U",
+    }
+}
+
+/// The Poly tab's Forme Poly editor, when the tab shows it
+/// (`fpoly::host::frame`): the common frame's controls act on it.
+fn poly_ed(st: &mut AppState) -> Option<&mut crate::fpoly::AppState> {
+    if st.fpoly_editor().is_some() {
+        st.fpoly.as_deref_mut()
+    } else {
+        None
+    }
+}
+
+/// A part of an island drawn by `f`, marked as the element `name`
+/// (`crate::scope`).
+fn marked<R>(ui: &mut Ui, name: &'static str, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let r = ui.scope(f);
+    crate::scope::mark(ui.ctx(), r.response.rect, name);
+    r.inner
+}
+
+/// The islands marked by their area (`crate::scope`).
+fn mark_areas(ctx: &egui::Context) {
+    for (id, order, name) in [
+        ("isl-tabs", Order::Middle, "Tabs"),
+        ("isl-doc", Order::Middle, "Document"),
+        ("xform-values", Order::Foreground, "Transform values"),
+        ("rail", Order::Middle, "Rail"),
+        ("library", Order::Middle, "Quads · Remesh · Library"),
+        ("materials", Order::Middle, "Materials"),
+        ("history", Order::Middle, "History"),
+        ("dev-legend", Order::Middle, "Scan"),
+        ("help-box", Order::Middle, "Help"),
+        ("toast", Order::Tooltip, "Toast"),
+        ("isl-mirror", Order::Foreground, "Mirror"),
+        ("ctx-bar", Order::Middle, "Selection bar"),
+        ("group-bar", Order::Middle, "Group bar"),
+        ("align-pop", Order::Foreground, "Align"),
+        ("op-pop", Order::Foreground, "Operation window"),
+        ("props", Order::Middle, "Outliner"),
+        ("components", Order::Middle, "Outliner"),
+        ("settings-pop", Order::Foreground, "Files · Settings"),
+        ("files", Order::Tooltip, "Files · Settings"),
+        ("nav", Order::Middle, "Navigation"),
+    ] {
+        let id = Id::new(id);
+        let seen = ctx.memory(|m| m.areas().is_visible(&egui::LayerId::new(order, id)));
+        if let Some(r) = ctx.memory(|m| m.area_rect(id)).filter(|_| seen) {
+            crate::scope::mark(ctx, r, name);
+        }
     }
 }
 
@@ -235,6 +291,8 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
     if st.tool != Tool::Select {
         st.last_tool = Some(st.tool);
     }
+    mark_areas(ctx);
+    crate::scope::paint(ctx, st.settings.show_scopes);
 }
 
 // ------------------------------------------------------------- top bar
@@ -263,11 +321,18 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     st.files_open = !st.files_open;
                 }
                 island_sep(ui);
+                // the Poly tab: through its editor, which gives back what was picked
                 if icon_btn(ui, Icon::Undo, false, "Undo (Ctrl+Z)", 28.0).clicked() {
-                    st.undo();
+                    match poly_ed(st) {
+                        Some(p) => p.undo(),
+                        None => st.undo(),
+                    }
                 }
                 if icon_btn(ui, Icon::Redo, false, "Redo (Ctrl+Y)", 28.0).clicked() {
-                    st.redo();
+                    match poly_ed(st) {
+                        Some(p) => p.redo(),
+                        None => st.redo(),
+                    }
                 }
             });
         });
@@ -288,12 +353,17 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             ui.set_height(ISLAND_H - 10.0);
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if st.workspace != Workspace::Sculpt && st.workspace != Workspace::Sdf {
-                    mode_pill(ui, st);
+                if st.workspace != Workspace::Sculpt {
+                    marked(ui, "Component modes", |ui| mode_pill(ui, st));
                 }
                 gizmo_buttons(ui, st);
                 island_sep(ui);
-                let tool = match st.tool {
+                let poly_tool = st.fpoly_editor().map(|p| match p.tool {
+                    crate::fpoly::state::Tool::Create(k) => k.name().to_uppercase(),
+                    crate::fpoly::state::Tool::Cut => "MULTI-CUT".into(),
+                    _ => format!("POLY · {}", st.sel_mode.label().to_uppercase()),
+                });
+                let tool = if let Some(t) = poly_tool { t } else { match st.tool {
                     Tool::Create(k) => k.label().to_uppercase(),
                     Tool::Curve(k) => format!("CURVE · {}", k.label().to_uppercase()),
                     Tool::Push(k) => k.label().to_uppercase(),
@@ -309,43 +379,69 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     Tool::Align => "ALIGN · PICK THE TARGET".into(),
                     Tool::ShellPick => "SHELL · PICK FACES TO OPEN".into(),
                     Tool::Cable => "CABLE".into(),
+                    Tool::Text => format!("TEXT · {}", st.mode.label().to_uppercase()),
+                    Tool::Measure => "MEASURE".into(),
                     Tool::Place => format!("LIBRARY · {}", st.place.as_ref().and_then(|p| st.library.samples.get(p.sample)).map(|s| s.name.to_uppercase()).unwrap_or_default()),
                     Tool::Select => format!("SELECTION · {}", st.sel_mode.label().to_uppercase()),
                     Tool::Sculpt => st.sculpt.brush.label().to_uppercase(),
                     Tool::PolyLoop => "INSERT EDGE LOOP".into(),
                     Tool::PolyCut => "CUT".into(),
-                };
+                } };
                 let g = ui.painter().layout_no_wrap(tool, mono(11.5), TEXT());
                 let (r, _) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 28.0), Sense::hover());
                 ui.painter().galley(pos2(r.min.x + 10.0, r.center().y - g.size().y * 0.5), g, TEXT());
-                // tab_anim: the tab's own controls come in
+                crate::scope::mark(ui.ctx(), r, "Tool");
+                // tab_anim: the tab's own controls come in (Forme Poly has
+                // none here: its tools are in the rail)
+                let shell = st.fpoly_editor().is_some();
                 crate::tab_anim::enter(ui, vec2(0.0, -6.0), |ui| match st.workspace {
-                    Workspace::Sculpt => sculpt_controls(ui, st),
-                    Workspace::Poly => poly_controls(ui, st),
-                    Workspace::Sdf => sdf_controls(ui, st),
-                    Workspace::Forme => forme_controls(ui, st),
+                    Workspace::Sculpt => marked(ui, "Sculpt controls", |ui| sculpt_controls(ui, st)),
+                    Workspace::Poly if shell => {
+                        marked(ui, "Poly symmetry", |ui| {
+                            island_sep(ui);
+                            if let Some(p) = poly_ed(st) {
+                                crate::fpoly::ui::sym_controls(ui, p);
+                            }
+                        })
+                    }
+                    Workspace::Poly => marked(ui, "Linked surface", |ui| poly_controls(ui, st)),
+                    Workspace::Sdf => marked(ui, "SDF controls", |ui| sdf_controls(ui, st)),
+                    Workspace::Forme => marked(ui, "Forme controls", |ui| forme_controls(ui, st)),
                 });
                 island_sep(ui);
-                if icon_btn(ui, Icon::Magnet, st.settings.snap, &format!("Snap to {} mm", fmt_mm(st.settings.step as f32)), 28.0).clicked() {
-                    st.settings.snap = !st.settings.snap;
-                    st.save_settings();
-                }
-                if icon_btn(ui, Icon::Grid, st.settings.grid, "Ground grid", 28.0).clicked() {
-                    st.settings.grid = !st.settings.grid;
-                    st.save_settings();
-                }
-                let tip = if st.isolate.is_some() { "Isolate on: click to show everything again (Ctrl + I)" } else { "Isolate: show the selection alone (Ctrl + I)" };
-                if icon_btn(ui, Icon::Isolate, st.isolate.is_some(), tip, 28.0).clicked() {
-                    st.toggle_isolate();
+                marked(ui, "Snap · Grid · Isolate", |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if icon_btn(ui, Icon::Magnet, st.settings.snap, &format!("Snap to {} mm", fmt_mm(st.settings.step as f32)), 28.0).clicked() {
+                        st.settings.snap = !st.settings.snap;
+                        st.save_settings();
+                    }
+                    if icon_btn(ui, Icon::Grid, st.settings.grid, "Ground grid", 28.0).clicked() {
+                        st.settings.grid = !st.settings.grid;
+                        st.save_settings();
+                    }
+                    let iso = st.fpoly_editor().map(|p| p.isolate.is_some()).unwrap_or(st.isolate.is_some());
+                    let tip = if iso { "Isolate on: click to show everything again (Ctrl + I)" } else { "Isolate: show the selection alone (Ctrl + I)" };
+                    if icon_btn(ui, Icon::Isolate, iso, tip, 28.0).clicked() {
+                        match poly_ed(st) {
+                            Some(p) => p.toggle_isolate(),
+                            None => st.toggle_isolate(),
+                        }
+                    }
+                });
+                // (common: the Forme tab's scene Mirror, the SDF tab's
+                // shapes', `sdf_rep.rs`)
+                if !matches!(st.workspace, Workspace::Forme | Workspace::Sdf) {
+                    return;
                 }
                 // the Mirror bar under it (lit while the scene's Mirror is on)
-                let on = st.scene_mirror_on();
+                let on = if st.workspace == Workspace::Sdf { st.sdf_mirror_axes().map(|a| a.iter().any(|x| *x)).unwrap_or(false) } else { st.scene_mirror_on() };
                 let tip = if on { "Mirror on: its bar under the top bar (click)" } else { "Mirror: its bar under the top bar (click)" };
                 let r = icon_btn(ui, Icon::Mirror, st.settings.mirror_bar || on, tip, 28.0);
                 if on {
                     // a dot: the scene is mirrored
                     ui.painter().circle_filled(r.rect.right_top() + vec2(-5.0, 5.0), 3.0, AXIS_X);
                 }
+                crate::scope::mark(ui.ctx(), r.rect, "Mirror");
                 if r.clicked() {
                     st.settings.mirror_bar = !st.settings.mirror_bar;
                     st.save_settings();
@@ -354,7 +450,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
         });
     });
     ctx.data_mut(|d| d.insert_temp(Id::new("isl-modes-w"), modes.response.rect.width()));
-    if st.settings.mirror_bar {
+    if st.settings.mirror_bar && matches!(st.workspace, Workspace::Forme | Workspace::Sdf) {
         mirror_bar(ctx, st, pos2(cx, screen.min.y + TOP + ISLAND_H + 6.0));
     }
 
@@ -372,45 +468,53 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 }
                 island_sep(ui);
                 if icon_btn(ui, Icon::Frame, false, "Frame the whole part (F with nothing selected)", 28.0).clicked() {
-                    st.frame_all();
+                    match poly_ed(st) {
+                        Some(p) => p.frame_all(),
+                        None => st.frame_all(),
+                    }
                 }
                 if icon_btn(ui, Icon::Xray, st.xray, "X-ray (Alt + X): the part see-through, the scan behind it shown", 28.0).clicked() {
                     st.xray = !st.xray;
                 }
-                // the converters to quads: not in the iPad edition
-                if !st.manual_only {
-                    if icon_btn(ui, Icon::Quads, st.quads, "Quads view, face by face: each B-rep face cut into quad patches, fillets in orange", 28.0).clicked() {
-                        st.set_quads_view(!st.quads);
+                // the converters to quads and the Library: not in the iPad edition
+                let forme = st.workspace == Workspace::Forme && !st.manual_only;
+                let views = ui.min_rect();
+                crate::scope::mark(ui.ctx(), views, "Views");
+                let own = ui.cursor().min;
+                if forme && icon_btn(ui, Icon::Quads, st.quads, "Quads view, face by face: each B-rep face cut into quad patches, fillets in orange", 28.0).clicked() {
+                    st.set_quads_view(!st.quads);
+                }
+                if forme && icon_btn(ui, Icon::Remesh, st.remesh_on, "Remesh view (QuadRemesher style): the whole part remeshed in quads that follow its edges and fillets, made in the background", 28.0).clicked() {
+                    st.set_remesh_view(!st.remesh_on);
+                }
+                if forme && st.remesh_on {
+                    // QuadRemesher's Target Quad Count: a click goes to the next
+                    const TARGETS: [usize; 6] = [500, 1000, 1500, 3000, 6000, 12000];
+                    let t = st.remesh_target;
+                    let label = if t >= 1000 { format!("{}k", fmt_mm(t as f32 / 1000.0)) } else { t.to_string() };
+                    let g = ui.painter().layout_no_wrap(label, mono(11.0), TEXT());
+                    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 28.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 7.0, RAISED());
                     }
-                    if icon_btn(ui, Icon::Remesh, st.remesh_on, "Remesh view (QuadRemesher style): the whole part remeshed in quads that follow its edges and fillets, made in the background", 28.0).clicked() {
-                        st.set_remesh_view(!st.remesh_on);
-                    }
-                    if st.remesh_on {
-                        // QuadRemesher's Target Quad Count: a click goes to the next
-                        const TARGETS: [usize; 6] = [500, 1000, 1500, 3000, 6000, 12000];
-                        let t = st.remesh_target;
-                        let label = if t >= 1000 { format!("{}k", fmt_mm(t as f32 / 1000.0)) } else { t.to_string() };
-                        let g = ui.painter().layout_no_wrap(label, mono(11.0), TEXT());
-                        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 28.0), Sense::click());
-                        if resp.hovered() {
-                            ui.painter().rect_filled(r, 7.0, RAISED());
-                        }
-                        ui.painter().galley(r.center() - g.size() * 0.5, g, TEXT());
-                        let resp = resp.on_hover_text("Target quad count (about): click for more, right click for fewer");
-                        let i = TARGETS.iter().position(|x| *x == t).unwrap_or(2);
-                        if resp.clicked() {
-                            st.set_remesh_target(TARGETS[(i + 1) % TARGETS.len()]);
-                        } else if resp.secondary_clicked() {
-                            st.set_remesh_target(TARGETS[(i + TARGETS.len() - 1) % TARGETS.len()]);
-                        }
-                    }
-                    if (st.quads || st.remesh_on) && icon_btn(ui, Icon::Export, false, if st.remesh_on { "Export the remesh as .obj (Documents/Forme NURBS, <name>-remesh.obj)" } else { "Export the quads as .obj (Documents/Forme NURBS)" }, 28.0).clicked() {
-                        st.export_obj();
+                    ui.painter().galley(r.center() - g.size() * 0.5, g, TEXT());
+                    let resp = resp.on_hover_text("Target quad count (about): click for more, right click for fewer");
+                    let i = TARGETS.iter().position(|x| *x == t).unwrap_or(2);
+                    if resp.clicked() {
+                        st.set_remesh_target(TARGETS[(i + 1) % TARGETS.len()]);
+                    } else if resp.secondary_clicked() {
+                        st.set_remesh_target(TARGETS[(i + TARGETS.len() - 1) % TARGETS.len()]);
                     }
                 }
+                if forme && (st.quads || st.remesh_on) && icon_btn(ui, Icon::Export, false, if st.remesh_on { "Export the remesh as .obj (Documents/Forme NURBS, <name>-remesh.obj)" } else { "Export the quads as .obj (Documents/Forme NURBS)" }, 28.0).clicked() {
+                    st.export_obj();
+                }
                 // the Library (its island left of the rail)
-                if icon_btn(ui, Icon::Library, st.library.open || st.tool == Tool::Place, "Library: samples (a bolt, a rivet, a vent…) placed with clicks on the faces; the selection saved as a new one", 28.0).clicked() {
+                if forme && icon_btn(ui, Icon::Library, st.library.open || st.tool == Tool::Place, "Library: samples (a bolt, a rivet, a vent…) placed with clicks on the faces; the selection saved as a new one", 28.0).clicked() {
                     st.toggle_library();
+                }
+                if forme {
+                    crate::scope::mark(ui.ctx(), Rect::from_min_max(own, pos2(ui.cursor().min.x, own.y + 28.0)), "Quads · Remesh · Library");
                 }
                 // the Settings window (Romain 23 nov.: the light theme and
                 // the interface's size in it)
@@ -432,6 +536,16 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
 fn gizmo_buttons(ui: &mut Ui, st: &mut AppState) {
     ui.spacing_mut().item_spacing.x = 2.0;
     let pop = ui.ctx().data(|d| d.get_temp::<(u8, Rect)>(Id::new("xform-pop")));
+    // the Poly tab: the editor's Select / Move / Rotate / Scale
+    let poly_tool = |g: GizmoMode| match g {
+        GizmoMode::Select => crate::fpoly::state::Tool::Select,
+        GizmoMode::Move => crate::fpoly::state::Tool::Move,
+        GizmoMode::Rotate => crate::fpoly::state::Tool::Rotate,
+        _ => crate::fpoly::state::Tool::Scale,
+    };
+    let shown = st.fpoly_editor().map(|p| p.tool);
+    let start = ui.cursor().min;
+    let mut qwer_end = start;
     for (i, (g, icon, key, tip)) in [
         (GizmoMode::Select, Icon::Select, "Q", "Select (Q): no gizmo, clicks and rectangles only"),
         (GizmoMode::Move, Icon::Move, "W", "Move (W): arrows and squares move what is picked, dots resize a shape · right click or hold: its values"),
@@ -443,13 +557,33 @@ fn gizmo_buttons(ui: &mut Ui, st: &mut AppState) {
     .into_iter()
     .enumerate()
     {
+        // T and Y are the Forme tab's (`crate::scope`)
+        let forme_only = matches!(g, GizmoMode::Transform | GizmoMode::Universal);
+        if forme_only && st.workspace != Workspace::Forme {
+            continue;
+        }
+        if g == GizmoMode::Transform {
+            crate::scope::mark(ui.ctx(), Rect::from_min_max(start, pos2(qwer_end.x, start.y + 30.0)), "Q W E R");
+            qwer_end = ui.cursor().min;
+        }
         let open_here = pop.is_some_and(|(k, _)| k as usize == i);
-        let r = icon_btn(ui, icon, st.gizmo == g || open_here, tip, 30.0);
+        let lit = match shown {
+            Some(t) => t == poly_tool(g),
+            None => st.gizmo == g,
+        };
+        let r = icon_btn(ui, icon, lit || open_here, tip, 30.0);
+        if !forme_only {
+            qwer_end = pos2(r.rect.max.x, start.y);
+        }
         ui.ctx().data_mut(|d| d.insert_temp(Id::new(("gizmo-btn", i)), r.rect));
         key_hint(ui, &r, key);
-        if i == 0 || g == GizmoMode::Transform || g == GizmoMode::Universal {
+        let set = |st: &mut AppState| match poly_ed(st) {
+            Some(p) => crate::fpoly::ui::set_tool(p, poly_tool(g)),
+            None => st.set_gizmo(g),
+        };
+        if i == 0 || forme_only {
             if r.clicked() {
-                st.set_gizmo(g);
+                set(st);
             }
             continue;
         }
@@ -465,11 +599,16 @@ fn gizmo_buttons(ui: &mut Ui, st: &mut AppState) {
                 ui.ctx().data_mut(|d| d.insert_temp(Id::new("xform-pop"), (i as u8, r.rect)));
             }
         } else if held && !open_here {
-            st.set_gizmo(g);
+            set(st);
             ui.ctx().data_mut(|d| d.insert_temp(Id::new("xform-pop"), (i as u8, r.rect)));
         } else if r.clicked() {
-            st.set_gizmo(g);
+            set(st);
         }
+    }
+    if st.workspace == Workspace::Forme {
+        crate::scope::mark(ui.ctx(), Rect::from_min_max(qwer_end, pos2(ui.cursor().min.x, start.y + 30.0)), "T Y");
+    } else {
+        crate::scope::mark(ui.ctx(), Rect::from_min_max(start, pos2(ui.cursor().min.x, start.y + 30.0)), "Q W E R");
     }
     ui.spacing_mut().item_spacing.x = 6.0;
 }
@@ -629,6 +768,43 @@ fn forme_controls(ui: &mut Ui, st: &mut AppState) {
             set_op_from_ui(st, op);
         }
     }
+    // Blend: where a shape meets the part, rounded (the picked shapes', else
+    // the new shapes')
+    {
+        let picked = st.blendable_selection();
+        let on = match picked.last().and_then(|id| st.doc.feature(*id)) {
+            Some(f) => f.blend > 0.0,
+            None => st.blend_next > 0.0,
+        };
+        let g = ui.painter().layout_no_wrap("BLEND".to_string(), mono(11.0), TEXT2());
+        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 28.0), Sense::click());
+        let pill = r.shrink2(vec2(0.0, 3.0));
+        if on {
+            ui.painter().rect(pill, 11.0, RAISED(), Stroke::new(1.0, TEXT2()), StrokeKind::Inside);
+        } else {
+            ui.painter().rect(pill, 11.0, if resp.hovered() { RAISED() } else { Color32::TRANSPARENT }, Stroke::new(1.0, DIVIDER()), StrokeKind::Inside);
+        }
+        ui.painter().text(pill.center(), Align2::CENTER_CENTER, "BLEND", mono(11.0), if on { TEXT() } else { TEXT2() });
+        // (where it is, for the capture harness)
+        ui.data_mut(|d| d.insert_temp(Id::new("blend-pill"), r));
+        let size = crate::widgets::fmt_mm(st.blend_size as f32);
+        let tip = match (picked.is_empty(), on) {
+            (false, true) => "Blend on: where these shapes meet the part is rounded (its size in their window). Click: sharp".to_string(),
+            (false, false) => format!("Blend: round where these shapes meet the part ({size} mm, then their window)"),
+            (true, true) => format!("Blend on for new shapes ({size} mm): where they meet the part is rounded. Click: sharp"),
+            (true, false) => format!("Blend: new shapes rounded where they meet the part ({size} mm)"),
+        };
+        if resp.on_hover_text(tip).clicked() {
+            let size = if on { 0.0 } else { st.blend_size };
+            st.blend_next = size;
+            if picked.is_empty() {
+                let text = if size > 0.0 { format!("New shapes: blend {} mm where they meet the part", crate::widgets::fmt_mm(size as f32)) } else { "New shapes: sharp where they meet the part".to_string() };
+                st.toast(&text, false);
+            } else {
+                st.set_shape_blend(&picked, size);
+            }
+        }
+    }
     // Edge and Vertex modes: what a drag on an edge or a sharp
     // corner makes (Rectify's option)
     if st.tool == Tool::Select && matches!(st.sel_mode, SelMode::Edge | SelMode::Vertex) {
@@ -770,15 +946,64 @@ fn sdf_controls(ui: &mut Ui, st: &mut AppState) {
         st.end_live();
     }
     small(ui, &format!("{} mm", fmt_mm(b)));
+    island_sep(ui);
+    let on = st.settings.sdf_raymarch;
+    let label = if on { "RAYMARCH ON" } else { "RAYMARCH OFF" };
+    let r = chip(ui, None, label, on, "SDF objects raymarched (on) or drawn from their mesh (off) · its resolution under it");
+    if r.clicked() {
+        st.settings.sdf_raymarch = !on;
+        st.save_settings();
+    }
+    // its resolution (Romain 8 Dec., 11 h 19: every pixel, one in 2, one in
+    // 4) in a small pop-up under it while it or the pop-up is hovered
+    // (12 Dec., 10 h 02)
+    let key = Id::new("raymarch-pop");
+    let ctx = ui.ctx().clone();
+    ctx.data_mut(|d| d.insert_temp(Id::new("raymarch-chip"), r.rect));
+    let last = ctx.data(|d| d.get_temp::<Rect>(key));
+    let at = ctx.pointer_hover_pos();
+    let over = last.zip(at).map(|(p, a)| p.expand(4.0).contains(a)).unwrap_or(false);
+    if r.hovered() || over {
+        let shown = egui::Area::new(key.with("area")).order(egui::Order::Foreground).fixed_pos(pos2(r.rect.min.x, r.rect.max.y + 6.0)).show(&ctx, |ui| {
+            egui::Frame::new()
+                .fill(PANEL())
+                .stroke(Stroke::new(1.0, DIVIDER()))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(Margin::same(6))
+                .shadow(egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(90) })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (k, label) in [(1u32, "1:1"), (2, "1:2"), (4, "1:4")] {
+                            let lit = st.settings.sdf_ray_scale == k;
+                            let c = chip(ui, None, label, lit, "The raymarch's resolution: every pixel, one in 2, one in 4 (faster, softer)");
+                            ui.ctx().data_mut(|d| d.insert_temp(key.with(k), c.rect));
+                            if c.clicked() && !lit {
+                                st.settings.sdf_ray_scale = k;
+                                st.save_settings();
+                            }
+                        }
+                    });
+                });
+        });
+        crate::scope::mark(&ctx, shown.response.rect, "SDF controls");
+        // the chip, the gap and the pop-up: the pointer can go down into it
+        ctx.data_mut(|d| d.insert_temp(key, shown.response.rect.union(r.rect)));
+    } else if last.is_some() {
+        ctx.data_mut(|d| d.remove::<Rect>(key));
+    }
 }
 
 /// The component modes (like Plasticity): Vertex, Edge, Face, Object, the
 /// current one lit (with the Select tool).
 fn mode_pill(ui: &mut Ui, st: &mut AppState) {
-    let n = SelMode::ALL.len() as f32;
+    // the SDF tab: Vertex, Edge and Face (a Cube's own, `sdf_cage.rs`)
+    let sdf = st.workspace == Workspace::Sdf;
+    let modes: Vec<SelMode> = SelMode::ALL.into_iter().collect();
+    let n = modes.len() as f32;
     let (well, _) = ui.allocate_exact_size(vec2(n * 30.0 + 6.0, 30.0), Sense::hover());
     ui.painter().rect(well, 9.0, WELL(), Stroke::new(1.0, DIVIDER()), StrokeKind::Inside);
-    for (i, m) in SelMode::ALL.into_iter().enumerate() {
+    for (i, m) in modes.into_iter().enumerate() {
         let r = Rect::from_min_size(well.min + vec2(3.0 + i as f32 * 30.0, 3.0), vec2(30.0, 24.0));
         let resp = ui.interact(r, Id::new(("isl-selmode", i)), Sense::click());
         let on = st.sel_mode == m && st.tool == Tool::Select;
@@ -791,19 +1016,52 @@ fn mode_pill(ui: &mut Ui, st: &mut AppState) {
         } else if resp.hovered() {
             p.rect_filled(r, 7.0, RAISED());
         }
-        let icon = [Icon::ModeVertex, Icon::ModeEdge, Icon::ModeFace, Icon::ModeObject][i];
-        icons::paint(p, Rect::from_center_size(r.center(), vec2(17.0, 17.0)), icon, if on { on_accent() } else if lit { accent() } else { TEXT_ICON() });
-        let tip = match m {
-            SelMode::Vertex => "Vertex (2 or F9): pick the part's corners · drag a rectangle to pick several",
-            SelMode::Edge => "Edge (3 or F10): pick edges to fillet or chamfer · drag a rectangle to pick several",
-            SelMode::Face => "Face (4 or F11): pick faces to inset (I) or extrude (Ctrl + E) · drag a rectangle to pick several",
-            SelMode::Object => "Object (1, Q or F8): pick and move whole shapes",
+        let icon = match m {
+            SelMode::Vertex => Icon::ModeVertex,
+            SelMode::Edge => Icon::ModeEdge,
+            SelMode::Face => Icon::ModeFace,
+            SelMode::Object => Icon::ModeObject,
         };
-        let tip = format!("{tip}\nCtrl + click: convert what is picked to it");
+        icons::paint(p, Rect::from_center_size(r.center(), vec2(17.0, 17.0)), icon, if on { on_accent() } else if lit { accent() } else { TEXT_ICON() });
+        let tip = if sdf {
+            match m {
+                SelMode::Vertex => "Vertex (1 or F9): a Cube's corner, moved along its axes (its faces follow)",
+                SelMode::Edge => "Edge (2 or F10): a Cube's edge, its own Bevel or Chamfer: drag it, or its dot",
+                SelMode::Face => "Face (3 or F11): a Cube's face, moved along its axis or scaled",
+                _ => "Object (4, ² or F8): pick whole shapes in an SDF object",
+            }
+        } else {
+            match m {
+            SelMode::Vertex => "Vertex (1 or F9): pick the part's corners · drag a rectangle to pick several",
+            SelMode::Edge => "Edge (2 or F10): pick edges to fillet or chamfer · drag a rectangle to pick several",
+            SelMode::Face => "Face (3 or F11): pick faces to inset (I) or extrude (Ctrl + E) · drag a rectangle to pick several",
+            SelMode::Object => "Object (4, ² or F8): pick and move whole shapes",
+            }
+        };
+        let tip = format!("{tip}\nCtrl or Shift + click: convert what is picked to it");
         if resp.on_hover_text(tip).clicked() {
-            // Ctrl + click (Maya's Convert Selection): what is picked
-            // becomes this mode's components (faces → their edges…)
-            if ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
+            // Ctrl or Shift + click (Maya's Convert Selection; Shift:
+            // Romain 5 Dec., 18 h 37): what is picked becomes this mode's
+            // components (faces → their edges…)
+            let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
+            if let Some(p) = poly_ed(st) {
+                // the Poly tab: the editor's modes
+                let pm = crate::fpoly::host::mode_of(m);
+                if ctrl {
+                    p.convert_to(pm);
+                } else {
+                    p.set_mode(pm);
+                    if pm == crate::fpoly::state::Mode::Object {
+                        p.end_cut();
+                        if p.tool == crate::fpoly::state::Tool::Cut {
+                            p.tool = crate::fpoly::state::Tool::Select;
+                        }
+                    }
+                }
+                st.sel_mode = m;
+            } else if ctrl && sdf {
+                st.sdf_convert(m);
+            } else if ctrl {
                 st.convert_selection(m);
             } else {
                 st.set_sel_mode(m);
@@ -856,7 +1114,7 @@ fn card(ui: &mut Ui, icon: Option<Icon>, name: &str, sub: &str, on: bool, sub_co
 /// The tabs at the very top (Romain, 20 nov.: "tout en haut, créer des
 /// jolis tabs avec marqué Forme, Sculpt, Poly"): each one its icon, its
 /// name and a dot of its colour; the current one filled with it.
-fn tabs(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
+pub fn tabs(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
     let cx = st.principal()[0];
     egui::Area::new(Id::new("isl-tabs")).order(Order::Middle).pivot(Align2::CENTER_TOP).fixed_pos(pos2(cx, screen.min.y + 8.0)).show(ctx, |ui| {
         island().inner_margin(Margin::same(3)).corner_radius(egui::CornerRadius::same(12)).show(ui, |ui| {
@@ -951,6 +1209,85 @@ fn sculpt_rail(ui: &mut Ui, st: &mut AppState) {
 
 /// The Poly tab's tools: new meshes, the face and edge operations, the
 /// mesh's own (Subdivide, Smooth preview, Send to Sculpt).
+/// The Poly tab's own tools (Forme Poly's), under the common SELECTION
+/// card: the primitives (a click arms one, placed on a face or the ground;
+/// dragged onto the view; a double-click puts it at the world's centre),
+/// the live booleans, the modelling tools.
+fn fpoly_rail(ui: &mut Ui, st: &mut AppState) {
+    use crate::fpoly::state::{Last, Prim as PPrim, Tool as PTool};
+    use forme_poly::Op as POp;
+    let Some(p) = poly_ed(st) else { return };
+    section_small(ui, "CREATE");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let w = ((CARDS_W - 12.0 - 3.0 * 4.0) / 4.0).floor();
+        for (k, icon) in [(PPrim::Cube, Icon::Cube), (PPrim::Cylinder, Icon::Cylinder), (PPrim::Sphere, Icon::Sphere), (PPrim::Plane, Icon::PolyPlane)] {
+            let r = icon_btn(ui, icon, p.tool == PTool::Create(k), &format!("{}: click, then place it on a face or the ground · drag it onto the view · double-click: at the world's centre", k.name()), w);
+            if r.double_clicked() {
+                p.create_at_origin(k);
+            } else if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+                p.arm_create(k);
+                p.chip_drag = true;
+            }
+        }
+    });
+    section_small(ui, "BOOLEANS · LIVE");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let w = ((CARDS_W - 12.0 - 2.0 * 4.0) / 3.0).floor();
+        for (op, icon, tip) in [(POp::Union, Icon::BoolUnion, "Union (Ctrl + U): the first object picked with the others"), (POp::Sub, Icon::BoolSubtract, "Sub (Ctrl + Shift + S): the others cut out of the first, the cutters stay movable"), (POp::Intersect, Icon::BoolIntersect, "Intersect: what they share")] {
+            if icon_btn(ui, icon, false, tip, w).clicked() {
+                p.boolean(op);
+            }
+        }
+    });
+    divider(ui);
+    let bev = matches!(p.last, Some(Last::Bevel { .. }));
+    if card(ui, Some(Icon::PolyBevel), "BEVEL", "EDGES · B", bev, EDGE_SEL, "Bevel (B): the picked edges (a face's border, the edges between picked points); middle drag: its width, Shift + middle drag: its segments, C: round / chamfer").clicked() {
+        p.bevel();
+    }
+    if card(ui, Some(Icon::Inset), "INSET", "FACES · I", matches!(p.last, Some(Last::Inset { .. })), FACE_SEL, "Inset (I): the picked faces inset together; middle drag: how much").clicked() {
+        p.inset();
+    }
+    if card(ui, Some(Icon::Extrude), "EXTRUDE", "CTRL+E", matches!(p.last, Some(Last::Extrude { .. } | Last::EdgeExtrude { .. })), FACE_SEL, "Extrude (Ctrl + E): the picked faces (out adds, in cuts) or border edges; Shift + drag a picked face, a border edge, or the move gizmo (the copy follows its arrow); middle drag: how far").clicked() {
+        p.extrude();
+    }
+    if card(ui, Some(Icon::PolyCut), "MULTI-CUT", "KNIFE · S", p.tool == PTool::Cut, EDGE_SEL, "Multi-Cut, Maya's Knife (S or K): clicks on edges join across the faces; Ctrl + click: an edge loop; Enter, Esc, Q or W end it").clicked() {
+        p.place_cancel();
+        p.start_cut();
+    }
+    if card(ui, Some(Icon::EdgePoint), "CONNECT", "SHIFT+C", matches!(p.last, Some(Last::Connect { .. })), EDGE_SEL, "Connect (Shift + C): the picked edges' middles joined across their faces (an edge ring: a loop); faces: a cross in each; two points of a face: an edge; middle drag: its segments").clicked() {
+        p.connect();
+    }
+    if card(ui, Some(Icon::EdgeLoop), "BRIDGE", "SHIFT+B", matches!(p.last, Some(Last::Bridge { .. })), FACE_SEL, "Bridge (Shift + B): two faces or two groups of faces (any counts; facing the same way it arches), or two runs of border edges, joined by quads; middle drag: divisions").clicked() {
+        p.bridge();
+    }
+    if card(ui, Some(Icon::ModeVertex), "MERGE", "SHIFT+M", matches!(p.last, Some(Last::Merge { .. })), TEXT2(), "Merge (Shift + M): the picked points made one at their middle (middle drag: the threshold, only those that close); picked edges or faces: each connected piece made one point").clicked() {
+        p.merge();
+    }
+    if card(ui, Some(Icon::ModeVertex), "TARGET WELD", "DRAG ONTO", p.weld, TEXT2(), "Target Weld (Maya's): a point dragged onto another is welded there, the target staying; in Edge mode an edge onto another; Esc ends it").clicked() {
+        if p.weld { p.end_weld() } else { p.start_weld() }
+    }
+    if card(ui, Some(Icon::ModeFace), "FILL HOLE", "SHIFT+A", false, FACE_SEL, "Fill Hole (Shift + A): the open border by the picked edges (else every one) closed by one face").clicked() {
+        p.fill_hole();
+    }
+    if card(ui, Some(Icon::PolySlide), "SLIDE", "SHIFT+MIDDLE", matches!(p.last, Some(Last::Slide { .. })), EDGE_SEL, "Slide (Maya's): the picked edges slid across their faces, the picked points along their edges, the shape kept; Shift + middle drag: it follows the pointer; the card: made at 0, then the middle drag").clicked() {
+        p.slide(None);
+    }
+    if card(ui, Some(Icon::Circularize), "CIRCULARIZE", "ALT+C", matches!(p.last, Some(Last::Circularize { .. })), EDGE_SEL, "Circularize (Maya's, Alt + C): a closed loop of picked edges, the picked faces' border (the inside following) or the picked points put on a circle; middle drag: its radius").clicked() {
+        p.circularize();
+    }
+    if card(ui, Some(Icon::Shell), "SOLIDIFY", "ALT+S", matches!(p.last, Some(Last::Solidify { .. })), TEXT2(), "Solidify (Blender's, Alt + S): the object's surface given a thickness, even all over; open: a wall round its border, closed: hollow; middle drag: the thickness").clicked() {
+        p.solidify();
+    }
+    if card(ui, Some(Icon::Array), "ARRAY", "CTRL+SHIFT+D", matches!(p.last, Some(Last::Array { .. })), TEXT2(), "Array (Blender's, Ctrl + Shift + D): the object repeated along an axis or round it, live; an edit on any copy is made on the source, so every copy follows; middle drag: the count").clicked() {
+        p.array();
+    }
+    if card(ui, Some(Icon::Mirror), "MIRROR", "OBJECT · ALT+M", false, TEXT2(), "Mirror (Alt + M): the picked object made symmetric across its X").clicked() {
+        p.mirror();
+    }
+}
+
 fn poly_rail(ui: &mut Ui, st: &mut AppState) {
     use crate::poly::{PolyShape, PullKind};
     section_small(ui, "CREATE");
@@ -1015,10 +1352,14 @@ fn sdf_rail(ui: &mut Ui, st: &mut AppState) {
                 let r = icon_btn(ui, prim_icon(*k), false, &tip, w);
                 key_hint(ui, &r, key);
                 if r.clicked() {
-                    st.sdf_add(*k);
+                    st.sdf_arm_or_add(*k);
                 }
             }
         });
+    }
+    // a 2D profile drawn, then extruded or revolved (`sdf_profile.rs`)
+    if card(ui, Some(Icon::SdfProfile), "PROFILE", "DRAW · EXTRUDE · REVOLVE · L", st.sdf_profile.is_some(), accent(), "Profile (L): click its points on a face or the plane facing the view, then Extrude or Revolve").clicked() {
+        st.arm_sdf_profile();
     }
     divider(ui);
     let picked = st.sdf_picked().and_then(|(f, n)| crate::sdf::scene_of(f).and_then(|s| s.node(n)).map(|nd| nd.combine.mode));
@@ -1046,28 +1387,63 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     let g = ui.painter().layout_no_wrap(format!("{} shape{} · {} triangles{}", list.len(), if list.len() > 1 { "s" } else { "" }, tris, if fine { "" } else { " · meshing…" }), regular(12.0), TEXT2());
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
     ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
-    section(ui, "Shapes");
     let picked = st.sdf_sel.filter(|(id, _)| *id == f.id).map(|(_, n)| n);
-    // the same rows as the Sub Outliner's (`common::Item`): on / off, the
-    // marker, the right-click menu
-    let marker = st.item_marker(f.id);
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        for (k, n) in list.iter().enumerate() {
-            if k == marker {
-                history_marker_line(ui);
+    // a Cube's corners, edges or faces worked on: only their rows (a short
+    // strip, as Poly's component cards; the object's list and the shape's
+    // settings are in Object mode), so the strip stays clear of the view
+    if st.sdf_parts_mode() {
+        if let Some(nd) = picked.and_then(|n| scene.node(n)).cloned() {
+            if let Some(sh) = nd.shape().filter(|s| s.kind == PrimKind::Box).cloned() {
+                section(ui, &nd.name);
+                let live = sdf_cube_rows(ui, st, &sh);
+                if !any_down && !live && st.is_live() && st.sdf_drag.is_none() && st.sdf_part_drag.is_none() {
+                    st.end_live();
+                }
+                return;
             }
-            item_row(ui, st, crate::common::Item::Shape(f.id, *n));
+            if let Some(sh) = nd.shape().filter(|s| s.kind == PrimKind::Cylinder).cloned() {
+                section(ui, &nd.name);
+                let live = sdf_cyl_rows(ui, st, &sh);
+                if !any_down && !live && st.is_live() && st.sdf_part_drag.is_none() {
+                    st.end_live();
+                }
+                return;
+            }
+            if let Some(sh) = nd.shape().filter(|s| crate::sdf_pts::is_pts(s)).cloned() {
+                section(ui, &nd.name);
+                let live = sdf_pts_rows(ui, st, &sh);
+                if !any_down && !live && st.is_live() && st.sdf_part_drag.is_none() {
+                    st.end_live();
+                }
+                return;
+            }
         }
-    });
+    }
+    // the shapes' list is the Sub Outliner's alone (Romain 8 Dec.: "deux
+    // fois le panneau de sub"; both drew the same rows with the same ids, so
+    // a click on a row's eye was taken twice and undid itself)
     let Some(n) = picked else {
-        let g = ui.painter().layout_no_wrap("Click a shape (here or in the view) to edit it".to_string(), regular(11.5), TEXT2());
+        let g = ui.painter().layout_no_wrap("Click a shape (in the view or the Sub Outliner) to edit it".to_string(), regular(11.5), TEXT2());
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
         ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+        // the whole object: every shape mirrored or repeated (the common
+        // Mirror and Array, `sdf_rep.rs`)
+        if fold_section(ui, "Mirror and repeat", "sdf-rep") {
+            let live = sdf_rep_rows(ui, st);
+            if !any_down && !live && st.is_live() && st.drag.is_none() {
+                st.end_live();
+            }
+        }
         return;
     };
     let Some(nd) = scene.node(n).cloned() else { return };
     let Some(sh) = nd.shape().cloned() else { return };
+    // several shapes picked (`sdf_multi.rs`): what they share only
+    let all = st.sdf_all();
+    if all.len() > 1 {
+        sdf_many_rows(ui, st, &scene, &all, &nd);
+        return;
+    }
     section(ui, &nd.name);
     let mut mode_pick = segmented(ui, &[(CombineMode::Add, "Add", accent()), (CombineMode::Carve, "Carve", carve()), (CombineMode::Intersect, "Intersect", TEXT())], nd.combine.mode, 28.0);
     // Groove and Tongue (Forme SDF's): a line cut in, or raised, where the
@@ -1105,6 +1481,8 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
         PrimKind::Cylinder | PrimKind::Capsule => vec![("Diameter", 0), ("Height", 1)],
         PrimKind::Sphere => vec![("Diameter", 0)],
         PrimKind::Torus => vec![("Diameter", 0), ("Thickness", 2)],
+        // their own rows below (`sdf_pts.rs`)
+        PrimKind::Profile | PrimKind::Poly => vec![],
         _ => vec![("Size", 0)],
     };
     for (label, a) in rows {
@@ -1127,7 +1505,8 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     if matches!(sh.kind, PrimKind::Box | PrimKind::Cylinder) {
         let was = sh.round;
         let mut v = was;
-        if slider_row(ui, "Fillet", &mut v, 0.0..=50.0, 0.1, "mm").0 && (v - was).abs() > 1e-5 {
+        let label = if sh.kind == PrimKind::Box && !sh.edges.is_empty() { "Fillet (all edges)" } else { "Fillet" };
+        if slider_row(ui, label, &mut v, 0.0..=50.0, 0.1, "mm").0 && (v - was).abs() > 1e-5 {
             st.sdf_live_node("Fillet", |x| {
                 if let Some(s) = x.shape_mut() {
                     s.round = v;
@@ -1136,6 +1515,14 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             });
             live = true;
         }
+    }
+    // a Cube's own faces and edges (Face / Edge mode, `sdf_cage.rs`)
+    if sh.kind == PrimKind::Box {
+        live |= sdf_cube_rows(ui, st, &sh);
+    }
+    // a Profile's Extrude / Revolve, a Polyhedron's points (`sdf_pts.rs`)
+    if crate::sdf_pts::is_pts(&sh) {
+        live |= sdf_pts_shape_rows(ui, st, &sh);
     }
     // the blend's profile: round, or a flat chamfer between the shapes
     if nd.combine.blend > 0.0 {
@@ -1159,62 +1546,9 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     // mirror across the object's own planes, repeat round or along an axis
     // (Forme SDF's engine does both; the copies blend like the shape)
     if fold_section(ui, "Mirror and repeat", "sdf-rep") {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(egui::RichText::new("Mirror").font(regular(12.5)).color(LABEL()));
-            for (a, label) in ["X", "Y", "Z"].into_iter().enumerate() {
-                let on = [nd.mirror.x, nd.mirror.y, nd.mirror.z][a];
-                if chip(ui, None, label, on, &format!("Mirrored across the object's {label} plane")).clicked() {
-                    st.sdf_edit_node(&format!("Mirror {label}"), |x| match a {
-                        0 => x.mirror.x = !on,
-                        1 => x.mirror.y = !on,
-                        _ => x.mirror.z = !on,
-                    });
-                }
-            }
-        });
-        use forme_core::{Axis, Repeat};
-        let kind = match nd.repeat {
-            Repeat::None => 0,
-            Repeat::Radial { .. } => 1,
-            Repeat::Linear { .. } => 2,
-        };
-        if let Some(k) = segmented(ui, &[(0, "No repeat", TEXT()), (1, "Round", accent()), (2, "Along", accent())], kind, 26.0) {
-            let r = match k {
-                1 => Repeat::Radial { count: 6, axis: Axis::Y },
-                2 => Repeat::Linear { count: 3, step: glam::Vec3::new((sh.local_half_extents().x * 2.0 + 2.0).max(4.0), 0.0, 0.0) },
-                _ => Repeat::None,
-            };
-            st.sdf_edit_node("Repeat", |x| x.repeat = r);
-        }
-        match nd.repeat {
-            Repeat::Radial { count, axis } => {
-                let mut c = count as f32;
-                if slider_row(ui, "Copies", &mut c, 2.0..=48.0, 1.0, "").0 && c.round() as u32 != count {
-                    let c = c.round().max(2.0) as u32;
-                    st.sdf_live_node("Repeat", |x| x.repeat = Repeat::Radial { count: c, axis });
-                    live = true;
-                }
-                if let Some(ax) = segmented(ui, &[(Axis::X, "Round X", AXIS_X), (Axis::Y, "Round Y", AXIS_Y), (Axis::Z, "Round Z", AXIS_Z)], axis, 24.0) {
-                    st.sdf_edit_node("Repeat", |x| x.repeat = Repeat::Radial { count, axis: ax });
-                }
-            }
-            Repeat::Linear { count, step } => {
-                let mut c = count as f32;
-                if slider_row(ui, "Copies", &mut c, 2.0..=48.0, 1.0, "").0 && c.round() as u32 != count {
-                    let c = c.round().max(2.0) as u32;
-                    st.sdf_live_node("Repeat", |x| x.repeat = Repeat::Linear { count: c, step });
-                    live = true;
-                }
-                if let Some(s) = xyz_fields(ui, ["X", "Y", "Z"], step.to_array(), "") {
-                    st.sdf_live_node("Repeat", |x| x.repeat = Repeat::Linear { count, step: glam::Vec3::from(s) });
-                    live = true;
-                }
-            }
-            Repeat::None => {}
-        }
+        live |= sdf_rep_rows(ui, st);
     }
-    if !any_down && !live && st.is_live() && st.sdf_drag.is_none() {
+    if !any_down && !live && st.is_live() && st.sdf_drag.is_none() && st.sdf_part_drag.is_none() {
         st.end_live();
     }
     ui.add_space(4.0);
@@ -1228,6 +1562,692 @@ fn sdf_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             }
         }
     });
+}
+
+/// A Profile's rows in Object mode: Extrude or Revolve, its thickness or
+/// the side its axis is on, the round of its edges; a Polyhedron's: its
+/// counts, the round, back to a block. True while a slider is live.
+fn sdf_pts_shape_rows(ui: &mut Ui, st: &mut AppState, sh: &forme_core::Shape) -> bool {
+    use forme_core::{PrimKind, ProfileMode};
+    let note = |ui: &mut Ui, txt: &str| {
+        let g = ui.painter().layout_no_wrap(txt.to_string(), regular(11.5), TEXT2());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+    };
+    let mut live = false;
+    let edge_round = |ui: &mut Ui, st: &mut AppState, live: &mut bool| {
+        let mut v = sh.round;
+        if slider_row(ui, "Edge round", &mut v, 0.0..=20.0, 0.05, "mm").0 && (v - sh.round).abs() > 1e-5 {
+            st.sdf_live_node("Edge round", |x| {
+                if let Some(s) = x.shape_mut() {
+                    s.round = v;
+                }
+            });
+            *live = true;
+        }
+    };
+    if sh.kind == PrimKind::Profile {
+        let Some(pr) = sh.profile.as_ref() else { return false };
+        let hp = pr.hull_points();
+        let (lo, hi) = hp.iter().fold((f32::MAX, f32::MIN), |(lo, hi), q| (lo.min(q.x), hi.max(q.x)));
+        // shifts the points along X (the transform takes the opposite way,
+        // so the outline stays where it is)
+        let shift_edit = |st: &mut AppState, label: &str, m: ProfileMode, dx: f32| {
+            st.sdf_edit_node(label, move |x| {
+                if let Some(p) = x.shape_mut().and_then(|s| s.profile.as_mut()) {
+                    p.mode = m;
+                    for q in p.points.iter_mut() {
+                        q.pos.x -= dx;
+                    }
+                }
+                x.transform.pos += x.transform.rot * (glam::Vec3::X * dx * x.transform.scale);
+            });
+        };
+        if let Some(m) = segmented(ui, &[(ProfileMode::Extrude, "Extrude", accent()), (ProfileMode::Revolve, "Revolve", accent())], pr.mode, 28.0) {
+            if m != pr.mode {
+                // revolved round its left side, the lathe's way
+                let dx = if m == ProfileMode::Revolve { lo } else { 0.0 };
+                shift_edit(st, if m == ProfileMode::Revolve { "Revolve profile" } else { "Extrude profile" }, m, dx);
+            }
+        }
+        match pr.mode {
+            ProfileMode::Extrude => {
+                let was = sh.size.z * 2.0;
+                let mut v = was;
+                if slider_row(ui, "Thickness", &mut v, 0.2..=500.0, 0.1, "mm").0 && (v - was).abs() > 1e-5 {
+                    st.sdf_live_node("Thickness", |x| {
+                        if let Some(s) = x.shape_mut() {
+                            s.size.z = v * 0.5;
+                        }
+                    });
+                    live = true;
+                }
+            }
+            ProfileMode::Revolve => {
+                let side = if lo.abs() < 1e-3 { 0 } else if hi.abs() < 1e-3 { 2 } else if (lo + hi).abs() < 1e-3 { 1 } else { 3 };
+                if let Some(k) = ui.push_id("profile-axis", |ui| segmented(ui, &[(0, "Axis left", accent()), (1, "Centre", accent()), (2, "Right", accent())], side, 26.0)).inner {
+                    let dx = match k {
+                        0 => lo,
+                        2 => hi,
+                        _ => (lo + hi) * 0.5,
+                    };
+                    if dx.abs() > 1e-5 {
+                        shift_edit(st, "Profile axis", ProfileMode::Revolve, dx);
+                    }
+                }
+            }
+        }
+        edge_round(ui, st, &mut live);
+        note(ui, &format!("{} points", pr.points.len()));
+        note(ui, "1: move them, round or curve their corners");
+    } else {
+        let h = crate::sdf_pts::hull_of(sh);
+        let (nv, nf) = h.as_ref().map(|h| (h.vertices().len(), h.faces.len())).unwrap_or((0, 0));
+        edge_round(ui, st, &mut live);
+        note(ui, &format!("{nv} points · {nf} faces"));
+        note(ui, "1 2 3: its points, edges, faces");
+        if secondary_btn(ui, "Back to a block", 120.0).clicked() {
+            let (lo, hi) = sh.points.iter().fold((glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+            let (c, half) = ((lo + hi) * 0.5, ((hi - lo) * 0.5).max(glam::Vec3::splat(0.5)));
+            st.sdf_edit_node("Polyhedron back to a block", move |x| {
+                if let Some(s) = x.shape_mut() {
+                    s.points = forme_core::poly::cube_points(1.0).into_iter().map(|q| c + q * half).collect();
+                }
+            });
+        }
+    }
+    live
+}
+
+/// Several shapes of one SDF object picked (Romain 12 Dec., 11 h 55:
+/// "Plusieurs formes prises en même temps dans un objet SDF"): their names,
+/// then what is set on all of them at once (Add / Carve / Intersect, the
+/// blend and its profile, Mirror and repeat), Duplicate and Delete.
+fn sdf_many_rows(ui: &mut Ui, st: &mut AppState, scene: &forme_core::Scene, all: &[(FeatureId, forme_core::NodeId)], lead: &forme_core::Node) {
+    use forme_core::CombineMode;
+    let any_down = ui.input(|i| i.pointer.any_down());
+    let top = ui.cursor().min;
+    section(ui, &format!("{} shapes", all.len()));
+    crate::scope::mark(ui.ctx(), Rect::from_min_size(top, vec2(ui.available_width(), 22.0)), "SDF shapes picked");
+    let names: Vec<String> = all.iter().filter_map(|(_, n)| scene.node(*n).map(|x| x.name.clone())).collect();
+    let line = names.join(" · ");
+    let g = ui.painter().layout(line, regular(11.5), TEXT2(), ui.available_width());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y + 4.0), Sense::hover());
+    ui.painter().galley(pos2(r.min.x, r.min.y + 2.0), g, TEXT2());
+    // the lead's values shown; a change goes to all of them
+    let same = all.iter().all(|(_, n)| scene.node(*n).map(|x| x.combine.mode == lead.combine.mode).unwrap_or(true));
+    let shown = if same { lead.combine.mode } else { CombineMode::Groove };
+    if let Some(m) = segmented(ui, &[(CombineMode::Add, "Add", accent()), (CombineMode::Carve, "Carve", carve()), (CombineMode::Intersect, "Intersect", TEXT())], shown, 28.0) {
+        st.sdf.mode = m;
+        st.sdf_edit_node(&format!("Make {} shapes {}", all.len(), m.label()), |x| x.combine.mode = m);
+    }
+    let mut live = false;
+    let mut b = lead.combine.blend;
+    if slider_row(ui, "Blend", &mut b, 0.0..=30.0, 0.1, "mm").0 && (b - lead.combine.blend).abs() > 1e-5 {
+        st.sdf_live_node("Blend", |x| x.combine.blend = b);
+        live = true;
+    }
+    if lead.combine.blend > 0.0 {
+        use forme_core::BlendKind;
+        if let Some(k) = segmented(ui, &[(BlendKind::Smooth, "Round blend", accent()), (BlendKind::Chamfer, "Chamfer blend", accent())], lead.combine.kind, 26.0) {
+            st.sdf_edit_node("Blend kind", |x| x.combine.kind = k);
+        }
+    }
+    if fold_section(ui, "Mirror and repeat", "sdf-rep") {
+        live |= sdf_rep_rows(ui, st);
+    }
+    let g = ui.painter().layout_no_wrap("W E R: all of them about their middle · Shift / Ctrl + click".to_string(), regular(11.0), TEXT2());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+    if !any_down && !live && st.is_live() && st.sdf_drag.is_none() && st.sdf_part_drag.is_none() {
+        st.end_live();
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if secondary_btn(ui, "Duplicate", 96.0).clicked() {
+            st.sdf_duplicate();
+        }
+        if secondary_btn(ui, &format!("Delete {}", all.len()), 96.0).clicked() {
+            st.sdf_delete();
+        }
+    });
+}
+
+/// A Profile's or a Polyhedron's picked parts (Vertex, Edge, Face mode):
+/// the lead point's place, a Profile corner's kind and size, a
+/// Polyhedron's corner cut or edge chamfered. True while a field is live.
+fn sdf_pts_rows(ui: &mut Ui, st: &mut AppState, sh: &forme_core::Shape) -> bool {
+    use forme_core::poly::{self, Hull};
+    use forme_core::PrimKind;
+    let note = |ui: &mut Ui, txt: &str| {
+        let g = ui.painter().layout_no_wrap(txt.to_string(), regular(11.5), TEXT2());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+    };
+    let mut live = false;
+    let picked_note = |n: usize, what: &str| if n > 1 { format!("{n} {what}s") } else { format!("1 {what}") };
+    if sh.kind == PrimKind::Profile {
+        let Some(pr) = sh.profile.as_ref() else { return false };
+        if st.sel_mode != SelMode::Vertex {
+            note(ui, "A profile is edited by its points: 1");
+            return false;
+        }
+        let Some(i) = st.sdf_vert().filter(|i| *i < pr.points.len()) else {
+            note(ui, "Click its points (Shift: more) · drag one: move · Ctrl + drag: fillet");
+            return false;
+        };
+        let q = pr.points[i];
+        section(ui, &if st.sdf_verts.len() > 1 { format!("{} · point {} leads", picked_note(st.sdf_verts.len(), "point"), i + 1) } else { format!("Point {}", i + 1) });
+        if let Some(v) = xyz_fields(ui, ["X", "Y", "Z"], [q.pos.x, q.pos.y, 0.0], "") {
+            let d = glam::Vec2::new(v[0], v[1]) - q.pos;
+            let picked = st.sdf_verts.clone();
+            live |= st.sdf_pts_edit("Move points", true, |s| {
+                crate::sdf_pts::move_points(s, &picked, |p| p + glam::Vec3::new(d.x, d.y, 0.0));
+                true
+            });
+        }
+        // its corner: sharp, rounded, cut straight, or a curve point
+        let kind = if q.smooth { 3 } else if q.radius > 0.0 { 1 } else if q.radius < 0.0 { 2 } else { 0 };
+        if let Some(k) = segmented(ui, &[(0, "Sharp", accent()), (1, "Fillet", accent()), (2, "Chamfer", accent()), (3, "Curve", accent())], kind, 26.0) {
+            let picked = st.sdf_verts.clone();
+            let size = if q.radius != 0.0 { q.radius.abs() } else { 2.0 };
+            st.sdf_pts_edit("Corner kind", false, |s| {
+                if let Some(p) = s.profile.as_mut() {
+                    for j in &picked {
+                        if let Some(x) = p.points.get_mut(*j) {
+                            x.smooth = k == 3;
+                            x.radius = match k {
+                                1 => size,
+                                2 => -size,
+                                _ => 0.0,
+                            };
+                        }
+                    }
+                }
+                true
+            });
+        }
+        if q.radius != 0.0 {
+            let was = q.radius.abs();
+            let mut v = was;
+            if slider_row(ui, "Size", &mut v, 0.0..=100.0, 0.05, "mm").0 && (v - was).abs() > 1e-5 {
+                let picked = st.sdf_verts.clone();
+                let sign = q.radius.signum();
+                live |= st.sdf_pts_edit("Corner size", true, |s| {
+                    if let Some(p) = s.profile.as_mut() {
+                        for j in &picked {
+                            if let Some(x) = p.points.get_mut(*j) {
+                                if !x.smooth {
+                                    x.radius = v * sign;
+                                }
+                            }
+                        }
+                    }
+                    true
+                });
+            }
+        }
+        ui.horizontal(|ui| {
+            if secondary_btn(ui, "Add point after", 120.0).clicked() {
+                let n = pr.points.len();
+                let mid = (pr.points[i].pos + pr.points[(i + 1) % n].pos) * 0.5;
+                if st.sdf_pts_edit("Add point", false, |s| {
+                    if let Some(p) = s.profile.as_mut() {
+                        p.points.insert(i + 1, forme_core::ProfilePoint::new(mid));
+                    }
+                    true
+                }) {
+                    st.sdf_verts = vec![i + 1];
+                }
+            }
+            if secondary_btn(ui, "Delete point", 104.0).clicked() {
+                let mut picked = st.sdf_verts.clone();
+                picked.sort_unstable();
+                picked.dedup();
+                if pr.points.len() - picked.len() < 3 {
+                    st.toast("A profile keeps three points at least", true);
+                } else if st.sdf_pts_edit("Delete points", false, |s| {
+                    if let Some(p) = s.profile.as_mut() {
+                        for j in picked.iter().rev() {
+                            if *j < p.points.len() {
+                                p.points.remove(*j);
+                            }
+                        }
+                    }
+                    true
+                }) {
+                    st.sdf_verts.clear();
+                }
+            }
+        });
+        return live;
+    }
+    // a Polyhedron
+    let Some(h) = crate::sdf_pts::hull_of(sh) else { return false };
+    let shortest = |i: usize| h.edges.iter().filter(|e| e.contains(&i)).map(|e| sh.points[e[0]].distance(sh.points[e[1]])).fold(f32::MAX, f32::min);
+    match st.sel_mode {
+        SelMode::Vertex => {
+            let Some(i) = st.sdf_vert().filter(|i| *i < sh.points.len()) else {
+                note(ui, "Click its points (Shift: more) · drag one: move it");
+                return false;
+            };
+            section(ui, &if st.sdf_verts.len() > 1 { format!("{} · point {} leads", picked_note(st.sdf_verts.len(), "point"), i + 1) } else { format!("Point {}", i + 1) });
+            let q = sh.points[i];
+            if let Some(v) = xyz_fields(ui, ["X", "Y", "Z"], q.to_array(), "") {
+                let d = glam::Vec3::from(v) - q;
+                let picked = st.sdf_verts.clone();
+                live |= st.sdf_pts_edit("Move points", true, |s| {
+                    crate::sdf_pts::move_points(s, &picked, |p| p + d);
+                    true
+                });
+            }
+            ui.horizontal(|ui| {
+                if secondary_btn(ui, "Cut corner", 96.0).clicked() {
+                    let t = shortest(i) * 0.25;
+                    if st.sdf_pts_edit("Cut corner", false, |s| match poly::cut_corner(&s.points, i, t) {
+                        Some(p) => {
+                            s.points = p;
+                            true
+                        }
+                        None => false,
+                    }) {
+                        st.sdf_verts.clear();
+                    } else {
+                        st.toast("This corner cannot be cut (64 points at most)", true);
+                    }
+                }
+                if secondary_btn(ui, "Delete point", 104.0).clicked() {
+                    let mut picked = st.sdf_verts.clone();
+                    picked.sort_unstable();
+                    picked.dedup();
+                    if st.sdf_pts_edit("Delete points", false, |s| {
+                        for j in picked.iter().rev() {
+                            if *j < s.points.len() {
+                                s.points.remove(*j);
+                            }
+                        }
+                        s.points.len() >= 4
+                    }) {
+                        st.sdf_verts.clear();
+                    }
+                }
+            });
+        }
+        SelMode::Edge => {
+            let Some(k) = st.sdf_edge() else {
+                note(ui, "Click its edges (Shift: more) · drag one: move it");
+                return false;
+            };
+            let e = Hull::edge_of_key(k);
+            if e[1] >= sh.points.len() {
+                return false;
+            }
+            section(ui, &if st.sdf_edges.len() > 1 { picked_note(st.sdf_edges.len(), "edge") } else { "Edge".to_string() });
+            note(ui, &format!("Length {} mm · arrows: move it", fmt_mm(sh.points[e[0]].distance(sh.points[e[1]]))));
+            if secondary_btn(ui, "Chamfer edge", 110.0).clicked() {
+                let t = shortest(e[0]).min(shortest(e[1])) * 0.25;
+                if st.sdf_pts_edit("Chamfer edge", false, |s| match poly::chamfer_edge(&s.points, e, t) {
+                    Some(p) => {
+                        s.points = p;
+                        true
+                    }
+                    None => false,
+                }) {
+                    st.sdf_edges.clear();
+                } else {
+                    st.toast("This edge cannot be chamfered (64 points at most)", true);
+                }
+            }
+        }
+        _ => {
+            let Some(f) = st.sdf_face().and_then(|k| h.face_by_key(k)) else {
+                note(ui, "Click its faces (Shift: more)");
+                return false;
+            };
+            section(ui, &if st.sdf_faces.len() > 1 { picked_note(st.sdf_faces.len(), "face") } else { format!("Face · {} points", h.faces[f].len()) });
+            note(ui, "Arrow: along its normal · square: scale it in its plane");
+        }
+    }
+    live
+}
+
+/// Mirror and repeat of the SDF shapes worked on (the picked one, else
+/// every shape of the object): the Mirror bar's axes, the Array's kind,
+/// count, step or axis. True while a slider is live.
+fn sdf_rep_rows(ui: &mut Ui, st: &mut AppState) -> bool {
+    use forme_core::{Axis, Repeat};
+    let mut live = false;
+    let Some(on) = st.sdf_mirror_axes() else { return false };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(egui::RichText::new("Mirror").font(regular(12.5)).color(LABEL()));
+        for (a, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+            if chip(ui, None, label, on[a], &format!("Mirrored across the object's {label} plane (Alt + M; the Mirror bar)")).clicked() {
+                st.sdf_toggle_mirror(a);
+            }
+        }
+    });
+    let rep = st.sdf_repeat().unwrap_or(Repeat::None);
+    let kind = match rep {
+        Repeat::None => 0,
+        Repeat::Radial { .. } => 1,
+        Repeat::Linear { .. } => 2,
+    };
+    if let Some(k) = segmented(ui, &[(0, "No array", TEXT()), (1, "Round", accent()), (2, "Along", accent())], kind, 26.0) {
+        if k == 2 && kind != 2 {
+            st.sdf_array();
+        } else if k != kind {
+            st.sdf_set_repeat("Array", false, if k == 1 { Repeat::Radial { count: 6, axis: Axis::Y } } else { Repeat::None });
+        }
+    }
+    match rep {
+        Repeat::Radial { count, axis } => {
+            let mut c = count as f32;
+            if slider_row(ui, "Count", &mut c, 2.0..=48.0, 1.0, "").0 && c.round() as u32 != count {
+                st.sdf_set_repeat("Array", true, Repeat::Radial { count: c.round().max(2.0) as u32, axis });
+                live = true;
+            }
+            if let Some(ax) = segmented(ui, &[(Axis::X, "Round X", AXIS_X), (Axis::Y, "Round Y", AXIS_Y), (Axis::Z, "Round Z", AXIS_Z)], axis, 24.0) {
+                st.sdf_set_repeat("Array", false, Repeat::Radial { count, axis: ax });
+            }
+        }
+        Repeat::Linear { count, step } => {
+            let mut c = count as f32;
+            if slider_row(ui, "Count", &mut c, 2.0..=48.0, 1.0, "").0 && c.round() as u32 != count {
+                st.sdf_set_repeat("Array", true, Repeat::Linear { count: c.round().max(2.0) as u32, step });
+                live = true;
+            }
+            if let Some(s) = xyz_fields(ui, ["X", "Y", "Z"], step.to_array(), "") {
+                st.sdf_set_repeat("Array", true, Repeat::Linear { count, step: glam::Vec3::from(s) });
+                live = true;
+            }
+        }
+        Repeat::None => {}
+    }
+    live
+}
+
+/// The picked Cylinder's faces (Face mode) or rims (Edge mode): its
+/// height and radii, a rim's Bevel / Chamfer. True while a slider is live.
+fn sdf_cyl_rows(ui: &mut Ui, st: &mut AppState, sh: &forme_core::Shape) -> bool {
+    use crate::sdf_cyl::{radii, set_radii, FACE_NAMES, RIM_NAMES};
+    let note = |ui: &mut Ui, txt: &str| {
+        let g = ui.painter().layout_no_wrap(txt.to_string(), regular(11.5), TEXT2());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+    };
+    let mut live = false;
+    match st.sel_mode {
+        SelMode::Face => {
+            let Some(f) = st.sdf_face().filter(|f| *f < 3) else {
+                note(ui, "Click the Cylinder's Top, Bottom or Side in the view (Shift: more)");
+                return false;
+            };
+            let n = st.sdf_faces.len();
+            section(ui, &if n > 1 { format!("{n} faces · {} leads", FACE_NAMES[f]) } else { format!("Face · {}", FACE_NAMES[f]) });
+            let (rb, rt) = radii(sh);
+            let mut h = sh.size.y * 2.0;
+            if slider_row(ui, "Height", &mut h, 0.5..=500.0, 0.1, "mm").0 && (h - sh.size.y * 2.0).abs() > 1e-4 {
+                // the cap picked moves, the other stays (both: about the middle)
+                let dh = h * 0.5 - sh.size.y;
+                let top = st.sdf_faces.contains(&0);
+                let bottom = st.sdf_faces.contains(&1);
+                let shift = match (top, bottom) {
+                    (true, false) => dh,
+                    (false, true) => -dh,
+                    _ => 0.0,
+                };
+                live |= st.sdf_cyl_edit("Cylinder height", true, |s, x| {
+                    s.size.y = h * 0.5;
+                    x.pos += x.rot * (glam::Vec3::Y * shift * x.scale);
+                });
+            }
+            let mut d = rt * 2.0;
+            if slider_row(ui, "Top Ø", &mut d, 0.2..=500.0, 0.1, "mm").0 && (d - rt * 2.0).abs() > 1e-4 {
+                live |= st.sdf_cyl_edit("Top diameter", true, |s, _| set_radii(s, rb, d * 0.5));
+            }
+            let mut d = rb * 2.0;
+            if slider_row(ui, "Bottom Ø", &mut d, 0.2..=500.0, 0.1, "mm").0 && (d - rb * 2.0).abs() > 1e-4 {
+                live |= st.sdf_cyl_edit("Bottom diameter", true, |s, _| set_radii(s, d * 0.5, rt));
+            }
+            if sh.taper != 0.0 && secondary_btn(ui, "Straight again", 110.0).clicked() {
+                st.sdf_cyl_edit("Straight cylinder", false, |s, _| s.taper = 0.0);
+            }
+            note(ui, "Cap: arrow moves, square scales · Side: radius");
+        }
+        SelMode::Edge => {
+            let Some(e) = st.sdf_edge().filter(|e| *e < 2) else {
+                note(ui, "Drag a rim to bevel it, or click it (Shift: both)");
+                return false;
+            };
+            let all: Vec<usize> = st.sdf_edges.iter().copied().filter(|e| *e < 2).collect();
+            section(ui, &if all.len() > 1 { "Both rims".to_string() } else { format!("Edge · {}", RIM_NAMES[e]) });
+            let r = sh.edge_radius(e);
+            let chamfer = if r != 0.0 { r < 0.0 } else { st.sdf_chamfer };
+            if let Some(k) = segmented(ui, &[(false, "Bevel", accent()), (true, "Chamfer", accent())], chamfer, 26.0) {
+                st.sdf_chamfer = k;
+                let all = all.clone();
+                st.sdf_cyl_edit(if k { "Chamfer rim" } else { "Bevel rim" }, false, |s, _| {
+                    for g in &all {
+                        let v = s.edge_radius(*g).abs();
+                        s.set_edge(*g, if k { -v } else { v });
+                    }
+                });
+            }
+            let max = crate::sdf_cyl::rim_max(sh, e);
+            let mut v = r.abs();
+            if slider_row(ui, "Size", &mut v, 0.0..=max.max(0.1), 0.1, "mm").0 && (v - r.abs()).abs() > 1e-5 {
+                let all = all.clone();
+                live |= st.sdf_cyl_edit(if chamfer { "Chamfer rim" } else { "Bevel rim" }, true, |s, _| {
+                    for g in &all {
+                        let v = v.min(crate::sdf_cyl::rim_max(s, *g));
+                        s.set_edge(*g, if chamfer { -v } else { v });
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                if secondary_btn(ui, "Same on both", 100.0).clicked() {
+                    st.sdf_cyl_edit("Same on both rims", false, |s, _| {
+                        s.set_edge(0, r);
+                        s.set_edge(1, r);
+                    });
+                }
+                if secondary_btn(ui, "Sharp", 70.0).clicked() {
+                    let all = all.clone();
+                    st.sdf_cyl_edit("Sharp rim", false, |s, _| {
+                        for g in &all {
+                            s.set_edge(*g, 0.0);
+                        }
+                    });
+                }
+            });
+        }
+        _ => note(ui, "A Cylinder has no corners: its faces (3) and rims (2)"),
+    }
+    live
+}
+
+/// The picked Cube's face (Face mode) or edge (Edge mode): its values, and
+/// in Object mode a line saying where they are. True while a slider is live.
+fn sdf_cube_rows(ui: &mut Ui, st: &mut AppState, sh: &forme_core::Shape) -> bool {
+    use forme_core::cage;
+    let mut live = false;
+    let pl = crate::sdf_cage::planes_of(sh);
+    let c = sh.cage.unwrap_or_default();
+    let note = |ui: &mut Ui, txt: &str| {
+        let g = ui.painter().layout_no_wrap(txt.to_string(), regular(11.5), TEXT2());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y * 0.5), g, TEXT2());
+    };
+    // the Knife's loops, in every mode of the Cube's parts
+    let loops = |ui: &mut Ui, st: &mut AppState| {
+        ui.horizontal(|ui| {
+            if secondary_btn(ui, if st.sdf_knife { "Knife on (K)" } else { "Knife (K)" }, 96.0).clicked() {
+                if st.sdf_knife {
+                    st.end_sdf_knife();
+                } else {
+                    st.arm_sdf_knife();
+                }
+            }
+            let n: usize = c.cuts.n.iter().map(|x| *x as usize).sum();
+            if n > 0 && secondary_btn(ui, &format!("Remove {n} loop{}", if n == 1 { "" } else { "s" }), 116.0).clicked() {
+                st.sdf_remove_loops();
+            }
+        });
+    };
+    if st.sel_mode == SelMode::Face {
+        if let Some(x) = st.sdf_extrude.clone() {
+            let n = x.parts.len();
+            section(ui, &if n > 1 { format!("Extrude · {n} blocks") } else { "Extrude".to_string() });
+            let (lo, hi) = c.extents(sh.size);
+            let reach = (hi - lo).max_element().max(10.0);
+            let mut v = x.depth;
+            if slider_row(ui, "Depth", &mut v, -reach..=reach, 0.5, "mm").0 && (v - x.depth).abs() > 1e-5 {
+                st.set_sdf_extrude_depth(v, true);
+                live = true;
+            }
+            note(ui, "Out: a block · in: a pocket · Ctrl + E: again");
+            if secondary_btn(ui, "Done", 70.0).clicked() {
+                st.sdf_extrude = None;
+            }
+            return live;
+        }
+        if st.sdf_face().is_none() && !st.sdf_cells.is_empty() {
+            let n = st.sdf_cells.len();
+            section(ui, &if n > 1 { format!("{n} regions") } else { "Region".to_string() });
+            if secondary_btn(ui, "Extrude (Ctrl + E)", 140.0).clicked() {
+                st.sdf_extrude_picked();
+            }
+            loops(ui, st);
+            return false;
+        }
+    }
+    match st.sel_mode {
+        SelMode::Face => {
+            let Some(f) = st.sdf_face() else {
+                note(ui, "Click one of the Cube's faces in the view (Shift: more)");
+                loops(ui, st);
+                return false;
+            };
+            let all = st.sdf_faces.clone();
+            let title = if all.len() > 1 { format!("{} faces · {} leads", all.len(), cage::FACE_NAMES[f]) } else { format!("Face · {}", cage::FACE_NAMES[f]) };
+            section(ui, &title);
+            let reach = sh.size[f / 2] * 2.0;
+            let mut v = c.moves[f];
+            if slider_row(ui, if all.len() > 1 { "Move" } else { ["Move X", "Move X", "Move Y", "Move Y", "Move Z", "Move Z"][f] }, &mut v, -reach..=reach, 0.1, "mm").0 && (v - c.moves[f]).abs() > 1e-5 {
+                // every picked face by as much as the lead one
+                let dv = v - c.moves[f];
+                live |= st.sdf_cube_edit(if all.len() > 1 { "Move faces" } else { "Move face" }, true, |s| {
+                    let mut k = s.cage.unwrap_or_default();
+                    for g in &all {
+                        k.moves[*g] += dv;
+                    }
+                    s.cage = Some(k);
+                });
+            }
+            let mut sc = c.scales[f] * 100.0;
+            if slider_row(ui, "Scale", &mut sc, 5.0..=400.0, 1.0, "%").0 && (sc - c.scales[f] * 100.0).abs() > 1e-3 {
+                live |= st.sdf_cube_edit(if all.len() > 1 { "Scale faces" } else { "Scale face" }, true, |s| {
+                    let mut k = s.cage.unwrap_or_default();
+                    for g in &all {
+                        k.scales[*g] = sc / 100.0;
+                    }
+                    s.cage = Some(k);
+                });
+            }
+            ui.horizontal(|ui| {
+                if secondary_btn(ui, if all.len() > 1 { "Reset faces" } else { "Reset face" }, 96.0).clicked() {
+                    st.sdf_cube_edit("Reset face", false, |s| {
+                        let mut k = s.cage.unwrap_or_default();
+                        for g in &all {
+                            k.moves[*g] = 0.0;
+                            k.scales[*g] = 1.0;
+                        }
+                        s.cage = Some(k);
+                    });
+                }
+                if sh.cage.is_some() && secondary_btn(ui, "Back to a box", 110.0).clicked() {
+                    st.sdf_cube_edit("Back to a box", false, |s| s.cage = None);
+                }
+            });
+            ui.horizontal(|ui| {
+                if secondary_btn(ui, "Extrude (Ctrl + E)", 140.0).clicked() {
+                    st.sdf_extrude_picked();
+                }
+            });
+            loops(ui, st);
+        }
+        SelMode::Vertex => {
+            let Some(cn) = st.sdf_vert() else {
+                note(ui, "Click one of the Cube's corners in the view (Shift: more)");
+                return false;
+            };
+            let n = st.sdf_verts.len();
+            section(ui, &if n > 1 { format!("{n} corners") } else { "Corner".to_string() });
+            let fs = crate::sdf_cage::corner_faces(cn);
+            note(ui, &format!("Its faces: {}, {}, {}", cage::FACE_NAMES[fs[0]], cage::FACE_NAMES[fs[1]], cage::FACE_NAMES[fs[2]]));
+            if sh.cage.is_some() && secondary_btn(ui, "Back to a box", 110.0).clicked() {
+                st.sdf_cube_edit("Back to a box", false, |s| s.cage = None);
+            }
+        }
+        SelMode::Edge => {
+            let Some(e) = st.sdf_edge() else {
+                note(ui, "Drag an edge to bevel it, or click it (Shift: more)");
+                return false;
+            };
+            let all = st.sdf_edges.clone();
+            section(ui, &if all.len() > 1 { format!("{} edges", all.len()) } else { format!("Edge · {}", cage::edge_name(e)) });
+            let r = sh.edge_radius(e);
+            let chamfer = if r != 0.0 { r < 0.0 } else { st.sdf_chamfer };
+            if let Some(k) = segmented(ui, &[(false, "Bevel", accent()), (true, "Chamfer", accent())], chamfer, 26.0) {
+                st.sdf_chamfer = k;
+                st.sdf_cube_edit(if k { "Chamfer edge" } else { "Bevel edge" }, false, |s| {
+                    for g in &all {
+                        let v = s.edge_radius(*g).abs();
+                        s.set_edge(*g, if k { -v } else { v });
+                    }
+                });
+            }
+            let max = all.iter().map(|g| cage::edge_max(&pl, *g)).fold(f32::MAX, f32::min);
+            let mut v = r.abs().min(max);
+            if slider_row(ui, "Size", &mut v, 0.0..=max.max(0.1), 0.1, "mm").0 && (v - r.abs()).abs() > 1e-5 {
+                let v = v.min(max);
+                live |= st.sdf_cube_edit(if chamfer { "Chamfer edge" } else { "Bevel edge" }, true, |s| {
+                    for g in &all {
+                        s.set_edge(*g, if chamfer { -v } else { v });
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                if secondary_btn(ui, "Same on all 12", 120.0).clicked() {
+                    let v = if chamfer { -r.abs() } else { r.abs() };
+                    st.sdf_cube_edit("Same on all edges", false, |s| {
+                        for k in 0..12 {
+                            s.set_edge(k, v);
+                        }
+                    });
+                }
+                if secondary_btn(ui, "Sharp", 70.0).clicked() {
+                    st.sdf_cube_edit("Sharp edge", false, |s| {
+                        for g in &all {
+                            s.set_edge(*g, 0.0);
+                        }
+                    });
+                }
+            });
+            loops(ui, st);
+        }
+        _ => {
+            let edges = (0..12).filter(|k| sh.edge_radius(*k) != sh.round).count();
+            let faces = (0..6).filter(|k| c.moves[*k] != 0.0 || c.scales[*k] != 1.0).count();
+            let mut txt = "1: its corners · 2: its edges · 3: its faces".to_string();
+            if edges > 0 || faces > 0 {
+                txt = format!("{edges} edge{} of its own · {faces} face{} changed · {txt}", if edges == 1 { "" } else { "s" }, if faces == 1 { "" } else { "s" });
+            }
+            note(ui, &txt);
+        }
+    }
+    live
 }
 
 /// A small title in the rail.
@@ -1253,16 +2273,36 @@ fn rail(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 SelMode::Object => (Icon::Select, TEXT2()),
             };
             let sub = format!("{} · {}", m.label().to_uppercase(), m.key());
-            if card(ui, Some(icon), "SELECTION", &sub, select, color, "Select (Esc): what a click picks is set by the modes at the top (1 or F8 object, 2 or F9 vertex, 3 or F10 edge, 4 or F11 face)").clicked() {
-                st.select_tool();
+            let select = st.fpoly_editor().map(|p| !matches!(p.tool, crate::fpoly::state::Tool::Cut | crate::fpoly::state::Tool::Create(_))).unwrap_or(select);
+            if card(ui, Some(icon), "SELECTION", &sub, select, color, "Select (Esc): what a click picks is set by the modes at the top (1 or F9 vertex, 2 or F10 edge, 3 or F11 face, 4 or F8 object)").clicked() {
+                match poly_ed(st) {
+                    Some(p) => {
+                        p.place_cancel();
+                        p.end_cut();
+                        if matches!(p.tool, crate::fpoly::state::Tool::Cut | crate::fpoly::state::Tool::Create(_)) {
+                            p.tool = crate::fpoly::state::Tool::Select;
+                        }
+                    }
+                    None => st.select_tool(),
+                }
             }
             divider(ui);
             // tab_anim: the tab's own cards come in from the right
-            crate::tab_anim::enter(ui, vec2(14.0, 0.0), |ui| match st.workspace {
-                Workspace::Sculpt => sculpt_rail(ui, st),
-                Workspace::Poly => poly_rail(ui, st),
-                Workspace::Sdf => sdf_rail(ui, st),
-                Workspace::Forme => {
+            let shell = st.fpoly_editor().is_some();
+            // the tab's cards scroll when they do not fit above the
+            // materials island (the Poly tab's 15 cards, a short window):
+            // only then, so a rail that fits is drawn as it always was
+            let mat_h = ui.ctx().memory(|m| m.area_rect(Id::new("materials"))).map(|r| r.height()).unwrap_or(0.0);
+            let room = screen.max.y - EDGE - mat_h - 8.0 - 8.0 - ui.cursor().min.y;
+            let key = Id::new("rail-cards-h").with(st.workspace as i32).with(shell);
+            let need: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(0.0);
+            let scroll = need > room + 1.0 && room > 120.0;
+            let mut cards = |ui: &mut Ui| crate::tab_anim::enter(ui, vec2(14.0, 0.0), |ui| match st.workspace {
+                Workspace::Sculpt => marked(ui, "Sculpt tools", |ui| sculpt_rail(ui, st)),
+                Workspace::Poly if shell => marked(ui, "Poly tools", |ui| fpoly_rail(ui, st)),
+                Workspace::Poly => marked(ui, "Linked surface", |ui| poly_rail(ui, st)),
+                Workspace::Sdf => marked(ui, "SDF tools", |ui| sdf_rail(ui, st)),
+                Workspace::Forme => marked(ui, "Forme tools", |ui| {
                     let mode = st.mode;
                     let m = mode.label().to_uppercase();
                     for k in PRIMS {
@@ -1273,6 +2313,21 @@ fn rail(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                             st.arm(k);
                         }
                     }
+                    // the round primitives (18 Dec.): a row under the Cylinder
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let w = ((CARDS_W - 12.0 - 3.0 * 4.0) / 4.0).floor();
+                        for (k, tip) in [
+                            (PrimKind::Sphere, "Sphere: drag from its centre out, its radius; let go, it is made (Add: standing on the face; Sub, Intersect: its middle on it). Click: 20 mm"),
+                            (PrimKind::Capsule, "Capsule: a cylinder with two half spheres. Drag its radius from its centre, then its height. Click: 20 mm"),
+                            (PrimKind::Torus, "Torus: drag the ring's radius from its centre, then the tube's thickness (Sub: half sunk, a groove). Click: 20 mm"),
+                            (PrimKind::Cone, "Cone: drag its radius from its centre, then its height; its top radius in its window (0: a point, else a taper). Click: 20 mm"),
+                        ] {
+                            if icon_btn(ui, prim_icon(k), st.tool == Tool::Create(k), tip, w).clicked() {
+                                st.arm(k);
+                            }
+                        }
+                    });
                     let sk = PrimKind::Profile;
                     let tip = "Sketch (L): on a face or the ground, click the corners, click the first point (or Enter) to close, then pull it up or down";
                     if card(ui, Some(Icon::Sketch), "SKETCH", &format!("{m} · L"), st.tool == Tool::Create(sk), op_color(mode), tip).clicked() {
@@ -1329,6 +2384,21 @@ fn rail(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                             st.arm_cable();
                         }
                     }
+                    {
+                        let tip = "Text: click a face or the ground to place letters there, read from where the view is (a hole's or a face's centre catches it); added, carved (Sub) or intersected as the top bar says. Its string, font, letter height, depth and spacing in its window";
+                        let sub = format!("{} mm · {}", fmt_mm(st.text.size as f32), st.text.font.label().to_uppercase());
+                        if card(ui, Some(Icon::Sketch), "TEXT", &sub, st.tool == Tool::Text, op_color(mode), tip).clicked() {
+                            st.arm_text();
+                        }
+                    }
+                    {
+                        let tip = "Measure: hover to read a point, an edge's length or a circle's diameter, a face's area; click two points for the distance between them, its run along X, Y, Z, and between two flat faces their gap or angle. Corners, middles and centres catch the clicks (Ctrl: free). The measures stay drawn until cleared in its window";
+                        let n = st.measures.len();
+                        let sub = if n == 0 { "DISTANCE".to_string() } else { format!("{n} MEASURE{}", if n == 1 { "" } else { "S" }) };
+                        if card(ui, Some(Icon::Measure), "MEASURE", &sub, st.tool == Tool::Measure, MEASURE, tip).clicked() {
+                            st.arm_measure();
+                        }
+                    }
                     divider(ui);
                     for (k, icon, tip) in [
                         (PushKind::Inset, Icon::Inset, "Inset (I): a face's outline moved in (2 mm, on its surface when it is round), sized with its dot; its arrow raises or sinks it. Click a face, or pick a face (3) and press I"),
@@ -1350,18 +2420,24 @@ fn rail(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                         }
                     }
                     divider(ui);
-                    for (t, icon, name, key, tip) in [
+                    for (t, icon, name, k, tip) in [
                         (Tool::Knife, Icon::Knife, "KNIFE", "S", "Knife (S), like Maya's Multi-Cut: click points on the part's edges; each one after the first is joined to the one before across their face (flat or curved). Ctrl + click: a cut across the face; Ctrl + Shift + click: a loop round the part. Enter, Esc or a right click ends the cut"),
                         (Tool::Point, Icon::EdgePoint, "POINT", "J", "Point on edge (J): click on an edge to cut a point into it (the middle catches the pointer)"),
                     ] {
-                        if card(ui, Some(icon), name, &format!("EDGE · {key}"), st.tool == t, EDGE_SEL, tip).clicked() {
+                        if card(ui, Some(icon), name, &format!("EDGE · {k}"), st.tool == t, EDGE_SEL, tip).clicked() {
                             st.arm_knife(t);
                         }
                     }
-                    // (Duplicate, Ctrl + D, is in the selection's bar: its card made
-                    // room for the Cable's; the Library is in the top bar)
-                }
+                }),
             });
+            let h = if scroll {
+                egui::ScrollArea::vertical().id_salt("rail-cards").max_height(room).auto_shrink([false, true]).show(ui, |ui| ui.scope(|ui| cards(ui)).response.rect.height()).inner
+            } else {
+                ui.scope(|ui| cards(ui)).response.rect.height()
+            };
+            ui.ctx().data_mut(|d| d.insert_temp(key, h));
+            // (Duplicate, Ctrl + D, is in the selection's bar: its card made
+            // room for the Cable's; the Library is in the top bar)
         });
     });
 }
@@ -1423,7 +2499,8 @@ pub fn paint_sample(p: &egui::Painter, r: Rect, s: &crate::library::Sample, lit:
 /// samples as pictures (a click arms the place tool, a right click on a
 /// saved one deletes it), and the selection saved as a new sample.
 fn library_island(ctx: &egui::Context, st: &mut AppState) {
-    if !st.library.open {
+    // the Library places NURBS samples: the Forme tab's
+    if !st.library.open || st.workspace != Workspace::Forme {
         return;
     }
     let Some(rail) = ctx.memory(|m| m.area_rect(Id::new("rail"))) else { return };
@@ -1578,13 +2655,16 @@ fn materials_island_at(ctx: &egui::Context, st: &mut AppState, at: egui::Pos2, p
             }
             let cur = current_material(st);
             let (hr, _) = ui.allocate_exact_size(vec2(w, if big { 22.0 } else { 16.0 }), Sense::hover());
-            let (br, _) = ui.allocate_exact_size(vec2(w, br_h), Sense::hover());
-            let mats = &materials::MATERIALS;
-            let n = mats.len();
-            let gap = (w - 4.0 - bs * n as f32) / (n - 1) as f32;
+            // the built-in balls in a row, the document's own in rows under them
+            const ROW: usize = materials::MATERIALS.len();
+            let n = materials::count(&st.doc);
+            let rows = n.div_ceil(ROW);
+            let (br, _) = ui.allocate_exact_size(vec2(w, br_h * rows as f32), Sense::hover());
+            let gap = (w - 4.0 - bs * ROW as f32) / (ROW - 1) as f32;
             let mut hovered: Option<usize> = None;
-            for (i, m) in mats.iter().enumerate() {
-                let c = pos2(br.min.x + 2.0 + bs * 0.5 + i as f32 * (bs + gap), br.center().y);
+            for i in 0..n {
+                let m = materials::get(i as u32);
+                let c = pos2(br.min.x + 2.0 + bs * 0.5 + (i % ROW) as f32 * (bs + gap), br.min.y + br_h * 0.5 + (i / ROW) as f32 * br_h);
                 let r = Rect::from_center_size(c, vec2(bs, bs));
                 ui.ctx().data_mut(|d| d.insert_temp(Id::new(("mat-ball", i)), c));
                 let resp = ui.interact(r, Id::new(("mat-ball", i)), Sense::click_and_drag());
@@ -1621,10 +2701,35 @@ fn materials_island_at(ctx: &egui::Context, st: &mut AppState, at: egui::Pos2, p
                 } else if resp.clicked() {
                     st.apply_material(i as u32);
                 }
-                resp.on_hover_text(format!("{}: click to give it to what is picked (Face mode: the picked faces; SDF tab: the picked shape), or drag it onto a shape; its colour, specular and transparency below", m.name));
+                // the document's last own ball can go
+                let last_own = materials::own(i as u32) && i + 1 == n;
+                if last_own {
+                    resp.context_menu(|ui| {
+                        let b = ui.button("Remove this material");
+                        // where it is, for the capture harness
+                        let at = b.rect.center();
+                        ui.ctx().data_mut(|d| d.insert_temp(Id::new("mat-remove"), at));
+                        if b.clicked() {
+                            st.remove_last_material();
+                            ui.close();
+                        }
+                    });
+                }
+                resp.on_hover_text(format!("{}: click to give it to what is picked (Face mode: the picked faces; SDF tab: the picked shape), or drag it onto a shape; its colour, specular and transparency below{}", m.name, if last_own { "; right click: remove it" } else { "" }));
             }
             let p = ui.painter();
-            p.text(pos2(hr.min.x + 2.0, hr.center().y), Align2::LEFT_CENTER, "MATERIAL", mono(10.0), LABEL());
+            let title = p.text(pos2(hr.min.x + 2.0, hr.center().y), Align2::LEFT_CENTER, "MATERIAL", mono(10.0), LABEL());
+            // a ball more, a copy of the current one (a document's own)
+            if n < materials::MAX {
+                let ar = Rect::from_center_size(pos2(title.max.x + 11.0, hr.center().y), vec2(14.0, 14.0));
+                ui.ctx().data_mut(|d| d.insert_temp(Id::new("mat-add"), ar.center()));
+                let resp = ui.interact(ar, Id::new("mat-add"), Sense::click());
+                ui.painter().text(ar.center(), Align2::CENTER_CENTER, "+", regular(13.0), if resp.hovered() { TEXT_STRONG() } else { LABEL() });
+                if resp.on_hover_text("New material: a copy of the current one, kept in this document").clicked() {
+                    st.add_material(cur.unwrap_or(st.material));
+                }
+            }
+            let p = ui.painter();
             let name = hovered.or(cur.map(|c| c as usize)).map(|i| materials::get(i as u32).name).unwrap_or("–");
             // a ball changed: a small reset by its name
             let mi = cur.unwrap_or(st.material);
@@ -1701,7 +2806,10 @@ fn look_slots(ui: &mut Ui, st: &mut AppState, mi: u32, w: f32) {
         let down = resp.is_pointer_button_down_on() || resp.dragged();
         held |= down;
         let mut nv = None;
-        if down {
+        // a drag only: a click no longer sets it (a click by chance on the
+        // Transparency slot made the default material see-through, Romain
+        // 5 Dec., 18 h 37: "Les Default Materials et sans transparence")
+        if resp.dragged() {
             if let Some(q) = resp.interact_pointer_pos() {
                 nv = Some((((q.x - r.min.x - 2.0) / (r.width() - 4.0)).clamp(0.0, 1.0) * 100.0).round() / 100.0);
             }
@@ -2185,6 +3293,8 @@ fn help_title(st: &AppState) -> String {
         Tool::Align => "Align · pick the target".into(),
         Tool::ShellPick => "Shell · pick faces to open".into(),
         Tool::Cable => "Cable".into(),
+        Tool::Text => format!("Text · {}", st.mode.label()),
+        Tool::Measure => "Measure".into(),
         Tool::Place => format!("Library · {}", st.place.as_ref().and_then(|p| st.library.samples.get(p.sample)).map(|s| s.name.clone()).unwrap_or_default()),
         Tool::Select if st.align_open() => "Align".into(),
         Tool::Select => format!("{} · {}", st.gizmo.label(), st.sel_mode.label()),
@@ -2278,8 +3388,13 @@ fn deviation_legend(ctx: &egui::Context, st: &mut AppState) {
 }
 
 fn help_box(ctx: &egui::Context, st: &mut AppState) {
-    let text = crate::viewport::hint(st);
-    let color = match st.tool {
+    // the Poly tab: the box is the app's, its lines Forme Poly's
+    let poly = st.fpoly_editor().map(crate::fpoly::ui::help_lines);
+    let text = match &poly {
+        Some((_, lines)) => lines.iter().map(|(k, w)| format!("{k}: {w}")).collect::<Vec<_>>().join(" · "),
+        None => crate::viewport::hint(st),
+    };
+    let color = if poly.is_some() { accent() } else { match st.tool {
         Tool::Create(_) => op_color(st.mode),
         Tool::Curve(_) => PATH,
         Tool::Push(_) => FACE_SEL,
@@ -2289,11 +3404,17 @@ fn help_box(ctx: &egui::Context, st: &mut AppState) {
         Tool::Align => TEXT2(),
         Tool::ShellPick => FACE_SEL,
         Tool::Cable => CABLE,
+        Tool::Text => op_color(st.mode),
+        Tool::Measure => MEASURE,
         Tool::Place => accent(),
         Tool::Select if st.sel_mode == SelMode::Edge => EDGE_SEL,
         Tool::Select if st.sel_mode == SelMode::Face => FACE_SEL,
         Tool::Select => st.single().map(feature_color).unwrap_or(TEXT2()),
         Tool::Sculpt | Tool::PolyLoop | Tool::PolyCut => accent(),
+    } };
+    let title = match &poly {
+        Some((t, _)) => format!("Poly · {t}"),
+        None => help_title(st),
     };
     let vr = st.view_rect;
     let at = pos2(vr[2] - 12.0, vr[3] - 4.0);
@@ -2318,7 +3439,7 @@ fn help_box(ctx: &egui::Context, st: &mut AppState) {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 3.5, color);
-                ui.label(egui::RichText::new(help_title(st)).font(semibold(12.0)).color(TEXT()));
+                ui.label(egui::RichText::new(&title).font(semibold(12.0)).color(TEXT()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (r, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
                     let c = if resp.hovered() { TEXT() } else { TEXT2() };
@@ -2412,6 +3533,11 @@ fn mirror_bar(ctx: &egui::Context, st: &mut AppState, at: egui::Pos2) {
             ui.set_height(ISLAND_H - 10.0);
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                // the SDF tab: the shapes worked on (`sdf_rep.rs`)
+                if st.workspace == Workspace::Sdf {
+                    sdf_mirror_row(ui, st);
+                    return;
+                }
                 // a shape selected: its own symmetry (Romain 23 nov., 21 h 03)
                 let targets = st.sym_targets();
                 if !targets.is_empty() {
@@ -2493,12 +3619,53 @@ fn mirror_bar(ctx: &egui::Context, st: &mut AppState, at: egui::Pos2) {
     });
 }
 
+/// The Mirror bar in the SDF tab: the picked shape's mirror, else every
+/// shape of the objects selected, across their object's own planes (each
+/// axis on or off, as the engine makes them).
+fn sdf_mirror_row(ui: &mut egui::Ui, st: &mut AppState) {
+    let on = st.sdf_mirror_axes();
+    let any = on.map(|a| a.iter().any(|x| *x)).unwrap_or(false);
+    let (r, _) = ui.allocate_exact_size(vec2(22.0, 28.0), Sense::hover());
+    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), Icon::Mirror, if any { TEXT() } else { TEXT2() });
+    let Some(on) = on else {
+        ui.label(egui::RichText::new("Mirror: select an SDF object, or enter it and pick a shape").font(regular(11.5)).color(TEXT2()));
+        return;
+    };
+    let name = match st.sdf_picked() {
+        Some((f, n)) => crate::sdf::scene_of(f).and_then(|s| s.node(n)).map(|x| x.name.clone()).unwrap_or_default(),
+        None => {
+            let ids: Vec<String> = st.selection.iter().filter_map(|id| st.doc.feature(*id)).filter(|f| crate::sdf::is_sdf(f)).map(|f| f.name.clone()).collect();
+            if ids.len() > 1 { format!("{} +{}", ids[0], ids.len() - 1) } else { ids.first().cloned().unwrap_or_default() }
+        }
+    };
+    ui.label(egui::RichText::new(name).font(medium(12.0)).color(TEXT()));
+    ui.label(egui::RichText::new("across its object's planes").font(regular(11.5)).color(TEXT2()));
+    island_sep(ui);
+    for (a, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+        let col = [AXIS_X, AXIS_Y, AXIS_Z][a];
+        let (rr, resp) = ui.allocate_exact_size(vec2(30.0, 24.0), Sense::click());
+        let p = ui.painter();
+        p.rect(rr, 6.0, if on[a] { tint(col, 0.28) } else if resp.hovered() { RAISED() } else { Color32::TRANSPARENT }, Stroke::new(1.0, if on[a] { tint(col, 0.8) } else { DIVIDER() }), StrokeKind::Inside);
+        p.text(rr.center(), Align2::CENTER_CENTER, label, semibold(12.0), if on[a] { TEXT_STRONG() } else { TEXT2() });
+        if resp.on_hover_text(format!("Mirrored across its object's {label} plane: on / off")).clicked() {
+            st.sdf_toggle_mirror(a);
+        }
+    }
+    if any {
+        island_sep(ui);
+        if chip(ui, Some(Icon::Eye), "Plane", st.settings.mirror_plane, "Show the planes of symmetry while it is selected").clicked() {
+            st.settings.mirror_plane = !st.settings.mirror_plane;
+            st.save_settings();
+        }
+    }
+}
+
 /// The Mirror bar on a selected shape: its own symmetry, on its own axes,
 /// through its centre.
 fn local_sym_row(ui: &mut egui::Ui, st: &mut AppState, targets: &[nurbs_kernel::FeatureId]) {
     let cur = st.target_sym();
     let on = cur.is_some();
-    let s = cur.unwrap_or(nurbs_kernel::Sym { axis: 0, flip: false });
+    let s = cur.unwrap_or(nurbs_kernel::Sym { axis: 0, flip: false, ..Default::default() });
     let (r, _) = ui.allocate_exact_size(vec2(22.0, 28.0), Sense::hover());
     icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), Icon::Mirror, if on { TEXT() } else { TEXT2() });
     let name = st.doc.feature(targets[0]).map(|f| f.name.clone()).unwrap_or_default();
@@ -2515,20 +3682,21 @@ fn local_sym_row(ui: &mut egui::Ui, st: &mut AppState, targets: &[nurbs_kernel::
         st.set_local_sym(if on { None } else { Some(s) });
     }
     island_sep(ui);
-    // its own axes (they turn with it)
+    // its own axes (they turn with it), as many as wanted: a click takes
+    // one in or out
     let axes = [(0u8, "X", ""), (1u8, "Y", ""), (2u8, "Z", "")];
-    if let Some(a) = seg_inline_tinted(ui, "sym-bar-axis", &axes, if on { s.axis } else { 9 }, &[AXIS_X, AXIS_Y, AXIS_Z]) {
-        if !on || a != s.axis {
-            st.set_local_sym(Some(nurbs_kernel::Sym { axis: a, ..s }));
-        }
+    if let Some(a) = seg_inline_lit(ui, "sym-bar-axis", &axes, &|a| on && s.has(a), &[AXIS_X, AXIS_Y, AXIS_Z]) {
+        st.set_local_sym(if on { s.toggled(a) } else { Some(nurbs_kernel::Sym::across(a)) });
     }
     if on {
-        let keep = format!("Keep −{}", s.axis_name());
-        if chip(ui, None, &keep, s.flip, "A shape not symmetric already is made so from its −axis side instead of its +axis side").clicked() {
-            st.set_local_sym(Some(nurbs_kernel::Sym { flip: !s.flip, ..s }));
+        for (a, flip) in s.planes() {
+            let keep = format!("Keep −{}", ["X", "Y", "Z"][a as usize]);
+            if chip(ui, None, &keep, flip, "A shape not symmetric already is made so from its −axis side instead of its +axis side").clicked() {
+                st.set_local_sym(Some(s.flip_toggled(a)));
+            }
         }
         island_sep(ui);
-        if chip(ui, Some(Icon::Eye), "Plane", st.settings.mirror_plane, "Show its plane of symmetry while it is selected").clicked() {
+        if chip(ui, Some(Icon::Eye), "Plane", st.settings.mirror_plane, "Show its planes of symmetry while it is selected").clicked() {
             st.settings.mirror_plane = !st.settings.mirror_plane;
             st.save_settings();
         }
@@ -2582,17 +3750,49 @@ fn context_bar_at(st: &AppState) -> Option<egui::Pos2> {
     let vr = st.view_rect;
     // below the hint line at the top of the view (a group's bar goes above it)
     let room = if st.shown_group().is_some() { 126.0 } else { 84.0 };
-    // a small view: the bounds may cross (clamp would panic)
-    Some(pos2(((x0 + x1) * 0.5).max(vr[0] + 120.0).min(vr[2] - 120.0), (top - 16.0).max(vr[1] + room).min(vr[3] - 40.0)))
+    Some(pos2(((x0 + x1) * 0.5).clamp(vr[0] + 120.0, (vr[2] - 120.0).max(vr[0] + 120.0)), (top - 16.0).clamp(vr[1] + room, (vr[3] - 40.0).max(vr[1] + room))))
+}
+
+/// The docked operation strip as drawn this pass or the one before
+/// (`op_window`, `poly_dock`).
+fn dock_rect(ctx: &egui::Context) -> Option<Rect> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<(Rect, u64)>(Id::new("dock-rect"))).filter(|(_, p)| pass.saturating_sub(*p) <= 1).map(|(r, _)| r)
+}
+
+/// The selection bar's place kept clear of the docked operation strip:
+/// just under it when they would meet (a selection whose top is near the
+/// view's top: the bar's icons were half under the strip).
+fn context_bar_place(ctx: &egui::Context, st: &AppState) -> Option<egui::Pos2> {
+    let mut at = context_bar_at(st)?;
+    if let Some(r) = dock_rect(ctx) {
+        // the bar: about 36 points high above `at`, up to 190 each side;
+        // a group's bar goes above it
+        let above = if st.shown_group().is_some() { 78.0 } else { 36.0 };
+        if at.y - above < r.max.y + 6.0 && at.x + 190.0 > r.min.x && at.x - 190.0 < r.max.x {
+            at.y = (r.max.y + 6.0 + above).min((st.view_rect[3] - 40.0).max(at.y));
+        }
+    }
+    Some(at)
 }
 
 fn context_bar(ctx: &egui::Context, st: &mut AppState) {
-    let Some(at) = context_bar_at(st) else { return };
+    let Some(at) = context_bar_place(ctx, st) else { return };
     egui::Area::new(Id::new("ctx-bar")).order(Order::Middle).pivot(Align2::CENTER_BOTTOM).fixed_pos(at).show(ctx, |ui| {
         island().inner_margin(Margin::same(3)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let solids = st.selection.iter().any(|id| st.doc.feature(*id).map(|f| f.is_solid()).unwrap_or(false));
+                // Poly objects (Forme Poly's) take the Poly tab's own tools
+                // here; the NURBS steps (Add / Sub, Align, Symmetry, Array,
+                // Shell, Delete History) are not theirs (Romain 6 Dec.: the
+                // Array clicked here made the Forme tab's, which repeats
+                // nothing of a mesh)
+                let meshes = st.selection.iter().all(|id| st.doc.feature(*id).map(|f| f.is_mesh()).unwrap_or(false));
+                if meshes {
+                    poly_bar(ui, st);
+                    return;
+                }
+                let solids = st.selection.iter().any(|id| st.doc.feature(*id).map(|f| f.is_solid() && !f.is_mesh()).unwrap_or(false));
                 if solids {
                     let op = shown_op(st);
                     let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
@@ -2642,6 +3842,62 @@ fn context_bar(ctx: &egui::Context, st: &mut AppState) {
     });
 }
 
+/// The selection's bar on meshes: in the Poly tab its own tools (made by
+/// Forme Poly's editor, one undo step each), elsewhere what every element
+/// takes (Duplicate, Group, Frame, Delete).
+fn poly_bar(ui: &mut egui::Ui, st: &mut AppState) {
+    let poly = st.fpoly_editor().is_some();
+    if icon_btn(ui, Icon::Duplicate, false, "Duplicate (Ctrl+D)", 28.0).clicked() {
+        if poly {
+            st.with_poly(|p| p.duplicate());
+        } else {
+            st.duplicate_selected();
+        }
+    }
+    if st.can_group() && st.selection.len() > 1 {
+        let r = icon_btn(ui, Icon::Group, false, "Group (Ctrl+G): these objects in one group with its own transform, closed (a click takes them all)", 28.0);
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("ctx-group"), r.rect.center()));
+        if r.clicked() {
+            st.group_selection();
+        }
+    }
+    // SDF objects: the common Mirror and Array on their shapes (`sdf_rep.rs`)
+    if !poly && !st.sdf_rep_targets().is_empty() {
+        let on = st.sdf_mirror_axes().map(|a| a.iter().any(|x| *x)).unwrap_or(false);
+        if icon_btn(ui, Icon::Mirror, on, "Mirror (Alt+M): across the object's X plane; the Mirror bar: Y, Z", 28.0).clicked() {
+            st.sdf_mirror();
+        }
+        let r = icon_btn(ui, Icon::Array, st.sdf_array_marks().is_some(), "Array (Ctrl+Shift+D): repeated along the object's X; its square: the step, its arrow: the count", 28.0);
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("ctx-array"), r.rect.center()));
+        if r.clicked() {
+            st.sdf_array();
+        }
+    }
+    if poly {
+        if icon_btn(ui, Icon::Mirror, false, "Mirror (Alt+M): each object made symmetric across X", 28.0).clicked() {
+            st.with_poly(|p| p.mirror());
+        }
+        let r = icon_btn(ui, Icon::Array, false, "Array (Ctrl+Shift+D, Blender's): each object repeated along an axis or round it, live; an edit on any copy is made on the source", 28.0);
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("ctx-array"), r.rect.center()));
+        if r.clicked() {
+            st.with_poly(|p| p.array());
+        }
+        if icon_btn(ui, Icon::Shell, false, "Solidify (Alt+S, Blender's): each object's surface given a thickness", 28.0).clicked() {
+            st.with_poly(|p| p.solidify());
+        }
+    }
+    if icon_btn(ui, Icon::Frame, false, "Frame (F)", 28.0).clicked() {
+        st.frame_selection();
+    }
+    if icon_btn(ui, Icon::Trash, false, "Delete (Del)", 28.0).clicked() {
+        if poly {
+            st.with_poly(|p| p.delete());
+        } else {
+            st.delete_selected();
+        }
+    }
+}
+
 /// A group's small bar above it in the view (Romain 21 nov., 12 h 37:
 /// "quand tu sélectionnes un groupe, il y a un petit pop-up au-dessus,
 /// groupe est fermé"): its name, Closed or Open (a click opens it or
@@ -2669,7 +3925,7 @@ fn group_bar(ctx: &egui::Context, st: &mut AppState) {
     let vr = st.view_rect;
     let mut at = pos2(((x0 + x1) * 0.5).clamp(vr[0] + 130.0, vr[2] - 130.0), (top - 14.0).clamp(vr[1] + 84.0, vr[3] - 82.0));
     // above the selection's own bar when they would meet
-    if let Some(b) = context_bar_at(st) {
+    if let Some(b) = context_bar_place(ctx, st) {
         if (b.x - at.x).abs() < 250.0 && (b.y - at.y).abs() < 42.0 || (b.x - at.x).abs() < 250.0 && at.y > b.y {
             at.y = b.y - 42.0;
         }
@@ -2740,8 +3996,12 @@ enum OpPop {
     Tool,
     /// Two closed curves or more picked: Union, Subtract, Intersect.
     Curves,
+    /// Two plain shapes or more picked in Object mode: set together.
+    Shapes,
     /// The Poly tab's Bevel under way or just made.
     PolyBevel,
+    /// A reference image selected (its row in the outliner).
+    Image(FeatureId),
 }
 
 fn op_pop(st: &AppState) -> Option<OpPop> {
@@ -2751,7 +4011,7 @@ fn op_pop(st: &AppState) -> Option<OpPop> {
     if st.align.is_some() {
         return None;
     }
-    if (st.tool == Tool::Create(PrimKind::Surface) || st.tool == Tool::Create(PrimKind::Path) || st.tool == Tool::Form || (st.tool == Tool::Slot && st.slot_draw.is_none())) && st.creation.is_none() {
+    if (st.tool == Tool::Create(PrimKind::Surface) || st.tool == Tool::Create(PrimKind::Path) || st.tool == Tool::Form || st.tool == Tool::Measure || (st.tool == Tool::Slot && st.slot_draw.is_none())) && st.creation.is_none() {
         return Some(OpPop::Tool);
     }
     // picking a Shell's faces: its window stays
@@ -2760,6 +4020,9 @@ fn op_pop(st: &AppState) -> Option<OpPop> {
     }
     if st.creation.is_some() || st.sketch.is_some() || st.push.is_some() || st.curve_pull.is_some() || st.tool != Tool::Select || st.poly_comp() || st.poly_pull.is_some() {
         return None;
+    }
+    if let Some(id) = st.image_sel.filter(|_| st.selection.is_empty() && st.edge_sel.is_empty() && st.face_sel.is_empty() && st.vert_sel.is_empty()) {
+        return Some(OpPop::Image(id));
     }
     if st.selection.is_empty() {
         return if !st.edge_sel.is_empty() {
@@ -2785,6 +4048,10 @@ fn op_pop(st: &AppState) -> Option<OpPop> {
         if let Some(f) = st.selected_push() {
             return Some(OpPop::Step(f.id));
         }
+    }
+    // several plain shapes: what they share, set on all of them
+    if st.shapes_together().len() > 1 {
+        return Some(OpPop::Shapes);
     }
     let f = st.single()?;
     Some(if !f.is_solid() || f.is_path() || f.loft.is_some() { OpPop::Step(f.id) } else { OpPop::Shape(f.id) })
@@ -2818,6 +4085,7 @@ fn op_anchor(st: &AppState, k: OpPop) -> Option<Rect> {
             Some((f, n)) => st.item_points(crate::common::Item::Shape(f, n)),
             None => vec![st.doc.feature(id)?.origin],
         },
+        OpPop::Image(id) => st.image(id)?.corners().to_vec(),
         OpPop::PolyBevel => {
             let b = st.poly_bevel.as_ref()?;
             let f = st.doc.feature(b.id)?;
@@ -2825,6 +4093,7 @@ fn op_anchor(st: &AppState, k: OpPop) -> Option<Rect> {
             let pts = crate::meshes::world_points(f);
             b.faces.iter().filter_map(|fi| m.faces.get(*fi as usize)).flat_map(|q| q.iter().filter_map(|v| pts.get(*v as usize).map(|p| p.as_dvec3()))).collect()
         }
+        OpPop::Shapes => st.selection.iter().filter_map(|id| st.doc.feature(*id)).map(|f| f.origin).collect(),
         OpPop::Curves => st.selection.iter().filter_map(|id| st.doc.feature(*id)).flat_map(|f| st.curve_lines(f).concat()).collect(),
         OpPop::Tool => {
             let vr = st.view_rect;
@@ -2997,6 +4266,7 @@ fn op_subject(st: &AppState, k: OpPop) -> String {
         OpPop::Faces => format!("Faces {:?}", st.face_sel.first().map(|f| f.tag)),
         OpPop::Verts => format!("Verts {:?}", st.vert_sel.first().map(|v| (*v * 100.0).round())),
         OpPop::Curves => format!("Curves {:?}", st.selection.first()),
+        OpPop::Shapes => format!("Shapes {:?}", st.selection.first()),
         OpPop::Tool => format!("Tool {:?}", st.tool),
         _ => format!("{k:?}"),
     }
@@ -3120,6 +4390,25 @@ fn op_place(ctx: &egui::Context, st: &AppState, k: OpPop, anchor: Rect, h: f32) 
 /// fixed at the top): under the top bar (and the Mirror bar when open),
 /// centred on the top bar, right of the floating Sub Outliner when it
 /// shows, kept in the view. `w` its width as last drawn, else this.
+/// The docked strip's height: `OP_DOCK_H`, taller while its columns run
+/// past the view's right edge (they wrap at that height), so it never has
+/// to slide left over the outliner. Kept per subject (the strip's width
+/// last frame against the room right of where it starts).
+fn op_dock_h(ctx: &egui::Context, st: &AppState, at: egui::Pos2, subject: &str) -> f32 {
+    let room = (st.view_rect[2] - 8.0 - at.x).max(OP_COL + 24.0);
+    let key = Id::new("op-dock-h");
+    let subject = Some(egui::Id::new(subject).value());
+    let (h, was) = ctx.data(|d| d.get_temp::<(f32, Option<u64>)>(key)).unwrap_or((OP_DOCK_H, subject));
+    let mut h = if was == subject { h } else { OP_DOCK_H };
+    if let Some(r) = ctx.memory(|m| m.area_rect(Id::new("op-pop"))) {
+        if r.width() > room + 1.0 && h < 420.0 {
+            h = (h * (r.width() / room)).min(420.0).ceil();
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(key, (h, subject)));
+    h
+}
+
 fn dock_at(ctx: &egui::Context, st: &AppState, area: &str, w: f32) -> egui::Pos2 {
     let screen = ctx.content_rect();
     let mut top = screen.min.y + TOP + ISLAND_H + 6.0;
@@ -3133,15 +4422,19 @@ fn dock_at(ctx: &egui::Context, st: &AppState, area: &str, w: f32) -> egui::Pos2
     let left = sub.map(|r| r.max.x + 8.0).unwrap_or(vr[0] + 8.0).max(vr[0] + 8.0);
     let right = vr[2] - 8.0;
     if area == "op-pop" {
-        // the operation strip keeps its left edge (Romain 28 nov.: the
-        // fillet's slider "saute" when the fillet is made): right of the
-        // place the floating Sub Outliner takes, shown or not, and not
-        // centred, since its width changes with what it shows; a press on
-        // a slider that makes the step finds the slider still under it
-        let slot = if st.settings.show_tree && !st.settings.sub_fixed { screen.min.x + EDGE + LEFT_W + 8.0 + 242.0 + 8.0 } else { left };
-        let _ = cx;
-        let left = slot.max(vr[0] + 8.0);
-        return pos2(left.min((right - w).max(vr[0] + 8.0)), top);
+        // centred on the screen (Romain 8 Dec.: "aligne le panneau
+        // Attribute au centre de l'écran"), kept clear of the floating Sub
+        // Outliner; while a button is down it stays where it was (28 nov.:
+        // a slider that makes its step must stay under the pointer)
+        let key = Id::new("op-pop-x");
+        let down = ctx.input(|i| i.pointer.any_down());
+        let x = (screen.center().x - w * 0.5).clamp(left, (right - w).max(left));
+        let x = match ctx.data(|d| d.get_temp::<f32>(key)) {
+            Some(was) if down => was,
+            _ => x,
+        };
+        ctx.data_mut(|d| d.insert_temp(key, x));
+        return pos2(x, top);
     }
     pos2((cx - w * 0.5).clamp(left, (right - w).max(left)), top)
 }
@@ -3156,6 +4449,11 @@ fn dock_at(ctx: &egui::Context, st: &AppState, area: &str, w: f32) -> egui::Pos2
 fn op_window(ctx: &egui::Context, st: &mut AppState) {
     // the marking menu open: nothing over it
     if st.marking.is_open() {
+        return;
+    }
+    // the Poly tab: the docked window holds Forme Poly's own cards
+    if st.fpoly_editor().is_some() {
+        poly_dock(ctx, st);
         return;
     }
     let key = Id::new("op-pop-subject");
@@ -3174,16 +4472,40 @@ fn op_window(ctx: &egui::Context, st: &mut AppState) {
         return;
     }
     let at = dock_at(ctx, st, "op-pop", OP_W);
+    let dock_h = op_dock_h(ctx, st, at, &format!("{:?}", op_subject(st, k)));
     set_op_style(ctx, true);
-    egui::Area::new(Id::new("op-pop")).order(Order::Foreground).fade_in(false).fixed_pos(at).show(ctx, |ui| {
+    let area = egui::Area::new(Id::new("op-pop")).order(Order::Foreground).fade_in(false).fixed_pos(at).show(ctx, |ui| {
         op_island().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
             let layout = egui::Layout::top_down(egui::Align::Min).with_main_wrap(true);
-            ui.allocate_ui_with_layout(vec2(OP_COL, OP_DOCK_H), layout, |ui| {
+            ui.allocate_ui_with_layout(vec2(OP_COL, dock_h), layout, |ui| {
                 op_body(ui, st, k);
             });
         });
     });
     set_op_style(ctx, false);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(Id::new("dock-rect"), (area.response.rect, pass)));
+}
+
+/// The Poly tab's cards in the docked operation window (the common
+/// container): a picked bevel face's or boolean tool's history, the
+/// object's modifiers, the edges' selection.
+fn poly_dock(ctx: &egui::Context, st: &mut AppState) {
+    let Some(name) = st.fpoly_editor().and_then(crate::fpoly::ui::dock_kind) else { return };
+    if st.align.is_some() || ctx.data(|d| d.get_temp::<(u8, Rect)>(Id::new("xform-pop")).is_some()) {
+        return;
+    }
+    let at = dock_at(ctx, st, "op-pop", OP_W);
+    let Some(p) = poly_ed(st) else { return };
+    let area = egui::Area::new(Id::new("op-pop")).order(Order::Foreground).fade_in(false).fixed_pos(at).show(ctx, |ui| {
+        op_island().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
+            ui.set_width(260.0);
+            crate::fpoly::ui::dock_card(ui, p);
+        });
+    });
+    crate::scope::mark(ctx, area.response.rect.shrink(4.0), name);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(Id::new("dock-rect"), (area.response.rect, pass)));
 }
 
 /// The operation window's content for its subject (also the Studio
@@ -3198,7 +4520,9 @@ fn op_body(ui: &mut Ui, st: &mut AppState, k: OpPop) {
             vertex_card(ui, st);
         }
         OpPop::Curves => combine_card(ui, st),
+        OpPop::Shapes => shapes_card(ui, st),
         OpPop::PolyBevel => poly_bevel_card(ui, st),
+        OpPop::Image(id) => image_card(ui, st, id),
         OpPop::Step(id) => {
             let Some(f) = st.doc.feature(id).cloned() else { return };
             let together = if f.push.is_some() { st.selected_pushes().len() } else { 1 };
@@ -3245,6 +4569,7 @@ fn op_body(ui: &mut Ui, st: &mut AppState, k: OpPop) {
             mirror_side_row(ui, st, &f);
         }
         OpPop::Tool if st.tool == Tool::Slot => slot_options(ui, st),
+        OpPop::Tool if st.tool == Tool::Measure => measure_options(ui, st),
         OpPop::Tool if st.tool == Tool::Form => form_options(ui, st),
         OpPop::Tool if st.tool == Tool::Create(PrimKind::Path) => path_options(ui, st),
         OpPop::Tool => surface_options(ui, st),
@@ -3329,7 +4654,7 @@ fn shell_card(ui: &mut Ui, st: &mut AppState, f: &nurbs_kernel::Feature) {
     if let Some(e) = st.feature_error(f) {
         ui.label(egui::RichText::new(e).font(regular(12.0)).color(carve()));
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() && st.push.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -3427,7 +4752,7 @@ fn mirror_card(ui: &mut Ui, st: &mut AppState, f: &nurbs_kernel::Feature) {
             st.set_mirror_single(f.id, one);
         }
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() && st.push.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -3526,7 +4851,7 @@ fn array_card(ui: &mut Ui, st: &mut AppState, f: &nurbs_kernel::Feature) {
         }
     });
     note(ui, "An operation on any copy is made on all of them");
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() && st.push.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -3590,6 +4915,48 @@ fn poly_bevel_card(ui: &mut Ui, st: &mut AppState) {
 
 /// The Slot tool's options (Romain, 20 nov. 5 h 55: by hand by default,
 /// reading the scan as an option): BY HAND or ON SCAN.
+/// The Measure tool's window: the measures taken, each its distance, its
+/// run along X, Y, Z and between flat faces the gap or angle, × to take it
+/// away; Clear all.
+fn measure_options(ui: &mut Ui, st: &mut AppState) {
+    use crate::measure::{fmt1, fmt2, Faces};
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Measure").font(semibold(14.0)).color(TEXT()));
+        chip_label(ui, "Tool", RAISED(), LABEL());
+    });
+    ui.add_space(4.0);
+    if st.measures.is_empty() {
+        let first = if st.measure_from.is_some() { "Click the second point" } else { "Click two points" };
+        ui.label(egui::RichText::new(first).font(regular(12.0)).color(LABEL()));
+        return;
+    }
+    let mut gone = None;
+    for (i, m) in st.measures.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{} · {} mm", i + 1, fmt2(m.distance()))).font(semibold(12.5)).color(MEASURE));
+            if ui.small_button("×").on_hover_text("Take this measure away").clicked() {
+                gone = Some(i);
+            }
+        });
+        let d = m.delta();
+        let mut more = format!("ΔX {} · ΔY {} · ΔZ {}", fmt2(d.x), fmt2(d.y), fmt2(d.z));
+        match m.faces() {
+            Some(Faces::Gap(g)) if g > 5e-3 => more += &format!(" · gap {}", fmt2(g)),
+            Some(Faces::Angle(a)) => more += &format!(" · {}°", fmt1(a)),
+            _ => {}
+        }
+        ui.label(egui::RichText::new(more).font(regular(11.5)).color(LABEL()));
+        ui.label(egui::RichText::new(format!("{} to {}", m.a.what, m.b.what)).font(regular(11.0)).color(LABEL()));
+    }
+    if let Some(i) = gone {
+        st.measures.remove(i);
+    }
+    ui.add_space(4.0);
+    if ui.button("Clear all").clicked() {
+        st.clear_measures();
+    }
+}
+
 fn slot_options(ui: &mut Ui, st: &mut AppState) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Slot").font(semibold(14.0)).color(TEXT()));
@@ -3758,7 +5125,9 @@ fn inspector(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
         return;
     }
     let fixed = if st.settings.sub_fixed { SUB_FIXED_H + 50.0 } else { 0.0 };
-    let tree_h = (rows * 29.0 + 36.0 + extra).clamp(96.0, (total - 40.0 - fixed).max(120.0));
+    let guess = rows * 29.0 + 36.0 + extra;
+    let seen = ctx.data(|d| d.get_temp::<f32>(Id::new("tree-content-h"))).map(|h| h + 40.0);
+    let tree_h = seen.unwrap_or(guess).clamp(96.0, (total - 40.0 - fixed).max(120.0));
     let off = panel_offset(ctx, "props");
     egui::Area::new(Id::new("props")).order(Order::Middle).fixed_pos(pos2(screen.min.x + EDGE, top) + off).show(ctx, |ui| {
         island().inner_margin(Margin::same(12)).show(ui, |ui| {
@@ -3880,7 +5249,7 @@ fn tree(ui: &mut Ui, st: &mut AppState, height: f32) {
     let ops_of = |st: &AppState, id: FeatureId| st.element_items(id).len();
     let focus = st.outline_element();
     let head = if tab { 50.0 } else { 32.0 };
-    egui::ScrollArea::vertical().id_salt("tree-scroll").max_height(height - head).min_scrolled_height(height - head).auto_shrink([false, true]).show(ui, |ui| {
+    let out = egui::ScrollArea::vertical().id_salt("tree-scroll").max_height(height - head).min_scrolled_height(height - head).auto_shrink([false, true]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = if tab { 2.0 } else { 1.0 };
         if feats.is_empty() && st.doc.reference.is_none() {
             ui.label(egui::RichText::new("Empty · pick a shape on the right (B, C), or drop an .obj here").font(regular(12.0)).color(TEXT2()));
@@ -3901,12 +5270,14 @@ fn tree(ui: &mut Ui, st: &mut AppState, height: f32) {
             ui.add_space(2.0);
         }
         reference_rows(ui, st);
+        image_rows(ui, st);
         rename_key(ui, st);
         group_rows(ui, st, &ops_of, focus);
         objects_section(ui, st, &ops_of, focus);
         for (gi, (title, kind)) in groups.iter().enumerate() {
             // the operations whose shape cannot be told; a 2D boolean's
-            // curves under it, not on their own
+            // curves under it, not on their own; the members of a group or
+            // an Object under it
             let members: Vec<&Feature> = match kind {
                 None => feats.iter().filter(|f| !f.is_solid() && !f.is_path() && st.owner_of(f.id).is_none()).collect(),
                 Some(k) => feats.iter().filter(|f| kind_of(f) == Some(*k) && (*k != Kind::Curve || st.doc.boolean_of(f.id).is_none()) && st.doc.group_of(f.id).is_none() && st.doc.object_of(f.id).is_none()).collect(),
@@ -3926,6 +5297,7 @@ fn tree(ui: &mut Ui, st: &mut AppState, height: f32) {
                 // its items: a shape's operations, an SDF object's shapes
                 let n = if kind.is_some() { st.element_items(f.id).len() } else { 0 };
                 tree_row(ui, st, f, n, focus == Some(f.id));
+                sdf_shape_rows(ui, st, f, 0.0);
                 if f.shape_bool.is_some() {
                     operand_rows(ui, st, f, 1);
                 }
@@ -3938,6 +5310,10 @@ fn tree(ui: &mut Ui, st: &mut AppState, height: f32) {
             ui.add_space(3.0);
         }
     });
+    // the list's real height, so the panel is as tall as it needs next
+    // frame (Romain 7 Dec.: "on ne voit pas le bas de la outliner")
+    let h = out.content_size.y;
+    ui.ctx().data_mut(|d| d.insert_temp(Id::new("tree-content-h"), h));
 }
 
 /// A group's header in the outliner (PRIMITIVES, GROUPS…): its arrow, its
@@ -3975,7 +5351,7 @@ fn nested_items(ui: &mut Ui, st: &mut AppState, id: FeatureId) {
         }
         ui.horizontal(|ui| {
             ui.add_space(36.0);
-            ui.vertical(|ui| item_row(ui, st, *it));
+            ui.vertical(|ui| item_row(ui, st, *it, marker <= k));
         });
     }
 }
@@ -3997,131 +5373,145 @@ fn group_rows(ui: &mut Ui, st: &mut AppState, ops_of: &dyn Fn(&AppState, Feature
     if folded {
         return;
     }
-    let tab = tablet();
     let selected_group = st.selected_group().map(|g| g.id);
-    for g in groups {
-        let gid = Id::new(("tree-group-fold", g.id));
-        let shut = ui.data(|d| d.get_temp::<bool>(gid)).unwrap_or(false);
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if tab { 52.0 } else { 28.0 }), Sense::click());
-        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("group-row", g.id)), r.center()));
-        let selected = selected_group == Some(g.id);
-        let lit = !g.open && st.hover_feature.is_some_and(|h| g.members.contains(&h));
-        let shown = g.members.iter().any(|m| st.doc.feature(*m).is_some_and(|f| f.visible));
-        let dim = if shown { 1.0 } else { 0.4 };
-        let p = ui.painter();
-        if selected {
-            p.rect(r, 6.0, accent_bg(), Stroke::new(1.0, accent_border()), StrokeKind::Inside);
-        } else if resp.hovered() || lit {
-            p.rect_filled(r, 6.0, RAISED());
-        }
-        // its arrow (Maya): its shapes shown under it or not
-        let ar = Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), vec2(10.0, 10.0));
-        let aresp = ui.interact(ar.expand(5.0), Id::new(("group-arrow", g.id)), Sense::click());
-        icons::paint(ui.painter(), ar, if shut { Icon::ChevronRight } else { Icon::Chevron }, if aresp.hovered() { TEXT() } else { TEXT2() });
-        let p = ui.painter();
-        let bs = if tab { 28.0 } else { 16.0 };
-        let x0 = r.min.x + 18.0;
-        let br = Rect::from_min_size(pos2(x0, r.center().y - bs * 0.5), vec2(bs, bs));
-        p.rect_filled(br, if tab { 8.0 } else { 4.0 }, tint(TEXT(), 0.12 * dim));
-        icons::paint(p, br.shrink(if tab { 6.0 } else { 2.0 }), Icon::Group, tint(TEXT(), dim));
-        let name_color = if selected { TEXT_STRONG() } else { tint(TEXT(), dim) };
-        let n = g.members.len();
-        let (fs, fi) = if tab { (15.0, 13.0) } else { (13.0, 12.0) };
-        let info_g = p.layout_no_wrap(format!("{n} shape{}", if n > 1 { "s" } else { "" }), regular(fi), tint(TEXT2(), dim));
-        let info_x = r.max.x - if tab { 92.0 } else { 62.0 } - info_g.size().x;
-        p.galley(pos2(info_x, r.center().y - info_g.size().y * 0.5), info_g, Color32::WHITE);
-        let max_w = (info_x - 8.0 - (x0 + bs + 8.0)).max(20.0);
-        let mut job = egui::text::LayoutJob::single_section(g.name.clone(), egui::TextFormat::simple(if selected { semibold(fs) } else { regular(fs) }, name_color));
-        job.wrap = egui::text::TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-        let name_r = Rect::from_min_max(pos2(x0 + bs + 4.0, r.min.y + 3.0), pos2(info_x - 4.0, r.max.y - 3.0));
-        match rename_in_row(ui, (1, g.id), name_r, &g.name) {
-            Some(Some(name)) => st.rename_group(g.id, &name),
-            Some(None) => {}
-            None => {
-                let name_g = ui.painter().layout_job(job);
-                ui.painter().galley(pos2(x0 + bs + 8.0, r.center().y - name_g.size().y * 0.5), name_g, name_color);
-            }
-        }
-        if resp.double_clicked() {
-            start_rename(ui, (1, g.id), &g.name);
-        }
-        // closed or open, then the eye
-        let lr = if tab { Rect::from_center_size(pos2(r.max.x - 66.0, r.center().y), vec2(20.0, 20.0)) } else { Rect::from_center_size(pos2(r.max.x - 42.0, r.center().y), vec2(15.0, 15.0)) };
-        let lresp = ui.interact(lr.expand(if tab { 10.0 } else { 5.0 }), Id::new(("group-lock", g.id)), Sense::click());
-        if g.open {
-            ui.painter().rect_filled(lr.expand(3.0), 4.0, accent_bg());
-        }
-        icons::paint(ui.painter(), lr, if g.open { Icon::Unlock } else { Icon::Lock }, if g.open { accent() } else { tint(TEXT2(), if lresp.hovered() { 1.0 } else { 0.8 }) });
-        let lresp = lresp.on_hover_text(if g.open { "Open: its shapes are picked one by one. Click: close it" } else { "Closed: a click takes the whole group. Click: open it" });
-        let er = if tab { Rect::from_center_size(pos2(r.max.x - 28.0, r.center().y), vec2(22.0, 22.0)) } else { Rect::from_center_size(pos2(r.max.x - 18.0, r.center().y), vec2(16.0, 16.0)) };
-        let eresp = ui.interact(er.expand(if tab { 10.0 } else { 6.0 }), Id::new(("group-eye", g.id)), Sense::click()).on_hover_text("Show / hide its shapes");
-        icons::paint(ui.painter(), er, if shown { Icon::Eye } else { Icon::EyeOff }, tint(TEXT2(), 0.8));
-        resp.context_menu(|ui| {
-            ui.set_min_width(160.0);
-            ui.spacing_mut().button_padding = vec2(8.0, 3.0);
-            ui.spacing_mut().interact_size.y = 24.0;
-            ui.style_mut().override_font_id = Some(regular(12.5));
-            if ui.button("Rename").clicked() {
-                start_rename(ui, (1, g.id), &g.name);
-                ui.close();
-            }
-            if ui.button(if g.open { "Close" } else { "Open" }).clicked() {
-                st.set_group_open(g.id, !g.open);
-                ui.close();
-            }
-            if ui.button("Ungroup").clicked() {
-                st.ungroup(g.id);
-                ui.close();
-            }
-            if ui.button(if shown { "Hide" } else { "Show" }).clicked() {
-                st.toggle_group_visible(g.id);
-                ui.close();
-            }
-            if ui.button("Delete").clicked() {
-                st.set_sel_mode(SelMode::Object);
-                st.select_group(g.id, false);
-                st.delete_selected();
-                ui.close();
-            }
-        });
-        if aresp.clicked() {
-            ui.data_mut(|d| d.insert_temp(gid, !shut));
-        } else if lresp.clicked() {
-            st.set_group_open(g.id, !g.open);
-        } else if eresp.clicked() {
-            st.toggle_group_visible(g.id);
-        } else if resp.clicked() {
-            let add = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl);
-            st.set_sel_mode(SelMode::Object);
-            st.select_group(g.id, add);
-        }
-        if shut {
-            continue;
-        }
-        // its Objects (a group is a folder of Objects), then its shapes in none
-        let mut shown_obj: Vec<FeatureId> = vec![];
-        for m in &g.members {
-            if let Some(o) = st.doc.object_of(*m) {
-                if !shown_obj.contains(&o) {
-                    shown_obj.push(o);
-                    if let Some(ob) = st.doc.object(o).cloned() {
-                        object_rows(ui, st, &ob, 1, ops_of, focus);
-                    }
-                }
-                continue;
-            }
-            let Some(f) = st.doc.feature(*m).cloned() else { continue };
-            let n = ops_of(st, f.id);
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
-                ui.vertical(|ui| tree_row(ui, st, &f, n, focus == Some(f.id)));
-            });
-            if f.shape_bool.is_some() {
-                operand_rows(ui, st, &f, 2);
-            }
-        }
+    for g in groups.iter().filter(|g| g.parent.is_none()) {
+        group_row(ui, st, g, 0, selected_group, ops_of, focus);
     }
     ui.add_space(3.0);
+}
+
+/// One group's row in the outliner, indented by its depth, then (unfolded)
+/// its subgroups' rows, its Objects and its shapes.
+fn group_row(ui: &mut Ui, st: &mut AppState, g: &nurbs_kernel::Group, depth: usize, selected_group: Option<FeatureId>, ops_of: &dyn Fn(&AppState, FeatureId) -> usize, focus: Option<FeatureId>) {
+    let g = g.clone();
+    let gid = Id::new(("tree-group-fold", g.id));
+    let shut = ui.data(|d| d.get_temp::<bool>(gid)).unwrap_or(false);
+    let tab = tablet();
+    let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if tab { 52.0 } else { 28.0 }), Sense::click());
+    let r = Rect::from_min_max(pos2(full.min.x + 14.0 * depth as f32, full.min.y), full.max);
+    ui.ctx().data_mut(|d| d.insert_temp(Id::new(("group-row", g.id)), r.center()));
+    let selected = selected_group == Some(g.id);
+    let lit = !g.open && st.hover_feature.is_some_and(|h| g.members.contains(&h));
+    let shown = g.members.iter().any(|m| st.doc.feature(*m).is_some_and(|f| f.visible));
+    let dim = if shown { 1.0 } else { 0.4 };
+    let p = ui.painter();
+    if selected {
+        p.rect(r, if tab { 10.0 } else { 6.0 }, accent_bg(), Stroke::new(1.0, accent_border()), StrokeKind::Inside);
+    } else if resp.hovered() || lit {
+        p.rect_filled(r, if tab { 10.0 } else { 6.0 }, RAISED());
+    }
+    // its arrow (Maya): its shapes shown under it or not
+    let ar = Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), vec2(10.0, 10.0));
+    let aresp = ui.interact(ar.expand(5.0), Id::new(("group-arrow", g.id)), Sense::click());
+    icons::paint(ui.painter(), ar, if shut { Icon::ChevronRight } else { Icon::Chevron }, if aresp.hovered() { TEXT() } else { TEXT2() });
+    let p = ui.painter();
+    let x0 = r.min.x + 18.0;
+    let bs = if tab { 28.0 } else { 16.0 };
+    let br = Rect::from_min_size(pos2(x0, r.center().y - bs * 0.5), vec2(bs, bs));
+    p.rect_filled(br, if tab { 7.0 } else { 4.0 }, tint(TEXT(), 0.12 * dim));
+    icons::paint(p, br.shrink(if tab { 5.0 } else { 2.0 }), Icon::Group, tint(TEXT(), dim));
+    let name_color = if selected { TEXT_STRONG() } else { tint(TEXT(), dim) };
+    let n = g.members.len();
+    let info_g = p.layout_no_wrap(format!("{n} shape{}", if n > 1 { "s" } else { "" }), regular(if tab { 13.0 } else { 12.0 }), tint(TEXT2(), dim));
+    let info_x = r.max.x - if tab { 92.0 } else { 62.0 } - info_g.size().x;
+    p.galley(pos2(info_x, r.center().y - info_g.size().y * 0.5), info_g, Color32::WHITE);
+    let max_w = (info_x - 8.0 - (x0 + bs + 8.0)).max(20.0);
+    let mut job = egui::text::LayoutJob::single_section(g.name.clone(), egui::TextFormat::simple(if selected { semibold(if tab { 15.0 } else { 13.0 }) } else { regular(if tab { 15.0 } else { 13.0 }) }, name_color));
+    job.wrap = egui::text::TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let name_r = Rect::from_min_max(pos2(x0 + bs + 4.0, r.min.y + 3.0), pos2(info_x - 4.0, r.max.y - 3.0));
+    match rename_in_row(ui, (1, g.id), name_r, &g.name) {
+        Some(Some(name)) => st.rename_group(g.id, &name),
+        Some(None) => {}
+        None => {
+            let name_g = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(x0 + bs + 8.0, r.center().y - name_g.size().y * 0.5), name_g, name_color);
+        }
+    }
+    if resp.double_clicked() {
+        start_rename(ui, (1, g.id), &g.name);
+    }
+    // closed or open, then the eye
+    let lr = Rect::from_center_size(pos2(r.max.x - if tab { 66.0 } else { 42.0 }, r.center().y), if tab { vec2(22.0, 22.0) } else { vec2(15.0, 15.0) });
+    let lresp = ui.interact(lr.expand(if tab { 9.0 } else { 5.0 }), Id::new(("group-lock", g.id)), Sense::click());
+    if g.open {
+        ui.painter().rect_filled(lr.expand(3.0), 4.0, accent_bg());
+    }
+    icons::paint(ui.painter(), lr, if g.open { Icon::Unlock } else { Icon::Lock }, if g.open { accent() } else { tint(TEXT2(), if lresp.hovered() { 1.0 } else { 0.8 }) });
+    let lresp = lresp.on_hover_text(if g.open { "Open: its shapes are picked one by one. Click: close it" } else { "Closed: a click takes the whole group. Click: open it" });
+    let er = Rect::from_center_size(pos2(r.max.x - if tab { 28.0 } else { 18.0 }, r.center().y), if tab { vec2(22.0, 22.0) } else { vec2(16.0, 16.0) });
+    let eresp = ui.interact(er.expand(if tab { 9.0 } else { 6.0 }), Id::new(("group-eye", g.id)), Sense::click()).on_hover_text("Show / hide its shapes");
+    icons::paint(ui.painter(), er, if shown { Icon::Eye } else { Icon::EyeOff }, tint(TEXT2(), 0.8));
+    resp.context_menu(|ui| {
+        ui.set_min_width(160.0);
+        ui.spacing_mut().button_padding = vec2(8.0, 3.0);
+        ui.spacing_mut().interact_size.y = 24.0;
+        ui.style_mut().override_font_id = Some(regular(12.5));
+        if ui.button("Rename").clicked() {
+            start_rename(ui, (1, g.id), &g.name);
+            ui.close();
+        }
+        if ui.button(if g.open { "Close" } else { "Open" }).clicked() {
+            st.set_group_open(g.id, !g.open);
+            ui.close();
+        }
+        if ui.button("Ungroup").clicked() {
+            st.ungroup(g.id);
+            ui.close();
+        }
+        if ui.button(if shown { "Hide" } else { "Show" }).clicked() {
+            st.toggle_group_visible(g.id);
+            ui.close();
+        }
+        if ui.button("Delete").clicked() {
+            st.set_sel_mode(SelMode::Object);
+            st.select_group(g.id, false);
+            st.delete_selected();
+            ui.close();
+        }
+    });
+    if aresp.clicked() {
+        ui.data_mut(|d| d.insert_temp(gid, !shut));
+    } else if lresp.clicked() {
+        st.set_group_open(g.id, !g.open);
+    } else if eresp.clicked() {
+        st.toggle_group_visible(g.id);
+    } else if resp.clicked() {
+        let add = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl);
+        st.set_sel_mode(SelMode::Object);
+        st.select_group(g.id, add);
+    }
+    if shut {
+        return;
+    }
+    // its subgroups (Maya's hierarchy), then its Objects (a group is a
+    // folder of Objects), then its shapes in none, those of a subgroup left
+    // to its rows
+    let subs: Vec<nurbs_kernel::Group> = st.doc.child_groups(Some(g.id)).into_iter().cloned().collect();
+    for c in &subs {
+        group_row(ui, st, c, depth + 1, selected_group, ops_of, focus);
+    }
+    let mut shown_obj: Vec<FeatureId> = vec![];
+    for m in g.members.iter().filter(|m| !subs.iter().any(|c| c.members.contains(m))) {
+        if let Some(o) = st.doc.object_of(*m) {
+            if !shown_obj.contains(&o) {
+                shown_obj.push(o);
+                if let Some(ob) = st.doc.object(o).cloned() {
+                    object_rows(ui, st, &ob, depth + 1, ops_of, focus);
+                }
+            }
+            continue;
+        }
+        let Some(f) = st.doc.feature(*m).cloned() else { continue };
+        let n = ops_of(st, f.id);
+        ui.horizontal(|ui| {
+            ui.add_space(14.0 * (depth + 1) as f32);
+            ui.vertical(|ui| tree_row(ui, st, &f, n, focus == Some(f.id)));
+        });
+        sdf_shape_rows(ui, st, &f, 14.0 * (depth + 1) as f32);
+        if f.shape_bool.is_some() {
+            operand_rows(ui, st, &f, depth + 2);
+        }
+    }
 }
 
 /// The outliner's OBJECTS (Romain 24 nov., 6 h 01: "un UberMesh qui
@@ -4161,6 +5551,14 @@ fn object_rows(ui: &mut Ui, st: &mut AppState, ob: &nurbs_kernel::Object, indent
     let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click_and_drag());
     let r = Rect::from_min_max(pos2(full.min.x + pad, full.min.y), full.max);
     ui.ctx().data_mut(|d| d.insert_temp(Id::new(("object-row", ob.id)), r.center()));
+    // its shapes' place for the floating Sub Outliner (their own rows, when
+    // drawn below, take it over)
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|d| {
+        for m in &ob.members {
+            d.insert_temp(Id::new(("row-rect", *m)), (r, pass));
+        }
+    });
     // dragged onto another Object: merged into it; a row dropped here: into this one
     resp.dnd_set_drag_payload(RowDrag { shapes: ob.members.clone() });
     drag_ghost(ui, &resp, &ob.name);
@@ -4416,6 +5814,175 @@ fn reference_rows(ui: &mut Ui, st: &mut AppState) {
     ui.add_space(3.0);
 }
 
+/// The outliner's IMAGES group: the reference images (dropped on the
+/// window or imported), each with its view and its eye; a click selects
+/// one (its card in the operation strip), a double-click looks at it.
+fn image_rows(ui: &mut Ui, st: &mut AppState) {
+    if st.doc.images.is_empty() {
+        return;
+    }
+    let fid = Id::new("tree-group-images");
+    let folded = ui.data(|d| d.get_temp::<bool>(fid)).unwrap_or(false);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+    let p = ui.painter();
+    icons::paint(p, Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), vec2(10.0, 10.0)), if folded { Icon::ChevronRight } else { Icon::Chevron }, TEXT2());
+    p.text(pos2(r.min.x + 20.0, r.center().y), Align2::LEFT_CENTER, "IMAGES", semibold(10.0), if resp.hovered() { TEXT() } else { TEXT2() });
+    p.text(pos2(r.max.x - 6.0, r.center().y), Align2::RIGHT_CENTER, st.doc.images.len().to_string(), regular(11.0), TEXT2());
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(fid, !folded));
+    }
+    if folded {
+        return;
+    }
+    for img in st.doc.images.clone() {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("image-row", img.id)), r));
+        let sel = st.image_sel == Some(img.id);
+        let p = ui.painter();
+        if sel {
+            p.rect_filled(r, 6.0, accent_bg());
+        } else if resp.hovered() {
+            p.rect_filled(r, 6.0, RAISED());
+        }
+        let dim = if img.hidden { 0.4 } else { 1.0 };
+        let x0 = r.min.x + 6.0;
+        let c = Color32::from_rgb(0xB8, 0xA8, 0x8A);
+        let br = Rect::from_min_size(pos2(x0, r.center().y - 8.0), vec2(16.0, 16.0));
+        p.rect_filled(br, 4.0, tint(c, 0.16 * dim));
+        icons::paint(p, br.shrink(2.0), Icon::Picture, tint(c, dim));
+        let info = match (st.images.pixels(&img.path).is_some(), st.images.failed(&img.path).is_some()) {
+            (true, _) => img.view_name().to_string(),
+            (_, true) => "not read".to_string(),
+            _ => "loading…".to_string(),
+        };
+        let info_g = p.layout_no_wrap(info, regular(12.0), tint(TEXT2(), dim));
+        let info_x = r.max.x - 38.0 - info_g.size().x;
+        p.galley(pos2(info_x, r.center().y - info_g.size().y * 0.5), info_g, Color32::WHITE);
+        let max_w = (info_x - 8.0 - (x0 + 24.0)).max(20.0);
+        let mut job = egui::text::LayoutJob::single_section(img.name.clone(), egui::TextFormat::simple(regular(13.0), tint(if sel { TEXT_STRONG() } else { TEXT() }, dim)));
+        job.wrap = egui::text::TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let name_g = ui.painter().layout_job(job);
+        ui.painter().galley(pos2(x0 + 24.0, r.center().y - name_g.size().y * 0.5), name_g, TEXT());
+        let er = Rect::from_center_size(pos2(r.max.x - 18.0, r.center().y), vec2(16.0, 16.0));
+        let eresp = ui.interact(er.expand(6.0), Id::new(("image-eye", img.id)), Sense::click()).on_hover_text("Show / hide");
+        icons::paint(ui.painter(), er, if img.hidden { Icon::EyeOff } else { Icon::Eye }, tint(TEXT2(), 0.8));
+        let resp = resp.on_hover_text(img.path.clone());
+        let id = img.id;
+        resp.context_menu(|ui| {
+            ui.set_min_width(170.0);
+            ui.spacing_mut().button_padding = vec2(8.0, 3.0);
+            ui.spacing_mut().interact_size.y = 24.0;
+            ui.style_mut().override_font_id = Some(regular(12.5));
+            if ui.button("Look at it").clicked() {
+                st.look_at_image(id);
+                ui.close();
+            }
+            if ui.button(if img.hidden { "Show" } else { "Hide" }).clicked() {
+                st.set_image(id, if img.hidden { "Show image" } else { "Hide image" }, |i| i.hidden = !i.hidden);
+                ui.close();
+            }
+            if ui.button(if img.over { "Behind the part" } else { "Over the part" }).clicked() {
+                st.set_image(id, "Image over the part", |i| i.over = !i.over);
+                ui.close();
+            }
+            if ui.button("Fit to the part").clicked() {
+                st.fit_image(id);
+                ui.close();
+            }
+            if ui.button("Remove image").clicked() {
+                st.remove_image(id);
+                ui.close();
+            }
+        });
+        if eresp.clicked() {
+            st.set_image(id, if img.hidden { "Show image" } else { "Hide image" }, |i| i.hidden = !i.hidden);
+        } else if resp.double_clicked() {
+            st.select_image(id);
+            st.look_at_image(id);
+        } else if resp.clicked() {
+            if sel {
+                st.image_sel = None;
+            } else {
+                st.select_image(id);
+            }
+        }
+    }
+    ui.add_space(3.0);
+}
+
+/// A reference image's card: the view it is seen along, its size, place,
+/// turn and opacity, over the part or behind it, flipped; Look at it, Fit
+/// to the part, Remove. Each slider gesture is one undo step; the kernel
+/// is never asked.
+fn image_card(ui: &mut Ui, st: &mut AppState, id: FeatureId) {
+    let Some(img) = st.image(id).cloned() else { return };
+    let any_down = ui.input(|i| i.pointer.any_down());
+    op_title(ui, &img.name, "Reference image");
+    let items = [(2u8, "Front", accent()), (0u8, "Right", accent()), (1u8, "Top", accent())];
+    if let Some(a) = segmented(ui, &items, img.axis, 28.0) {
+        st.set_image_view(id, a);
+    }
+    let mut w = img.width as f32;
+    if slider_row(ui, "Width", &mut w, 1.0..=5000.0, 1.0, "mm").0 {
+        // its middle stays
+        st.edit_image(id, "Image width", |i| i.width = w as f64);
+    }
+    // its middle along the plane's own axes (not turned), and its depth
+    let (u, v, n) = {
+        let mut z = img.clone();
+        z.turn = 0.0;
+        z.frame()
+    };
+    for (label, ax) in [("Across", u), ("Up", v), ("Depth", n)] {
+        let mut x = img.centre.dot(ax) as f32;
+        if slider_row(ui, label, &mut x, -2000.0..=2000.0, 0.5, "mm").0 {
+            st.edit_image(id, "Move image", |i| i.centre += ax * (x as f64 - i.centre.dot(ax)));
+        }
+    }
+    let mut t = img.turn as f32;
+    if slider_row(ui, "Turn", &mut t, -180.0..=180.0, 0.5, "°").0 {
+        st.edit_image(id, "Turn image", |i| i.turn = t as f64);
+    }
+    let mut o = img.opacity * 100.0;
+    if slider_row(ui, "Opacity", &mut o, 0.0..=100.0, 1.0, "%").0 {
+        st.edit_image(id, "Image opacity", |i| i.opacity = o / 100.0);
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let bw = (ui.available_width() - 8.0) / 3.0;
+        if seg_button(ui, "Over the part", img.over, bw).on_hover_text("Drawn over the part, see-through, to compare; else hidden behind it").clicked() {
+            st.set_image(id, "Image over the part", |i| i.over = !i.over);
+        }
+        if seg_button(ui, "Flip", img.flip, bw).on_hover_text("Mirrored left to right").clicked() {
+            st.set_image(id, "Flip image", |i| i.flip = !i.flip);
+        }
+        if seg_button(ui, "Hide", img.hidden, bw).clicked() {
+            st.set_image(id, if img.hidden { "Show image" } else { "Hide image" }, |i| i.hidden = !i.hidden);
+        }
+    });
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let bw = (ui.available_width() - 8.0) / 3.0;
+        if seg_button(ui, "Look at it", false, bw).on_hover_text("The view along it, framed on it").clicked() {
+            st.look_at_image(id);
+        }
+        if seg_button(ui, "Fit to the part", false, bw).on_hover_text("As wide as the part, just behind it as seen").clicked() {
+            st.fit_image(id);
+        }
+        if seg_button(ui, "Remove", false, bw).clicked() {
+            st.remove_image(id);
+        }
+    });
+    if let Some(e) = st.images.failed(&img.path) {
+        ui.label(egui::RichText::new(format!("Not read: {e}")).font(regular(11.5)).color(carve_light()));
+    }
+    if !any_down && st.image_live.is_some() {
+        st.end_image_live();
+    }
+}
+
 /// One row of the outliner: a shape, a path or an operation. `ops`: how
 /// many operations an element has (shown as a small count); `focused`: its
 /// operations are in the second column.
@@ -4429,7 +5996,12 @@ fn tree_row(ui: &mut Ui, st: &mut AppState, f: &Feature, ops: usize, focused: bo
     // object et les sub"): a smaller name, a lighter selection
     let sub = member && st.doc.object_of(f.id).is_some();
     let (r, resp) = ui.allocate_exact_size(vec2(w, if sub && !tab { 24.0 } else { h }), if member { Sense::click_and_drag() } else { Sense::click() });
-    ui.ctx().data_mut(|d| d.insert_temp(Id::new(("row", f.id)), r.center()));
+    // the pass read before the lock: egui's context is not re-entrant
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(Id::new(("row", f.id)), r.center());
+        d.insert_temp(Id::new(("row-rect", f.id)), (r, pass));
+    });
     if member {
         // a shape of an Object dragged onto another Object (or one of its
         // shapes): moved there, with the shapes selected with it
@@ -4443,6 +6015,9 @@ fn tree_row(ui: &mut Ui, st: &mut AppState, f: &Feature, ops: usize, focused: bo
         if let Some(o) = st.doc.object_of(f.id) {
             drop_on_object(ui, st, &resp, r, o);
         }
+    }
+    if crate::sdf::is_sdf(f) {
+        drop_sdf_shape(ui, st, &resp, r, f.id);
     }
     // a group selected: its row is the one selected (Maya), its shapes'
     // rows only lit
@@ -4557,8 +6132,9 @@ fn tree_row(ui: &mut Ui, st: &mut AppState, f: &Feature, ops: usize, focused: bo
             // a shape of an Object: into it, that shape alone
             st.enter_object(f.id);
         } else if f.is_solid() {
-            // (a closed group's shape: the whole group)
-            st.click_shape(Some(f.id), add);
+            // (a closed group's shape: the whole group; a list's Shift or
+            // Ctrl + click: one more or one less)
+            st.click_shape(Some(f.id), add, false);
         } else {
             st.select(Some(f.id), add);
         }
@@ -4569,6 +6145,28 @@ fn tree_row(ui: &mut Ui, st: &mut AppState, f: &Feature, ops: usize, focused: bo
 /// sous-éléments d'un objet à un autre"): shapes, or a whole Object.
 struct RowDrag {
     shapes: Vec<FeatureId>,
+}
+
+/// An SDF object's shape dragged from the Sub Outliner (Romain 7 Dec.,
+/// 22 h 51: "déplacer un Sub d'un SDF object à un autre").
+struct SdfShapeDrag {
+    from: FeatureId,
+    node: forme_core::NodeId,
+}
+
+/// An SDF object's row: a shape of another SDF object dropped there moves
+/// into it (`sdf_move_shape`), lit while it hovers.
+fn drop_sdf_shape(ui: &Ui, st: &mut AppState, resp: &egui::Response, r: Rect, to: FeatureId) {
+    if let Some(d) = resp.dnd_hover_payload::<SdfShapeDrag>() {
+        if d.from != to {
+            ui.painter().rect(r, 6.0, Color32::TRANSPARENT, Stroke::new(1.5, accent()), StrokeKind::Inside);
+        }
+    }
+    if let Some(d) = resp.dnd_release_payload::<SdfShapeDrag>() {
+        if d.from != to {
+            st.sdf_move_shape(d.from, d.node, to);
+        }
+    }
 }
 
 /// The dragged rows' name by the pointer.
@@ -4612,8 +6210,10 @@ fn rename_key(ui: &Ui, st: &AppState) {
         return;
     }
     if let Some(o) = st.selected_object() {
-        if let Some(g) = o.members.iter().find_map(|m| st.doc.group_of(*m).map(|g| g.id)) {
-            ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tree-group-fold", g)), false));
+        if let Some(m) = o.members.first() {
+            for g in st.doc.group_chain(*m) {
+                ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tree-group-fold", g.id)), false));
+            }
         }
         start_rename(ui, (2, o.id), &o.name);
         return;
@@ -4622,8 +6222,8 @@ fn rename_key(ui: &Ui, st: &AppState) {
     if let Some(o) = st.doc.object_of(f.id) {
         ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tree-object-fold", o)), false));
     }
-    if let Some(g) = st.doc.group_of(f.id).map(|g| g.id) {
-        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tree-group-fold", g)), false));
+    for g in st.doc.group_chain(f.id) {
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tree-group-fold", g.id)), false));
     }
     start_rename(ui, (0, f.id), &f.name);
 }
@@ -4782,29 +6382,122 @@ pub fn item_look(st: &AppState, it: crate::common::Item) -> (Icon, Color32) {
             };
             (icon, c)
         }
+        // a Poly step: its tool's icon, in the Poly tab's colour (red when
+        // its evaluation left it out)
+        Item::Step(id, i) => {
+            use forme_poly::history::EditOp;
+            use forme_poly::scene::Step;
+            let c = if st.item_error(it).is_some() { crate::theme::ERROR } else { Workspace::Poly.swatch() };
+            let icon = st.poly_object(id).and_then(|o| {
+                let s = *o.steps().get(i)?;
+                Some(match s {
+                    Step::Bool(k) => match o.bools.get(k).map(|b| b.op) {
+                        Some(forme_poly::Op::Union) => Icon::BoolUnion,
+                        Some(forme_poly::Op::Intersect) => Icon::BoolIntersect,
+                        _ => Icon::BoolSubtract,
+                    },
+                    Step::Bevel(_) => Icon::PolyBevel,
+                    Step::Edit(k) => match o.edits.get(k).map(|e| &e.op) {
+                        Some(EditOp::Move { .. }) => Icon::Move,
+                        Some(EditOp::Inset { .. }) => Icon::Inset,
+                        Some(EditOp::Extrude { .. } | EditOp::ExtrudeEdges { .. }) => Icon::Extrude,
+                        Some(EditOp::Connect { .. }) => Icon::EdgePoint,
+                        Some(EditOp::Bridge { .. }) => Icon::EdgeLoop,
+                        Some(EditOp::Merge { .. } | EditOp::Weld { .. }) => Icon::ModeVertex,
+                        Some(EditOp::DeleteFaces { .. } | EditOp::DeleteEdges { .. } | EditOp::DeleteVerts { .. }) => Icon::Trash,
+                        Some(EditOp::FillHole { .. }) => Icon::ModeFace,
+                        Some(EditOp::Mirror { .. }) => Icon::Mirror,
+                        Some(EditOp::LoopCut { .. }) => Icon::EdgeLoop,
+                        Some(EditOp::Cut { .. }) => Icon::PolyCut,
+                        Some(EditOp::Slide { .. }) => Icon::PolySlide,
+                        Some(EditOp::Solidify { .. }) => Icon::Shell,
+                        Some(EditOp::Circularize { .. }) => Icon::Circularize,
+                        Some(EditOp::Array(_)) => Icon::Array,
+                        None => Icon::Frame,
+                    },
+                })
+            });
+            (icon.unwrap_or(Icon::Frame), c)
+        }
     }
 }
 
 /// One row of an element's items (the Sub Outliner): a feature's row, or
 /// an SDF shape's with the same look, switch and menu.
-fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
+fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item, past: bool) {
+    item_row_in(ui, st, it, 0, past);
+}
+
+/// An SDF object's shapes in the outliner, under its row (Romain 12 Dec.:
+/// "Formes liste outliner"): the common item rows, indented, folded by a
+/// slim line "n shapes" (unfolded by default).
+fn sdf_shape_rows(ui: &mut Ui, st: &mut AppState, f: &Feature, pad: f32) {
+    if !crate::sdf::is_sdf(f) {
+        return;
+    }
+    let items = st.element_items(f.id);
+    if items.is_empty() {
+        return;
+    }
+    let fid = Id::new(("sdf-fold", f.id));
+    let folded = ui.data(|d| d.get_temp::<bool>(fid)).unwrap_or(false);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::click());
+    let p = ui.painter();
+    let x = r.min.x + pad + 14.0;
+    icons::paint(p, Rect::from_center_size(pos2(x + 5.0, r.center().y), vec2(9.0, 9.0)), if folded { Icon::ChevronRight } else { Icon::Chevron }, TEXT2());
+    let n = items.len();
+    p.text(pos2(x + 14.0, r.center().y), Align2::LEFT_CENTER, format!("{n} shape{}", if n == 1 { "" } else { "s" }), regular(11.0), if resp.hovered() { TEXT() } else { TEXT2() });
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(fid, !folded));
+    }
+    if folded {
+        return;
+    }
+    // (the marker read once: per row it went through every shape, so an
+    // object of 1 600 shapes took 250 ms a frame on Romain's PC)
+    let marker = st.item_marker(f.id);
+    for (k, it) in items.into_iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_space(pad + 14.0);
+            ui.vertical(|ui| item_row_in(ui, st, it, 1, marker <= k));
+        });
+    }
+}
+
+/// An item's row; `past`: it lies past its element's history marker.
+fn item_row_in(ui: &mut Ui, st: &mut AppState, it: crate::common::Item, salt: u8, past: bool) {
     use crate::common::Item;
-    let (id, n) = match it {
-        Item::Feature(id) => {
-            if let Some(g) = st.doc.feature(id).cloned() {
-                tree_row(ui, st, &g, 0, false);
-            }
-            return;
+    if let Item::Feature(id) = it {
+        if let Some(g) = st.doc.feature(id).cloned() {
+            tree_row(ui, st, &g, 0, false);
         }
-        Item::Shape(id, n) => (id, n),
-    };
+        return;
+    }
+    let error = st.item_error(it);
     let tab = tablet();
     let (h, rr, bs) = if tab { (44.0, 10.0, 24.0) } else { (28.0, 6.0, 16.0) };
     let w = ui.available_width();
-    let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    let shape = if let Item::Shape(f, n) = it { Some((f, n)) } else { None };
+    // the row's own press area stops short of its eye / tick (Romain 8
+    // Dec.: a click there could start the row's drag and lose the click)
+    let (r, _) = ui.allocate_exact_size(vec2(w, if salt == 0 || tab { h } else { 24.0 }), Sense::hover());
+    let row = Rect::from_min_max(r.min, pos2(r.max.x - if tab { 56.0 } else { 34.0 }, r.max.y));
+    let resp = ui.interact(row, Id::new(("item-row", it, salt)), if shape.is_some() { Sense::click_and_drag() } else { Sense::click() });
+    if salt == 0 {
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("item-rect", it)), r));
+    }
+    // a row scrolled out of sight: its place only (a big SDF object lists
+    // hundreds of shapes)
+    if !ui.is_rect_visible(r) {
+        return;
+    }
+    if let Some((from, node)) = shape {
+        // an SDF shape dragged onto another SDF object's row moves there
+        resp.dnd_set_drag_payload(SdfShapeDrag { from, node });
+        drag_ghost(ui, &resp, &st.item_name(it));
+    }
     let selected = st.item_selected(it);
     let on = st.item_on(it);
-    let past = st.item_marker(id) <= st.element_items(id).iter().position(|x| *x == it).unwrap_or(0);
     let p = ui.painter();
     if selected {
         p.rect(r, rr, accent_bg(), Stroke::new(1.0, accent_border()), StrokeKind::Inside);
@@ -4817,8 +6510,8 @@ fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
     let br = Rect::from_min_size(pos2(x0, r.center().y - bs * 0.5), vec2(bs, bs));
     p.rect_filled(br, if tab { 7.0 } else { 4.0 }, tint(c, 0.16 * dim));
     icons::paint(p, br.shrink(if tab { 5.0 } else { 2.0 }), icon, tint(c, dim));
-    let name_color = if selected { TEXT_STRONG() } else { tint(TEXT(), dim) };
-    let info = if past { "past the marker".to_string() } else { st.item_info(it).1 };
+    let name_color = if error.is_some() { crate::theme::ERROR } else if selected { TEXT_STRONG() } else { tint(TEXT(), dim) };
+    let info = if past { "past the marker".to_string() } else if error.is_some() { "left out".to_string() } else { st.item_info(it).1 };
     let (fs, fi) = if tab { (15.0, 13.0) } else { (13.0, 12.0) };
     let info_g = p.layout_no_wrap(info, regular(fi), tint(TEXT2(), dim));
     let info_x = r.max.x - if tab { 62.0 } else { 40.0 } - info_g.size().x;
@@ -4830,10 +6523,18 @@ fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
     ui.painter().galley(pos2(x0 + bs + 8.0, r.center().y - name_g.size().y * 0.5), name_g, name_color);
     // on / off, as an operation's
     let er = if tab { Rect::from_center_size(pos2(r.max.x - 28.0, r.center().y), vec2(42.0, 22.0)) } else { Rect::from_center_size(pos2(r.max.x - 18.0, r.center().y), vec2(16.0, 16.0)) };
-    let eresp = ui.interact(er.expand(if tab { 10.0 } else { 6.0 }), Id::new(("item-on", id, n)), Sense::click());
+    let eresp = ui.interact(er.expand(if tab { 10.0 } else { 6.0 }), Id::new(("item-on", it, salt)), Sense::click());
     let b = Rect::from_center_size(er.center(), vec2(13.0, 13.0));
     let p = ui.painter();
-    if tab {
+    if shape.is_some() {
+        // an SDF shape: an eye, as the outliner's (Romain 8 Dec.: "plutôt
+        // l'oeil icon que le check")
+        let er = if tab { Rect::from_center_size(er.center(), vec2(22.0, 22.0)) } else { er };
+        if eresp.hovered() {
+            p.rect_filled(er.expand(3.0), 4.0, RAISED());
+        }
+        icons::paint(p, er, if on { Icon::Eye } else { Icon::EyeOff }, tint(if eresp.hovered() { TEXT() } else { TEXT2() }, if on { 0.9 } else { 0.6 }));
+    } else if tab {
         switch(p, er, on, if past { 0.45 } else { 1.0 });
     } else if on {
         p.rect_filled(b, 3.0, tint(accent(), if past { 0.45 } else { 1.0 }));
@@ -4842,7 +6543,11 @@ fn item_row(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
     } else {
         p.rect(b, 3.0, Color32::TRANSPARENT, Stroke::new(1.2, if eresp.hovered() { LABEL() } else { DIVIDER() }), StrokeKind::Inside);
     }
-    let eresp = eresp.on_hover_text("On / off: left out of the object, the shapes after it kept");
+    let eresp = eresp.on_hover_text(if matches!(it, Item::Step(..)) { "On / off: left out of the object's history, the steps after it kept" } else { "Show / hide: left out of the object, the shapes after it kept" });
+    let resp = match &error {
+        Some(e) => resp.on_hover_text(format!("Left out: {e}")),
+        None => resp,
+    };
     resp.context_menu(|ui| item_menu(ui, st, it));
     if eresp.clicked() {
         st.toggle_item(it);
@@ -4877,7 +6582,7 @@ fn item_menu(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
             st.set_item_marker(el, n);
             ui.close();
         }
-        if st.item_marker(el) < items.len() && ui.button("All shapes back").clicked() {
+        if st.item_marker(el) < items.len() && ui.button(if matches!(it, Item::Step(..)) { "All steps back" } else { "All shapes back" }).clicked() {
             st.set_item_marker(el, items.len());
             ui.close();
         }
@@ -4903,6 +6608,20 @@ fn item_menu(ui: &mut Ui, st: &mut AppState, it: crate::common::Item) {
                 st.fly_frame(lo, hi);
             }
             ui.close();
+        }
+        // into another SDF object (as the drag onto its row)
+        if let Item::Shape(from, n) = it {
+            let others: Vec<(FeatureId, String)> = st.doc.features.iter().filter(|f| f.id != from && crate::sdf::is_sdf(f)).map(|f| (f.id, f.name.clone())).collect();
+            if !others.is_empty() {
+                ui.menu_button("Move to", |ui| {
+                    for (to, name) in others {
+                        if ui.button(name).clicked() {
+                            st.sdf_move_shape(from, n, to);
+                            ui.close();
+                        }
+                    }
+                });
+            }
         }
     }
     if ui.button("Delete").clicked() {
@@ -4961,7 +6680,7 @@ fn sub_outliner_body(ui: &mut Ui, st: &mut AppState, el: Option<FeatureId>, max_
             history_marker_line(ui);
         }
         for (k, g) in ops.iter().enumerate().rev() {
-            item_row(ui, st, *g);
+            item_row(ui, st, *g, marker <= k);
             if k == marker && k > 0 {
                 history_marker_line(ui);
             }
@@ -5017,7 +6736,19 @@ fn components_column(ctx: &egui::Context, st: &mut AppState, at: egui::Pos2, hei
     if st.doc.feature(id).is_none() {
         return;
     }
-    egui::Area::new(Id::new("components")).order(Order::Middle).fixed_pos(at).show(ctx, |ui| {
+    // level with the element's row in the outliner (Romain 8 Dec.: "plus
+    // basse pour qu'elle s'aligne avec le début de la liste… qu'on
+    // comprenne que ce sont des sous-composants"): its title by the row,
+    // the island's top at the group's header just above it
+    // a row drawn this pass or the one before only: a row kept from an
+    // earlier layout put it at the screen's bottom (Romain 8 Dec., 11 h 08:
+    // "La fenêtre tombe en bas")
+    let pass = ctx.cumulative_pass_nr();
+    let row = ctx.data(|d| d.get_temp::<(Rect, u64)>(Id::new(("row-rect", id)))).filter(|(_, p)| pass.saturating_sub(*p) <= 1).map(|(r, _)| r);
+    let screen = ctx.content_rect();
+    let y = row.map(|r| (r.min.y - 30.0).max(at.y)).unwrap_or(at.y).min(screen.max.y - 160.0).max(at.y);
+    let height = (height - (y - at.y)).max(140.0);
+    egui::Area::new(Id::new("components")).order(Order::Middle).fixed_pos(pos2(at.x, y)).show(ctx, |ui| {
         island().inner_margin(Margin::same(10)).show(ui, |ui| {
             ui.set_width(220.0);
             sub_outliner_body(ui, st, Some(id), (height - 40.0).max(60.0), false);
@@ -5081,7 +6812,7 @@ fn settings_window(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
     if !st.settings_open {
         return;
     }
-    let btn = ctx.data(|d| d.get_temp::<Rect>(Id::new("settings-btn"))).unwrap_or(Rect::from_min_size(pos2(screen.max.x - 60.0, screen.min.y + EDGE), vec2(28.0, 28.0)));
+    let btn = ctx.data(|d| d.get_temp::<Rect>(Id::new("settings-btn"))).unwrap_or(Rect::from_min_size(pos2(screen.max.x - 60.0, screen.min.y + TOP), vec2(28.0, 28.0)));
     let at = pos2(btn.max.x + 6.0, btn.max.y + 12.0);
     // while the interface's size is dragged, the window itself keeps the
     // size and place it had at the press (Romain 24 nov., 6 h 25: "pendant
@@ -5161,6 +6892,21 @@ fn settings_window(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
             }
             if toggle_row(ui, "Navigation buttons", st.settings.nav) {
                 st.settings.nav = !st.settings.nav;
+                st.save_settings();
+            }
+            // tab_anim
+            if toggle_row(ui, "Tab animation", st.settings.tab_anim) {
+                st.settings.tab_anim = !st.settings.tab_anim;
+                st.save_settings();
+            }
+            // each element tagged Common or its tab's own (`scope.rs`)
+            if toggle_row(ui, "Show interface scopes", st.settings.show_scopes) {
+                st.settings.show_scopes = !st.settings.show_scopes;
+                st.save_settings();
+            }
+            // SDF objects raymarched (exact surface) or drawn from their mesh
+            if toggle_row(ui, "Raymarched SDF", st.settings.sdf_raymarch) {
+                st.settings.sdf_raymarch = !st.settings.sdf_raymarch;
                 st.save_settings();
             }
             section(ui, "History");
@@ -5257,6 +7003,196 @@ fn feature_edit(st: &mut AppState, id: FeatureId, label: &str, started: bool, f:
             f(x);
         }
     });
+}
+
+/// `feature_edit` for several features: one live edit, the same change
+/// made on each.
+fn features_edit(st: &mut AppState, ids: &[FeatureId], label: &str, started: bool, f: impl Fn(&mut Feature)) {
+    if started {
+        st.end_live();
+        st.begin_live(label);
+    } else if !st.is_live() {
+        st.begin_live(label);
+    }
+    st.live(|d| {
+        for id in ids {
+            if let Some(x) = d.feature_mut(*id) {
+                f(x);
+            }
+        }
+    });
+}
+
+/// An Object's modifier stack (`modifiers`; Romain 19 Dec., 10 h 55): each
+/// modifier's switch, how it is made (Geometry: by the kernel; Look: drawn
+/// only), its settings. The first kind is the Bevel: every hard edge.
+fn modifier_rows(ui: &mut Ui, st: &mut AppState, ob: FeatureId) {
+    let Some(o) = st.doc.object(ob).cloned() else { return };
+    section(ui, "Modifiers");
+    if o.mods.is_empty() {
+        if seg_button(ui, "+ Bevel modifier", false, ui.available_width())
+            .on_hover_text("Every hard edge of this Object rounded, for good: what is made later takes it too. On / off at any time")
+            .clicked()
+        {
+            st.add_bevel_modifier(ob);
+        }
+        return;
+    }
+    for (i, m) in o.mods.iter().enumerate() {
+        let tag = if i == 0 { String::new() } else { format!(" {}", i + 1) };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let bw = (ui.available_width() - 8.0) / 3.0;
+            if seg_button(ui, &format!("{}{tag} on", m.label()), m.on, bw).on_hover_text("Off: kept in the stack, not applied").clicked() {
+                st.set_modifier(ob, i, if m.on { "Modifier off" } else { "Modifier on" }, |m| m.on = !m.on);
+            }
+            if seg_button(ui, "Geometry", !m.look, bw).on_hover_text("Made by the kernel: real rounds on every hard edge (exported, picked; heavier)").clicked() && m.look {
+                st.set_modifier(ob, i, "Bevel as geometry", |m| m.look = false);
+            }
+            if seg_button(ui, "Look", m.look, bw).on_hover_text("Drawn only: the shading turned near the hard edges, at once; the part stays sharp (its outline, edges, export)").clicked() && !m.look {
+                st.set_modifier(ob, i, "Bevel as a look", |m| m.look = true);
+            }
+        });
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let bw = (ui.available_width() - 8.0) / 3.0;
+            if seg_button(ui, "Fillet", !m.chamfer, bw).clicked() && m.chamfer {
+                st.set_modifier(ob, i, "Bevel fillet", |m| m.chamfer = false);
+            }
+            if seg_button(ui, "Chamfer", m.chamfer, bw).on_hover_text("Cut flat (Geometry only: the look is always round)").clicked() && !m.chamfer {
+                st.set_modifier(ob, i, "Bevel chamfer", |m| m.chamfer = true);
+            }
+            if seg_button(ui, "Remove", false, bw).clicked() {
+                st.remove_modifier(ob, i);
+            }
+        });
+        let mut r = m.size as f32;
+        let (ch, start) = slider_row(ui, &format!("Bevel radius{tag}"), &mut r, 0.01..=20.0, 0.01, "mm");
+        if ch {
+            let r = ((r as f64) * 1e4).round().max(1.0) / 1e4;
+            st.bevel_mod_size = r;
+            st.live_modifier(ob, i, "Bevel radius", start, |m| m.size = r);
+        }
+        let mut a = m.angle as f32;
+        let (ch, start) = slider_row(ui, &format!("Hard edges past{tag}"), &mut a, 1.0..=170.0, 1.0, "°");
+        if ch {
+            st.live_modifier(ob, i, "Bevel angle", start, |m| m.angle = (a as f64).clamp(1.0, 170.0));
+        }
+        if m.real() {
+            if let Some(l) = st.modifier_made(ob).filter(|l| *l < m.size - 1e-6) {
+                ui.label(egui::RichText::new(format!("Smaller where it has no room: down to {} mm", crate::widgets::fmt_mm(l as f32))).font(regular(11.5)).color(carve_light()));
+            }
+        }
+    }
+}
+
+/// Several plain shapes picked in Object mode (`AppState::shapes_together`,
+/// plan point 79; the SDF tab's `sdf_many_rows` for NURBS shapes): what
+/// they share, set on all of them. The last one picked gives the values
+/// shown (a row whose values differ says so); a change goes to every
+/// shape: Add / Sub / Intersect, the sizes when they are of one kind (all
+/// boxes and sketches, or all cylinders), else their height. One undo
+/// step per gesture.
+fn shapes_card(ui: &mut Ui, st: &mut AppState) {
+    let ids = st.shapes_together();
+    let feats: Vec<Feature> = ids.iter().filter_map(|id| st.doc.feature(*id).cloned()).collect();
+    let Some(lead) = feats.last().cloned() else { return };
+    let n = feats.len();
+    let any_down = ui.input(|i| i.pointer.any_down());
+    // one whole Object: its name
+    let count = format!("{n} shapes");
+    match st.whole_objects_of(&ids).as_slice() {
+        [(o, _)] if o.members.len() == n => op_title(ui, &o.name, &count),
+        _ => op_title(ui, &count, ""),
+    }
+    const NAMED: usize = 6;
+    let mut line = feats.iter().take(NAMED).map(|f| f.name.clone()).collect::<Vec<_>>().join(" · ");
+    if n > NAMED {
+        line.push_str(&format!(" · + {} more", n - NAMED));
+    }
+    let g = ui.painter().layout(line, regular(11.5), TEXT2(), ui.available_width());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y + 4.0), Sense::hover());
+    ui.painter().galley(pos2(r.min.x, r.min.y + 2.0), g, TEXT2());
+
+    // (no section titles: in the strip's wrapping columns a title was
+    // left alone at the foot of a column, its rows in the next one)
+    ui.add_space(2.0);
+    let same = feats.iter().all(|f| f.op == lead.op);
+    let items = [(Some(Op::Add), "Add", accent()), (Some(Op::Carve), "Sub", carve()), (Some(Op::Intersect), "Intersect", intersect())];
+    if let Some(Some(op)) = segmented(ui, &items, if same { Some(lead.op) } else { None }, 28.0) {
+        st.set_ops(&ids, op);
+    }
+
+    // a frozen solid scales as a whole and a cable has its own settings:
+    // with one of them picked, no size is shared
+    let sized = feats.iter().all(|f| f.frozen.is_none() && f.cable.is_none());
+    let boxes = sized && feats.iter().all(|f| matches!(f.prim, Prim::Box { .. } | Prim::Profile { .. }));
+    let cyls = sized && feats.iter().all(|f| f.prim.radius().is_some());
+    // a row whose values differ says so by its value (painted over the
+    // row: the row's label, so its slider's id, stays while it is dragged)
+    let row = |ui: &mut Ui, label: &str, val: &mut f32, range: std::ops::RangeInclusive<f32>, of: &dyn Fn(&Feature) -> f64| {
+        let out = slider_row(ui, label, val, range, 0.1, "mm");
+        let v = of(&lead);
+        if feats.iter().any(|f| (of(f) - v).abs() > 1e-6) {
+            // where the row was laid out (the strip's columns wrap: the
+            // cursor before the row may be the foot of the column before)
+            let at = ui.data(|d| d.get_temp::<Rect>(Id::new((crate::widgets::SLIDER_ROW, label.to_string()))));
+            if let Some(r) = at {
+                ui.painter().text(pos2(r.max.x - 78.0 - 12.0, r.min.y + 15.5), Align2::RIGHT_CENTER, "mixed", regular(11.0), TEXT2());
+            }
+        }
+        out
+    };
+    if boxes {
+        let dims = |f: &Feature| match f.prim {
+            Prim::Box { x, y, z } | Prim::Profile { x, y, z } => [x, y, z],
+            _ => [0.0; 3],
+        };
+        for (k, label) in [(0, "Width"), (1, "Height"), (2, "Depth")] {
+            let mut val = dims(&lead)[k] as f32;
+            let (ch, start) = row(ui, label, &mut val, 0.1..=2000.0, &|f| dims(f)[k]);
+            if ch {
+                features_edit(st, &ids, "Size", start, |g| {
+                    if let Prim::Box { x, y, z } | Prim::Profile { x, y, z } = &mut g.prim {
+                        *[x, y, z][k] = val.max(0.1) as f64;
+                    }
+                });
+            }
+        }
+    } else if sized {
+        if cyls {
+            let radius = |f: &Feature| f.prim.radius().unwrap_or(0.0);
+            let mut r = radius(&lead) as f32;
+            let (ch, start) = row(ui, "Radius", &mut r, 0.05..=1000.0, &radius);
+            if ch {
+                features_edit(st, &ids, "Radius", start, |g| g.prim.set_radius(r.max(0.05) as f64));
+            }
+        }
+        let mut h = lead.prim.height() as f32;
+        let (ch, start) = row(ui, "Height", &mut h, 0.1..=2000.0, &|f| f.prim.height());
+        if ch {
+            features_edit(st, &ids, "Height", start, |g| g.prim.set_height(h.max(0.1) as f64));
+        }
+    }
+    // where each meets the part rounded
+    if feats.iter().all(AppState::can_blend) {
+        let mut b = lead.blend as f32;
+        let (ch, start) = row(ui, "Blend", &mut b, 0.0..=100.0, &|f| f.blend);
+        if ch {
+            let b = ((b as f64) * 1e4).round().max(0.0) / 1e4;
+            if b > 0.0 {
+                st.blend_size = b;
+            }
+            features_edit(st, &ids, "Blend", start, |g| g.blend = b);
+        }
+    }
+    if let Some(ob) = st.object_of_shapes(&ids) {
+        modifier_rows(ui, st, ob);
+    }
+    if !any_down && st.is_live() && !st.gesture_live() {
+        st.end_live();
+    }
 }
 
 
@@ -5369,6 +7305,68 @@ fn state_buttons(ui: &mut Ui, items: &[(nurbs_kernel::patch::PatchState, &str, W
 }
 
 /// The selected shape's sizes (the operation window).
+/// The id of a text's string field (its window).
+fn text_field_id(id: FeatureId) -> egui::Id {
+    egui::Id::new(("text-string", id))
+}
+
+/// A text's rows: its string (typed live, one undo step until the field is
+/// left), its font, its letters' height, its depth and spacing.
+fn text_rows(ui: &mut Ui, st: &mut AppState, f: &Feature) {
+    let id = f.id;
+    let (Some(t), Prim::Profile { x, y, z }) = (f.text.clone(), f.prim) else { return };
+    let tid = text_field_id(id);
+    let mut buf = t.string.clone();
+    let w = ui.available_width();
+    let resp = ui.add(egui::TextEdit::singleline(&mut buf).id(tid).desired_width(w).font(regular(14.0)).hint_text("Text"));
+    // a text just placed: its string selected, ready to be typed over
+    if st.text_focus == Some(id) {
+        st.text_focus = None;
+        resp.request_focus();
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), tid) {
+            let n = buf.chars().count();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+            state.store(ui.ctx(), tid);
+        }
+    }
+    if resp.changed() && !buf.trim().is_empty() {
+        st.set_text(id, true, |t, _, _| t.string = buf.clone());
+    }
+    if resp.lost_focus() && st.is_live() {
+        st.end_live();
+    }
+    let fonts: Vec<(nurbs_kernel::text::TextFont, &str, &str)> = nurbs_kernel::text::TextFont::ALL.iter().map(|f| (*f, f.label(), "")).collect();
+    if let Some(font) = seg_inline(ui, "text-font", &fonts, t.font) {
+        st.set_text(id, false, |t, _, _| t.font = font);
+    }
+    let carve = f.op != Op::Add;
+    let mut size = crate::text::cap_height(&t, z) as f32;
+    let (ch, start) = slider_row(ui, "Letter height", &mut size, 0.5..=500.0, 0.1, "mm");
+    if ch {
+        if start {
+            st.end_live();
+        }
+        st.set_text(id, true, |_, s, _| *s = size.max(0.1) as f64);
+    }
+    let mut depth = (if carve { y - 0.1 } else { y }) as f32;
+    let (ch, start) = slider_row(ui, if carve { "Depth" } else { "Height" }, &mut depth, 0.01..=200.0, 0.05, "mm");
+    if ch {
+        if start {
+            st.end_live();
+        }
+        st.set_text(id, true, |_, _, d| *d = depth.max(0.01) as f64);
+    }
+    let mut sp = (t.spacing * 100.0) as f32;
+    let (ch, start) = slider_row(ui, "Spacing", &mut sp, -10.0..=100.0, 0.5, "%");
+    if ch {
+        if start {
+            st.end_live();
+        }
+        st.set_text(id, true, |t, _, _| t.spacing = (sp as f64 / 100.0).clamp(-0.1, 1.0));
+    }
+    ui.label(egui::RichText::new(format!("{} × {} mm · its letters made solid", fmt_mm(x as f32), fmt_mm(z as f32))).font(regular(11.5)).color(TEXT2()));
+}
+
 fn shape_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     if f.is_extruded_curve() {
         extruded_card(ui, st, f);
@@ -5385,6 +7383,57 @@ fn shape_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     }
     if crate::sdf::is_sdf(f) {
         sdf_card(ui, st, f);
+        return;
+    }
+    // a frozen element (Delete History): one solid, scaled the same way in
+    // every direction
+    if let (Some(fz), Prim::Box { x, y, z }) = (&f.frozen, f.prim) {
+        section(ui, "Frozen solid");
+        ui.label(egui::RichText::new("History deleted: one solid. Scale changes it the same way in every direction.").font(regular(12.0)).color(TEXT2()));
+        let k0 = ((x / fz.size[0].max(1e-6)) * (y / fz.size[1].max(1e-6)) * (z / fz.size[2].max(1e-6))).cbrt();
+        let mut pct = (k0 * 100.0) as f32;
+        let (ch, start) = slider_row(ui, "Scale", &mut pct, 5.0..=1000.0, 1.0, "%");
+        if ch {
+            let k = (pct.max(5.0) as f64) / 100.0;
+            let size = fz.size;
+            feature_edit(st, id, "Scale", start, |g| {
+                if let Prim::Box { x, y, z } = &mut g.prim {
+                    let c = g.origin + g.rot * DVec3::Y * (*y * 0.5);
+                    *x = size[0] * k;
+                    *y = size[1] * k;
+                    *z = size[2] * k;
+                    g.origin = c - g.rot * DVec3::Y * (*y * 0.5);
+                }
+            });
+        }
+        if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+            st.end_live();
+        }
+        return;
+    }
+    // a cable: its radius and slack, its points kept
+    if let Some(c) = &f.cable {
+        section(ui, "Cable");
+        let mut d = (c.radius * 2.0) as f32;
+        let (ch, start) = slider_row(ui, "Diameter", &mut d, 0.1..=60.0, 0.1, "mm");
+        if ch {
+            if start {
+                st.end_live();
+            }
+            st.set_cable(id, Some((d.max(0.1) as f64) * 0.5), None, true);
+        }
+        let mut sl = (c.slack * 100.0) as f32;
+        let (ch, start) = slider_row(ui, "Slack", &mut sl, 0.0..=40.0, 0.5, "%");
+        if ch {
+            if start {
+                st.end_live();
+            }
+            st.set_cable(id, None, Some((sl.max(0.0) as f64) / 100.0), true);
+        }
+        ui.label(egui::RichText::new(format!("{} points · its own Object (never fused with what it lies on)", c.points.len())).font(regular(11.5)).color(TEXT2()));
+        if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+            st.end_live();
+        }
         return;
     }
     if let Some(m) = f.mesh.clone() {
@@ -5430,60 +7479,10 @@ fn shape_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
         }
         section(ui, "Size");
     } else {
-        // a frozen element (Delete History): one solid, scaled the same way in
-        // every direction
-        if let (Some(fz), Prim::Box { x, y, z }) = (&f.frozen, f.prim) {
-            section(ui, "Frozen solid");
-            ui.label(egui::RichText::new("History deleted: one solid. Scale changes it the same way in every direction.").font(regular(12.0)).color(TEXT2()));
-            let k0 = ((x / fz.size[0].max(1e-6)) * (y / fz.size[1].max(1e-6)) * (z / fz.size[2].max(1e-6))).cbrt();
-            let mut pct = (k0 * 100.0) as f32;
-            let (ch, start) = slider_row(ui, "Scale", &mut pct, 5.0..=1000.0, 1.0, "%");
-            if ch {
-                let k = (pct.max(5.0) as f64) / 100.0;
-                let size = fz.size;
-                feature_edit(st, id, "Scale", start, |g| {
-                    if let Prim::Box { x, y, z } = &mut g.prim {
-                        let c = g.origin + g.rot * DVec3::Y * (*y * 0.5);
-                        *x = size[0] * k;
-                        *y = size[1] * k;
-                        *z = size[2] * k;
-                        g.origin = c - g.rot * DVec3::Y * (*y * 0.5);
-                    }
-                });
-            }
-            if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
-                st.end_live();
-            }
-            return;
-        }
-        // a cable: its radius and slack, its points kept
-        if let Some(c) = &f.cable {
-            section(ui, "Cable");
-            let mut d = (c.radius * 2.0) as f32;
-            let (ch, start) = slider_row(ui, "Diameter", &mut d, 0.1..=60.0, 0.1, "mm");
-            if ch {
-                if start {
-                    st.end_live();
-                }
-                st.set_cable(id, Some((d.max(0.1) as f64) * 0.5), None, true);
-            }
-            let mut sl = (c.slack * 100.0) as f32;
-            let (ch, start) = slider_row(ui, "Slack", &mut sl, 0.0..=40.0, 0.5, "%");
-            if ch {
-                if start {
-                    st.end_live();
-                }
-                st.set_cable(id, None, Some((sl.max(0.0) as f64) / 100.0), true);
-            }
-            ui.label(egui::RichText::new(format!("{} points · its own Object (never fused with what it lies on)", c.points.len())).font(regular(11.5)).color(TEXT2()));
-            if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
-                st.end_live();
-            }
-            return;
-        }
-        section(ui, "Shape");
+        section(ui, if f.text.is_some() { "Text" } else { "Shape" });
     }
     match f.prim {
+        Prim::Profile { .. } if f.text.is_some() => text_rows(ui, st, f),
         Prim::Box { x, y, z } | Prim::Profile { x, y, z } => {
             for (k, label, v) in [(0, "Width", x), (1, "Height", y), (2, "Depth", z)] {
                 let mut val = v as f32;
@@ -5497,14 +7496,31 @@ fn shape_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
                 }
             }
         }
-        Prim::Cylinder { radius, height } => {
+        Prim::Cylinder { radius, height } | Prim::Cone { radius, height, .. } => {
             let mut r = radius as f32;
-            let (ch, start) = slider_row(ui, "Radius", &mut r, 0.05..=1000.0, 0.1, "mm");
+            let (ch, start) = slider_row(ui, "Radius", &mut r, 0.0..=1000.0, 0.1, "mm");
             if ch {
                 feature_edit(st, id, "Radius", start, |g| {
-                    if let Prim::Cylinder { radius, .. } = &mut g.prim {
-                        *radius = r.max(0.05) as f64;
-                    }
+                    let top = match g.prim {
+                        Prim::Cone { top, .. } => top,
+                        _ => 1.0,
+                    };
+                    g.prim.set_radius((r as f64).max(if top < 0.05 { 0.05 } else { 0.0 }));
+                });
+            }
+            // a cylinder given another top radius is a cone (a taper; 0: a
+            // point), the same faces
+            let top = match f.prim {
+                Prim::Cone { top, .. } => top,
+                _ => radius,
+            };
+            let mut t = top as f32;
+            let (ch, start) = slider_row(ui, "Top radius", &mut t, 0.0..=1000.0, 0.1, "mm");
+            if ch {
+                feature_edit(st, id, "Taper", start, |g| {
+                    let (r, h) = (g.prim.radius().unwrap_or(10.0), g.prim.height());
+                    let t = (t as f64).max(0.0);
+                    g.prim = Prim::Cone { radius: if t < 0.05 { r.max(0.05) } else { r }, top: t, height: h };
                 });
             }
             let mut h = height as f32;
@@ -5513,9 +7529,64 @@ fn shape_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
                 feature_edit(st, id, "Height", start, |g| g.prim.set_height(h.max(0.1) as f64));
             }
         }
+        Prim::Sphere { radius } => {
+            let mut r = radius as f32;
+            let (ch, start) = slider_row(ui, "Radius", &mut r, 0.05..=1000.0, 0.1, "mm");
+            if ch {
+                feature_edit(st, id, "Radius", start, |g| g.prim.set_radius(r.max(0.05) as f64));
+            }
+        }
+        Prim::Capsule { radius, height } => {
+            let mut r = radius as f32;
+            let (ch, start) = slider_row(ui, "Radius", &mut r, 0.05..=1000.0, 0.1, "mm");
+            if ch {
+                feature_edit(st, id, "Radius", start, |g| g.prim.set_radius(r.max(0.05) as f64));
+            }
+            // its full height, caps included (never under its diameter)
+            let mut h = height.max(radius * 2.0) as f32;
+            let (ch, start) = slider_row(ui, "Height", &mut h, 0.1..=2000.0, 0.1, "mm");
+            if ch {
+                feature_edit(st, id, "Height", start, |g| g.prim.set_height(h.max(0.1) as f64));
+            }
+        }
+        Prim::Torus { radius, .. } => {
+            let mut r = radius as f32;
+            let (ch, start) = slider_row(ui, "Radius", &mut r, 0.05..=1000.0, 0.1, "mm");
+            if ch {
+                feature_edit(st, id, "Radius", start, |g| g.prim.set_radius(r.max(0.05) as f64));
+            }
+            let mut t = f.prim.tube() as f32;
+            let (ch, start) = slider_row(ui, "Tube", &mut t, 0.02..=500.0, 0.1, "mm");
+            if ch {
+                feature_edit(st, id, "Tube", start, |g| {
+                    if let Prim::Torus { radius, tube } = &mut g.prim {
+                        *tube = (t as f64).clamp(0.02, *radius * 0.99);
+                    }
+                });
+            }
+        }
         Prim::Path { .. } => {}
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    // where it meets the part rounded (0: sharp)
+    if AppState::can_blend(f) {
+        let mut b = f.blend as f32;
+        let (ch, start) = slider_row(ui, "Blend", &mut b, 0.0..=100.0, 0.1, "mm");
+        if ch {
+            let b = ((b as f64) * 1e4).round().max(0.0) / 1e4;
+            if b > 0.0 {
+                st.blend_size = b;
+            }
+            feature_edit(st, id, "Blend", start, |g| g.blend = b);
+        }
+    }
+    if f.is_solid() {
+        if let Some(ob) = st.object_of_shapes(&[id]) {
+            modifier_rows(ui, st, ob);
+        }
+    }
+    // a text's string typed: one undo step until the field is left
+    let typing = ui.ctx().memory(|m| m.has_focus(text_field_id(id)));
+    if !any_down && st.is_live() && !st.gesture_live() && !typing {
         st.end_live();
     }
     // a plain Cube or Cylinder: made a linked object (NURBS, Poly, Sculpt)
@@ -5606,7 +7677,7 @@ fn curve_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             }
         }
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
     if f.is_path() {
@@ -5654,7 +7725,7 @@ fn extruded_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     if r.on_hover_text("Back to a curve (its settings kept)").clicked() {
         st.flatten_curve(id);
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -5700,6 +7771,22 @@ fn combine_card(ui: &mut Ui, st: &mut AppState) {
             st.make_curve_bool(op);
         }
         ui.label(egui::RichText::new(format!("Base: {first}")).font(regular(12.0)).color(TEXT2()));
+    }
+    // swept along one of them (19 Dec.): the only open one, else the last
+    section(ui, "Sweep");
+    let open: Vec<FeatureId> = st.selection.iter().copied().filter(|id| !st.doc.is_closed_curve(*id)).collect();
+    let path = if open.len() == 1 { open[0] } else { *st.selection.last().unwrap_or(&0) };
+    let path_name = st.doc.feature(path).map(|f| f.name.clone()).unwrap_or_default();
+    let swept_closed = st.selection.iter().filter(|id| **id != path && st.doc.is_closed_curve(**id)).count();
+    if swept_closed != 0 && swept_closed != n - 1 {
+        ui.label(egui::RichText::new("The curves swept are all closed or all open").font(regular(12.0)).color(TEXT2()));
+    } else {
+        let what = if swept_closed == n - 1 { "a solid (Add / Sub / Intersect: the top bar)" } else { "a surface" };
+        let r = ui.add_sized(vec2(ui.available_width(), 30.0), egui::Button::new(egui::RichText::new("Sweep").font(semibold(13.0)).color(on_accent())).fill(PATH).corner_radius(15.0));
+        if r.on_hover_text(format!("The other curves swept along {path_name}: {what}")).clicked() {
+            st.make_sweep();
+        }
+        ui.label(egui::RichText::new(format!("Along {path_name}: {what}")).font(regular(12.0)).color(TEXT2()));
     }
     // a loft through them, in the order picked (20 nov.)
     section(ui, "Loft");
@@ -5812,8 +7899,45 @@ fn curve_make_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     if let Some(e) = st.feature_error(f) {
         ui.label(egui::RichText::new(e).font(regular(12.0)).color(carve()));
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
+    }
+}
+
+/// A Sweep: its path, its curves swept (a click selects one, "Path" makes
+/// it the path), what the kernel said.
+fn sweep_card(ui: &mut Ui, st: &mut AppState, f: &Feature, l: &nurbs_kernel::doc::Loft, path: FeatureId) {
+    let id = f.id;
+    section(ui, "Sweep");
+    let solid = st.doc.makes(f) == nurbs_kernel::Makes::Solid;
+    let what = if solid { format!("A solid · {} (the top bar)", f.op.label()) } else { "A surface (open curves)".to_string() };
+    ui.label(egui::RichText::new(what).font(regular(12.0)).color(TEXT2()));
+    if let Some(g) = st.doc.feature(path).cloned() {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Path").font(regular(12.0)).color(LABEL()));
+            let r = ui.add(egui::Label::new(egui::RichText::new(&g.name).font(medium(13.0)).color(TEXT())).sense(Sense::click()));
+            if r.on_hover_text("Select the path: its settings, its points (Vertex mode)").clicked() {
+                st.selection = vec![path];
+            }
+        });
+    }
+    section(ui, "Curves swept");
+    for o in l.sections.iter() {
+        let Some(g) = st.doc.feature(*o).cloned() else { continue };
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::Label::new(egui::RichText::new(&g.name).font(medium(13.0)).color(TEXT())).sense(Sense::click()));
+            if r.on_hover_text("Select this curve: its settings, its points (Vertex mode)").clicked() {
+                st.selection = vec![*o];
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Label::new(egui::RichText::new("Path").font(medium(12.0)).color(LABEL())).sense(Sense::click())).on_hover_text("Make this curve the path, the path swept in its place").clicked() {
+                    st.sweep_path(id, *o);
+                }
+            });
+        });
+    }
+    if let Some(e) = st.feature_error(f) {
+        ui.label(egui::RichText::new(e).font(regular(12.0)).color(carve()));
     }
 }
 
@@ -5822,6 +7946,10 @@ fn curve_make_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
 fn loft_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     let Some(l) = f.loft.clone() else { return };
     let id = f.id;
+    if let Some(path) = l.path {
+        sweep_card(ui, st, f, &l, path);
+        return;
+    }
     section(ui, "Loft");
     let items = [(false, "Smooth", PATH), (true, "Ruled", PATH)];
     if let Some(r) = segmented(ui, &items, l.ruled, 36.0) {
@@ -5933,7 +8061,7 @@ fn path_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             });
         }
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -6049,7 +8177,7 @@ fn round_card(ui: &mut Ui, st: &mut AppState) {
         }
     }
     // the fillet's tension (straight fillets between flat ends)
-    if let (Some(r), Some(id)) = (existing.as_ref().filter(|r| !r.chamfer), st.selected_round().map(|f| f.id)) {
+    if let (Some(r), Some(id)) = (existing.as_ref().filter(|r| !r.chamfer && !r.two_sizes()), st.selected_round().map(|f| f.id)) {
         ui.add_space(2.0);
         if let Some((t, start)) = tension_rows(ui, r.tension, nurbs_kernel::doc::circle_rho(std::f64::consts::FRAC_PI_2)) {
             st.set_round_tension(id, t, start || t == 0.0);
@@ -6058,8 +8186,33 @@ fn round_card(ui: &mut Ui, st: &mut AppState) {
             }
         }
     }
+    // a second size (Romain's list of 18 Dec.): a fillet's radius at the
+    // far end of its run, a chamfer's distance on the other face
+    if let (Some(r), Some(id)) = (existing.as_ref(), st.selected_round().map(|f| f.id)) {
+        ui.add_space(2.0);
+        let two = r.two_sizes();
+        let (label, hint) = if r.chamfer { ("Two distances", "A second distance on the edges' other face") } else { ("Variable radius", "The radius goes from its size at one end of the run to a second one at the other") };
+        let _ = hint;
+        if toggle_row(ui, label, two) {
+            st.set_round_size2(id, if two { 0.0 } else { (r.size * 2.0).max(0.1) }, true);
+            st.end_live();
+        }
+        if two {
+            let mut v = r.size2 as f32;
+            let (ch, start) = slider_row(ui, if r.chamfer { "Distance 2" } else { "End radius" }, &mut v, 0.01..=max.max(r.size2.ceil() as f32), 0.1, "mm");
+            if ch {
+                st.set_round_size2(id, (v as f64).max(0.01), start || !st.is_live());
+            }
+            let swap = if r.chamfer { "Swap the faces" } else { "Swap the ends" };
+            let b = secondary_btn(ui, swap, ui.available_width());
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("round-swap"), b.rect));
+            if b.on_hover_text(if r.chamfer { "Each distance on the other face" } else { "The start radius at the other end" }).clicked() {
+                st.swap_round_sizes(id);
+            }
+        }
+    }
     // fillets made one after the other meet in one rounded corner
-    if let Some(r) = existing.as_ref().filter(|r| !r.chamfer && !r.only) {
+    if let Some(r) = existing.as_ref().filter(|r| !r.chamfer && !r.only && !r.two_sizes()) {
         ui.add_space(2.0);
         if toggle_row(ui, "Blend corners", r.blend) {
             st.set_blend(!r.blend);
@@ -6071,7 +8224,7 @@ fn round_card(ui: &mut Ui, st: &mut AppState) {
             st.edge_sel.clear();
         }
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -6141,6 +8294,16 @@ fn push_card(ui: &mut Ui, st: &mut AppState) {
     if ch {
         st.set_push(p.inset, depth as f64, start || !st.is_live());
     }
+    // a draft (Romain's list of 18 Dec.): the sides lean in as they go,
+    // out or in (< 0: out); flat faces only
+    let flat = st.selected_push().is_some_and(|f| st.push_face_flat(f.id));
+    if p.depth.abs() > 1e-6 && flat {
+        let mut draft = p.draft as f32;
+        let (ch, start) = slider_row(ui, "Draft", &mut draft, -30.0..=30.0, 0.5, "°");
+        if ch {
+            st.set_push_draft(draft as f64, start || !st.is_live());
+        }
+    }
     // the base line kept (Maya's polygon Extrude), out only
     if p.depth > 1e-6 && p.inset <= 0.0 {
         if chip(ui, None, "Keep base line", p.keep, "The face's outline stays as a line on the faces round it, as Maya's Extrude leaves it").clicked() {
@@ -6155,7 +8318,7 @@ fn push_card(ui: &mut Ui, st: &mut AppState) {
             });
         }
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() && st.push.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -6181,6 +8344,22 @@ fn tension_rows(ui: &mut Ui, cur: f64, circle: f64) -> Option<(f64, bool)> {
 fn vertex_card(ui: &mut Ui, st: &mut AppState) {
     // a curve's points (20 nov.): moved by the gizmo in its plane; a
     // spline's made sharp or smooth
+    // a cable's points (19 Dec.): moved in space by the gizmo, one
+    // inserted after each, or deleted
+    if let Some(pts) = st.picked_cable_points() {
+        let n = pts.len();
+        section(ui, if n > 1 { "Cable points" } else { "Cable point" });
+        ui.horizontal_wrapped(|ui| {
+            if chip(ui, None, "Insert point", false, "A point after each picked one, half-way to the next").clicked() {
+                st.insert_cable_points(&pts);
+            }
+            if chip(ui, Some(Icon::Trash), "Delete", false, "Take the picked points away (two stay)").clicked() {
+                st.delete_cable_points(&pts);
+            }
+        });
+        ui.label(egui::RichText::new("W: the arrows move them").font(regular(12.0)).color(TEXT2()));
+        return;
+    }
     if let Some(pts) = st.picked_path_points() {
         let n = pts.len();
         section(ui, if n > 1 { "Curve points" } else { "Curve point" });
@@ -6257,7 +8436,7 @@ fn vertex_card(ui: &mut Ui, st: &mut AppState) {
                 }
             }
         }
-        if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() && st.push.is_none() {
+        if !any_down && st.is_live() && !st.gesture_live() {
             st.end_live();
         }
         return;
@@ -6300,7 +8479,7 @@ fn tweak_card(ui: &mut Ui, st: &mut AppState, id: FeatureId) {
             });
         }
     }
-    if !any_down && st.is_live() && st.drag.is_none() && st.creation.is_none() && st.push.is_none() {
+    if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
 }
@@ -6447,6 +8626,21 @@ fn files_dialog(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     st.files_open = false;
                 }
                 ui.add_space(6.0);
+                if secondary_btn(ui, "Import image…", 348.0).on_hover_text("A picture (.png, .jpg) shown in the view to model from, seen along the axis the view looks along most (or drop it on the window)").clicked() {
+                    if !crate::files::pick_image() {
+                        st.toast("The Open dialog is already open", false);
+                    }
+                    st.files_open = false;
+                }
+                ui.add_space(6.0);
+            }
+            // (not on the iPad: its OpenCascade has no data exchange)
+            if !cfg!(target_os = "ios") && secondary_btn(ui, "Export STEP", 348.0).on_hover_text("The whole part as exact surfaces in a .step file (AP214, mm) for other CAD programs, each Object a named part with its colour: Documents/Forme NURBS/<name>.step").clicked() {
+                st.export_step();
+                st.files_open = false;
+            }
+            if !cfg!(target_os = "ios") {
+                ui.add_space(6.0);
             }
             section(ui, "Open");
             let list = files::list();
@@ -6497,18 +8691,61 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
     use egui::Key;
     let (ctrl, shift) = ctx.input(|i| (i.modifiers.ctrl || i.modifiers.mac_cmd, i.modifiers.shift));
     let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
+    // the Poly tab: the keys every tab shares (the tabs, Ctrl + S) here;
+    // the modes, Q W E R, F, Ctrl + Z and the tab's own keys are read by
+    // Forme Poly's editor with the same layout (`fpoly::ui::keys`)
+    if st.fpoly_editor().is_some() {
+        for (k, w) in [(Key::F1, Workspace::Forme), (Key::F2, Workspace::Sculpt), (Key::F3, Workspace::Poly), (Key::F4, Workspace::Sdf)] {
+            if pressed(k) {
+                st.set_workspace(w);
+                return;
+            }
+        }
+        if ctrl && pressed(Key::Tab) {
+            let n = Workspace::ALL.len() as u8;
+            let i = (st.workspace.index() + if shift { n - 1 } else { 1 }) % n;
+            st.set_workspace(Workspace::from_index(i));
+            return;
+        }
+        if ctrl && pressed(Key::S) && !shift {
+            st.files_open = true;
+        }
+        // Ctrl + G: group, Ctrl + Shift + G: ungroup (common to every tab,
+        // Romain 6 Dec.: "CTRL + G pour Group / Ctrl + Shift + G Ungroup")
+        if ctrl && pressed(Key::G) {
+            if shift {
+                st.ungroup_selection();
+            } else {
+                st.group_selection();
+            }
+        }
+        return;
+    }
     // Align (3ds Max's Alt + A); its window: Enter OK, Esc Cancel
     if ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) && pressed(Key::A) {
         st.begin_align();
         return;
     }
-    // Mirror, Freeze, Delete History and Shell are NURBS steps: the Forme
+    // Mirror, Shell, Freeze and Delete History are NURBS steps: the Forme
     // tab's (Alt + S is the Poly tab's smooth preview)
     let forme = st.workspace == Workspace::Forme;
     // Alt + M: the selected shapes' own symmetry on or off; nothing
     // selected: the scene's Mirror across X, the steps after it on both sides
     if forme && ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) && pressed(Key::M) {
         st.mirror_selected();
+        return;
+    }
+    // Alt + B: every Bevel modifier on or off (Romain 19 Dec.: "le confort
+    // d'un ON / OFF switcher")
+    if forme && ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) && pressed(Key::B) {
+        st.toggle_bevel_modifiers();
+        return;
+    }
+    // the same on SDF shapes (common, `sdf_rep.rs`)
+    if st.workspace == Workspace::Sdf && ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl) && pressed(Key::M) {
+        if !st.sdf_mirror() {
+            st.toast("Mirror: select an SDF object, or pick one of its shapes", true);
+        }
         return;
     }
     // Freeze Transform (Alt + Shift + F): a stretched Object's scale put
@@ -6558,6 +8795,27 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
         return;
     }
     let pointer = ctx.input(|i| i.pointer.hover_pos()).map(|p| [p.x, p.y]).unwrap_or(st.principal());
+    // a 2D profile being drawn in the SDF tab (`sdf_profile.rs`): its own
+    // keys (Enter closes, Backspace or Ctrl + Z takes the last point off,
+    // Esc drops it, L again too)
+    if st.sdf_profile.is_some() {
+        if space != Workspace::Sdf || pressed(Key::Escape) {
+            st.sdf_profile = None;
+            return;
+        }
+        if pressed(Key::Enter) {
+            st.sdf_profile_enter();
+            return;
+        }
+        if pressed(Key::Backspace) || pressed(Key::Delete) || (ctrl && !shift && pressed(Key::Z)) {
+            st.sdf_profile_back();
+            return;
+        }
+        if !ctrl && pressed(Key::L) {
+            st.sdf_profile = None;
+            return;
+        }
+    }
     // a bevel made earlier whose mesh changed since: its window goes
     if st.poly_bevel.is_some() && !st.poly_bevel_valid() {
         st.poly_bevel = None;
@@ -6618,7 +8876,8 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
     if ctrl {
         // Ctrl + F8 to F11 (or 2 to 4): what is picked converted to that
         // mode's components (Maya's Convert Selection)
-        for (k, m) in [(Key::F8, SelMode::Object), (Key::F9, SelMode::Vertex), (Key::F10, SelMode::Edge), (Key::F11, SelMode::Face), (Key::Num2, SelMode::Vertex), (Key::Num3, SelMode::Edge), (Key::Num4, SelMode::Face), (Key::Backtick, SelMode::Object)] {
+        // (Ctrl + 1 is Isolate, Maya's: Vertex by Ctrl + F9 or the icon)
+        for (k, m) in [(Key::F8, SelMode::Object), (Key::F9, SelMode::Vertex), (Key::F10, SelMode::Edge), (Key::F11, SelMode::Face), (Key::Num2, SelMode::Edge), (Key::Num3, SelMode::Face), (Key::Num4, SelMode::Object), (Key::Backtick, SelMode::Object)] {
             if if matches!(k, Key::Num2 | Key::Num3 | Key::Num4 | Key::Backtick) { digit(k) } else { pressed(k) } {
                 st.convert_selection(m);
                 return;
@@ -6640,8 +8899,11 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
             st.redo();
         }
         if pressed(Key::D) {
-            // Ctrl + Shift + D: Pattern / Array (Maya's Duplicate Special)
-            if shift {
+            // Ctrl + Shift + D: Pattern / Array (Maya's Duplicate Special);
+            // on SDF shapes their repeat (common, `sdf_rep.rs`)
+            if shift && st.workspace == Workspace::Sdf && !st.sdf_rep_targets().is_empty() {
+                st.sdf_array();
+            } else if shift {
                 st.add_array();
             } else {
                 st.duplicate_selected();
@@ -6650,7 +8912,8 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
         if pressed(Key::S) {
             st.files_open = true;
         }
-        // Ctrl + G: group (Maya, 3ds Max); Ctrl + Shift + G: ungroup
+        // Ctrl + G: group (Maya, 3ds Max); Ctrl + Shift + G: ungroup, in
+        // every tab (common)
         if pressed(Key::G) {
             if shift {
                 st.ungroup_selection();
@@ -6658,18 +8921,26 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
                 st.group_selection();
             }
         }
-        // Ctrl + F: the edges picked filleted together (the rail's FILLET);
-        // Ctrl + B: Bridge in Face mode (Romain 24 nov., 12 h 24), else the
-        // chamfer of what is picked. They work on the NURBS part: the Forme
-        // tab's
+        // Ctrl + F: the edges picked filleted together (the rail's FILLET)
         if pressed(Key::F) && !shift && space == Workspace::Forme {
             st.make_fillet();
         }
+        // Ctrl + B: Bridge in Face mode (Romain 24 nov., 12 h 24), else
+        // the chamfer of what is picked; the NURBS part's: the Forme tab's
         if pressed(Key::B) && space == Workspace::Forme {
             if st.sel_mode == SelMode::Face {
                 st.add_bridge();
             } else {
                 st.make_bevel();
+            }
+        }
+        // the SDF Cube's Extrude (its faces or the regions between loops)
+        if pressed(Key::E) && space == Workspace::Sdf {
+            st.end_sdf_knife();
+            if st.sel_mode != SelMode::Face {
+                st.toast("Extrude: in Face mode (3), on faces or regions of a Cube", false);
+            } else {
+                st.sdf_extrude_picked();
             }
         }
         // Maya: Ctrl + E extrudes (E is the rotate gizmo)
@@ -6700,6 +8971,12 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
             return;
         }
     }
+    if pressed(Key::Escape) && (st.sdf_knife || st.sdf_extrude.is_some()) {
+        // the SDF Knife or an extrusion's arrow put away, the rest kept
+        st.end_sdf_knife();
+        st.sdf_extrude = None;
+        return;
+    }
     if pressed(Key::Escape) && st.poly_pull.is_some() {
         st.cancel_poly_pull();
         return;
@@ -6720,12 +8997,16 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
             st.select_tool();
         } else if st.creation.is_some() || st.drag.is_some() || st.sketch.is_some() || st.scan_round.is_some() || st.scan_slot.is_some() || st.slot_draw.is_some() || st.curve_pull.is_some() {
             st.abort_gestures();
+        } else if st.tool == Tool::Measure && st.measure_from.is_some() {
+            st.measure_from = None;
         } else if st.tool != Tool::Select {
             st.select_tool();
         } else if !st.edge_sel.is_empty() || !st.face_sel.is_empty() || !st.vert_sel.is_empty() {
             st.edge_sel.clear();
             st.face_sel.clear();
             st.vert_sel.clear();
+        } else if st.workspace == Workspace::Sdf && st.sel_mode == SelMode::Object && st.sdf_leave() {
+            // out of the SDF object entered: the whole object picked
         } else if st.leave_object() {
             // out of the Object entered: the whole Object picked
         } else {
@@ -6742,12 +9023,15 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
     // (AZERTY's ², above Tab: Romain 25 nov., 6 h 17, "la touche petit 2
     // au dessus de TAB et à gauche de 1 : faut bien object mode") Object
     // too, and Maya's F8 to F11
+    // Since 5 Dec. (Romain, 18 h 37: "Décale de -1 les hotkey de selection
+    // component : 1 vertex, 2 edge etc..."): 1 Vertex, 2 Edge, 3 Face,
+    // 4 Object, ² Object too
     for k in [Key::Backtick, Key::Num1, Key::Num2, Key::Num3, Key::Num4] {
         if !ctrl && digit(k) {
             st.set_sel_mode(match k {
-                Key::Num2 => SelMode::Vertex,
-                Key::Num3 => SelMode::Edge,
-                Key::Num4 => SelMode::Face,
+                Key::Num1 => SelMode::Vertex,
+                Key::Num2 => SelMode::Edge,
+                Key::Num3 => SelMode::Face,
                 _ => SelMode::Object,
             });
         }
@@ -6771,6 +9055,13 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
     }
     if pressed(Key::H) && !shift && !ctx.input(|i| i.modifiers.alt) {
         st.arm_cable();
+    }
+    // the Measure tool: Delete or Backspace takes the last measure away
+    if st.tool == Tool::Measure && (pressed(Key::Backspace) || pressed(Key::Delete)) {
+        if st.measure_from.take().is_none() {
+            st.measures.pop();
+        }
+        return;
     }
     // the cable being drawn: Enter makes it, Backspace takes its last point off
     if st.tool == Tool::Cable && st.cable_draw.is_some() {
@@ -6872,9 +9163,15 @@ fn tab_keys(ctx: &egui::Context, st: &mut AppState, space: Workspace, shift: boo
     use egui::Key;
     let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
     let alt = ctx.input(|i| i.modifiers.alt);
+    let ctrl_held = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
     for (k, g) in [(Key::Q, GizmoMode::Select), (Key::W, GizmoMode::Move), (Key::E, GizmoMode::Rotate), (Key::R, GizmoMode::Scale)] {
-        if pressed(k) {
+        // Ctrl + E is the SDF Cube's Extrude, not the rings
+        if pressed(k) && !(space == Workspace::Sdf && ctrl_held && k == Key::E) {
             st.set_gizmo(g);
+            // Q, W end the SDF Knife (it keeps its loops)
+            if space == Workspace::Sdf && matches!(k, Key::Q | Key::W) {
+                st.end_sdf_knife();
+            }
         }
     }
     if alt && pressed(Key::X) {
@@ -6942,17 +9239,58 @@ fn tab_keys(ctx: &egui::Context, st: &mut AppState, space: Workspace, shift: boo
         }
         Workspace::Sdf => {
             use crate::sdf::{prim_key, SDF_PRIMS};
+            // the Cube's Knife (K) and Extrude (Ctrl + E)
+            if pressed(Key::K) && !alt {
+                if st.sdf_knife {
+                    st.end_sdf_knife();
+                } else {
+                    st.arm_sdf_knife();
+                }
+            }
+            if st.sdf_knife && (pressed(Key::Escape) || pressed(Key::Enter)) {
+                st.end_sdf_knife();
+                return;
+            }
+            if st.sdf_extrude.is_some() && (pressed(Key::Escape) || pressed(Key::Enter)) {
+                st.sdf_extrude = None;
+            }
+
+            // the modes as everywhere: 1 a Cube's corners, 2 its edges, 3 its
+            // faces, 4 (²) whole shapes; Ctrl + 2 / 3 / 4 convert (Ctrl + 1
+            // stays Isolate)
+            let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            let digit = |k: Key| ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key, physical_key, pressed: true, .. } if *physical_key == Some(k) || (physical_key.is_none() && *key == k))));
+            for (k, m) in [(Key::Num1, SelMode::Vertex), (Key::Num2, SelMode::Edge), (Key::Num3, SelMode::Face), (Key::Num4, SelMode::Object), (Key::Backtick, SelMode::Object)] {
+                if !alt && digit(k) {
+                    if !ctrl {
+                        st.set_sel_mode(m);
+                    } else if k != Key::Num1 {
+                        st.sdf_convert(m);
+                    }
+                }
+            }
+            for (k, m) in [(Key::F8, SelMode::Object), (Key::F9, SelMode::Vertex), (Key::F10, SelMode::Edge), (Key::F11, SelMode::Face)] {
+                if pressed(k) {
+                    st.set_sel_mode(m);
+                }
+            }
             for k in SDF_PRIMS {
                 let key = match prim_key(k) {
                     "B" => Key::B,
                     "C" => Key::C,
                     "O" => Key::O,
                     "P" => Key::P,
-                    _ => Key::T,
+                    "H" => Key::H,
+                    "T" => Key::T,
+                    _ => continue,
                 };
                 if pressed(key) && !alt {
-                    st.sdf_add(k);
+                    st.sdf_arm_or_add(k);
                 }
+            }
+            // L: a 2D profile drawn then extruded (`sdf_profile.rs`)
+            if pressed(Key::L) && !alt && st.sdf_profile.is_none() {
+                st.arm_sdf_profile();
             }
             for (key, m) in [(Key::A, forme_core::CombineMode::Add), (Key::X, forme_core::CombineMode::Carve), (Key::I, forme_core::CombineMode::Intersect)] {
                 if pressed(key) && !alt {

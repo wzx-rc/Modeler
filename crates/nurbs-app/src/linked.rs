@@ -156,7 +156,7 @@ fn levels_for(faces: &[Vec<u32>]) -> u32 {
 
 /// Each point's frame on a mesh: along its first edge, across, its normal.
 fn frames(pts: &[Vec3], faces: &[Vec<u32>]) -> Vec<(Vec3, Vec3, Vec3)> {
-    let tmp = MeshData { kind: MeshKind::Poly, verts: vec![], faces: faces.to_vec(), smooth: false, angle: 0.0, patch: None, sdf: None };
+    let tmp = MeshData { kind: MeshKind::Poly, verts: vec![], faces: faces.to_vec(), smooth: false, angle: 0.0, patch: None, sdf: None, ngon: None };
     let n = tmp.vertex_normals(pts);
     let mut next = vec![u32::MAX; pts.len()];
     for q in faces {

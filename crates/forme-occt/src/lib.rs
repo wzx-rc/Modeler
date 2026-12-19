@@ -34,6 +34,8 @@ extern "C" {
     fn focc_cylinder(r: c_double, h: c_double) -> *mut FShape;
     fn focc_sphere(r: c_double) -> *mut FShape;
     fn focc_torus(big: c_double, small: c_double) -> *mut FShape;
+    fn focc_cone(r1: c_double, r2: c_double, h: c_double) -> *mut FShape;
+    fn focc_capsule(r: c_double, h: c_double) -> *mut FShape;
     fn focc_prism(xy: *const c_double, smooth: *const c_int, n: c_int, h: c_double) -> *mut FShape;
     fn focc_prism_cut(xy: *const c_double, smooth: *const c_int, cut: *const c_int, abm: *const c_double, n: c_int, h: c_double) -> *mut FShape;
     fn focc_outline(o: *const c_double, n: *const c_double, xyz: *const c_double, count: c_int, closed: c_int, cut: *const c_int, abm: *const c_double) -> *mut FShape;
@@ -59,19 +61,29 @@ extern "C" {
     fn focc_form(poles: *const c_double, nu: c_int, nv: c_int) -> *mut FShape;
     fn focc_cable(pts: *const c_double, n: c_int, r: c_double) -> *mut FShape;
     fn focc_loft(secs: *const *const FShape, n: c_int, solid: c_int, ruled: c_int) -> *mut FShape;
+    fn focc_bridge_faces(s: *const FShape, a: c_int, b: c_int) -> *mut FShape;
+    fn focc_glyphs(d: *const f64, n: c_int, z0: f64, h: f64) -> *mut FShape;
+    fn focc_sweep(secs: *const *const FShape, n: c_int, spine: *const FShape, solid: c_int) -> *mut FShape;
     fn focc_fillet2d(s: *const FShape, xyz: *const c_double, size: *const c_double, n: c_int, tol: c_double, done: *mut c_int) -> *mut FShape;
     fn focc_section_count(s: *const FShape) -> c_int;
     fn focc_section_edge(s: *const FShape, k: c_int) -> c_int;
     fn focc_edge_count(s: *const FShape) -> c_int;
     fn focc_edge_faces(s: *const FShape, out: *mut c_int, cap: c_int) -> c_int;
+    fn focc_edges_smooth(s: *const FShape, out: *mut c_int, cap: c_int) -> c_int;
+    fn focc_edge_angles(s: *const FShape, out: *mut c_double, cap: c_int) -> c_int;
     fn focc_edge_sample(s: *const FShape, index: c_int, n: c_int, xyz: *mut c_double) -> c_int;
     fn focc_fillet_tension(s: *const FShape, before: *const FShape, tags: *const i64, rhos: *const c_double, n: c_int, done: *mut c_int, total: *mut c_int, tight: *mut c_double) -> *mut FShape;
     fn focc_fillet(s: *const FShape, idx: *const c_int, n: c_int, r: c_double, fresh: i64) -> *mut FShape;
+    fn focc_write_step(shapes: *const *const FShape, names: *const *const c_char, rgb: *const c_double, n: c_int, path: *const c_char) -> c_int;
+    fn focc_chamfer_multi(s: *const FShape, idx: *const c_int, d: *const c_double, n: c_int, fresh: i64) -> *mut FShape;
     fn focc_fillet_multi(s: *const FShape, idx: *const c_int, r: *const c_double, tags: *const i64, n: c_int, fresh: i64) -> *mut FShape;
     fn focc_chamfer(s: *const FShape, idx: *const c_int, n: c_int, d: c_double, fresh: i64) -> *mut FShape;
     fn focc_inset_face(s: *const FShape, face: c_int, d: c_double) -> *mut FShape;
     fn focc_inset_curved(s: *const FShape, face: c_int, d: c_double) -> *mut FShape;
     fn focc_extrude(s: *const FShape, dx: c_double, dy: c_double, dz: c_double) -> *mut FShape;
+    fn focc_extrude_draft(s: *const FShape, h: c_double, angle: c_double) -> *mut FShape;
+    fn focc_fillet_var(s: *const FShape, idx: *const c_int, r1: *const c_double, r2: *const c_double, from: *const c_double, n: c_int, fresh: i64) -> *mut FShape;
+    fn focc_chamfer_two(s: *const FShape, idx: *const c_int, d1: *const c_double, d2: *const c_double, r: *const i64, n: c_int, fresh: i64) -> *mut FShape;
     fn focc_thicken_face(s: *const FShape, index: c_int, t: c_double, base: i64, top: i64, side: i64) -> *mut FShape;
     fn focc_move_face(s: *const FShape, index: c_int, d: c_double) -> *mut FShape;
     fn focc_imprint(s: *const FShape, tool: *const FShape) -> *mut FShape;
@@ -220,6 +232,22 @@ fn shape(p: *mut FShape) -> Result<Shape, String> {
         Err(last_error())
     } else {
         Ok(Shape(p))
+    }
+}
+
+/// Writes parts to a STEP file (AP214, millimetres): each a named product
+/// with its colour (sRGB 0 to 1), as other CAD programs read them.
+pub fn write_step(parts: &[(&Shape, &str, Option<[f64; 3]>)], path: &str) -> Result<(), String> {
+    let names: Vec<std::ffi::CString> = parts.iter().map(|p| std::ffi::CString::new(p.1.replace('\0', " ")).unwrap_or_default()).collect();
+    let np: Vec<*const c_char> = names.iter().map(|c| c.as_ptr()).collect();
+    let sp: Vec<*const FShape> = parts.iter().map(|p| p.0 .0 as *const FShape).collect();
+    let rgb: Vec<c_double> = parts.iter().flat_map(|p| p.2.unwrap_or([-1.0; 3])).collect();
+    let path = std::ffi::CString::new(path).map_err(|e| e.to_string())?;
+    let r = unsafe { focc_write_step(sp.as_ptr(), np.as_ptr(), rgb.as_ptr(), sp.len() as c_int, path.as_ptr()) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(last_error())
     }
 }
 
@@ -483,6 +511,16 @@ impl Shape {
     pub fn torus(big: f64, small: f64) -> Result<Shape, String> {
         shape(unsafe { focc_torus(big, small) })
     }
+    /// Cone or taper along Y: radius r1 at its base, r2 at its top (0: a
+    /// point), full height h.
+    pub fn cone(r1: f64, r2: f64, h: f64) -> Result<Shape, String> {
+        shape(unsafe { focc_cone(r1, r2, h) })
+    }
+    /// Capsule along Y: radius r, full height h with its two half spheres
+    /// (2 r or less: the sphere).
+    pub fn capsule(r: f64, h: f64) -> Result<Shape, String> {
+        shape(unsafe { focc_capsule(r, h) })
+    }
 
     /// Closed outline in the XY plane extruded along Z between -h and +h.
     /// A smooth point is rounded into a quadratic curve between the middles
@@ -562,9 +600,29 @@ impl Shape {
     }
     /// A loft through `secs` in order (wires, or faces: their outline): a
     /// solid when `solid`, else a sheet; `ruled`: straight between them.
+    /// A Sweep: the sections (faces or wires: their outer lines) swept
+    /// along the spine's line (a wire, or a face's outer line), each kept
+    /// square to it; `solid`: closed sections, capped into a solid.
+    pub fn sweep(secs: &[&Shape], spine: &Shape, solid: bool) -> Result<Shape, String> {
+        let ptrs: Vec<*const FShape> = secs.iter().map(|s| s.0 as *const FShape).collect();
+        shape(unsafe { focc_sweep(ptrs.as_ptr(), ptrs.len() as c_int, spine.0, solid as c_int) })
+    }
+
+    /// A text's letters as solids: `d` its faces as `nurbs_kernel::text::encode`
+    /// writes them (on the XY plane at `z0`), extruded `h` along +Z.
+    pub fn glyphs(d: &[f64], z0: f64, h: f64) -> Result<Shape, String> {
+        shape(unsafe { focc_glyphs(d.as_ptr(), d.len() as c_int, z0, h) })
+    }
+
     pub fn loft(secs: &[&Shape], solid: bool, ruled: bool) -> Result<Shape, String> {
         let ptrs: Vec<*const FShape> = secs.iter().map(|s| s.0 as *const FShape).collect();
         shape(unsafe { focc_loft(ptrs.as_ptr(), ptrs.len() as c_int, solid as c_int, ruled as c_int) })
+    }
+
+    /// A solid bridging faces `a` and `b` (0-based) of any kind: the ruled
+    /// surface between their outer outlines, closed by the faces.
+    pub fn bridge_faces(&self, a: usize, b: usize) -> Result<Shape, String> {
+        shape(unsafe { focc_bridge_faces(self.0, a as c_int, b as c_int) })
     }
 
     /// A flat outline (Forme Rectify's Pen) through `pts` on the plane
@@ -738,6 +796,39 @@ impl Shape {
         buf.chunks(2).take(n as usize).map(|c| [c[0], c[1]]).collect()
     }
 
+    /// For every edge (in `edge_faces`' order): Some(true) when its two
+    /// faces meet tangent along it (their normals within 2 degrees at its
+    /// middle), Some(false) when they meet at an angle, None when it has
+    /// not two faces (a seam, a free edge).
+    pub fn edges_smooth(&self) -> Vec<Option<bool>> {
+        let count = unsafe { focc_edge_count(self.0) };
+        if count <= 0 {
+            return vec![];
+        }
+        let mut buf = vec![-1 as c_int; count as usize];
+        let n = unsafe { focc_edges_smooth(self.0, buf.as_mut_ptr(), buf.len() as c_int) };
+        if n < 0 {
+            return vec![];
+        }
+        buf.iter().take(n as usize).map(|&x| (x >= 0).then_some(x == 1)).collect()
+    }
+
+    /// For every edge (in `edge_faces`' order): the angle in degrees
+    /// between its two faces' normals at its middle (0: tangent), None
+    /// when it has not two faces or a normal cannot be read.
+    pub fn edge_angles(&self) -> Vec<Option<f64>> {
+        let count = unsafe { focc_edge_count(self.0) };
+        if count <= 0 {
+            return vec![];
+        }
+        let mut buf = vec![-1.0 as c_double; count as usize];
+        let n = unsafe { focc_edge_angles(self.0, buf.as_mut_ptr(), buf.len() as c_int) };
+        if n < 0 {
+            return vec![];
+        }
+        buf.iter().take(n as usize).map(|&x| (x >= 0.0).then_some(x)).collect()
+    }
+
     /// Fillets' straight and circular faces made conic, each fillet (its
     /// faces' tag) with its own tension (a conic's rho): the solid, and for
     /// each fillet how many of its faces took it out of how many. Two
@@ -785,6 +876,12 @@ impl Shape {
     pub fn chamfer(&self, edges: &[i32], d: f64, fresh: i64) -> Result<Shape, String> {
         shape(unsafe { focc_chamfer(self.0, edges.as_ptr(), edges.len() as c_int, d, fresh) })
     }
+    /// Chamfers of their own distance per edge (1-based), in one operation.
+    pub fn chamfer_multi(&self, edges: &[(i32, f64)], fresh: i64) -> Result<Shape, String> {
+        let idx: Vec<c_int> = edges.iter().map(|e| e.0).collect();
+        let d: Vec<c_double> = edges.iter().map(|e| e.1).collect();
+        shape(unsafe { focc_chamfer_multi(self.0, idx.as_ptr(), d.as_ptr(), idx.len() as c_int, fresh) })
+    }
 
     /// The inside of a flat face (index in the face map), its outline
     /// moved in by `d` mm (0: the whole face): a new face on the same plane,
@@ -800,6 +897,30 @@ impl Shape {
     /// A face swept along `v` into a solid.
     pub fn extrude(&self, v: [f64; 3]) -> Result<Shape, String> {
         shape(unsafe { focc_extrude(self.0, v[0], v[1], v[2]) })
+    }
+    /// Each face swept `h` along its own normal (< 0: the other way), its
+    /// sides leaning by `angle` radians (a draft: > 0 narrower towards the
+    /// far end).
+    pub fn extrude_draft(&self, h: f64, angle: f64) -> Result<Shape, String> {
+        shape(unsafe { focc_extrude_draft(self.0, h, angle) })
+    }
+    /// A fillet whose radius goes from `r1` to `r2` along the run of tangent
+    /// edges each edge (1-based) is in, `r1` at its end nearest `from`.
+    pub fn fillet_var(&self, edges: &[(i32, f64, f64, [f64; 3])], fresh: i64) -> Result<Shape, String> {
+        let idx: Vec<c_int> = edges.iter().map(|e| e.0).collect();
+        let r1: Vec<c_double> = edges.iter().map(|e| e.1).collect();
+        let r2: Vec<c_double> = edges.iter().map(|e| e.2).collect();
+        let from: Vec<c_double> = edges.iter().flat_map(|e| e.3).collect();
+        shape(unsafe { focc_fillet_var(self.0, idx.as_ptr(), r1.as_ptr(), r2.as_ptr(), from.as_ptr(), idx.len() as c_int, fresh) })
+    }
+    /// Chamfers of two distances: each edge (1-based) cut `d1` on its face
+    /// tagged `face` (else its first face) and `d2` on the other.
+    pub fn chamfer_two(&self, edges: &[(i32, f64, f64, i64)], fresh: i64) -> Result<Shape, String> {
+        let idx: Vec<c_int> = edges.iter().map(|e| e.0).collect();
+        let d1: Vec<c_double> = edges.iter().map(|e| e.1).collect();
+        let d2: Vec<c_double> = edges.iter().map(|e| e.2).collect();
+        let r: Vec<i64> = edges.iter().map(|e| e.3).collect();
+        shape(unsafe { focc_chamfer_two(self.0, idx.as_ptr(), d1.as_ptr(), d2.as_ptr(), r.as_ptr(), idx.len() as c_int, fresh) })
     }
     /// A face (index in the face map) copied and made a solid `t` thick
     /// along its outward normal (< 0: inwards), for any surface: tags

@@ -64,6 +64,14 @@ pub fn path_point_pos(f: &Feature, i: usize) -> Option<DVec3> {
     Some(f.matrix().transform_point3(DVec3::new(q[0], 0.0, q[1])))
 }
 
+/// Where point `i` of a curve or a cable is shown (world).
+pub fn point_pos(f: &Feature, i: usize) -> Option<DVec3> {
+    if f.cable.is_some() {
+        return f.cable_points().get(i).copied();
+    }
+    path_point_pos(f, i)
+}
+
 impl AppState {
     /// The path point shown at `v` (any of its points: corners, curve
     /// points, a spline's), on a curve drawn by hand or a 3ds Max shape.
@@ -74,6 +82,12 @@ impl AppState {
                 if path_point_pos(f, i).map(|q| q.distance(v) < 1e-3).unwrap_or(false) {
                     return Some((f.id, i));
                 }
+            }
+        }
+        // a cable's points (19 Dec.: moved after it is made)
+        for f in self.doc.features.iter().filter(|f| f.visible && f.cable.is_some()) {
+            if let Some(i) = f.cable_points().iter().position(|q| q.distance(v) < 1e-3) {
+                return Some((f.id, i));
             }
         }
         None
@@ -108,6 +122,21 @@ impl AppState {
         let delta = DVec3::new(self.snap(raw.x), self.snap(raw.y), self.snap(raw.z));
         let mut out: Vec<Feature> = vec![];
         for f0 in &d.start {
+            // a cable's points move in space, its box fitted again
+            if f0.cable.is_some() {
+                let mut pts = f0.cable_points();
+                for (id, i) in &d.pts {
+                    if *id == f0.id {
+                        if let Some(q) = pts.get_mut(*i) {
+                            *q += delta;
+                        }
+                    }
+                }
+                let mut f = f0.clone();
+                f.set_cable_points(&pts);
+                out.push(f);
+                continue;
+            }
             let (Prim::Path { x, z }, Some(pr)) = (f0.prim, f0.profile.as_ref()) else { continue };
             let ld = f0.rot.inverse() * delta;
             let mut local = pr.scaled(x, z);
@@ -133,7 +162,7 @@ impl AppState {
             }
         });
         // the picks follow their points
-        self.vert_sel = d.pts.iter().filter_map(|(id, i)| self.doc.feature(*id).and_then(|f| path_point_pos(f, *i))).collect();
+        self.vert_sel = d.pts.iter().filter_map(|(id, i)| self.doc.feature(*id).and_then(|f| point_pos(f, *i))).collect();
         self.gizmo_readout = Some(format!("{:.2}, {:.2}, {:.2}", delta.x, delta.y, delta.z));
     }
 
@@ -225,12 +254,59 @@ impl AppState {
             id = d.add(op, first.prim, first.origin, first.rot);
             if let Some(f) = d.feature_mut(id) {
                 f.name = name;
-                f.loft = Some(Loft { sections: ids.clone(), ruled: false });
+                f.loft = Some(Loft { sections: ids.clone(), ruled: false, path: None });
             }
             d.regen_curves();
         });
         self.selection = vec![id];
         self.sel_mode = SelMode::Object;
+    }
+
+    /// The curves picked swept along one of them (a Sweep, 19 Dec.): the
+    /// only open one when the others are closed (a profile along a path),
+    /// else the last picked; a solid when the curves swept are closed (as
+    /// the top bar says), else a surface.
+    pub fn make_sweep(&mut self) {
+        let ids: Vec<FeatureId> = self.selection.clone();
+        if ids.len() < 2 || !ids.iter().all(|id| self.doc.feature(*id).map(|f| f.is_path()).unwrap_or(false)) {
+            self.toast("Pick the curves to sweep and the path, 2 curves or more", true);
+            return;
+        }
+        let open: Vec<FeatureId> = ids.iter().copied().filter(|id| !self.doc.is_closed_curve(*id)).collect();
+        let path = if open.len() == 1 && ids.len() > 1 { open[0] } else { *ids.last().unwrap() };
+        let secs: Vec<FeatureId> = ids.iter().copied().filter(|id| *id != path).collect();
+        let closed = secs.iter().filter(|id| self.doc.is_closed_curve(**id)).count();
+        if closed != 0 && closed != secs.len() {
+            self.toast("The curves swept are all closed or all open", true);
+            return;
+        }
+        let Some(first) = self.doc.feature(secs[0]).cloned() else { return };
+        let op = self.mode;
+        let mut id = 0;
+        self.edit("Sweep", |d| {
+            let name = d.fresh_name("Sweep");
+            id = d.add(op, first.prim, first.origin, first.rot);
+            if let Some(f) = d.feature_mut(id) {
+                f.name = name;
+                f.loft = Some(Loft { sections: secs.clone(), ruled: false, path: Some(path) });
+            }
+            d.regen_curves();
+        });
+        self.selection = vec![id];
+        self.sel_mode = SelMode::Object;
+    }
+
+    /// Another curve of a Sweep made its path, the path swept in its place.
+    pub fn sweep_path(&mut self, id: FeatureId, curve: FeatureId) {
+        self.edit("Sweep path", |d| {
+            if let Some(l) = d.feature_mut(id).and_then(|f| f.loft.as_mut()) {
+                if let (Some(old), Some(k)) = (l.path, l.sections.iter().position(|s| *s == curve)) {
+                    l.sections[k] = old;
+                    l.path = Some(curve);
+                }
+            }
+            d.regen_curves();
+        });
     }
 
     /// A loft straight between its curves, or smooth through them.

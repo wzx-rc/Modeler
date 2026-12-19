@@ -7,6 +7,23 @@
 // Handle_T aliases (a derived class, not a typedef, under MSVC).
 
 #include <atomic>
+// FORME_NO_STEP: an OpenCascade built without its data exchange (the
+// iPad's): no STEP writer, focc_write_step says so (build.rs)
+#ifndef FORME_NO_STEP
+#include <STEPCAFControl_Writer.hxx>
+#include <STEPControl_Writer.hxx>
+#include <TDocStd_Document.hxx>
+#include <XCAFApp_Application.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
+#include <XCAFDoc_ColorTool.hxx>
+#include <TDataStd_Name.hxx>
+#include <Interface_Static.hxx>
+#include <Quantity_Color.hxx>
+#endif
+#include <TCollection_ExtendedString.hxx>
+#include <Message.hxx>
+#include <Message_Messenger.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepTools_WireExplorer.hxx>
@@ -15,6 +32,8 @@
 #include <Geom2d_Curve.hxx>
 #include <Geom_Plane.hxx>
 #include <BRepLProp_SLProps.hxx>
+#include <BRepLProp_CLProps.hxx>
+#include <BRepAdaptor_CompCurve.hxx>
 #include <BRepTools.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
@@ -46,6 +65,8 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
+#include <LocOpe_DPrism.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepFilletAPI_MakeFillet2d.hxx>
 #include <BRepGProp.hxx>
@@ -53,6 +74,7 @@
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <IMeshTools_Parameters.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <GeomLProp_SLProps.hxx>
@@ -481,6 +503,66 @@ FShape* focc_torus(double big, double small) {
     return guard([&] { return wrap(BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), big, small).Shape()); }, (FShape*)nullptr);
 }
 
+// A cone or a taper: radius r1 at its base, r2 at its top (either may be
+// 0: a point), full height h. Equal radii give the cylinder.
+FShape* focc_cone(double r1, double r2, double h) {
+    return guard(
+        [&]() -> FShape* {
+            gp_Ax2 ax(gp_Pnt(0, -h / 2, 0), gp_Dir(0, 1, 0));
+            if (std::abs(r1 - r2) < 1e-7) return wrap(BRepPrimAPI_MakeCylinder(ax, std::max(r1, r2), h).Shape());
+            return wrap(BRepPrimAPI_MakeCone(ax, r1, r2, h).Shape());
+        },
+        (FShape*)nullptr);
+}
+
+// A capsule: a cylinder of radius r closed by two half spheres, full
+// height h (never under 2 r: then it is the sphere). Its half outline
+// turned round Y, so it has three faces: the side and the two caps.
+FShape* focc_capsule(double r, double h) {
+    return guard(
+        [&]() -> FShape* {
+            double c = h / 2 - r;
+            if (c < 1e-7) return wrap(BRepPrimAPI_MakeSphere(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), r).Shape());
+            double k = r * std::sqrt(0.5);
+            gp_Pnt p0(0, -h / 2, 0), p1(r, -c, 0), p2(r, c, 0), p3(0, h / 2, 0);
+            Handle(Geom_TrimmedCurve) a0 = GC_MakeArcOfCircle(p0, gp_Pnt(k, -c - k, 0), p1).Value();
+            Handle(Geom_TrimmedCurve) a1 = GC_MakeArcOfCircle(p2, gp_Pnt(k, c + k, 0), p3).Value();
+            BRepBuilderAPI_MakeWire mw;
+            mw.Add(BRepBuilderAPI_MakeEdge(a0).Edge());
+            mw.Add(BRepBuilderAPI_MakeEdge(p1, p2).Edge());
+            mw.Add(BRepBuilderAPI_MakeEdge(a1).Edge());
+            mw.Add(BRepBuilderAPI_MakeEdge(p3, p0).Edge());
+            if (!mw.IsDone()) {
+                set_err("the capsule's outline could not be made");
+                return nullptr;
+            }
+            BRepBuilderAPI_MakeFace mf(mw.Wire(), Standard_True);
+            if (!mf.IsDone()) {
+                set_err("the capsule's outline could not be filled");
+                return nullptr;
+            }
+            BRepPrimAPI_MakeRevol mk(mf.Face(), gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), 2 * M_PI, Standard_True);
+            mk.Build();
+            if (!mk.IsDone()) {
+                set_err("the capsule could not be turned round its axis");
+                return nullptr;
+            }
+            TopoDS_Shape out = mk.Shape();
+            for (TopExp_Explorer x(out, TopAbs_SOLID); x.More(); x.Next()) {
+                TopoDS_Solid so = TopoDS::Solid(x.Current());
+                BRepLib::OrientClosedSolid(so);
+                out = so;
+                break;
+            }
+            if (!valid(out)) {
+                set_err("the capsule is not a valid solid");
+                return nullptr;
+            }
+            return wrap(out);
+        },
+        (FShape*)nullptr);
+}
+
 // Copy of `s` moved by the affine map m (3 rows of 4: rotation and uniform
 // scale, possibly a mirror, then translation).
 // Closed outline in the XY plane (n points, xy[2n]) extruded along Z
@@ -776,13 +858,26 @@ FShape* focc_cable(const double* pts, int n, double r) {
             gp_Circ circ(gp_Ax2(p0, gp_Dir(t0)), r);
             TopoDS_Wire ring = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire();
             TopoDS_Shape out;
-            // the pipe shell (corrected Frenet), made a solid with its caps
-            {
+            // The pipe shell, made a solid with its caps. Its frame is the
+            // discrete trihedron, which turns as little as the curve allows:
+            // the corrected Frenet frame (18 Dec.: the truck's pipes) spins
+            // round the curve wherever it runs straight or bends in one
+            // plane (no curvature, so no normal to hold on to), the
+            // surface's lines then wind round the tube and its mesh takes
+            // 144 000 triangles and 30 s, or never ends (38 000 and 0.5 s
+            // with this frame). A round section
+            // makes the same tube whatever the frame; FORME_CABLE_FRENET=1
+            // sweeps it as before.
+            static const bool frenet = getenv("FORME_CABLE_FRENET") != nullptr;
+            for (int way = frenet ? 1 : 0; way < 2 && out.IsNull(); way++) {
                 BRepOffsetAPI_MakePipeShell ps(spine);
-                ps.SetMode(Standard_False);
+                if (way == 0)
+                    ps.SetDiscreteMode();
+                else
+                    ps.SetMode(Standard_False);
                 ps.Add(ring);
                 ps.Build();
-                if (ps.IsDone() && ps.MakeSolid()) out = ps.Shape();
+                if (ps.IsDone() && ps.MakeSolid() && valid(ps.Shape())) out = ps.Shape();
             }
             if (out.IsNull() || !valid(out)) {
                 TopoDS_Face disc = BRepBuilderAPI_MakeFace(ring, Standard_True).Face();
@@ -966,6 +1061,118 @@ FShape* focc_loft(const FShape* const* secs, int n, int solid, int ruled) {
                 }
             }
             return wrap(r);
+        },
+        (FShape*)nullptr);
+}
+
+// A shape's line: a face's outer wire, else its first wire.
+static TopoDS_Wire line_of(const TopoDS_Shape& s) {
+    TopExp_Explorer fx(s, TopAbs_FACE);
+    if (fx.More()) return BRepTools::OuterWire(TopoDS::Face(fx.Current()));
+    TopExp_Explorer wx(s, TopAbs_WIRE);
+    if (wx.More()) return TopoDS::Wire(wx.Current());
+    return TopoDS_Wire();
+}
+
+// A Sweep (19 Dec.): the sections' lines swept along the spine's line,
+// each turned square to it where it is (sharp corners
+// of the spine kept sharp); closed sections capped into a solid.
+FShape* focc_sweep(const FShape* const* secs, int n, const FShape* spine_s, int solid) {
+    return guard(
+        [&]() -> FShape* {
+            if (n < 1) {
+                set_err("a sweep needs a curve to sweep");
+                return nullptr;
+            }
+            TopoDS_Wire spine = line_of(spine_s->s);
+            if (spine.IsNull()) {
+                set_err("the sweep's path has no line");
+                return nullptr;
+            }
+            std::vector<TopoDS_Wire> ws;
+            for (int i = 0; i < n; i++) {
+                TopoDS_Wire w = line_of(secs[i]->s);
+                if (w.IsNull()) {
+                    set_err("a curve of the sweep has no line");
+                    return nullptr;
+                }
+                ws.push_back(w);
+            }
+            // a section reaching further from the path than its tightest
+            // bend folds the pipe through itself (BRepCheck may let it pass,
+            // and its volume is still the section's area times the path's
+            // length): refused
+            gp_Pnt start;
+            {
+                BRepAdaptor_CompCurve cc(spine);
+                start = cc.Value(cc.FirstParameter());
+            }
+            double reach = 0.0, kmax = 0.0;
+            for (auto& w : ws)
+                for (TopExp_Explorer x(w, TopAbs_EDGE); x.More(); x.Next()) {
+                    BRepAdaptor_Curve c(TopoDS::Edge(x.Current()));
+                    for (int k = 0; k <= 32; k++) {
+                        double u = c.FirstParameter() + (c.LastParameter() - c.FirstParameter()) * k / 32.0;
+                        reach = std::max(reach, c.Value(u).Distance(start));
+                    }
+                }
+            for (TopExp_Explorer x(spine, TopAbs_EDGE); x.More(); x.Next()) {
+                TopoDS_Edge e = TopoDS::Edge(x.Current());
+                if (BRep_Tool::Degenerated(e)) continue;
+                BRepAdaptor_Curve c(e);
+                for (int k = 1; k < 64; k++) {
+                    double u = c.FirstParameter() + (c.LastParameter() - c.FirstParameter()) * k / 64.0;
+                    BRepLProp_CLProps pr(c, u, 2, 1e-7);
+                    if (pr.IsTangentDefined()) kmax = std::max(kmax, std::abs(pr.Curvature()));
+                }
+            }
+            static const bool any_bend = getenv("FORME_SWEEP_ANY_BEND") != nullptr;
+            if (!any_bend && kmax > 1e-9 && reach > 0.98 / kmax) {
+                set_err("the curve swept reaches " + std::to_string((int)std::round(reach * 10) / 10.0).substr(0, 5) + " mm from the path, past its tightest bend (" + std::to_string(std::round(10.0 / kmax) / 10.0).substr(0, 5) + " mm): make it smaller or the bend wider");
+                return nullptr;
+            }
+            // the sections swept from where they are (in contact, OpenCascade
+            // moves each until its line touches the spine: a tube off by its
+            // radius); FORME_SWEEP_CONTACT=1: so
+            static const int contact = getenv("FORME_SWEEP_CONTACT") ? 1 : 0;
+            TopoDS_Shape out;
+            // the corrected Frenet frame first, then the discrete one (a
+            // spine whose straight runs make the first spin)
+            for (int way = 0; way < 2 && out.IsNull(); way++) {
+                BRepOffsetAPI_MakePipeShell ps(spine);
+                if (way == 0)
+                    ps.SetMode(Standard_False);
+                else
+                    ps.SetDiscreteMode();
+                ps.SetTransitionMode(BRepBuilderAPI_RightCorner);
+                for (auto& w : ws) ps.Add(w, contact != 0, Standard_True);
+                ps.Build();
+                if (!ps.IsDone()) continue;
+                if (solid && !ps.MakeSolid()) continue;
+                TopoDS_Shape r = ps.Shape();
+                if (!valid(r)) {
+                    ShapeFix_Shape fix(r);
+                    fix.Perform();
+                    r = fix.Shape();
+                }
+                if (valid(r)) out = r;
+            }
+            if (out.IsNull()) {
+                set_err("the sweep could not be made: its curve may be bigger than the path's tightest bend");
+                return nullptr;
+            }
+            if (solid) {
+                TopoDS_Shape one;
+                for (TopExp_Explorer x(out, TopAbs_SOLID); x.More(); x.Next()) one = x.Current();
+                if (one.IsNull()) {
+                    set_err("the sweep gave no solid");
+                    return nullptr;
+                }
+                TopoDS_Solid sol = TopoDS::Solid(one);
+                BRepLib::OrientClosedSolid(sol);
+                return wrap(sol);
+            }
+            return wrap(out);
         },
         (FShape*)nullptr);
 }
@@ -3539,6 +3746,110 @@ FShape* focc_chamfer(const FShape* s, const int* idx, int n, double d, long long
         (FShape*)nullptr);
 }
 
+// Chamfers of their own distance per edge (1-based `idx`, distances `d`)
+// in one operation; new faces get `fresh`.
+FShape* focc_chamfer_multi(const FShape* s, const int* idx, const double* d, int n, long long fresh) {
+    return guard(
+        [&] {
+            const FShape copy = pristine(s);
+            const FShape* s = &copy;
+            TopTools_IndexedMapOfShape m;
+            edge_map(s->s, m);
+            BRepFilletAPI_MakeChamfer op(s->s);
+            double dmax = 0;
+            for (int i = 0; i < n; i++)
+                if (idx[i] >= 1 && idx[i] <= m.Extent()) {
+                    op.Add(d[i], TopoDS::Edge(m(idx[i])));
+                    dmax = std::max(dmax, d[i]);
+                }
+            op.Build();
+            if (!op.IsDone()) {
+                set_err("chamfer failed");
+                return (FShape*)nullptr;
+            }
+            if (!valid(op.Shape())) {
+                set_err("chamfer gave an invalid solid");
+                return (FShape*)nullptr;
+            }
+            if (ran_off(op, s->s, op.Shape(), dmax)) {
+                set_err("the chamfer ran off the part at a corner (OpenCascade)");
+                return (FShape*)nullptr;
+            }
+            FShape* res = wrap(op.Shape());
+            if (res) carry_tags(op, s, res, fresh);
+            return res;
+        },
+        (FShape*)nullptr);
+}
+
+// ------------------------------------------------------------------ STEP
+
+// The parts written to a STEP file (AP214, mm): each a named product with
+// its colour (rgb 0 to 1, three per part; < 0: none). Returns 0, else -1
+// (the error in focc_last_error).
+// OpenCascade's messages muted while it lasts: the STEP writer prints its
+// header and transfer counts on stdout, where the kernel process sends its
+// answers (a frame broken by them was never read back).
+struct Muted {
+    Message_SequenceOfPrinters kept;
+    Muted() {
+        Handle(Message_Messenger) m = Message::DefaultMessenger();
+        kept = m->Printers();
+        m->ChangePrinters().Clear();
+    }
+    ~Muted() { Message::DefaultMessenger()->ChangePrinters() = kept; }
+};
+
+#ifdef FORME_NO_STEP
+int focc_write_step(const FShape* const*, const char* const*, const double*, int, const char*) {
+    set_err("STEP export is not in this build (its OpenCascade has no data exchange)");
+    return -1;
+}
+#else
+int focc_write_step(const FShape* const* shapes, const char* const* names, const double* rgb, int n, const char* path) {
+    Muted muted;
+    return guard(
+        [&] {
+            Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
+            Handle(TDocStd_Document) doc;
+            app->NewDocument("MDTV-XCAF", doc);
+            Handle(XCAFDoc_ShapeTool) st = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+            Handle(XCAFDoc_ColorTool) ct = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+            int added = 0;
+            for (int i = 0; i < n; i++) {
+                if (!shapes[i] || shapes[i]->s.IsNull()) continue;
+                TDF_Label l = st->AddShape(shapes[i]->s, false);
+                if (names && names[i]) TDataStd_Name::Set(l, TCollection_ExtendedString(names[i], true));
+                if (rgb && rgb[3 * i] >= 0.0)
+                    ct->SetColor(l, Quantity_Color(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], Quantity_TOC_sRGB), XCAFDoc_ColorSurf);
+                added++;
+            }
+            if (added == 0) {
+                set_err("nothing to write");
+                return -1;
+            }
+            Interface_Static::SetCVal("write.step.unit", "MM");
+            Interface_Static::SetCVal("write.step.schema", "AP214IS");
+            STEPCAFControl_Writer w;
+            w.SetNameMode(true);
+            w.SetColorMode(true);
+            if (!w.Transfer(doc, STEPControl_AsIs)) {
+                set_err("the parts could not be turned into STEP");
+                app->Close(doc);
+                return -1;
+            }
+            IFSelect_ReturnStatus r = w.Write(path);
+            app->Close(doc);
+            if (r != IFSelect_RetDone) {
+                set_err(std::string("could not write ") + path);
+                return -1;
+            }
+            return 0;
+        },
+        -1);
+}
+#endif
+
 // ------------------------------------------------------------------ insets
 
 // The inside of a flat face, its outline moved in by d (its holes grow by
@@ -4007,6 +4318,126 @@ FShape* focc_inset_curved(const FShape* s, int index, double d) {
 }
 
 // A face swept along (dx, dy, dz) into a solid.
+// A text's letters (nurbs_kernel::text::encode): flat faces on the XY
+// plane at z0, each an outer loop and its holes, pieces 0 a line, 1 a
+// quadratic, 2 a cubic (Bezier), extruded h along +Z into solids; letters
+// whose boxes meet are made one by a union (a font's contours may
+// overlap). Faces turned to face +Z whatever the font's winding.
+FShape* focc_glyphs(const double* d, int n, double z0, double h) {
+    return guard(
+        [&]() -> FShape* {
+            int at = 0;
+            auto next = [&]() -> double { return at < n ? d[at++] : 0.0; };
+            int nf = (int)next();
+            gp_Pln pln(gp_Pnt(0, 0, z0), gp_Dir(0, 0, 1));
+            std::vector<TopoDS_Shape> solids;
+            std::vector<Bnd_Box> boxes;
+            for (int f = 0; f < nf && at < n; f++) {
+                int nl = (int)next();
+                TopoDS_Face face;
+                for (int l = 0; l < nl && at < n; l++) {
+                    int ns = (int)next();
+                    double sx = next();
+                    double sy = next();
+                    gp_Pnt start(sx, sy, z0);
+                    gp_Pnt cur = start;
+                    TopoDS_Vertex v0 = BRepBuilderAPI_MakeVertex(start).Vertex();
+                    TopoDS_Vertex vc = v0;
+                    BRepBuilderAPI_MakeWire mw;
+                    for (int k = 0; k < ns && at < n; k++) {
+                        int kind = (int)next();
+                        int np = kind == 0 ? 1 : kind == 1 ? 2 : 3;
+                        TColgp_Array1OfPnt poles(1, np + 1);
+                        poles(1) = cur;
+                        for (int j = 0; j < np; j++) {
+                            double x = next(), y = next();
+                            poles(j + 2) = gp_Pnt(x, y, z0);
+                        }
+                        gp_Pnt end = poles(np + 1);
+                        // the last piece ends exactly where the loop began
+                        if (k == ns - 1) end = start, poles(np + 1) = start;
+                        if (cur.Distance(end) < 1e-7 && kind == 0) continue;
+                        TopoDS_Vertex ve = k == ns - 1 ? v0 : BRepBuilderAPI_MakeVertex(end).Vertex();
+                        if (kind == 0) {
+                            mw.Add(BRepBuilderAPI_MakeEdge(vc, ve).Edge());
+                        } else {
+                            opencascade::handle<Geom_BezierCurve> c = new Geom_BezierCurve(poles);
+                            mw.Add(BRepBuilderAPI_MakeEdge(c, vc, ve).Edge());
+                        }
+                        cur = end;
+                        vc = ve;
+                    }
+                    if (!mw.IsDone()) {
+                        set_err("a letter's outline does not close");
+                        return nullptr;
+                    }
+                    if (l == 0) {
+                        BRepBuilderAPI_MakeFace mf(pln, mw.Wire(), Standard_True);
+                        if (!mf.IsDone()) {
+                            set_err("a letter could not be filled");
+                            return nullptr;
+                        }
+                        face = mf.Face();
+                    } else {
+                        BRepBuilderAPI_MakeFace mf(face);
+                        mf.Add(mw.Wire());
+                        face = mf.Face();
+                    }
+                }
+                if (face.IsNull()) continue;
+                // (the outer loop comes counter-clockwise, its holes
+                // clockwise: the face faces +Z)
+                BRepPrimAPI_MakePrism op(face, gp_Vec(0, 0, h));
+                if (!op.IsDone()) {
+                    set_err("a letter could not be extruded");
+                    return nullptr;
+                }
+                TopoDS_Shape sol = op.Shape();
+                Bnd_Box b;
+                BRepBndLib::Add(sol, b);
+                solids.push_back(sol);
+                boxes.push_back(b);
+            }
+            if (solids.empty()) {
+                set_err("the text has no letter to make");
+                return nullptr;
+            }
+            bool meet = false;
+            for (size_t i = 0; i < boxes.size() && !meet; i++)
+                for (size_t j = i + 1; j < boxes.size() && !meet; j++)
+                    if (!boxes[i].IsOut(boxes[j])) meet = true;
+            TopoDS_Shape r;
+            if (meet && solids.size() > 1) {
+                BRepAlgoAPI_Fuse op;
+                TopTools_ListOfShape args, tools;
+                args.Append(solids[0]);
+                for (size_t i = 1; i < solids.size(); i++) tools.Append(solids[i]);
+                op.SetArguments(args);
+                op.SetTools(tools);
+                op.Build();
+                if (!op.IsDone()) {
+                    set_err("the letters could not be joined");
+                    return nullptr;
+                }
+                op.SimplifyResult();
+                r = op.Shape();
+            } else {
+                BRep_Builder bb;
+                TopoDS_Compound c;
+                bb.MakeCompound(c);
+                for (auto& sol : solids) bb.Add(c, sol);
+                r = c;
+            }
+            if (!valid(r)) {
+                dump_check(r);
+                set_err("the letters gave an invalid solid");
+                return nullptr;
+            }
+            return wrap(r);
+        },
+        (FShape*)nullptr);
+}
+
 FShape* focc_extrude(const FShape* s, double dx, double dy, double dz) {
     return guard(
         [&]() -> FShape* {
@@ -4031,6 +4462,175 @@ FShape* focc_extrude(const FShape* s, double dx, double dy, double dz) {
                 return nullptr;
             }
             return wrap(r);
+        },
+        (FShape*)nullptr);
+}
+
+// Each face of `s` (one face, or a compound of faces from an inset) swept
+// `h` along its own normal (< 0: the other way) with its sides leaning by
+// `angle` radians (a draft: > 0 narrower towards the far end), by
+// LocOpe_DPrism; several faces' prisms put side by side (a compound).
+FShape* focc_extrude_draft(const FShape* s, double h, double angle) {
+    return guard(
+        [&]() -> FShape* {
+            TopTools_IndexedMapOfShape fm;
+            face_map(s->s, fm);
+            if (fm.Extent() == 0) {
+                set_err("nothing to extrude");
+                return nullptr;
+            }
+            if (std::fabs(h) < 1e-6) {
+                set_err("no depth");
+                return nullptr;
+            }
+            TopoDS_Compound all;
+            BRep_Builder b;
+            b.MakeCompound(all);
+            int made = 0;
+            TopoDS_Shape one;
+            for (int i = 1; i <= fm.Extent(); i++) {
+                TopoDS_Face f = TopoDS::Face(fm(i));
+                // the prism goes along the face's normal: a negative height
+                // is the face turned over, swept the other way
+                // (a negative height sweeps it the other way)
+                // OpenCascade measures the height along the leaning sides:
+                // the side length that reaches h square to the face
+                LocOpe_DPrism op(f, h / std::cos(angle), h < 0 ? -angle : angle);
+                if (!op.IsDone()) {
+                    set_err("the drafted extrusion failed (OpenCascade)");
+                    return nullptr;
+                }
+                TopoDS_Shape r = op.Shape();
+                if (!valid(r)) {
+                    ShapeFix_Shape fix(r);
+                    fix.SetPrecision(1e-6);
+                    fix.SetMaxTolerance(1e-3);
+                    fix.Perform();
+                    if (valid(fix.Shape())) r = fix.Shape();
+                }
+                if (!valid(r)) {
+                    dump_check(r);
+                    set_err("the drafted extrusion gave an invalid solid: try a smaller draft");
+                    return nullptr;
+                }
+                // a solid turned inside out (the face reversed): oriented
+                BRepClass3d_SolidClassifier cls;
+                for (TopExp_Explorer e(r, TopAbs_SOLID); e.More(); e.Next()) {
+                    TopoDS_Solid so = TopoDS::Solid(e.Current());
+                    cls.Load(so);
+                    cls.PerformInfinitePoint(1e-7);
+                    if (cls.State() == TopAbs_IN) so.Reverse();
+                    b.Add(all, so);
+                    one = so;
+                    made++;
+                }
+            }
+            if (made == 0) {
+                set_err("the drafted extrusion made nothing");
+                return nullptr;
+            }
+            return wrap(made == 1 ? one : TopoDS_Shape(all));
+        },
+        (FShape*)nullptr);
+}
+
+// A fillet whose radius goes from r1[i] to r2[i] along the run of tangent
+// edges each edge idx[i] (1-based) is in, r1 at its end nearest the point
+// from[3 i…] (Romain's list of 18 Dec.: "congé à rayon variable"); new
+// faces get `fresh`.
+FShape* focc_fillet_var(const FShape* s, const int* idx, const double* r1, const double* r2, const double* from, int n, long long fresh) {
+    return guard(
+        [&] {
+            const FShape copy = pristine(s);
+            const FShape* s = &copy;
+            TopTools_IndexedMapOfShape m;
+            edge_map(s->s, m);
+            BRepFilletAPI_MakeFillet op(s->s);
+            double rmax = 0;
+            for (int i = 0; i < n; i++) {
+                if (idx[i] < 1 || idx[i] > m.Extent()) continue;
+                TopoDS_Edge e = TopoDS::Edge(m(idx[i]));
+                op.Add(r1[i], r2[i], e);
+                rmax = std::max(rmax, std::max(r1[i], r2[i]));
+                int ic = op.Contour(e);
+                if (ic < 1) continue;
+                gp_Pnt p(from[3 * i], from[3 * i + 1], from[3 * i + 2]);
+                gp_Pnt a = BRep_Tool::Pnt(op.FirstVertex(ic)), z = BRep_Tool::Pnt(op.LastVertex(ic));
+                if (z.Distance(p) < a.Distance(p) - 1e-9) {
+                    // the run goes the other way: its law turned round
+                    op.Remove(e);
+                    op.Add(r2[i], r1[i], e);
+                }
+            }
+            op.Build();
+            if (!op.IsDone()) {
+                set_err("fillet failed");
+                return (FShape*)nullptr;
+            }
+            if (!valid(op.Shape())) {
+                dump_check(op.Shape());
+                set_err("fillet gave an invalid solid");
+                return (FShape*)nullptr;
+            }
+            if (ran_off(op, s->s, op.Shape(), rmax)) {
+                set_err(RAN_OFF);
+                return (FShape*)nullptr;
+            }
+            FShape* res = wrap(op.Shape());
+            if (res) carry_tags(op, s, res, fresh);
+            return res;
+        },
+        (FShape*)nullptr);
+}
+
+// Chamfers of two distances (Romain's list of 18 Dec.: "chanfrein à deux
+// distances"): edge idx[i] (1-based) cut d1[i] on its face tagged ref[i]
+// (else its first face) and d2[i] on the other; new faces get `fresh`.
+FShape* focc_chamfer_two(const FShape* s, const int* idx, const double* d1, const double* d2, const long long* ref, int n, long long fresh) {
+    return guard(
+        [&] {
+            const FShape copy = pristine(s);
+            const FShape* s = &copy;
+            TopTools_IndexedMapOfShape m, fm;
+            edge_map(s->s, m);
+            face_map(s->s, fm);
+            TopTools_IndexedDataMapOfShapeListOfShape ef;
+            TopExp::MapShapesAndAncestors(s->s, TopAbs_EDGE, TopAbs_FACE, ef);
+            BRepFilletAPI_MakeChamfer op(s->s);
+            double dmax = 0;
+            for (int i = 0; i < n; i++) {
+                if (idx[i] < 1 || idx[i] > m.Extent()) continue;
+                TopoDS_Edge e = TopoDS::Edge(m(idx[i]));
+                if (!ef.Contains(e)) continue;
+                const TopTools_ListOfShape& fs = ef.FindFromKey(e);
+                if (fs.IsEmpty()) continue;
+                TopoDS_Face pick = TopoDS::Face(fs.First());
+                for (TopTools_ListIteratorOfListOfShape it(fs); it.More(); it.Next()) {
+                    int k = fm.FindIndex(it.Value());
+                    if (k >= 1 && k - 1 < (int)s->tags.size() && s->tags[k - 1] == ref[i]) {
+                        pick = TopoDS::Face(it.Value());
+                        break;
+                    }
+                }
+                op.Add(d1[i], d2[i], e, pick);
+                dmax = std::max(dmax, std::max(d1[i], d2[i]));
+            }
+            op.Build();
+            if (!op.IsDone()) {
+                set_err("chamfer failed");
+                return (FShape*)nullptr;
+            }
+            if (!valid(op.Shape())) {
+                set_err("chamfer gave an invalid solid");
+                return (FShape*)nullptr;
+            }
+            if (ran_off(op, s->s, op.Shape(), dmax)) {
+                set_err("the chamfer ran off the part at a corner (OpenCascade)");
+                return (FShape*)nullptr;
+            }
+            FShape* res = wrap(op.Shape());
+            if (res) carry_tags(op, s, res, fresh);
+            return res;
         },
         (FShape*)nullptr);
 }
@@ -8481,6 +9081,82 @@ FShape* focc_move_lumps(const FShape* s, const int* vidx, int n, const double* m
         (FShape*)nullptr);
 }
 
+// A Bridge between two faces of any kind (19 Dec.: curved ones too): the
+// ruled surface from one outer outline to the other, closed by the two
+// faces themselves (their surfaces bounded by their outer outlines), sewn
+// into a solid. A flat face's bridge is still the loft's (`focc_loft`).
+FShape* focc_bridge_faces(const FShape* s, int ia, int ib) {
+    return guard(
+        [&]() -> FShape* {
+            TopTools_IndexedMapOfShape fm;
+            face_map(s->s, fm);
+            if (ia < 0 || ib < 0 || ia >= fm.Extent() || ib >= fm.Extent() || ia == ib) {
+                set_err("no such faces");
+                return nullptr;
+            }
+            BRepBuilderAPI_Sewing sew(1e-4);
+            std::vector<TopoDS_Wire> wires;
+            for (int k : {ia, ib}) {
+                TopoDS_Face f = TopoDS::Face(BRepBuilderAPI_Copy(fm(k + 1)).Shape());
+                TopoDS_Wire w = BRepTools::OuterWire(f);
+                if (w.IsNull()) {
+                    set_err("a face has no outline");
+                    return nullptr;
+                }
+                wires.push_back(w);
+                // the face as a cap: its holes left out
+                TopoDS_Face cap = f;
+                int nw = 0;
+                for (TopExp_Explorer x(f, TopAbs_WIRE); x.More(); x.Next()) nw++;
+                if (nw > 1) {
+                    BRepBuilderAPI_MakeFace mf(BRep_Tool::Surface(f), w, Standard_True);
+                    if (!mf.IsDone()) {
+                        set_err("a face's outline could not be closed");
+                        return nullptr;
+                    }
+                    ShapeFix_Face ff(mf.Face());
+                    ff.Perform();
+                    cap = ff.Face();
+                }
+                sew.Add(cap);
+            }
+            BRepOffsetAPI_ThruSections ts(Standard_False, Standard_True, 1e-6);
+            ts.CheckCompatibility(Standard_True);
+            ts.AddWire(wires[0]);
+            ts.AddWire(wires[1]);
+            ts.Build();
+            if (!ts.IsDone()) {
+                set_err("the two outlines could not be joined");
+                return nullptr;
+            }
+            sew.Add(ts.Shape());
+            sew.Perform();
+            TopoDS_Shape sh = sew.SewedShape();
+            BRepBuilderAPI_MakeSolid ms;
+            int shells = 0;
+            for (TopExp_Explorer x(sh, TopAbs_SHELL); x.More(); x.Next()) {
+                ms.Add(TopoDS::Shell(x.Current()));
+                shells++;
+            }
+            if (shells != 1 || !ms.IsDone()) {
+                set_err("the bridge does not close");
+                return nullptr;
+            }
+            ShapeFix_Solid fix;
+            fix.Init(ms.Solid());
+            fix.Perform();
+            TopoDS_Shape so = fix.Solid();
+            GProp_GProps gp;
+            BRepGProp::VolumeProperties(so, gp);
+            if (!valid(so) || gp.Mass() < 1e-6) {
+                set_err("the bridge twists through itself");
+                return nullptr;
+            }
+            return wrap(so);
+        },
+        (FShape*)nullptr);
+}
+
 FShape* focc_piece(const FShape* s, const int* idx, int n, const double* m, long long tag) {
     return guard(
         [&]() -> FShape* {
@@ -9024,6 +9700,26 @@ static long long shell_inner_tag(long long base, long long t) {
 
 // Whether two faces meet tangent along an edge (their normals within 2°
 // at its middle).
+// The angle (radians) between the two faces' outward normals at the edge's
+// middle; -1 when a normal cannot be read there.
+static double angle_along(const TopoDS_Edge& e, const TopoDS_Face& f, const TopoDS_Face& g) {
+    auto nrm = [&](const TopoDS_Face& face, gp_Dir& d) -> bool {
+        double c0, c1;
+        opencascade::handle<Geom2d_Curve> pc = BRep_Tool::CurveOnSurface(e, face, c0, c1);
+        if (pc.IsNull()) return false;
+        gp_Pnt2d uv = pc->Value((c0 + c1) / 2);
+        BRepAdaptor_Surface sa(face, Standard_True);
+        BRepLProp_SLProps pr(sa, uv.X(), uv.Y(), 1, 1e-7);
+        if (!pr.IsNormalDefined()) return false;
+        d = pr.Normal();
+        if (face.Orientation() == TopAbs_REVERSED) d.Reverse();
+        return true;
+    };
+    gp_Dir a, b;
+    if (!nrm(f, a) || !nrm(g, b)) return -1.0;
+    return a.Angle(b);
+}
+
 static bool tangent_along(const TopoDS_Edge& e, const TopoDS_Face& f, const TopoDS_Face& g) {
     auto nrm = [&](const TopoDS_Face& face, gp_Dir& d) -> bool {
         double c0, c1;
@@ -9040,6 +9736,69 @@ static bool tangent_along(const TopoDS_Edge& e, const TopoDS_Face& f, const Topo
     gp_Dir a, b;
     if (!nrm(f, a) || !nrm(g, b)) return false;
     return a.Angle(b) < 2.0 * M_PI / 180.0;
+}
+
+// For every edge i (1-based, in edge-map order): out[i-1] = 1 when its two
+// faces meet tangent along it (their normals within 2 degrees at its
+// middle: nothing to round there), 0 when they meet at an angle, -1 when it
+// has not two faces (a seam, a free edge). Returns the edge count, or -1.
+int focc_edges_smooth(const FShape* s, int* out, int cap) {
+    return guard(
+        [&] {
+            TopTools_IndexedMapOfShape edges;
+            edge_map(s->s, edges);
+            if (edges.Extent() > cap) {
+                set_err("edges_smooth: buffer too small");
+                return -1;
+            }
+            TopTools_IndexedDataMapOfShapeListOfShape adj;
+            TopExp::MapShapesAndUniqueAncestors(s->s, TopAbs_EDGE, TopAbs_FACE, adj);
+            for (int i = 1; i <= edges.Extent(); i++) {
+                const TopoDS_Edge& e = TopoDS::Edge(edges(i));
+                out[i - 1] = -1;
+                if (!adj.Contains(e) || BRep_Tool::Degenerated(e)) continue;
+                const TopTools_ListOfShape& fl = adj.FindFromKey(e);
+                if (fl.Extent() != 2) continue;
+                const TopoDS_Face& f = TopoDS::Face(fl.First());
+                const TopoDS_Face& g = TopoDS::Face(fl.Last());
+                if (f.IsSame(g)) continue;
+                out[i - 1] = tangent_along(e, f, g) ? 1 : 0;
+            }
+            return edges.Extent();
+        },
+        -1);
+}
+
+// For every edge i (1-based, in edge-map order): out[i-1] = the angle in
+// degrees between its two faces' normals at its middle (0: tangent), -1
+// when it has not two faces (a seam, a free edge, a degenerate one) or a
+// normal cannot be read. Returns the edge count, or -1.
+int focc_edge_angles(const FShape* s, double* out, int cap) {
+    return guard(
+        [&] {
+            TopTools_IndexedMapOfShape edges;
+            edge_map(s->s, edges);
+            if (edges.Extent() > cap) {
+                set_err("edge_angles: buffer too small");
+                return -1;
+            }
+            TopTools_IndexedDataMapOfShapeListOfShape adj;
+            TopExp::MapShapesAndUniqueAncestors(s->s, TopAbs_EDGE, TopAbs_FACE, adj);
+            for (int i = 1; i <= edges.Extent(); i++) {
+                const TopoDS_Edge& e = TopoDS::Edge(edges(i));
+                out[i - 1] = -1.0;
+                if (!adj.Contains(e) || BRep_Tool::Degenerated(e)) continue;
+                const TopTools_ListOfShape& fl = adj.FindFromKey(e);
+                if (fl.Extent() != 2) continue;
+                const TopoDS_Face& f = TopoDS::Face(fl.First());
+                const TopoDS_Face& g = TopoDS::Face(fl.Last());
+                if (f.IsSame(g)) continue;
+                double a = angle_along(e, f, g);
+                out[i - 1] = a < 0.0 ? -1.0 : a * 180.0 / M_PI;
+            }
+            return edges.Extent();
+        },
+        -1);
 }
 
 // The part hollowed (Shell; BRepOffsetAPI_MakeThickSolid): the faces `idx`

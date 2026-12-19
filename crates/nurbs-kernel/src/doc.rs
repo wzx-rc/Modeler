@@ -53,6 +53,19 @@ pub enum Prim {
     /// Width (local X), height (local Y), depth (local Z).
     Box { x: f64, y: f64, z: f64 },
     Cylinder { radius: f64, height: f64 },
+    /// A ball (18 Dec.): its base is its lowest point, its centre one
+    /// radius up its local Y. One face.
+    Sphere { radius: f64 },
+    /// A cylinder closed by two half spheres: its radius, its full height
+    /// with both caps (never under two radii: then it is the sphere).
+    Capsule { radius: f64, height: f64 },
+    /// A ring lying flat round its local Y: the radius of the ring (to the
+    /// tube's middle) and of the tube (always under the ring's, `tube()`).
+    /// Its height is the tube's diameter. One face.
+    Torus { radius: f64, tube: f64 },
+    /// A cone or a taper: the radius of its base, of its top (0: a point;
+    /// it may be the wider one), its height. Faces as the cylinder's.
+    Cone { radius: f64, top: f64, height: f64 },
     /// A sketched outline (`Feature::profile`) pulled to a height: the
     /// outline's box width (local X), the height (local Y), its box depth
     /// (local Z). Resizing it stretches the outline.
@@ -68,6 +81,10 @@ pub enum Prim {
 pub enum PrimKind {
     Box,
     Cylinder,
+    Sphere,
+    Capsule,
+    Torus,
+    Cone,
     /// The Sketch tool's outlines.
     Profile,
     /// The Path tool's curves.
@@ -81,16 +98,28 @@ impl PrimKind {
         match self {
             PrimKind::Box => "Cube",
             PrimKind::Cylinder => "Cylinder",
+            PrimKind::Sphere => "Sphere",
+            PrimKind::Capsule => "Capsule",
+            PrimKind::Torus => "Torus",
+            PrimKind::Cone => "Cone",
             PrimKind::Profile => "Sketch",
             PrimKind::Path => "Path",
             PrimKind::Surface => "Surface",
         }
+    }
+    /// Drawn from its centre out (its radius), not corner to corner.
+    pub fn is_round(self) -> bool {
+        matches!(self, PrimKind::Cylinder | PrimKind::Sphere | PrimKind::Capsule | PrimKind::Torus | PrimKind::Cone)
     }
     /// Default primitive: 20 mm.
     pub fn default_prim(self) -> Prim {
         match self {
             PrimKind::Box => Prim::Box { x: 20.0, y: 20.0, z: 20.0 },
             PrimKind::Cylinder => Prim::Cylinder { radius: 10.0, height: 20.0 },
+            PrimKind::Sphere => Prim::Sphere { radius: 10.0 },
+            PrimKind::Capsule => Prim::Capsule { radius: 5.0, height: 20.0 },
+            PrimKind::Torus => Prim::Torus { radius: 7.5, tube: 2.5 },
+            PrimKind::Cone => Prim::Cone { radius: 10.0, top: 0.0, height: 20.0 },
             PrimKind::Profile => Prim::Profile { x: 20.0, y: 20.0, z: 20.0 },
             PrimKind::Path | PrimKind::Surface => Prim::Path { x: 20.0, z: 20.0 },
         }
@@ -102,6 +131,10 @@ impl Prim {
         match self {
             Prim::Box { .. } => PrimKind::Box,
             Prim::Cylinder { .. } => PrimKind::Cylinder,
+            Prim::Sphere { .. } => PrimKind::Sphere,
+            Prim::Capsule { .. } => PrimKind::Capsule,
+            Prim::Torus { .. } => PrimKind::Torus,
+            Prim::Cone { .. } => PrimKind::Cone,
             Prim::Profile { .. } => PrimKind::Profile,
             Prim::Path { .. } => PrimKind::Path,
         }
@@ -109,14 +142,46 @@ impl Prim {
     pub fn height(&self) -> f64 {
         match *self {
             Prim::Box { y, .. } | Prim::Profile { y, .. } => y,
-            Prim::Cylinder { height, .. } => height,
+            Prim::Cylinder { height, .. } | Prim::Cone { height, .. } => height,
+            Prim::Sphere { radius } => radius * 2.0,
+            Prim::Capsule { radius, height } => height.max(radius * 2.0),
+            Prim::Torus { .. } => self.tube() * 2.0,
             Prim::Path { .. } => 0.0,
+        }
+    }
+    /// A torus's tube as it is built: under its ring's radius (a tube as
+    /// wide as its ring would close its hole and cross itself). 0 for any
+    /// other shape.
+    pub fn tube(&self) -> f64 {
+        match *self {
+            Prim::Torus { radius, tube } => tube.min(radius * 0.99).max(0.005),
+            _ => 0.0,
+        }
+    }
+    /// Whether it is round about its local Y (its size across is a radius).
+    pub fn is_round(&self) -> bool {
+        matches!(self, Prim::Cylinder { .. } | Prim::Sphere { .. } | Prim::Capsule { .. } | Prim::Torus { .. } | Prim::Cone { .. })
+    }
+    /// A round shape's radius (a torus's ring, a cone's base).
+    pub fn radius(&self) -> Option<f64> {
+        match *self {
+            Prim::Cylinder { radius, .. } | Prim::Sphere { radius } | Prim::Capsule { radius, .. } | Prim::Torus { radius, .. } | Prim::Cone { radius, .. } => Some(radius),
+            _ => None,
+        }
+    }
+    /// A round shape's radius set (a sphere's is its height too).
+    pub fn set_radius(&mut self, r: f64) {
+        match self {
+            Prim::Cylinder { radius, .. } | Prim::Sphere { radius } | Prim::Capsule { radius, .. } | Prim::Torus { radius, .. } | Prim::Cone { radius, .. } => *radius = r,
+            _ => {}
         }
     }
     pub fn set_height(&mut self, h: f64) {
         match self {
             Prim::Box { y, .. } | Prim::Profile { y, .. } => *y = h,
-            Prim::Cylinder { height, .. } => *height = h,
+            Prim::Cylinder { height, .. } | Prim::Capsule { height, .. } | Prim::Cone { height, .. } => *height = h,
+            Prim::Sphere { radius } => *radius = h * 0.5,
+            Prim::Torus { tube, .. } => *tube = h * 0.5,
             Prim::Path { .. } => {}
         }
     }
@@ -124,9 +189,23 @@ impl Prim {
     pub fn half_xz(&self) -> (f64, f64) {
         match *self {
             Prim::Box { x, z, .. } | Prim::Profile { x, z, .. } | Prim::Path { x, z } => (x * 0.5, z * 0.5),
-            Prim::Cylinder { radius, .. } => (radius, radius),
+            Prim::Cylinder { radius, .. } | Prim::Sphere { radius } | Prim::Capsule { radius, .. } => (radius, radius),
+            Prim::Torus { radius, .. } => (radius + self.tube(), radius + self.tube()),
+            Prim::Cone { radius, top, .. } => (radius.max(top), radius.max(top)),
         }
     }
+}
+
+/// A circle of 64 sides round `c` in the plane of `u` and `v` (their
+/// lengths its radii), taken through `m`: a round shape's outline.
+fn round_ring(m: &DMat4, c: DVec3, u: DVec3, v: DVec3) -> Vec<DVec3> {
+    let n = 64;
+    (0..=n)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / n as f64;
+            m.transform_point3(c + u * a.cos() + v * a.sin())
+        })
+        .collect()
 }
 
 fn is_false(b: &bool) -> bool {
@@ -321,6 +400,10 @@ pub struct Piece {
 }
 
 impl Profile {
+    /// The unit square, sharp corners (a text's cage).
+    pub fn rect() -> Profile {
+        Profile { points: vec![[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]], smooth: vec![false; 4], corner: vec![], tension: vec![], open: false, spline: false }
+    }
     /// The points scaled to a box of `w` × `d`.
     pub fn scaled(&self, w: f64, d: f64) -> Vec<[f64; 2]> {
         self.points.iter().map(|p| [p[0] * w, p[1] * d]).collect()
@@ -729,6 +812,20 @@ pub struct Round {
     /// not found (an image another shape covers) is no error.
     #[serde(default, skip_serializing_if = "is_none_usize")]
     pub images: usize,
+    /// A second size (Romain's list of 18 Dec.): a fillet's radius at the
+    /// far end of its run (a variable radius, `size` at its end nearest
+    /// `from`), a chamfer's distance on its edges' other face (`size` on
+    /// the face `flip` names). 0: none, one size.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub size2: f64,
+    /// Where a variable fillet starts at `size`: the end of its run
+    /// nearest it (a point, carried as the edges' are).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<DVec3>,
+    /// A chamfer of two distances: `size` on each edge's second face
+    /// (`EdgeRef.faces[1]`) instead of its first.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip: bool,
 }
 
 fn is_none_usize(x: &usize) -> bool {
@@ -742,6 +839,10 @@ fn is_zero(x: &f64) -> bool {
 impl Round {
     pub fn label(&self) -> &'static str {
         if self.chamfer { "Chamfer" } else { "Fillet" }
+    }
+    /// A fillet whose radius varies, or a chamfer of two distances.
+    pub fn two_sizes(&self) -> bool {
+        self.size2 > 1e-9
     }
 }
 
@@ -769,6 +870,11 @@ pub struct Push {
     /// union's clean-up no longer makes its sides one with them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep: bool,
+    /// A draft on an extrusion of a flat face (Romain's list of 18 Dec.):
+    /// its sides lean in by this angle in degrees as they go (out, the end
+    /// narrower; in, the pocket's floor); < 0 they lean out. 0: straight.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub draft: f64,
 }
 
 impl Push {
@@ -1070,6 +1176,19 @@ pub struct Feature {
     /// draw on its faces or cut it. `op`, `prim`, `rot` unused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<Project>,
+    /// Blend (Romain 18 Dec., what the Forme tab lacked next to SDF: "une
+    /// option sur Add / Sub"): a shape's boolean with the part rounded where
+    /// they meet, at this radius (mm; 0: sharp). Only the edges the boolean
+    /// makes (between one of its faces and one of the part's), never its
+    /// own edges; too big, the largest that works (`Model.limits`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub blend: f64,
+    /// Text (the list of 18 Dec., what NURBS lacked): the shape is a
+    /// `Prim::Profile` whose outline is its letters (`crate::text`): its
+    /// height `z` the line box's, its width `x` taken from it by
+    /// `regen_curves`, its depth `y`; built as the letters' faces extruded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<crate::text::Text>,
 }
 
 /// What a Project curve step does: `cut` false, the faces the curve meets
@@ -1206,20 +1325,76 @@ impl Cable {
     }
 }
 
-/// A shape's own symmetry plane: through its centre, square to its own
-/// axis `axis` (0 X, 1 Y, 2 Z).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// A shape's own symmetry: planes through its centre, square to its own
+/// axes. `axis` (0 X, 1 Y, 2 Z) is the first of them, `more` the others
+/// (bits: 1 X, 2 Y, 4 Z), so a shape symmetric across one axis is saved as
+/// before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sym {
     pub axis: u8,
     /// A shape not symmetric already is cut at the plane and made so from
     /// its +axis side; this keeps the −axis side.
     #[serde(default, skip_serializing_if = "is_false")]
     pub flip: bool,
+    /// The other axes it is symmetric across too (bits 1 X, 2 Y, 4 Z).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub more: u8,
+    /// Of those, the ones whose −axis side is kept.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub more_flip: u8,
+}
+
+fn is_zero_u8(x: &u8) -> bool {
+    *x == 0
 }
 
 impl Sym {
-    pub fn axis_name(&self) -> &'static str {
-        ["X", "Y", "Z"][self.axis.min(2) as usize]
+    /// Symmetric across one axis.
+    pub fn across(axis: u8) -> Sym {
+        Sym { axis: axis.min(2), ..Default::default() }
+    }
+    /// Its axes as bits (1 X, 2 Y, 4 Z).
+    pub fn mask(&self) -> u8 {
+        (1 << self.axis.min(2)) | (self.more & 7)
+    }
+    /// The axes whose −axis side is kept, as bits.
+    pub fn flips(&self) -> u8 {
+        ((self.flip as u8) << self.axis.min(2)) | (self.more_flip & self.more & 7 & !(1 << self.axis.min(2)))
+    }
+    /// From its axes and flips as bits (None: no axis).
+    pub fn of(mask: u8, flips: u8) -> Option<Sym> {
+        let mask = mask & 7;
+        let axis = (0..3u8).find(|a| mask & (1 << a) != 0)?;
+        let more = mask & !(1 << axis);
+        Some(Sym { axis, flip: flips & (1 << axis) != 0, more, more_flip: flips & more })
+    }
+    pub fn has(&self, axis: u8) -> bool {
+        self.mask() & (1 << axis.min(2)) != 0
+    }
+    pub fn flipped(&self, axis: u8) -> bool {
+        self.flips() & (1 << axis.min(2)) != 0
+    }
+    /// That axis taken in or out (None: no axis left).
+    pub fn toggled(&self, axis: u8) -> Option<Sym> {
+        Sym::of(self.mask() ^ (1 << axis.min(2)), self.flips())
+    }
+    /// That axis's kept side turned.
+    pub fn flip_toggled(&self, axis: u8) -> Sym {
+        Sym::of(self.mask(), self.flips() ^ (1 << axis.min(2))).unwrap_or(*self)
+    }
+    /// Its planes, X first: (axis, −axis side kept).
+    pub fn planes(&self) -> Vec<(u8, bool)> {
+        (0..3u8).filter(|a| self.has(*a)).map(|a| (a, self.flipped(a))).collect()
+    }
+    /// Each image of a point it makes, as the axes it is mirrored across
+    /// (one plane: 1; two: 3; three: 7).
+    pub fn images(&self) -> Vec<u8> {
+        let m = self.mask();
+        (1..8u8).filter(|x| x & !m == 0).collect()
+    }
+    /// "X", "X + Z"…
+    pub fn axis_name(&self) -> String {
+        self.planes().iter().map(|(a, _)| ["X", "Y", "Z"][*a as usize]).collect::<Vec<_>>().join(" + ")
     }
 }
 
@@ -1435,12 +1610,28 @@ impl Default for Revolve {
 }
 
 /// Loft's settings: the curves in order (each a Path of the document).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// With a `path` it is a Sweep (19 Dec., the list of 18 Dec.): its curves
+/// (one or more) swept along that curve, in the order given.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Loft {
     pub sections: Vec<FeatureId>,
     /// Straight between the curves (else smooth through them).
     #[serde(default, skip_serializing_if = "is_false")]
     pub ruled: bool,
+    /// The curve the sections are swept along (a Sweep).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<FeatureId>,
+}
+
+impl Loft {
+    /// Its sections, then its path.
+    pub fn curves(&self) -> Vec<FeatureId> {
+        self.sections.iter().copied().chain(self.path).collect()
+    }
+    /// How many sections it needs at least: a Sweep one, a loft two.
+    pub fn least(&self) -> usize {
+        if self.path.is_some() { 1 } else { 2 }
+    }
 }
 
 /// What a form started as.
@@ -1679,6 +1870,7 @@ impl Feature {
             for e in &mut r.edges {
                 e.at = m(e.at);
             }
+            r.from = r.from.map(m);
         }
         if let Some(p) = f.push.as_mut() {
             p.face.at = m(p.face.at);
@@ -1731,6 +1923,10 @@ impl Feature {
         f.prim = match self.prim {
             Prim::Box { x, y, z } => Prim::Box { x: x * k, y: y * k, z: z * k },
             Prim::Cylinder { radius, height } => Prim::Cylinder { radius: radius * k, height: height * k },
+            Prim::Sphere { radius } => Prim::Sphere { radius: radius * k },
+            Prim::Capsule { radius, height } => Prim::Capsule { radius: radius * k, height: height * k },
+            Prim::Torus { radius, tube } => Prim::Torus { radius: radius * k, tube: tube * k },
+            Prim::Cone { radius, top, height } => Prim::Cone { radius: radius * k, top: top * k, height: height * k },
             Prim::Profile { x, y, z } => Prim::Profile { x: x * k, y: y * k, z: z * k },
             Prim::Path { x, z } => Prim::Path { x: x * k, z: z * k },
         };
@@ -1770,7 +1966,9 @@ impl Feature {
         }
         if let Some(r) = f.round.as_mut() {
             r.size *= k;
+            r.size2 *= k;
         }
+        f.blend *= k;
         if let Some(p) = f.push.as_mut() {
             p.inset *= k;
             p.depth *= k;
@@ -1805,9 +2003,11 @@ impl Feature {
             return false;
         }
         let same_across = (k.x - k.z).abs() <= 1e-9 * big;
-        let cuts = self.profile.as_ref().is_some_and(|p| p.corner.iter().any(|c| c.abs() > 1e-12)) || self.curve.as_ref().is_some_and(|c| c.corner.abs() > 1e-12 || c.corner2.abs() > 1e-12);
+        let cuts = self.text.is_some() || self.profile.as_ref().is_some_and(|p| p.corner.iter().any(|c| c.abs() > 1e-12)) || self.curve.as_ref().is_some_and(|c| c.corner.abs() > 1e-12 || c.corner2.abs() > 1e-12);
         match self.prim {
-            Prim::Cylinder { .. } => same_across,
+            Prim::Cylinder { .. } | Prim::Cone { .. } => same_across,
+            // a ball, a capsule's caps, a ring's tube: round every way
+            Prim::Sphere { .. } | Prim::Capsule { .. } | Prim::Torus { .. } => same_across && (k.x - k.y).abs() <= 1e-9 * big,
             _ => !cuts || same_across,
         }
     }
@@ -1841,6 +2041,10 @@ impl Feature {
         f.prim = match self.prim {
             Prim::Box { x, y, z } => Prim::Box { x: x * kx, y: y * ky, z: z * kz },
             Prim::Cylinder { radius, height } => Prim::Cylinder { radius: radius * (kx + kz) * 0.5, height: height * ky },
+            Prim::Sphere { radius } => Prim::Sphere { radius: radius * (kx + ky + kz) / 3.0 },
+            Prim::Capsule { radius, height } => Prim::Capsule { radius: radius * (kx + kz) * 0.5, height: height * ky },
+            Prim::Torus { radius, tube } => Prim::Torus { radius: radius * (kx + kz) * 0.5, tube: tube * ky },
+            Prim::Cone { radius, top, height } => Prim::Cone { radius: radius * (kx + kz) * 0.5, top: top * (kx + kz) * 0.5, height: height * ky },
             Prim::Profile { x, y, z } => Prim::Profile { x: x * kx, y: y * ky, z: z * kz },
             Prim::Path { x, z } => Prim::Path { x: x * kx, z: z * kz },
         };
@@ -1883,47 +2087,56 @@ impl Feature {
             b.faces.iter_mut().for_each(|r| r.tag = t(r.tag));
         }
     }
-    /// Its own face across its own symmetry plane (`sym`): a box's or a
-    /// cylinder's other end across it (their faces keep their own tags; any
-    /// other shape is made from one side, `sym_tool`, its image faces
-    /// carrying the same tags).
-    pub fn sym_image_tag(&self, tag: i64) -> i64 {
-        let (Some(s), Some(ft)) = (self.sym, crate::model::FaceTag::unpack(tag)) else { return tag };
+    /// Its own face across its own symmetry planes `mask` (bits 1 X, 2 Y,
+    /// 4 Z, of `sym`): a box's or a cylinder's other end across them (their
+    /// faces keep their own tags; any other shape is made from one side,
+    /// `sym_tool`, its image faces carrying the same tags).
+    pub fn sym_tag(&self, mask: u8, tag: i64) -> i64 {
+        let (Some(s), Some(mut ft)) = (self.sym, crate::model::FaceTag::unpack(tag)) else { return tag };
         if ft.feature != self.id || self.frozen.is_some() {
             return tag;
         }
-        let pair = match (self.prim, s.axis) {
-            (Prim::Box { .. }, 0) => (0, 1),
-            (Prim::Box { .. }, 1) => (2, 3),
-            (Prim::Box { .. }, _) => (4, 5),
-            (Prim::Cylinder { .. }, 1) => (1, 2),
-            _ => return tag,
-        };
-        let sub = if ft.sub == pair.0 { pair.1 } else if ft.sub == pair.1 { pair.0 } else { ft.sub };
-        crate::model::FaceTag { feature: ft.feature, sub }.pack()
-    }
-    /// Its own symmetry plane (`sym`): a point on it and its normal.
-    pub fn sym_plane(&self) -> Option<(DVec3, DVec3)> {
-        let s = self.sym?;
-        let n = self.rot * [DVec3::X, DVec3::Y, DVec3::Z][s.axis.min(2) as usize];
-        Some((self.centre(), n.normalize()))
-    }
-    /// `p` mirrored across its own symmetry plane.
-    pub fn sym_reflect(&self, p: DVec3) -> DVec3 {
-        match self.sym_plane() {
-            Some((c, n)) => p - n * (2.0 * (p - c).dot(n)),
-            None => p,
+        for a in (0..3u8).filter(|a| mask & (1 << a) != 0 && s.has(*a)) {
+            let pair = match (self.prim, a) {
+                (Prim::Box { .. }, 0) => (0, 1),
+                (Prim::Box { .. }, 1) => (2, 3),
+                (Prim::Box { .. }, _) => (4, 5),
+                (Prim::Cylinder { .. } | Prim::Capsule { .. }, 1) => (1, 2),
+                _ => continue,
+            };
+            ft.sub = if ft.sub == pair.0 { pair.1 } else if ft.sub == pair.1 { pair.0 } else { ft.sub };
         }
+        ft.pack()
     }
-    /// Its own symmetry as an affine map (3 rows of 4).
-    pub fn sym_rows(&self) -> Option<[[f64; 4]; 3]> {
-        let (c, n) = self.sym_plane()?;
-        let t = n * (2.0 * c.dot(n));
-        Some([
-            [1.0 - 2.0 * n.x * n.x, -2.0 * n.x * n.y, -2.0 * n.x * n.z, t.x],
-            [-2.0 * n.y * n.x, 1.0 - 2.0 * n.y * n.y, -2.0 * n.y * n.z, t.y],
-            [-2.0 * n.z * n.x, -2.0 * n.z * n.y, 1.0 - 2.0 * n.z * n.z, t.z],
-        ])
+    /// Its own symmetry planes (`sym`), X first: a point on each, its
+    /// normal and its axis.
+    pub fn sym_planes(&self) -> Vec<(DVec3, DVec3, u8)> {
+        let Some(s) = self.sym else { return vec![] };
+        let c = self.centre();
+        s.planes().into_iter().map(|(a, _)| (c, (self.rot * [DVec3::X, DVec3::Y, DVec3::Z][a as usize]).normalize(), a)).collect()
+    }
+    /// `p` mirrored across its own symmetry planes `mask`.
+    pub fn sym_point(&self, mask: u8, p: DVec3) -> DVec3 {
+        self.sym_planes().into_iter().filter(|(_, _, a)| mask & (1 << a) != 0).fold(p, |p, (c, n, _)| p - n * (2.0 * (p - c).dot(n)))
+    }
+    /// Its own symmetry across the planes `mask` as an affine map (3 rows
+    /// of 4).
+    pub fn sym_rows(&self, mask: u8) -> Option<[[f64; 4]; 3]> {
+        let planes: Vec<_> = self.sym_planes().into_iter().filter(|(_, _, a)| mask & (1 << a) != 0).collect();
+        if planes.is_empty() {
+            return None;
+        }
+        let m = planes.iter().fold(DMat4::IDENTITY, |m, (c, n, _)| {
+            let t = *n * (2.0 * c.dot(*n));
+            let r = DMat4::from_cols_array_2d(&[
+                [1.0 - 2.0 * n.x * n.x, -2.0 * n.y * n.x, -2.0 * n.z * n.x, 0.0],
+                [-2.0 * n.x * n.y, 1.0 - 2.0 * n.y * n.y, -2.0 * n.z * n.y, 0.0],
+                [-2.0 * n.x * n.z, -2.0 * n.y * n.z, 1.0 - 2.0 * n.z * n.z, 0.0],
+                [t.x, t.y, t.z, 1.0],
+            ]);
+            r * m
+        });
+        Some(mat_to_rows(m))
     }
     /// How far `p` lies from its box (0 inside).
     pub fn box_distance(&self, p: DVec3) -> f64 {
@@ -2070,8 +2283,11 @@ impl Feature {
         if self.cable.is_some() {
             return "Cable";
         }
-        if self.loft.is_some() {
-            return "Loft";
+        if self.text.is_some() {
+            return "Text";
+        }
+        if let Some(l) = &self.loft {
+            return if l.path.is_some() { "Sweep" } else { "Loft" };
         }
         if self.revolve.is_some() {
             return "Revolve";
@@ -2173,6 +2389,61 @@ impl Feature {
                     let a = std::f64::consts::FRAC_PI_2 * k as f64;
                     let p = DVec3::new(radius * a.cos(), 0.0, radius * a.sin());
                     out.push(vec![m.transform_point3(p), m.transform_point3(p + DVec3::Y * h)]);
+                }
+                out
+            }
+            Prim::Sphere { radius } => {
+                // its equator and two meridians
+                let c = DVec3::Y * radius;
+                vec![round_ring(&m, c, DVec3::X * radius, DVec3::Z * radius), round_ring(&m, c, DVec3::X * radius, DVec3::Y * radius), round_ring(&m, c, DVec3::Z * radius, DVec3::Y * radius)]
+            }
+            Prim::Capsule { radius, .. } => {
+                // the two rims of its straight part, and its outline seen
+                // from the front and from the side
+                let r = radius.min(h * 0.5);
+                let (lo, hi) = (DVec3::Y * r, DVec3::Y * (h - r));
+                let mut out = vec![round_ring(&m, lo, DVec3::X * r, DVec3::Z * r), round_ring(&m, hi, DVec3::X * r, DVec3::Z * r)];
+                for across in [DVec3::X, DVec3::Z] {
+                    let n = 32;
+                    let mut l = Vec::with_capacity(2 * n + 3);
+                    for i in 0..=n {
+                        let a = std::f64::consts::PI * i as f64 / n as f64;
+                        l.push(m.transform_point3(hi + across * (r * a.cos()) + DVec3::Y * (r * a.sin())));
+                    }
+                    for i in 0..=n {
+                        let a = std::f64::consts::PI * i as f64 / n as f64;
+                        l.push(m.transform_point3(lo - across * (r * a.cos()) - DVec3::Y * (r * a.sin())));
+                    }
+                    l.push(l[0]);
+                    out.push(l);
+                }
+                out
+            }
+            Prim::Torus { radius, .. } => {
+                // its outer and inner equators, its top circle, and the
+                // tube's section at four places
+                let t = self.prim.tube();
+                let c = DVec3::Y * t;
+                let mut out = vec![round_ring(&m, c, DVec3::X * (radius + t), DVec3::Z * (radius + t)), round_ring(&m, c, DVec3::X * (radius - t), DVec3::Z * (radius - t)), round_ring(&m, c + DVec3::Y * t, DVec3::X * radius, DVec3::Z * radius)];
+                for k in 0..4 {
+                    let a = std::f64::consts::FRAC_PI_2 * k as f64;
+                    let d = DVec3::new(a.cos(), 0.0, a.sin());
+                    out.push(round_ring(&m, c + d * radius, d * t, DVec3::Y * t));
+                }
+                out
+            }
+            Prim::Cone { radius, top, .. } => {
+                let mut out = vec![];
+                if radius > 1e-9 {
+                    out.push(round_ring(&m, DVec3::ZERO, DVec3::X * radius, DVec3::Z * radius));
+                }
+                if top > 1e-9 {
+                    out.push(round_ring(&m, DVec3::Y * h, DVec3::X * top, DVec3::Z * top));
+                }
+                for k in 0..4 {
+                    let a = std::f64::consts::FRAC_PI_2 * k as f64;
+                    let d = DVec3::new(a.cos(), 0.0, a.sin());
+                    out.push(vec![m.transform_point3(d * radius), m.transform_point3(d * top + DVec3::Y * h)]);
                 }
                 out
             }
@@ -2324,6 +2595,11 @@ pub struct Doc {
     /// others in none, as before (older documents until `settle_objects`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<Object>,
+    /// Pictures shown in the view to model from (Maya's image planes,
+    /// Plasticity's reference images; the list of 18 Dec.). The kernel does
+    /// not use them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<RefImage>,
 }
 
 /// An Object: the shapes whose booleans act on each other (Blender's
@@ -2352,11 +2628,58 @@ pub struct Object {
     pub stretch: Option<[[f64; 4]; 3]>,
     /// Older documents only (with `stretch`).
     pub stretched: Vec<FeatureId>,
+    /// Its modifiers (Romain 19 Dec., 10 h 55: "un vrai modifier qui
+    /// affecte tout en permanence, différent d'un history modifier", as
+    /// Blender's and 3ds Max's stacks): applied in order to its whole
+    /// result after its history, so what is made later takes them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<Modifier>,
+}
+
+/// What a modifier does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModKind {
+    /// Every hard edge rounded (or cut): the edges whose two faces meet at
+    /// more than `angle` degrees.
+    Bevel,
+}
+
+/// One modifier of an Object's stack.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Modifier {
+    pub kind: ModKind,
+    /// Off: kept in the stack, not applied.
+    pub on: bool,
+    /// The bevel's radius (a chamfer's distance), in mm in the world.
+    pub size: f64,
+    /// Only the edges whose faces meet at more than this, in degrees.
+    pub angle: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chamfer: bool,
+    /// Drawn only (the shader bends the shading near the hard edges; the
+    /// geometry, its edges and picking unchanged): the kernel skips it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub look: bool,
+}
+
+impl Modifier {
+    pub fn bevel(size: f64) -> Modifier {
+        Modifier { kind: ModKind::Bevel, on: true, size, angle: 30.0, chamfer: false, look: false }
+    }
+    /// Made by the kernel (on, and not a look).
+    pub fn real(&self) -> bool {
+        self.on && !self.look && self.size > 1e-6
+    }
+    pub fn label(&self) -> &'static str {
+        match self.kind {
+            ModKind::Bevel => "Bevel",
+        }
+    }
 }
 
 impl Object {
     pub fn new(id: FeatureId, name: String, members: Vec<FeatureId>) -> Object {
-        Object { id, name, members, frame: Sim::default(), stretch: None, stretched: vec![] }
+        Object { id, name, members, frame: Sim::default(), stretch: None, stretched: vec![], mods: vec![] }
     }
     /// Its stretch as a matrix (the identity when none).
     pub fn stretch_matrix(&self) -> DMat4 {
@@ -2432,6 +2755,11 @@ pub struct Group {
     pub scale: DVec3,
     #[serde(default)]
     pub open: bool,
+    /// The group it is in (Maya's hierarchy: groups of groups), None at the
+    /// top. Its shapes are all in that one's `members` too: `members` is
+    /// every shape under a group, its subgroups' included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<FeatureId>,
 }
 
 fn group_scale() -> DVec3 {
@@ -2455,6 +2783,69 @@ pub struct MaterialLook {
     pub specular: f32,
     /// 0 opaque .. 1 clear.
     pub transparency: f32,
+    /// One of the document's own balls (past the six the app comes with):
+    /// the ball it was copied from, whose metal and roughness it keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub like: Option<u32>,
+}
+
+/// A reference image: a picture laid on a plane square to a world axis,
+/// seen from that axis's + side (Front: from +Z, Right: from +X, Top: from
+/// +Y), to model from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RefImage {
+    /// From the document's `next_id`: no feature has it.
+    pub id: FeatureId,
+    pub name: String,
+    /// Its file (.png, .jpg).
+    pub path: String,
+    /// The axis it is seen along: 0 Right (from +X), 1 Top (from +Y), 2
+    /// Front (from +Z).
+    pub axis: u8,
+    /// Its middle (mm).
+    pub centre: DVec3,
+    /// Its width (mm); its height is `width × aspect`.
+    pub width: f64,
+    /// Its picture's height / width.
+    pub aspect: f64,
+    /// Turned in its plane (degrees, counter-clockwise as seen).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub turn: f64,
+    /// 0 to 1.
+    pub opacity: f32,
+    /// Drawn over the part (else hidden behind it where the part is in
+    /// front).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub over: bool,
+    /// Mirrored left to right.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+}
+
+impl RefImage {
+    /// Its right, up and normal (towards the eye that sees it), turned.
+    pub fn frame(&self) -> (DVec3, DVec3, DVec3) {
+        let (u, v, n) = match self.axis.min(2) {
+            0 => (DVec3::NEG_Z, DVec3::Y, DVec3::X),
+            1 => (DVec3::X, DVec3::NEG_Z, DVec3::Y),
+            _ => (DVec3::X, DVec3::Y, DVec3::Z),
+        };
+        let (s, c) = self.turn.to_radians().sin_cos();
+        (u * c + v * s, v * c - u * s, n)
+    }
+    /// Its corners: bottom left, bottom right, top right, top left (as
+    /// seen; flipped, the picture's left is on the right).
+    pub fn corners(&self) -> [DVec3; 4] {
+        let (u, v, _) = self.frame();
+        let (hu, hv) = (u * self.width * 0.5, v * self.width * self.aspect * 0.5);
+        let c = self.centre;
+        [c - hu - hv, c + hu - hv, c + hu + hv, c - hu + hv]
+    }
+    pub fn view_name(&self) -> &'static str {
+        ["Right", "Top", "Front"][self.axis.min(2) as usize]
+    }
 }
 
 /// The reference mesh: its file (.obj).
@@ -2472,7 +2863,7 @@ pub struct Paint {
 
 impl Default for Doc {
     fn default() -> Self {
-        Doc { version: VERSION, features: vec![], next_id: 1, paint: vec![], reference: None, looks: vec![], groups: vec![], objects: vec![] }
+        Doc { version: VERSION, features: vec![], next_id: 1, paint: vec![], reference: None, looks: vec![], groups: vec![], objects: vec![], images: vec![] }
     }
 }
 
@@ -2491,7 +2882,7 @@ impl Doc {
         let id = self.next_id;
         self.next_id += 1;
         let name = self.fresh_name(prim.kind().label());
-        self.features.push(Feature { id, name, op, prim, origin, rot, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, mesh: None });
+        self.features.push(Feature { id, name, op, prim, origin, rot, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, blend: 0.0, text: None, mesh: None });
         id
     }
     /// Adds a sculpted or polygonal mesh: its points in millimetres in the
@@ -2502,16 +2893,16 @@ impl Doc {
         let id = self.next_id;
         self.next_id += 1;
         let name = self.fresh_name(name);
-        let mesh = crate::mesh::MeshRef::new(crate::mesh::MeshData { kind, verts: unit, faces, smooth: false, angle: crate::mesh::DEFAULT_ANGLE, patch: None, sdf: None });
+        let mesh = crate::mesh::MeshRef::new(crate::mesh::MeshData { kind, verts: unit, faces, smooth: false, angle: crate::mesh::DEFAULT_ANGLE, patch: None, sdf: None, ngon: None });
         let prim = Prim::Box { x: size.x as f64, y: size.y as f64, z: size.z as f64 };
         let origin = origin + rot * base.as_dvec3();
-        self.features.push(Feature { id, name, op: Op::Add, prim, origin, rot, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, mesh: Some(mesh) });
+        self.features.push(Feature { id, name, op: Op::Add, prim, origin, rot, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, blend: 0.0, text: None, mesh: Some(mesh) });
         id
     }
     /// The document as the kernel needs it: without the meshes (it builds
     /// nothing from them, and they are big).
     pub fn for_kernel(&self) -> Doc {
-        let mut d = Doc { version: self.version, features: Vec::with_capacity(self.features.len()), next_id: self.next_id, paint: self.paint.clone(), reference: self.reference.clone(), looks: self.looks.clone(), groups: vec![], objects: vec![] };
+        let mut d = Doc { version: self.version, features: Vec::with_capacity(self.features.len()), next_id: self.next_id, paint: self.paint.clone(), reference: self.reference.clone(), looks: self.looks.clone(), groups: self.groups.clone(), objects: self.objects.clone(), images: vec![] };
         d.features.extend(self.features.iter().filter(|f| !f.is_mesh()).cloned());
         // the Objects without the meshes (they are never in one, but a
         // file may say so)
@@ -2525,10 +2916,10 @@ impl Doc {
     pub fn add_round(&mut self, size: f64, chamfer: bool, edges: Vec<EdgeRef>) -> FeatureId {
         let id = self.next_id;
         self.next_id += 1;
-        let round = Round { size, chamfer, edges, blend: !chamfer, tension: 0.0, only: false, images: 0 };
+        let round = Round { size, chamfer, edges, blend: !chamfer, tension: 0.0, only: false, images: 0, size2: 0.0, from: None, flip: false };
         let name = self.fresh_name(round.label());
         let origin = round.edges.iter().map(|e| e.at).sum::<DVec3>() / round.edges.len().max(1) as f64;
-        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: Some(round), profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, mesh: None });
+        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: Some(round), profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, blend: 0.0, text: None, mesh: None });
         id
     }
     /// Adds an inset or extrusion of a face at the end.
@@ -2537,7 +2928,7 @@ impl Doc {
         self.next_id += 1;
         let name = self.fresh_name(push.label());
         let origin = push.face.at;
-        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: Some(push), tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, mesh: None });
+        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: Some(push), tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, blend: 0.0, text: None, mesh: None });
         id
     }
     /// Adds a move of a face, edge or vertex at the end.
@@ -2546,7 +2937,7 @@ impl Doc {
         self.next_id += 1;
         let name = self.fresh_name(tweak.label());
         let origin = tweak.at();
-        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: Some(tweak), cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, mesh: None });
+        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: Some(tweak), cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, blend: 0.0, text: None, mesh: None });
         id
     }
     /// Adds a Mirror step at the end.
@@ -2555,7 +2946,7 @@ impl Doc {
         self.next_id += 1;
         let name = self.fresh_name("Mirror");
         let origin = mirror.normal() * mirror.offset;
-        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: Some(mirror), array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, mesh: None });
+        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: Some(mirror), array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, blend: 0.0, text: None, mesh: None });
         id
     }
     /// Adds a Pattern / Array step at the end.
@@ -2564,18 +2955,35 @@ impl Doc {
         self.next_id += 1;
         let name = self.fresh_name("Array");
         let origin = array.sources.iter().filter_map(|s| self.feature(*s)).map(|f| f.centre()).next().unwrap_or(DVec3::ZERO);
-        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: Some(array), shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, mesh: None });
+        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: Some(array), shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, blend: 0.0, text: None, mesh: None });
         id
     }
     /// Adds a Shell step at the end (`origin`: where its thickness handle
     /// starts, on the part).
     /// Adds a Bridge between two faces at the end; its id.
+    /// Its two faces in two Objects: the second Object's shapes go into the
+    /// first's (a bridge makes one solid, and booleans act only inside an
+    /// Object).
     pub fn add_bridge(&mut self, faces: [FaceRef; 2]) -> FeatureId {
+        if !self.objects.is_empty() {
+            let refs: Vec<&Feature> = self.features.iter().collect();
+            let part = self.partition(&refs);
+            let of = |tag: i64| {
+                let fid = (tag >> 16) as FeatureId;
+                refs.iter().zip(&part).find(|(f, _)| f.id == fid).and_then(|(_, p)| p.flatten())
+            };
+            if let (Some(a), Some(b)) = (of(faces[0].tag), of(faces[1].tag)) {
+                if a != b {
+                    let ms = self.object(b).map(|o| o.members.clone()).unwrap_or_default();
+                    self.move_to_object(&ms, Some(a));
+                }
+            }
+        }
         let id = self.next_id;
         self.next_id += 1;
         let name = self.fresh_name("Bridge");
         let origin = (faces[0].at + faces[1].at) * 0.5;
-        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: Some(Bridge { faces }), one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None , mesh: None });
+        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: Some(Bridge { faces }), one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, blend: 0.0, text: None, mesh: None });
         id
     }
 
@@ -2583,7 +2991,7 @@ impl Doc {
         let id = self.next_id;
         self.next_id += 1;
         let name = self.fresh_name("Shell");
-        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: Some(shell), bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, mesh: None });
+        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: Some(shell), bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, blend: 0.0, text: None, mesh: None });
         id
     }
     /// A scale step on Object `o` (its shapes now), `m` in the world,
@@ -2593,7 +3001,7 @@ impl Doc {
         let id = self.next_id;
         self.next_id += 1;
         let name = self.fresh_name("Scale");
-        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin: at, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: Some(Stretch { rows: mat_to_rows(m), shapes }), project: None , mesh: None });
+        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin: at, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: Some(Stretch { rows: mat_to_rows(m), shapes }), project: None, blend: 0.0, text: None, mesh: None });
         Some(id)
     }
     /// A Project curve step (plan point 54): `curve` projected along its
@@ -2605,7 +3013,7 @@ impl Doc {
         let id = self.next_id;
         self.next_id += 1;
         let name = self.fresh_name(if cut { "Project cut" } else { "Project" });
-        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin: at, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: Some(Project { curve, cut, flip: false, shapes, images: vec![] }) , mesh: None });
+        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin: at, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: Some(Project { curve, cut, flip: false, shapes, images: vec![] }), blend: 0.0, text: None, mesh: None });
         Some(id)
     }
     /// The shape with its own symmetry (`sym`) that the Carve at `at` cuts
@@ -2699,6 +3107,7 @@ impl Doc {
                         for e in r.edges.iter_mut().filter(|e| e.faces.iter().any(|t| tag_in(*t, &ids))) {
                             e.at = back(e.at).transform_point3(e.at);
                         }
+                        r.from = r.from.map(|p| back(p).transform_point3(p));
                     } else {
                         let p = g.push.as_ref().map(|p| p.face.at).or(g.tweak.as_ref().map(|t| t.at())).or(g.cut.as_ref().and_then(|k| k.pts.first().map(|p| p.at).or(k.remove_faces.first().map(|r| r.at)).or(k.remove_edges.first().map(|e| e.at)).or(k.fill.first().map(|e| e.at))));
                         if let Some(p) = p {
@@ -2723,7 +3132,7 @@ impl Doc {
         self.next_id += 1;
         let name = self.fresh_name(name);
         let origin = cut.pts.first().map(|p| p.at).or(cut.remove_faces.first().map(|r| r.at)).or(cut.remove_edges.first().map(|e| e.at)).or(cut.fill.first().map(|e| e.at)).unwrap_or(DVec3::ZERO);
-        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: Some(cut), sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, mesh: None });
+        self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: None, profile: None, push: None, tweak: None, cut: Some(cut), sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, blend: 0.0, text: None, mesh: None });
         id
     }
     /// The curves' outlines made again from their settings and boxes (a
@@ -2731,6 +3140,18 @@ impl Doc {
     pub fn regen_curves(&mut self) -> bool {
         let mut changed = false;
         for f in self.features.iter_mut() {
+            // a text: its width from its height and its letters, its
+            // outline (cage, picking) the plain box
+            if let (Some(t), Prim::Profile { x, y, z }) = (&f.text, f.prim) {
+                let w = (z * crate::text::layout(t).map(|l| l.aspect()).unwrap_or(1.0)).max(0.01);
+                let pr = Profile::rect();
+                if (w - x).abs() > 1e-9 * w.max(1.0) || f.profile.as_ref() != Some(&pr) {
+                    f.prim = Prim::Profile { x: w, y, z };
+                    f.profile = Some(pr);
+                    changed = true;
+                }
+                continue;
+            }
             // flat, or extruded (step 3: a Profile of its height)
             let (x, z) = match f.prim {
                 Prim::Path { x, z } | Prim::Profile { x, z, .. } => (x, z),
@@ -2755,7 +3176,7 @@ impl Doc {
                 let loft = self.features[k].loft.is_some();
                 let list = match (&self.features[k].shape_bool, &self.features[k].loft) {
                     (Some(b), _) => b.operands.clone(),
-                    (_, Some(l)) => l.sections.clone(),
+                    (_, Some(l)) => l.curves(),
                     _ => continue,
                 };
                 let ops: Vec<&Feature> = list.iter().filter_map(|id| self.feature(*id)).collect();
@@ -2810,7 +3231,7 @@ impl Doc {
             return Makes::Sheet;
         }
         if let Some(l) = &f.loft {
-            let closed = l.sections.len() >= 2 && l.sections.iter().all(|s| self.is_closed_curve(*s));
+            let closed = l.sections.len() >= l.least() && l.sections.iter().all(|s| self.is_closed_curve(*s));
             return if closed { Makes::Solid } else { Makes::Sheet };
         }
         if f.is_path() {
@@ -2823,7 +3244,7 @@ impl Doc {
     }
     /// The loft that takes this curve in (the first, when several).
     pub fn loft_of(&self, id: FeatureId) -> Option<FeatureId> {
-        self.features.iter().find(|f| f.loft.as_ref().map(|l| l.sections.contains(&id)).unwrap_or(false)).map(|f| f.id)
+        self.features.iter().find(|f| f.loft.as_ref().map(|l| l.curves().contains(&id)).unwrap_or(false)).map(|f| f.id)
     }
     /// "Cube", then "Cube 2", "Cube 3"…
     pub fn fresh_name(&self, base: &str) -> String {
@@ -2877,13 +3298,16 @@ impl Doc {
                 }
                 if let Some(l) = f.loft.as_mut() {
                     l.sections.retain(|o| !out.contains(o));
+                    if l.path.is_some_and(|o| out.contains(&o)) {
+                        l.path = None;
+                    }
                 }
                 if let Some(a) = f.array.as_mut() {
                     a.sources.retain(|o| !out.contains(o));
                 }
             }
             // (a projection goes with its curve)
-            let empty: Vec<FeatureId> = self.features.iter().filter(|f| f.shape_bool.as_ref().map(|b| b.operands.is_empty()).unwrap_or(false) || f.loft.as_ref().map(|l| l.sections.len() < 2).unwrap_or(false) || f.array.as_ref().map(|a| a.sources.is_empty()).unwrap_or(false) || f.project.as_ref().is_some_and(|p| out.contains(&p.curve))).map(|f| f.id).collect();
+            let empty: Vec<FeatureId> = self.features.iter().filter(|f| f.shape_bool.as_ref().map(|b| b.operands.is_empty()).unwrap_or(false) || f.loft.as_ref().map(|l| l.sections.len() < l.least()).unwrap_or(false) || f.array.as_ref().map(|a| a.sources.is_empty()).unwrap_or(false) || f.project.as_ref().is_some_and(|p| out.contains(&p.curve))).map(|f| f.id).collect();
             if empty.is_empty() {
                 break;
             }
@@ -2898,11 +3322,54 @@ impl Doc {
     pub fn group_mut(&mut self, id: FeatureId) -> Option<&mut Group> {
         self.groups.iter_mut().find(|g| g.id == id)
     }
-    /// The group a shape is in.
+    /// The group a shape is in: the outermost one (a group at the top holds
+    /// every shape of its subgroups).
     pub fn group_of(&self, member: FeatureId) -> Option<&Group> {
-        self.groups.iter().find(|g| g.members.contains(&member))
+        self.groups.iter().find(|g| g.parent.is_none() && g.members.contains(&member)).or_else(|| self.groups.iter().find(|g| g.members.contains(&member)))
     }
-    /// The shapes gone leave their groups; a group left with none goes.
+    /// The innermost group a shape is in.
+    pub fn inner_group_of(&self, member: FeatureId) -> Option<&Group> {
+        self.group_chain(member).into_iter().last()
+    }
+    /// The groups a shape is in, the outermost first.
+    pub fn group_chain(&self, member: FeatureId) -> Vec<&Group> {
+        let mut gs: Vec<&Group> = self.groups.iter().filter(|g| g.members.contains(&member)).collect();
+        gs.sort_by_key(|g| self.group_depth(g.id));
+        gs
+    }
+    /// How many groups a group is in (0 at the top).
+    pub fn group_depth(&self, id: FeatureId) -> usize {
+        let mut n = 0;
+        let mut at = self.group(id).and_then(|g| g.parent);
+        while let Some(p) = at {
+            n += 1;
+            if n > self.groups.len() {
+                break;
+            }
+            at = self.group(p).and_then(|g| g.parent);
+        }
+        n
+    }
+    /// The groups a group is in, its parent first.
+    pub fn group_ancestors(&self, id: FeatureId) -> Vec<FeatureId> {
+        let mut out = vec![];
+        let mut at = self.group(id).and_then(|g| g.parent);
+        while let Some(p) = at {
+            if out.contains(&p) || out.len() > self.groups.len() {
+                break;
+            }
+            out.push(p);
+            at = self.group(p).and_then(|g| g.parent);
+        }
+        out
+    }
+    /// The groups right inside a group (None: those at the top), in the
+    /// document's order.
+    pub fn child_groups(&self, id: Option<FeatureId>) -> Vec<&Group> {
+        self.groups.iter().filter(|g| g.parent == id).collect()
+    }
+    /// The shapes gone leave their groups; a group left with none goes, its
+    /// subgroups then in the group it was in.
     pub fn clean_groups(&mut self) {
         if self.groups.is_empty() {
             return;
@@ -2911,7 +3378,21 @@ impl Doc {
         for g in self.groups.iter_mut() {
             g.members.retain(|m| ids.contains(m));
         }
-        self.groups.retain(|g| !g.members.is_empty());
+        loop {
+            let Some(gone) = self.groups.iter().position(|g| g.members.is_empty()) else { break };
+            let g = self.groups.remove(gone);
+            for c in self.groups.iter_mut().filter(|c| c.parent == Some(g.id)) {
+                c.parent = g.parent;
+            }
+        }
+        // a parent that is no longer there (an older file, a group taken
+        // away by hand): its subgroups at the top
+        let gids: Vec<FeatureId> = self.groups.iter().map(|g| g.id).collect();
+        for g in self.groups.iter_mut() {
+            if g.parent.is_some_and(|p| p == g.id || !gids.contains(&p)) {
+                g.parent = None;
+            }
+        }
     }
     /// The box round a group's shapes in its own frame (lo, hi), from the
     /// shapes' own boxes.
@@ -2920,8 +3401,12 @@ impl Doc {
         g.members.iter().filter_map(|m| self.feature(*m)).flat_map(|f| f.corners()).map(|c| inv.transform_point3(c)).fold(None, |b: Option<(DVec3, DVec3)>, p| Some(b.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p)))))
     }
     /// These shapes made a group, closed, its pivot at the middle of their
-    /// box, square to the world. One already in a group leaves it (groups
-    /// are not nested yet). None when no shape of these is in the document.
+    /// box, square to the world (Maya's Ctrl + G). Groups nest: a group
+    /// whose shapes are all among these goes inside the new one (when the
+    /// group it was in is not wholly among them too: that one does), the
+    /// smallest group holding more than these is the new one's parent, and
+    /// a group holding some of these and not all lets them go. None when no
+    /// shape of these is in the document.
     pub fn add_group(&mut self, members: &[FeatureId]) -> Option<FeatureId> {
         let mut ms: Vec<FeatureId> = vec![];
         for m in members {
@@ -2932,26 +3417,44 @@ impl Doc {
         if ms.is_empty() {
             return None;
         }
-        for g in self.groups.iter_mut() {
-            g.members.retain(|m| !ms.contains(m));
-        }
-        self.groups.retain(|g| !g.members.is_empty());
         let (lo, hi) = ms.iter().filter_map(|m| self.feature(*m)).map(|f| f.bounds()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+        let inside = |g: &Group| g.members.iter().all(|m| ms.contains(m));
+        let holds = |g: &Group| ms.iter().all(|m| g.members.contains(m)) && g.members.len() > ms.len();
+        // the new group's parent: the smallest holding more than these
+        let parent = self.groups.iter().filter(|g| holds(g)).min_by_key(|g| (g.members.len(), usize::MAX - self.group_depth(g.id))).map(|g| g.id);
         let id = self.next_id;
         self.next_id += 1;
+        let within: Vec<FeatureId> = self.groups.iter().filter(|g| inside(g)).map(|g| g.id).collect();
+        let snap = self.groups.clone();
+        for g in self.groups.iter_mut() {
+            if within.contains(&g.id) {
+                // the outermost of those inside goes in the new one
+                if !g.parent.is_some_and(|p| within.contains(&p)) {
+                    g.parent = Some(id);
+                }
+            } else if !snap.iter().find(|x| x.id == g.id).is_some_and(holds) {
+                // some of these only: they leave it
+                g.members.retain(|m| !ms.contains(m));
+            }
+        }
         let name = self.fresh_group_name();
-        self.groups.push(Group { id, name, members: ms, origin: (lo + hi) * 0.5, rot: DQuat::IDENTITY, scale: DVec3::ONE, open: false });
+        self.groups.push(Group { id, name, members: ms, origin: (lo + hi) * 0.5, rot: DQuat::IDENTITY, scale: DVec3::ONE, open: false, parent });
+        self.clean_groups();
         Some(id)
     }
     /// "Group", "Group 2"…: the first no group has.
     pub fn fresh_group_name(&self) -> String {
         (1..).map(|i| if i == 1 { "Group".to_string() } else { format!("Group {i}") }).find(|n| !self.groups.iter().any(|g| &g.name == n)).unwrap()
     }
-    /// Takes a group away; its shapes stay where they are. Returns them.
+    /// Takes a group away; its shapes stay where they are (and in the group
+    /// it was in), its subgroups go into that one. Returns its shapes.
     pub fn ungroup(&mut self, id: FeatureId) -> Vec<FeatureId> {
-        let ms = self.group(id).map(|g| g.members.clone()).unwrap_or_default();
-        self.groups.retain(|g| g.id != id);
-        ms
+        let Some(g) = self.group(id).cloned() else { return vec![] };
+        self.groups.retain(|x| x.id != id);
+        for c in self.groups.iter_mut().filter(|c| c.parent == Some(id)) {
+            c.parent = g.parent;
+        }
+        g.members
     }
     // ------------------------------------------------------------ objects
 
@@ -3228,7 +3731,8 @@ impl Doc {
                 if f.is_solid() && !f.absorbs(s) {
                     let why = match f.prim {
                         _ if f.frozen.is_some() => "is one solid already",
-                        Prim::Cylinder { .. } => "would no longer be round (scaled across its axis)",
+                        Prim::Cylinder { .. } | Prim::Cone { .. } => "would no longer be round (scaled across its axis)",
+                        Prim::Sphere { .. } | Prim::Capsule { .. } | Prim::Torus { .. } => "would no longer be round",
                         _ => "is turned across the scale, or has rounded corners",
                     };
                     return Err(format!("{} {why}: Delete History (Alt+Shift+D) keeps the look", f.name));
@@ -3365,7 +3869,7 @@ impl Doc {
                 }
             }
             if let Some(l) = f.loft.as_mut() {
-                for o in l.sections.iter_mut() {
+                for o in l.sections.iter_mut().chain(l.path.as_mut()) {
                     if let Some(n) = map.get(o) {
                         *o = *n;
                     }
@@ -3381,10 +3885,10 @@ impl Doc {
         let mut k = 0;
         while k < out.len() {
             if let Some(f) = self.feature(out[k]) {
-                let ops = f.shape_bool.iter().flat_map(|b| b.operands.iter()).chain(f.loft.iter().flat_map(|l| l.sections.iter()));
+                let ops = f.shape_bool.iter().flat_map(|b| b.operands.iter()).copied().chain(f.loft.iter().flat_map(|l| l.curves()));
                 for o in ops {
-                    if !out.contains(o) {
-                        out.push(*o);
+                    if !out.contains(&o) {
+                        out.push(o);
                     }
                 }
             }
@@ -3444,6 +3948,49 @@ mod tests {
         assert!(d.groups.is_empty() && d.feature(c).is_some(), "ungrouped: the shape stays");
     }
 
+    /// Groups of groups (19 Dec.): a group put in a new one goes inside it,
+    /// a group grouped again is wrapped, a group holding the new shapes
+    /// holds the new group, one holding some lets them go; ungrouped, its
+    /// subgroups go up a level; a group left empty goes, its subgroups up.
+    #[test]
+    fn groups_nested() {
+        let mut d = Doc::default();
+        let s: Vec<FeatureId> = (0..5).map(|i| d.add(Op::Add, Prim::Box { x: 10.0, y: 10.0, z: 10.0 }, DVec3::new(30.0 * i as f64, 0.0, 0.0), DQuat::IDENTITY)).collect();
+        let g1 = d.add_group(&[s[0], s[1]]).unwrap();
+        let g2 = d.add_group(&[s[0], s[1], s[2]]).unwrap();
+        assert_eq!(d.group(g1).unwrap().parent, Some(g2), "the first group inside the second");
+        assert_eq!(d.group(g2).unwrap().parent, None);
+        assert_eq!(d.group_of(s[0]).map(|g| g.id), Some(g2), "a shape's group: the outermost");
+        assert_eq!(d.inner_group_of(s[0]).map(|g| g.id), Some(g1));
+        assert_eq!(d.group_chain(s[1]).iter().map(|g| g.id).collect::<Vec<_>>(), vec![g2, g1]);
+        // grouped again: wrapped
+        let g3 = d.add_group(&[s[0], s[1], s[2]]).unwrap();
+        assert_eq!((d.group(g2).unwrap().parent, d.group(g3).unwrap().parent), (Some(g3), None));
+        assert_eq!(d.group_depth(g1), 2);
+        // a group made inside an open one: held by it
+        let g4 = d.add_group(&[s[2]]).unwrap();
+        assert_eq!(d.group(g4).unwrap().parent, Some(g2), "held by the smallest group holding more");
+        // some of a group's shapes with another: they leave it
+        let g5 = d.add_group(&[s[1], s[3]]).unwrap();
+        assert_eq!(d.group(g1).unwrap().members, vec![s[0]]);
+        assert!(!d.group(g2).unwrap().members.contains(&s[1]) && !d.group(g3).unwrap().members.contains(&s[1]));
+        assert_eq!(d.group(g5).unwrap().parent, None);
+        // the file keeps them; a file of no nesting writes no parent
+        let back = Doc::from_json(&d.to_json()).unwrap();
+        assert_eq!(back.groups, d.groups);
+        // ungrouped: its subgroups go up a level
+        d.ungroup(g2);
+        assert_eq!((d.group(g1).unwrap().parent, d.group(g4).unwrap().parent), (Some(g3), Some(g3)));
+        // a shape gone: its group left empty goes, its subgroups up
+        d.remove(&[s[0]]);
+        assert!(d.group(g1).is_none());
+        assert_eq!(d.child_groups(Some(g3)).iter().map(|g| g.id).collect::<Vec<_>>(), vec![g4]);
+        let mut e = Doc::default();
+        let a = e.add(Op::Add, Prim::Box { x: 10.0, y: 10.0, z: 10.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        e.add_group(&[a]);
+        assert!(!e.to_json().contains("parent"), "no nesting: the file as before");
+    }
+
     #[test]
     fn json_round_trip() {
         let mut d = Doc::default();
@@ -3473,7 +4020,7 @@ mod tests {
         let on_a = d.add_round(2.0, false, vec![EdgeRef { faces: [tag(a, 2), tag(a, 0)], at: DVec3::ZERO }]);
         let on_b = d.add_round(2.0, false, vec![EdgeRef { faces: [tag(b, 2), tag(b, 0)], at: DVec3::ZERO }]);
         // on the fillet's own face, then on that step's
-        let push = d.add_push(Push { face: FaceRef { tag: tag(on_b, 0), at: DVec3::ZERO }, inset: 0.0, depth: 1.0, keep: false });
+        let push = d.add_push(Push { face: FaceRef { tag: tag(on_b, 0), at: DVec3::ZERO }, inset: 0.0, depth: 1.0, keep: false, draft: 0.0 });
         let knife = d.add_knife(Knife { pts: vec![KnifePoint { edge: EdgeRef { faces: [tag(push, 1), tag(b, 2)], at: DVec3::ZERO }, f: 0.5, at: DVec3::ZERO }], segs: vec![], remove_faces: vec![], remove_edges: vec![], fill: vec![] }, "Knife");
         // between both shapes: it keeps a face that is there
         let both = d.add_round(1.0, false, vec![EdgeRef { faces: [tag(a, 0), tag(b, 1)], at: DVec3::ZERO }]);

@@ -18,7 +18,7 @@
 //! shows the picked shape's settings.
 
 use crate::meshes::size;
-use crate::state::{AppState, Handle, Tool};
+use crate::state::{AppState, Handle, SelMode, Tool};
 use forme_core::{CombineMode, NodeId, NodeKind, NodeSpec, PrimKind, Scene, Shape};
 use glam::{DQuat, DVec3, Mat4, Quat, Vec3};
 use nurbs_kernel::mesh::{MeshKind, SdfModel};
@@ -26,8 +26,9 @@ use nurbs_kernel::{Feature, FeatureId, Prim};
 use std::sync::mpsc::{channel, Receiver};
 
 /// The shapes the tab offers (Romain, 10 nov.: Cube, Cylinder + Sphere,
-/// Capsule, Torus; the engine keeps the others).
-pub const SDF_PRIMS: [PrimKind; 5] = [PrimKind::Box, PrimKind::Cylinder, PrimKind::Sphere, PrimKind::Capsule, PrimKind::Torus];
+/// Capsule, Torus; 12 Dec.: the Polyhedron; the engine keeps the others).
+/// The Profile is drawn (`sdf_profile.rs`), not added here.
+pub const SDF_PRIMS: [PrimKind; 6] = [PrimKind::Box, PrimKind::Cylinder, PrimKind::Sphere, PrimKind::Capsule, PrimKind::Torus, PrimKind::Poly];
 
 /// The operations the tab offers for a shape.
 pub const SDF_MODES: [CombineMode; 3] = [CombineMode::Add, CombineMode::Carve, CombineMode::Intersect];
@@ -39,6 +40,8 @@ pub fn prim_label(k: PrimKind) -> &'static str {
         PrimKind::Sphere => "Sphere",
         PrimKind::Capsule => "Capsule",
         PrimKind::Torus => "Torus",
+        PrimKind::Profile => "Profile",
+        PrimKind::Poly => "Polyhedron",
         _ => "Shape",
     }
 }
@@ -50,6 +53,8 @@ pub fn prim_key(k: PrimKind) -> &'static str {
         PrimKind::Sphere => "O",
         PrimKind::Capsule => "P",
         PrimKind::Torus => "T",
+        PrimKind::Profile => "L",
+        PrimKind::Poly => "H",
         _ => "",
     }
 }
@@ -61,6 +66,8 @@ pub fn prim_icon(k: PrimKind) -> crate::icons::Icon {
         PrimKind::Cylinder => Icon::Cylinder,
         PrimKind::Sphere => Icon::SdfSphere,
         PrimKind::Capsule => Icon::SdfCapsule,
+        PrimKind::Profile => Icon::SdfProfile,
+        PrimKind::Poly => Icon::SdfPoly,
         _ => Icon::SdfTorus,
     }
 }
@@ -90,6 +97,8 @@ pub struct SdfDrag {
     /// The object and the shape's world frame when the drag began.
     pub before: Feature,
     pub cage: Option<crate::cage::CageBox>,
+    /// The other shapes picked with it (`sdf_multi.rs`), moved with it.
+    pub others: Vec<NodeId>,
 }
 
 /// A fine meshing under way in a thread.
@@ -115,7 +124,7 @@ pub fn key_of(f: &Feature) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let md = f.mesh.as_ref()?.sdf.as_ref()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(&md.scene).unwrap_or_default().hash(&mut h);
+    forme_core::fingerprint::fingerprint(&md.scene).hash(&mut h);
     md.marker.hash(&mut h);
     for v in size(f).to_array() {
         v.to_bits().hash(&mut h);
@@ -151,14 +160,7 @@ pub fn mesh_model(model: &SdfModel, now: Vec3, fine: bool, res: u8) -> Meshed {
     }
     let prog = forme_core::compile(&built);
     let m = forme_core::mesh::dual_contour(&prog, lo, hi, cell_for(lo, hi, fine, res));
-    let mats = m
-        .indices
-        .chunks(3)
-        .map(|t| {
-            let c = t.iter().map(|i| m.positions[*i as usize]).fold(Vec3::ZERO, |a, b| a + b) / 3.0;
-            prog.eval(c).1
-        })
-        .collect();
+    let mats = forme_core::mesh::materials(&prog, &m.positions, &m.indices);
     let pts = m.positions.iter().map(|p| model.to_frame(*p)).collect();
     let faces = m.indices.chunks(3).map(|t| t.to_vec()).collect();
     Meshed { model, pts, faces, mats }
@@ -197,6 +199,83 @@ pub fn frame_matrix(f: &Feature) -> Mat4 {
     let was = Vec3::from(md.size);
     let stretch = if was.min_element() > 1e-4 { size(f) / was } else { Vec3::ONE };
     Mat4::from_scale_rotation_translation(stretch, f.rot.as_quat(), f.origin.as_vec3()) * Mat4::from_translation(Vec3::from(md.offset))
+}
+
+/// An SDF object as the raymarcher draws it: its built scene compiled, the
+/// scene's box (a little grown) and its frame to the world; None when
+/// nothing is built.
+pub fn ray_draw(f: &Feature, slot: u32, slots: u32, bricks: Option<std::sync::Arc<forme_core::bricks::Bricks>>) -> Option<crate::render::SdfDraw> {
+    let (prog, lo, hi) = ray_program(f)?;
+    Some(crate::render::SdfDraw { world: frame_matrix(f), code: prog.code, aux: prog.aux, lo: lo.to_array(), hi: hi.to_array(), slot, slots, bricks })
+}
+
+/// What the raymarcher runs for an object: its built scene's program and
+/// the box it marches in (the scene's, padded).
+pub fn ray_program(f: &Feature) -> Option<(forme_core::Program, Vec3, Vec3)> {
+    let md = model_of(f)?;
+    let built = md.built_scene();
+    let (lo, hi) = built.bounds();
+    if !(lo.x <= hi.x) {
+        return None;
+    }
+    let prog = forme_core::compile(&built);
+    if prog.is_empty() {
+        return None;
+    }
+    let pad = Vec3::splat(0.5 + (hi - lo).length() * 0.02);
+    Some((prog, lo - pad, hi + pad))
+}
+
+/// The cells of a grid of bricks along its longest side, at most this many.
+const BRICK_CELLS: u32 = 64;
+const BRICK_MAX: u32 = 200_000;
+
+impl AppState {
+    /// The raymarcher's grids of bricks: made in a thread for each SDF object
+    /// whose scene changed, once nothing moves; the one for its current
+    /// scene is drawn (`draw.rs`), none while it changes.
+    fn brick_tick(&mut self, live: bool) {
+        let mut done = vec![];
+        self.sdf_brick_jobs.retain(|(id, key, rx)| match rx.try_recv() {
+            Ok(b) => {
+                done.push((*id, *key, b));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        for (id, key, b) in done {
+            if self.doc.feature(id).and_then(key_of) == Some(key) {
+                self.sdf_bricks.insert(id, (key, std::sync::Arc::new(b)));
+                self.mesh_gen += 1;
+            }
+        }
+        self.sdf_bricks.retain(|id, _| self.doc.feature(*id).is_some());
+        if live || !self.settings.sdf_raymarch {
+            return;
+        }
+        let ids: Vec<FeatureId> = self.doc.features.iter().filter(|f| is_sdf(f)).map(|f| f.id).collect();
+        for id in ids {
+            let Some(f) = self.doc.feature(id) else { continue };
+            let Some(key) = key_of(f) else { continue };
+            if self.sdf_bricks.get(&id).map(|b| b.0) == Some(key) || self.sdf_brick_jobs.iter().any(|j| j.0 == id && j.1 == key) {
+                continue;
+            }
+            let Some((prog, lo, hi)) = ray_program(f) else { continue };
+            let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).div_ceil(2);
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(forme_core::bricks::Bricks::build(&prog, lo, hi, BRICK_CELLS, BRICK_MAX, threads));
+            });
+            self.sdf_brick_jobs.push((id, key, rx));
+        }
+    }
+
+    /// The bricks made for this object's current scene.
+    pub fn bricks_of(&self, f: &Feature) -> Option<std::sync::Arc<forme_core::bricks::Bricks>> {
+        let (k, b) = self.sdf_bricks.get(&f.id)?;
+        (Some(*k) == key_of(f)).then(|| b.clone())
+    }
 }
 
 /// A shape's frame in the world (its centre, its turn).
@@ -240,6 +319,11 @@ pub fn node_lines(f: &Feature, scene: &Scene, id: NodeId) -> Vec<Vec<[f32; 3]>> 
     let ring = |r: f32, y: f32| -> Vec<[f32; 3]> { (0..=48).map(|i| i as f32 / 48.0 * std::f32::consts::TAU).map(|a| p(Vec3::new(r * a.cos(), y, r * a.sin()))).collect() };
     let s = sh.size;
     match sh.kind {
+        PrimKind::Box if sh.cage.is_some() => {
+            // its cage: the 12 edges where its faces meet
+            let pl = crate::sdf_cage::planes_of(sh);
+            (0..12).filter_map(|e| forme_core::cage::edge_ends(&pl, e)).map(|[a, b]| vec![p(a), p(b)]).collect()
+        }
         PrimKind::Box => {
             let c = |i: usize| Vec3::new(if i & 1 == 0 { -s.x } else { s.x }, if i & 2 == 0 { -s.y } else { s.y }, if i & 4 == 0 { -s.z } else { s.z });
             let mut out = vec![];
@@ -249,10 +333,12 @@ pub fn node_lines(f: &Feature, scene: &Scene, id: NodeId) -> Vec<Vec<[f32; 3]>> 
             out
         }
         PrimKind::Cylinder => {
-            let mut out = vec![ring(s.x, s.y), ring(s.x, -s.y)];
+            // its taper (a cap scaled, `sdf_cyl.rs`): the top's own radius
+            let (rb, rt) = crate::sdf_cyl::radii(sh);
+            let mut out = vec![ring(rt, s.y), ring(rb, -s.y)];
             for a in [0.0f32, 0.5, 1.0, 1.5] {
                 let a = a * std::f32::consts::PI;
-                out.push(vec![p(Vec3::new(s.x * a.cos(), s.y, s.x * a.sin())), p(Vec3::new(s.x * a.cos(), -s.y, s.x * a.sin()))]);
+                out.push(vec![p(Vec3::new(rt * a.cos(), s.y, rt * a.sin())), p(Vec3::new(rb * a.cos(), -s.y, rb * a.sin()))]);
             }
             out
         }
@@ -284,6 +370,50 @@ pub fn node_lines(f: &Feature, scene: &Scene, id: NodeId) -> Vec<Vec<[f32; 3]>> 
             out
         }
         PrimKind::Torus => vec![ring(s.x + s.z, 0.0), ring(s.x - s.z, 0.0), ring(s.x, s.z), ring(s.x, -s.z)],
+        PrimKind::Profile if sh.profile.is_some() => {
+            // its outline (curves sampled): at both faces of an extrusion
+            // and its corners' lines across; turned round Y at a quarter's
+            // steps for a revolve
+            let pr = sh.profile.as_ref().unwrap();
+            let mut line = vec![];
+            for sg in pr.segments() {
+                sg.sample(12, &mut line);
+            }
+            if line.is_empty() {
+                return vec![];
+            }
+            let closed = |v: Vec<[f32; 3]>| -> Vec<[f32; 3]> {
+                let mut v = v;
+                if let Some(f) = v.first().copied() {
+                    v.push(f);
+                }
+                v
+            };
+            match pr.mode {
+                forme_core::ProfileMode::Extrude => {
+                    let z = s.z;
+                    let mut out = vec![closed(line.iter().map(|q| p(Vec3::new(q.x, q.y, z))).collect()), closed(line.iter().map(|q| p(Vec3::new(q.x, q.y, -z))).collect())];
+                    for pt in &pr.points {
+                        if !pt.smooth && pt.radius.abs() < 1e-6 {
+                            out.push(vec![p(Vec3::new(pt.pos.x, pt.pos.y, z)), p(Vec3::new(pt.pos.x, pt.pos.y, -z))]);
+                        }
+                    }
+                    out
+                }
+                forme_core::ProfileMode::Revolve => {
+                    let mut out = vec![];
+                    for k in 0..4 {
+                        let a = k as f32 * std::f32::consts::FRAC_PI_2;
+                        out.push(closed(line.iter().map(|q| p(Vec3::new(q.x.max(0.0) * a.cos(), q.y, q.x.max(0.0) * a.sin()))).collect()));
+                    }
+                    out
+                }
+            }
+        }
+        PrimKind::Poly => match forme_core::poly::hull(&sh.points) {
+            Some(h) => h.edges.iter().map(|e| vec![p(sh.points[e[0]]), p(sh.points[e[1]])]).collect(),
+            None => vec![],
+        },
         _ => {
             let (lo, hi) = sh.local_bounds();
             let c = |i: usize| Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
@@ -391,7 +521,7 @@ pub fn node_silhouette(f: &Feature, scene: &Scene, id: NodeId, eye: Vec3) -> Vec
 }
 
 /// A new shape of this kind, about 20 mm (sizes are half sizes).
-fn new_shape(k: PrimKind) -> Shape {
+pub(crate) fn new_shape(k: PrimKind) -> Shape {
     let mut s = Shape::new(k);
     match k {
         PrimKind::Box => s.size = Vec3::splat(10.0),
@@ -399,13 +529,21 @@ fn new_shape(k: PrimKind) -> Shape {
         PrimKind::Sphere => s.size = Vec3::splat(10.0),
         PrimKind::Capsule => s.size = Vec3::new(5.0, 6.0, 0.0),
         PrimKind::Torus => s.size = Vec3::new(8.0, 0.0, 3.0),
+        // a block whose top is narrower along X: its faces lean at once
+        PrimKind::Poly => {
+            for q in s.points.iter_mut() {
+                if q.y > 0.0 {
+                    q.x *= 0.5;
+                }
+            }
+        }
         _ => {}
     }
     s
 }
 
 /// A shape's half height along its Y (to stand it on something).
-fn half_height(s: &Shape) -> f32 {
+pub(crate) fn half_height(s: &Shape) -> f32 {
     s.local_half_extents().y
 }
 
@@ -437,6 +575,9 @@ impl AppState {
 
     /// The picked shape's centre in the world (the gizmo's place).
     pub fn sdf_pivot(&self) -> Option<DVec3> {
+        if self.sdf_many() {
+            return self.sdf_many_pivot();
+        }
         let (f, n) = self.sdf_picked()?;
         let m = node_world(f, scene_of(f)?, n);
         Some(m.transform_point3(Vec3::ZERO).as_dvec3())
@@ -444,6 +585,9 @@ impl AppState {
 
     /// The picked shape's cage: its box in its own frame.
     pub fn sdf_cage(&self) -> Option<crate::cage::CageBox> {
+        if self.sdf_many() {
+            return self.sdf_many_cage();
+        }
         let (f, n) = self.sdf_picked()?;
         let scene = scene_of(f)?;
         let sh = scene.node(n)?.shape()?;
@@ -481,16 +625,48 @@ impl AppState {
         Some((f.id, n))
     }
 
-    /// A click in the SDF tab: the shape under the pointer, else the
-    /// element as in Object mode, else nothing.
-    pub fn sdf_click(&mut self, p: [f32; 2]) {
+    /// A click in the SDF tab (Romain 8 Dec., 11 h 11: "prendre un SDF
+    /// object comme une entité, avec son propre transform"): an SDF object
+    /// is taken whole, as an Object of the Forme tab, its gizmo its own
+    /// transform, moving all its shapes; a double-click enters it (its
+    /// shapes one by one, as long as one of them is picked; Esc or a click
+    /// off it: the whole object again). Maya's combos on objects.
+    pub fn sdf_click(&mut self, p: [f32; 2], shift: bool, ctrl: bool, double: bool) {
+        let open = self.sdf_sel.map(|s| s.0);
         if let Some((id, n)) = self.sdf_pick_at(p) {
-            self.sdf_sel = Some((id, n));
-            self.selection = vec![id];
+            // in the object entered: Maya's combos on its shapes
+            // (`sdf_multi.rs`)
+            if open == Some(id) && (shift || ctrl) && !double {
+                self.sdf_pick_combo(id, n, shift, ctrl);
+                return;
+            }
+            if double || (open == Some(id) && !shift && !ctrl) {
+                if open != Some(id) {
+                    let name = self.doc.feature(id).map(|f| f.name.clone()).unwrap_or_default();
+                    self.toast(&format!("In {name}: its shapes one by one · Esc: the whole object"), false);
+                }
+                self.sdf_set_picked(id, &[n]);
+                return;
+            }
+        }
+        // Shift / Ctrl + click on nothing with an object entered: the
+        // shapes picked stay (Maya)
+        if open.is_some() && (shift || ctrl) && self.pick_object(p).is_none() {
             return;
         }
         self.sdf_sel = None;
-        self.selection = self.pick_object(p).map(|id| vec![id]).unwrap_or_default();
+        let got = self.pick_object(p).map(|id| self.pick_ids(id)).unwrap_or_default();
+        self.group_sel = None;
+        crate::select::combo_all(&mut self.selection, &got, shift, ctrl);
+    }
+
+    /// Out of the SDF object entered: the object whole again.
+    pub fn sdf_leave(&mut self) -> bool {
+        let Some((id, _)) = self.sdf_sel.take() else { return false };
+        if self.sel_mode == SelMode::Object {
+            self.selection = vec![id];
+        }
+        true
     }
 
     /// A shape of this kind added: into the SDF object worked on (on top of
@@ -585,29 +761,28 @@ impl AppState {
         }
     }
 
-    /// Changes the picked shape (its node), one undo step.
-    pub fn sdf_edit_node(&mut self, label: &str, f: impl FnOnce(&mut forme_core::Node)) {
-        let Some((id, n)) = self.sdf_sel else { return };
-        self.edit(label, |d| {
-            if let Some(node) = d.feature_mut(id).and_then(|ft| ft.mesh.as_mut()).and_then(|m| m.make_mut().sdf.as_mut()).and_then(|md| md.scene.node_mut(n)) {
-                f(node);
-            }
-        });
+    /// Changes the picked shape (its node), one undo step; several picked
+    /// (`sdf_multi.rs`): each of them.
+    pub fn sdf_edit_node(&mut self, label: &str, f: impl Fn(&mut forme_core::Node)) {
+        if self.sdf_sel.is_none() {
+            return;
+        }
+        self.sdf_edit_all(label, false, f);
     }
 
     /// The same as a live edit (a slider): one undo step when it ends.
-    pub fn sdf_live_node(&mut self, label: &str, f: impl FnOnce(&mut forme_core::Node)) {
-        let Some((id, n)) = self.sdf_sel else { return };
-        self.begin_live(label);
-        self.live(|d| {
-            if let Some(node) = d.feature_mut(id).and_then(|ft| ft.mesh.as_mut()).and_then(|m| m.make_mut().sdf.as_mut()).and_then(|md| md.scene.node_mut(n)) {
-                f(node);
-            }
-        });
+    pub fn sdf_live_node(&mut self, label: &str, f: impl Fn(&mut forme_core::Node)) {
+        if self.sdf_sel.is_none() {
+            return;
+        }
+        self.sdf_edit_all(label, true, f);
     }
 
     /// Del on a picked shape: it leaves its object (the last one: the object).
     pub fn sdf_delete(&mut self) -> bool {
+        if self.sdf_delete_many() {
+            return true;
+        }
         let Some((f, n)) = self.sdf_picked() else { return false };
         let id = f.id;
         let left = scene_of(f).map(|s| shapes(s).len()).unwrap_or(0);
@@ -626,6 +801,9 @@ impl AppState {
         let Some((id, n)) = self.sdf_sel else { return false };
         if !self.sdf_comp() {
             return false;
+        }
+        if self.sdf_duplicate_many() {
+            return true;
         }
         let mut made = None;
         self.edit("Duplicate shape", |d| {
@@ -647,6 +825,86 @@ impl AppState {
         true
     }
 
+    /// A shape moved out of its SDF object into another one (Romain 7 Dec.,
+    /// 22 h 51: "déplacer un Sub d'un SDF object à un autre. Si on enlève le
+    /// seul, le SDF object disparaît"), dragged from the Sub Outliner onto
+    /// the other object's row. It stays where it is in the world (its frame
+    /// brought into the new object's), goes last in it (at its history
+    /// marker when that is back), keeps its name, operation, blend and
+    /// material; an object left with no shape is deleted. One undo step.
+    pub fn sdf_move_shape(&mut self, from: FeatureId, n: NodeId, to: FeatureId) -> bool {
+        if from == to {
+            return false;
+        }
+        let (Some(ff), Some(tf)) = (self.doc.feature(from), self.doc.feature(to)) else { return false };
+        if !is_sdf(ff) || !is_sdf(tf) {
+            return false;
+        }
+        let Some(sc) = scene_of(ff) else { return false };
+        let Some(node) = sc.node(n).cloned() else { return false };
+        if node.shape().is_none() {
+            return false;
+        }
+        // its frame in the new object's scene (the root's children sit in
+        // the scene's own frame)
+        let world = node_world(ff, sc, n);
+        let local = frame_matrix(tf).inverse() * world;
+        let (s, q, t) = local.to_scale_rotation_translation();
+        let mut spec = NodeSpec { name: node.name.clone(), kind: node.kind.clone(), transform: forme_core::Transform { pos: t, rot: q.normalize(), scale: 1.0 }, combine: node.combine.clone(), repeat: node.repeat.clone(), mirror: node.mirror.clone(), material: node.material };
+        // a uniform scale stays a scale; the rest (an object stretched by
+        // R) goes into the shape's sizes
+        let k = (s.x + s.y + s.z) / 3.0;
+        if (s - Vec3::splat(k)).abs().max_element() < 1e-3 * k.abs().max(1.0) {
+            spec.transform.scale = k;
+        } else if let NodeKind::Shape(sh) = &mut spec.kind {
+            scale_shape(sh, s);
+        }
+        let last = scene_of(ff).map(|s| shapes(s).len()).unwrap_or(0) <= 1;
+        let name = node.name.clone();
+        let target_name = tf.name.clone();
+        let mut made = 0;
+        self.edit(&format!("Move {name} to {target_name}"), |d| {
+            if let Some(md) = crate::common::sdf_model_mut(d, to) {
+                let s = &mut md.scene;
+                let root = s.root;
+                let label = d_name(s, &spec.name);
+                spec.name = label;
+                match md.marker {
+                    Some(m) => {
+                        let shapes = nurbs_kernel::mesh::sdf_shapes(s);
+                        let at = s.node(root).map(|r| r.children().len()).unwrap_or(0);
+                        let index = shapes.get(m).and_then(|x| s.node(root).and_then(|r| r.children().iter().position(|c| c == x))).unwrap_or(at);
+                        made = s.insert(root, spec, Some(index));
+                        md.marker = Some(m + 1);
+                    }
+                    None => made = s.add(root, spec),
+                }
+            }
+            if made == 0 {
+                return;
+            }
+            if last {
+                d.remove(&[from]);
+            } else if let Some(md) = crate::common::sdf_model_mut(d, from) {
+                let at = md.shapes().iter().position(|x| *x == n);
+                md.scene.remove(n);
+                if let (Some(m), Some(at)) = (md.marker, at) {
+                    if at < m {
+                        md.marker = Some(m - 1);
+                    }
+                }
+            }
+        });
+        if made == 0 {
+            return false;
+        }
+        self.sdf_sel = Some((to, made));
+        self.selection = vec![to];
+        self.sdf_tick();
+        self.toast(&if last { format!("{name} moved to {target_name}; its object, left empty, is gone") } else { format!("{name} moved to {target_name}") }, false);
+        true
+    }
+
     // ------------------------------------------------------- gizmo drags
 
     pub fn begin_sdf_drag(&mut self, h: Handle, p: [f32; 2]) {
@@ -662,14 +920,19 @@ impl AppState {
         let Some(grab) = self.handle_param(h, pivot, p) else { return };
         self.begin_live(match h {
             Handle::Rot(_) => "Rotate shape",
-            Handle::Cage(_) => "Size shape",
+            Handle::Cage(_) | Handle::ScaleAll => "Size shape",
             _ => "Move shape",
         });
-        self.sdf_drag = Some(SdfDrag { handle: h, id: before.id, node: n, grab, pivot, before, cage });
+        let others = self.sdf_drag_others();
+        self.sdf_drag = Some(SdfDrag { handle: h, id: before.id, node: n, grab, pivot, before, cage, others });
     }
 
     pub fn update_sdf_drag(&mut self, p: [f32; 2]) {
         let Some(d) = self.sdf_drag.clone() else { return };
+        if !d.others.is_empty() {
+            self.update_sdf_drag_many(&d, p);
+            return;
+        }
         let Some(now) = self.handle_param(d.handle, d.pivot, p) else { return };
         let Some(scene0) = scene_of(&d.before).cloned() else { return };
         let Some(node0) = scene0.node(d.node).cloned() else { return };
@@ -706,6 +969,21 @@ impl AppState {
                 let local = c.frame.inverse() * (c0 - about);
                 let c1 = about + c.frame * (local * k);
                 node.transform.pos = inv.transform_point3(c1.as_vec3());
+            }
+            Handle::ScaleAll => {
+                // the white cube in the middle: the shape scaled on its
+                // three axes about its centre (Romain 7 Dec.: "Le ScaleTool
+                // center blanc ne fonctionne pas"), Maya's: to the right
+                // bigger, to the left smaller, twice per 120 points
+                let mut k = 2f64.powf((now.x - d.grab.x) / 120.0);
+                if self.settings.snap {
+                    k = (k * 100.0).round() / 100.0;
+                }
+                let k = k.clamp(0.02, 100.0) as f32;
+                self.gizmo_readout = Some(format!("× {k:.2}"));
+                if let NodeKind::Shape(sh) = &mut node.kind {
+                    scale_shape(sh, Vec3::splat(k));
+                }
             }
             h => {
                 let Some(mask) = crate::state::move_mask(h) else { return };
@@ -789,6 +1067,16 @@ impl AppState {
             let Some(key) = key_of(f) else { continue };
             let state = self.sdf_meshed.get(&id).copied();
             if state.map(|s| s.0) != Some(key) {
+                if live && self.settings.sdf_raymarch && !self.xray && state.is_some() {
+                    // raymarched while a gesture lasts (a shape dragged):
+                    // the scene is drawn as it is, so its mesh (picking,
+                    // snapping) waits for the fine one made once it ends;
+                    // remeshed at each step it took 230 ms a step for 400
+                    // shapes on the interface's thread (Romain's PC, 14 Dec.)
+                    self.sdf_meshed.insert(id, (key, false));
+                    self.mesh_gen += 1;
+                    continue;
+                }
                 // changed (or never meshed here): coarse now
                 let m = mesh_model(f.mesh.as_ref().unwrap().sdf.as_ref().unwrap(), size(f), false, res);
                 let f = self.doc.feature_mut(id).unwrap();
@@ -810,6 +1098,7 @@ impl AppState {
             });
             self.sdf_jobs.push(SdfJob { id, key, rx });
         }
+        self.brick_tick(live);
         self.sdf_meshed.retain(|id, _| self.doc.feature(*id).is_some());
         let alive: std::collections::HashSet<FeatureId> = self.sdf_meshed.keys().copied().collect();
         self.sdf_mats.retain(|id, _| alive.contains(id));
@@ -818,11 +1107,18 @@ impl AppState {
         }
     }
 
-    /// Waits for the fine meshings under way (the capture harness).
+    /// Meshings or grids of bricks under way (the window keeps drawing to
+    /// take them).
+    pub fn sdf_busy(&self) -> bool {
+        !self.sdf_jobs.is_empty() || !self.sdf_brick_jobs.is_empty()
+    }
+
+    /// Waits for the fine meshings and grids of bricks under way (the
+    /// capture harness).
     pub fn sdf_settle(&mut self) {
-        for _ in 0..400 {
+        for _ in 0..1000 {
             self.sdf_tick();
-            if self.sdf_jobs.is_empty() && self.doc.features.iter().filter(|f| is_sdf(f)).all(|f| self.sdf_meshed.get(&f.id).map(|s| s.1 && Some(s.0) == key_of(f)).unwrap_or(false)) {
+            if self.sdf_jobs.is_empty() && self.sdf_brick_jobs.is_empty() && self.doc.features.iter().filter(|f| is_sdf(f)).all(|f| self.sdf_meshed.get(&f.id).map(|s| s.1 && Some(s.0) == key_of(f)).unwrap_or(false)) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -835,7 +1131,13 @@ pub fn scale_shape(sh: &mut Shape, k: Vec3) {
     let across = (k.x * k.z).sqrt();
     let mean = (k.x * k.y * k.z).cbrt();
     match sh.kind {
-        PrimKind::Box => sh.size *= k,
+        PrimKind::Box => {
+            sh.size *= k;
+            // a cage's moves follow the box (its scales are ratios)
+            if let Some(c) = sh.cage {
+                sh.cage = Some(c.scaled(k));
+            }
+        }
         PrimKind::Sphere => sh.size *= mean,
         PrimKind::Cylinder | PrimKind::Capsule | PrimKind::Cone | PrimKind::Tube | PrimKind::Prism => {
             sh.size = Vec3::new(sh.size.x * across, sh.size.y * k.y, sh.size.z * across);
@@ -843,12 +1145,31 @@ pub fn scale_shape(sh: &mut Shape, k: Vec3) {
         PrimKind::Torus => {
             sh.size = Vec3::new(sh.size.x * across, sh.size.y, sh.size.z * k.y);
         }
-        _ => sh.size *= mean,
+        // its points along its own axes
+        PrimKind::Poly => {
+            for q in sh.points.iter_mut() {
+                *q *= k;
+            }
+            sh.size *= k;
+        }
+        // its outline in its plane (x, y), its thickness along z
+        PrimKind::Profile => {
+            if let Some(pr) = sh.profile.as_mut() {
+                let rk = if pr.mode == forme_core::ProfileMode::Revolve { Vec3::new(across, k.y, across) } else { k };
+                for q in pr.points.iter_mut() {
+                    q.pos *= glam::Vec2::new(rk.x, rk.y);
+                    q.radius *= (rk.x * rk.y).sqrt();
+                }
+                if pr.mode == forme_core::ProfileMode::Extrude {
+                    sh.size.z *= k.z;
+                }
+            }
+        }
     }
 }
 
 /// A fresh name in the scene: "Cube", "Cube 2"…
-fn d_name(s: &Scene, base: &str) -> String {
+pub(crate) fn d_name(s: &Scene, base: &str) -> String {
     let taken = |n: &str| s.nodes.values().any(|x| x.name == n);
     if !taken(base) {
         return base.to_string();
@@ -961,6 +1282,49 @@ mod tests {
         t.size = Vec3::new(8.0, 0.0, 2.0);
         scale_shape(&mut t, Vec3::new(2.0, 0.5, 2.0));
         assert_eq!(t.size, Vec3::new(16.0, 0.0, 1.0));
+    }
+
+    /// A shape moved from one SDF object to another stays where it is in
+    /// the world; the last shape moved out takes its object away; undo
+    /// brings it all back.
+    #[test]
+    fn a_shape_moved_to_another_object() {
+        let mut st = app();
+        st.sdf_add(PrimKind::Box);
+        let a = st.selection[0];
+        let a0 = shapes(scene_of(st.doc.feature(a).unwrap()).unwrap())[0];
+        st.sdf_sel = Some((a, a0));
+        assert!(st.sdf_duplicate());
+        let (_, moved) = st.sdf_sel.unwrap();
+        st.selection.clear();
+        st.sdf_sel = None;
+        st.sdf_add(PrimKind::Sphere);
+        let b = st.selection[0];
+        assert_ne!(a, b);
+        // the second object elsewhere and turned
+        st.edit("place", |d| {
+            let f = d.feature_mut(b).unwrap();
+            f.origin += DVec3::new(30.0, 0.0, -10.0);
+            f.rot = DQuat::from_rotation_y(0.7);
+        });
+        let fa = st.doc.feature(a).unwrap();
+        let before = node_world(fa, scene_of(fa).unwrap(), moved).transform_point3(Vec3::ZERO);
+        assert!(st.sdf_move_shape(a, moved, b));
+        assert_eq!(shapes(scene_of(st.doc.feature(a).unwrap()).unwrap()).len(), 1);
+        let fb = st.doc.feature(b).unwrap();
+        let sb = scene_of(fb).unwrap();
+        assert_eq!(shapes(sb).len(), 2);
+        let (_, n) = st.sdf_sel.unwrap();
+        let after = node_world(fb, sb, n).transform_point3(Vec3::ZERO);
+        assert!((after - before).length() < 1e-3, "{before} → {after}");
+        // the last one: its object goes
+        let last = shapes(scene_of(st.doc.feature(a).unwrap()).unwrap())[0];
+        assert!(st.sdf_move_shape(a, last, b));
+        assert!(st.doc.feature(a).is_none());
+        assert_eq!(shapes(scene_of(st.doc.feature(b).unwrap()).unwrap()).len(), 3);
+        st.undo();
+        assert!(st.doc.feature(a).is_some());
+        assert_eq!(shapes(scene_of(st.doc.feature(b).unwrap()).unwrap()).len(), 2);
     }
 
     /// The object scaled as a whole (R in Object mode): its shapes take the

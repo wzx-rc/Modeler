@@ -74,6 +74,8 @@ pub enum Icon {
     EdgePoint,
     /// The reference mesh: a lumpy outline, triangulated.
     Scan,
+    /// A reference image: a frame with a hill and a sun.
+    Picture,
     /// The reference seen through: a square seen through another.
     Ghost,
     /// The deviation: a surface over a reference line, the gap marked.
@@ -102,6 +104,9 @@ pub enum Icon {
     SdfSphere,
     SdfCapsule,
     SdfTorus,
+    /// A profile drawn then extruded; a polyhedron's free faces.
+    SdfProfile,
+    SdfPoly,
     SdfIntersect,
     SdfBlend,
     /// The Sculpt brushes.
@@ -121,6 +126,10 @@ pub enum Icon {
     PolyBevel,
     PolyCut,
     EdgeLoop,
+    /// Poly: an edge between two others with arrows along them (Slide);
+    /// points on a square put on a circle (Circularize).
+    PolySlide,
+    Circularize,
     Subdivide,
     SmoothMesh,
     ToSculpt,
@@ -163,6 +172,8 @@ pub enum Icon {
     Library,
     /// The Cable (`cable.rs`): a hanging cable between two plugs.
     Cable,
+    /// Measure (`measure.rs`): a ruler with its ticks.
+    Measure,
 }
 
 struct Pen<'a> {
@@ -417,6 +428,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(3.0, 12.0), (10.0, 10.0), (11.0, 17.0)]);
             pen.line(&[(11.0, 3.0), (10.0, 10.0), (17.0, 13.0)]);
         }
+        Icon::Picture => {
+            pen.closed(&[(2.5, 4.0), (17.5, 4.0), (17.5, 16.0), (2.5, 16.0)]);
+            pen.line(&[(2.5, 14.0), (8.0, 8.5), (12.0, 12.5), (14.0, 10.5), (17.5, 14.0)]);
+            pen.arc(13.0, 7.5, 1.4, 1.4, 0.0, 2.0 * PI);
+        }
         Icon::Deviation => {
             pen.line(&[(2.5, 14.0), (17.5, 14.0)]);
             pen.line(&[(2.5, 10.0), (6.0, 10.0), (10.0, 5.5), (14.0, 8.5), (17.5, 8.5)]);
@@ -625,6 +641,28 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.ellipse(10.0, 10.0, 7.5, 4.5);
             pen.ellipse(10.0, 9.4, 3.2, 1.5);
         }
+        Icon::SdfProfile => {
+            // an outline with a rounded corner and a curve, pulled out
+            pen.line(&[(3.0, 16.5), (3.0, 7.0)]);
+            pen.arc(7.0, 7.0, 4.0, 4.0, PI, PI * 1.5);
+            pen.line(&[(7.0, 3.0), (11.0, 3.0)]);
+            pen.line(&[(11.0, 3.0), (13.5, 9.0), (11.0, 16.5), (3.0, 16.5)]);
+            pen.line(&[(11.0, 3.0), (16.5, 5.5)]);
+            pen.line(&[(13.5, 9.0), (17.0, 11.5)]);
+            pen.line(&[(11.0, 16.5), (16.5, 19.0)]);
+            for (x, y) in [(3.0, 16.5), (11.0, 3.0), (13.5, 9.0), (11.0, 16.5)] {
+                pen.dot(x, y, 1.0);
+            }
+        }
+        Icon::SdfPoly => {
+            // a cut gem: free flat faces
+            pen.closed(&[(10.0, 2.5), (16.5, 7.0), (14.5, 16.5), (5.5, 16.5), (3.5, 7.0)]);
+            pen.line(&[(3.5, 7.0), (8.0, 9.5), (10.0, 2.5)]);
+            pen.line(&[(8.0, 9.5), (13.0, 9.0), (16.5, 7.0)]);
+            pen.line(&[(13.0, 9.0), (10.0, 2.5)]);
+            pen.line(&[(8.0, 9.5), (5.5, 16.5)]);
+            pen.line(&[(13.0, 9.0), (14.5, 16.5)]);
+        }
         Icon::SdfIntersect => {
             // two discs, their common part filled
             pen.circle(7.5, 10.0, 5.0);
@@ -745,6 +783,30 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.dot(3.5, 10.0, 1.1);
             pen.dot(16.5, 10.0, 1.1);
         }
+        Icon::PolySlide => {
+            // two rails, the edge between them, arrows along the rails
+            pen.line(&[(3.0, 4.0), (17.0, 4.0)]);
+            pen.line(&[(3.0, 16.0), (17.0, 16.0)]);
+            pen.line(&[(11.0, 4.0), (11.0, 16.0)]);
+            pen.dot(11.0, 4.0, 1.2);
+            pen.dot(11.0, 16.0, 1.2);
+            pen.line(&[(4.0, 10.0), (8.5, 10.0)]);
+            pen.line(&[(6.0, 8.0), (4.0, 10.0), (6.0, 12.0)]);
+            pen.line(&[(13.5, 10.0), (18.0, 10.0)]);
+            pen.line(&[(16.0, 8.0), (18.0, 10.0), (16.0, 12.0)]);
+        }
+        Icon::Circularize => {
+            // a square's corners and middles brought onto a circle
+            pen.circle(10.0, 10.0, 6.5);
+            for k in 0..8 {
+                let a = PI / 4.0 * k as f32;
+                pen.dot(10.0 + 6.5 * a.cos(), 10.0 + 6.5 * a.sin(), 1.1);
+            }
+            pen.line(&[(3.0, 3.0), (5.0, 3.0)]);
+            pen.line(&[(3.0, 3.0), (3.0, 5.0)]);
+            pen.line(&[(17.0, 17.0), (15.0, 17.0)]);
+            pen.line(&[(17.0, 17.0), (17.0, 15.0)]);
+        }
         Icon::Subdivide => {
             pen.closed(&[(3.0, 3.0), (17.0, 3.0), (17.0, 17.0), (3.0, 17.0)]);
             pen.line(&[(10.0, 3.0), (10.0, 17.0)]);
@@ -787,6 +849,16 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.closed(&[(2.5, 4.0), (5.5, 4.0), (5.5, 7.5), (2.5, 7.5)]);
             pen.closed(&[(14.5, 4.0), (17.5, 4.0), (17.5, 7.5), (14.5, 7.5)]);
             pen.line(&[(4.0, 7.5), (4.2, 10.5), (5.2, 13.2), (7.0, 15.0), (10.0, 15.8), (13.0, 15.0), (14.8, 13.2), (15.8, 10.5), (16.0, 7.5)]);
+        }
+        Icon::Measure => {
+            // a ruler laid slanted, its ticks along one side
+            pen.closed(&[(2.0, 13.0), (13.0, 2.0), (18.0, 7.0), (7.0, 18.0)]);
+            for i in 1..6 {
+                let t = i as f32 / 6.0;
+                let (x, y) = (2.0 + 11.0 * t, 13.0 - 11.0 * t);
+                let l = if i % 2 == 0 { 3.2 } else { 2.0 };
+                pen.line(&[(x, y), (x + l * 0.707, y + l * 0.707)]);
+            }
         }
         Icon::Group => {
             for (cx, cy, dx, dy) in [(2.5, 2.5, 1.0, 1.0), (17.5, 2.5, -1.0, 1.0), (17.5, 17.5, -1.0, -1.0), (2.5, 17.5, 1.0, -1.0)] {

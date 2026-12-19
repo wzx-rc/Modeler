@@ -125,7 +125,14 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
             ui.painter().line_segment([pos2(sep.min.x + 18.0, sep.center().y), pos2(sep.max.x - 18.0, sep.center().y)], Stroke::new(1.0, DIVIDER()));
             let frame = ui.vertical_centered(|ui| icon_btn(ui, Icon::Frame, false, "Frame the selection, else the whole part (F)", GRIP)).inner;
             if frame.clicked() {
-                st.frame_current();
+                // the Poly tab: its editor frames what it picked
+                if st.fpoly_editor().is_some() {
+                    if let Some(p) = st.fpoly.as_deref_mut() {
+                        p.frame_selection();
+                    }
+                } else {
+                    st.frame_current();
+                }
             }
             let r = NavRects { ball, zoom: zoom.rect, pan: pan.rect, frame: frame.rect };
             ui.ctx().data_mut(|d| d.insert_temp(Id::new("nav-rects"), r));

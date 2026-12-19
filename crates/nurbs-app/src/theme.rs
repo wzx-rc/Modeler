@@ -135,6 +135,8 @@ pub const PATH: Color32 = EDGE_SEL;
 /// A path under the pointer (pre-selection): lighter.
 pub const PATH_PRE: Color32 = Color32::from_rgb(0xFF, 0xF1, 0xB8);
 pub const CABLE: Color32 = Color32::from_rgb(0xE8, 0xA8, 0x5A);
+/// The Measure tool's lines and chips (`measure.rs`).
+pub const MEASURE: Color32 = Color32::from_rgb(0x7F, 0xD6, 0xE8);
 pub const EDGE_SEL_DIM: Color32 = Color32::from_rgb(0x6B, 0x55, 0x22);
 pub const OK: Color32 = Color32::from_rgb(0x8F, 0xC2, 0x7A);
 /// A hard error (the kernel is missing or broken).

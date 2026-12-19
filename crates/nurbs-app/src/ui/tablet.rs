@@ -955,7 +955,7 @@ fn action_bar(ctx: &egui::Context, st: &mut AppState) {
                         }
                         if act_btn(ui, Some(Icon::Loop), "Select loop", TEXT(), false).0.clicked() {
                             if let Some(i) = st.edge_sel.first().and_then(|r| st.model_edge_of(r)) {
-                                st.pick_linked_edges(i, true);
+                                st.pick_linked_edges(i, true, true);
                             }
                         }
                         deselect(ui, st);

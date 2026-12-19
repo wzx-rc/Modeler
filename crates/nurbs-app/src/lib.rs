@@ -10,6 +10,8 @@ pub mod array;
 pub mod shell;
 pub mod bools;
 pub mod cable;
+pub mod text;
+pub mod measure;
 pub mod library;
 pub mod cage;
 pub mod camera;
@@ -47,12 +49,27 @@ pub mod workspace;
 pub mod meshes;
 pub mod sculpt;
 pub mod poly;
+pub mod fpoly;
 pub mod linked;
 pub mod tab_anim;
 pub mod sim;
 pub mod sdf;
+pub mod sdf_cage;
+pub mod sdf_cyl;
+pub mod sdf_draw;
+pub mod sdf_multi;
+pub mod sdf_profile;
+pub mod sdf_pts;
+pub mod sdf_rep;
 pub mod common;
 pub mod perf_log;
+pub mod select;
+pub mod scope;
+pub mod gizmo;
+pub mod images;
+pub mod bevel_look;
+pub mod modifiers;
+pub mod export;
 
 pub use state::AppState;
 
@@ -84,10 +101,40 @@ pub fn run(ctx: &egui::Context, st: &mut AppState) {
     if let Some(p) = dropped.iter().find(|p| p.extension().map(|e| e.eq_ignore_ascii_case("obj")).unwrap_or(false)) {
         st.import_reference(&p.to_string_lossy());
     }
+    // a document dropped on the window is opened (one undo step, as from
+    // the Documents dialog)
+    if let Some(p) = dropped.iter().find(|p| p.extension().map(|e| e.eq_ignore_ascii_case(files::EXT)).unwrap_or(false)) {
+        let name = files::name_of(p);
+        match files::load(p) {
+            Ok(d) => st.open(&name, d),
+            Err(e) => st.toast(&format!("Cannot open {name}: {e}"), true),
+        }
+    }
     // an .obj chosen with the scene's Import scan button
     if let Some(p) = files::picked_scan() {
         st.import_reference(&p);
     }
+    // pictures dropped on the window, or chosen with Import image: reference
+    // images
+    for p in dropped.iter().filter(|p| images::is_image(p)) {
+        st.import_image(&p.to_string_lossy());
+    }
+    if let Some(p) = files::picked_image() {
+        st.import_image(&p);
+    }
+    // the Poly tab is Forme Poly's editor on the document's objects; a
+    // linked surface (or object) selected keeps the tab's tools of before,
+    // which edit its Poly layer
+    let linked = st.selection.len() == 1 && st.doc.feature(st.selection[0]).is_some_and(|f| linked::patch_of(f).is_some());
+    if st.workspace == workspace::Workspace::Poly && !linked {
+        // the common frame with Forme Poly's own parts in it
+        fpoly::host::frame(ctx, st);
+        if st.cam_anim.is_some() {
+            ctx.request_repaint();
+        }
+        return;
+    }
+    fpoly::host::refresh_results(st);
     viewport::show(ctx, st);
     ui::show(ctx, st);
     touch::show_bar(ctx, st);

@@ -179,7 +179,9 @@ impl AppState {
         let side = match g.prim {
             _ if !g.is_solid() => None,
             nurbs_kernel::Prim::Box { .. } => ["Right", "Left", "Top", "Bottom", "Front", "Back"].get(t.sub as usize).copied(),
-            nurbs_kernel::Prim::Cylinder { .. } => ["Side", "Top", "Bottom"].get(t.sub as usize).copied(),
+            nurbs_kernel::Prim::Cylinder { .. } | nurbs_kernel::Prim::Cone { .. } => ["Side", "Top", "Bottom"].get(t.sub as usize).copied(),
+            nurbs_kernel::Prim::Capsule { .. } => ["Side", "Top cap", "Bottom cap"].get(t.sub as usize).copied(),
+            nurbs_kernel::Prim::Sphere { .. } | nurbs_kernel::Prim::Torus { .. } => Some("Surface"),
             nurbs_kernel::Prim::Profile { .. } => Some(match t.sub {
                 1 => "Top",
                 2 => "Bottom",

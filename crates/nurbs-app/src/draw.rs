@@ -31,8 +31,14 @@ pub struct Drawer {
     mesh_slots: Vec<(nurbs_kernel::FeatureId, u32, usize)>,
     /// The drag's preview the part was uploaded with (`preview_key`).
     preview_key: Option<u64>,
+    /// What the Bevel modifier drawn only was uploaded for (`bevel_look::key`).
+    bevel_key: u64,
     /// Each face's matrix in that preview (none: empty).
     face_m: Vec<Option<glam::Mat4>>,
+    /// Forme Poly's face slots in the Poly tab (object, face).
+    fpoly_slots: Vec<(u32, usize)>,
+    /// SDF objects were raymarched in the last upload (not their meshes).
+    sdf_ray: bool,
 }
 
 fn rgb(c: egui::Color32) -> [f32; 3] {
@@ -41,7 +47,7 @@ fn rgb(c: egui::Color32) -> [f32; 3] {
 
 impl Drawer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Drawer {
-        Drawer { r: Renderer::new(device, format), model_gen: u64::MAX, ref_gen: u64::MAX, quads_shown: false, flags: vec![], overlay: vec![], previewed: false, meshes_key: u64::MAX, mesh_slots: vec![], preview_key: None, face_m: vec![] }
+        Drawer { r: Renderer::new(device, format), model_gen: u64::MAX, ref_gen: u64::MAX, quads_shown: false, flags: vec![], overlay: vec![], previewed: false, meshes_key: u64::MAX, mesh_slots: vec![], preview_key: None, bevel_key: 0, face_m: vec![], fpoly_slots: vec![], sdf_ray: false }
     }
 
     fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, st: &AppState) {
@@ -50,6 +56,18 @@ impl Drawer {
             self.ref_gen = st.ref_gen;
             self.r.upload_reference(device, queue, st.reference.as_ref().map(|r| r.verts.as_slice()).unwrap_or(&[]));
         }
+        // the reference images (each picture uploaded once)
+        let imgs: Vec<crate::render::ImageDraw> = st
+            .doc
+            .images
+            .iter()
+            .filter(|i| !i.hidden)
+            .filter_map(|i| {
+                let px = st.images.pixels(&i.path)?;
+                Some(crate::render::ImageDraw { key: px.key, pixels: px, corners: i.corners().map(|c| c.as_vec3().to_array()), opacity: i.opacity, over: i.over, flip: i.flip })
+            })
+            .collect();
+        self.r.upload_images(device, queue, &imgs);
         // the part
         let quads = st.quad_mesh();
         // whole shapes dragged in Object mode: their faces follow at once
@@ -65,7 +83,11 @@ impl Drawer {
             (k, Some(pp)) => Some(push_key(k.unwrap_or(0), pp)),
         };
         let mkey = st.meshes_key();
-        if self.model_gen != st.model_gen || self.quads_shown != quads.is_some() || pkey != self.preview_key || form.is_some() || self.previewed || self.meshes_key != mkey {
+        // SDF objects raymarched (their exact surface), unless asked to show
+        // their mesh or seen in X-ray (drawn see-through from the mesh)
+        let ray = st.settings.sdf_raymarch && !st.xray;
+        if self.model_gen != st.model_gen || self.quads_shown != quads.is_some() || pkey != self.preview_key || form.is_some() || self.previewed || self.meshes_key != mkey || self.sdf_ray != ray {
+            self.sdf_ray = ray;
             self.model_gen = st.model_gen;
             self.meshes_key = mkey;
             self.previewed = form.is_some();
@@ -164,7 +186,19 @@ impl Drawer {
             self.mesh_slots.clear();
             let poly_tab = st.workspace == crate::workspace::Workspace::Poly;
             let target = st.poly_target();
+            let mut sdf_draws = vec![];
             for f in st.shown_meshes() {
+                if ray && crate::sdf::is_sdf(f) {
+                    // raymarched: its face slots kept for its materials and
+                    // state, its mesh only picked
+                    let n = crate::meshes::SDF_SLOTS;
+                    if let Some(d) = crate::sdf::ray_draw(f, slot, n as u32, st.bricks_of(f)) {
+                        sdf_draws.push(d);
+                    }
+                    self.mesh_slots.push((f.id, slot, n));
+                    slot += n as u32;
+                    continue;
+                }
                 // a linked surface: the Carves after it cut it
                 let solids = if crate::linked::patch_of(f).is_some() { st.patch_solids(f.id) } else { vec![] };
                 let n = crate::meshes::mesh_vertices(f, slot, &solids, st.sdf_mats.get(&f.id).map(|v| v.as_slice()), &mut verts);
@@ -181,7 +215,13 @@ impl Drawer {
                     crate::meshes::cage_lines(f, &solids, &picked, poly_tab && target == Some(f.id), [a.r(), a.g(), a.b(), 245], &mut edges);
                 }
             }
+            // the Poly tab: Forme Poly's objects, after the meshes
+            self.fpoly_slots.clear();
+            if let Some(p) = st.fpoly_editor() {
+                crate::fpoly::draw::part(p, slot, &mut verts, &mut edges, &mut self.fpoly_slots);
+            }
             self.r.upload_part(device, queue, &verts, &edges);
+            self.r.upload_sdf(device, sdf_draws);
             self.flags.clear();
         }
         // the faces' material and state: in Face mode (and with the Inset /
@@ -290,7 +330,9 @@ impl Drawer {
                     } else {
                         0
                     }
-                } else if st.poly_comp() {
+                } else if st.poly_comp() || (sdf && st.sdf_parts_mode()) {
+                    // the SDF Cube's parts worked on: the object not tinted
+                    // (its picked parts are drawn red over it)
                     0
                 } else if sdf && st.settings.studio && st.sdf_sel.is_some_and(|(f, _)| f == *id) {
                     // the Studio interface (the mock-up D3): a shape picked
@@ -307,9 +349,24 @@ impl Drawer {
                 flags.push(face_gpu(&look, fl));
             }
         }
+        if let Some(p) = st.fpoly_editor() {
+            // each object in the document's material
+            flags.extend(crate::fpoly::draw::face_flags(p, &self.fpoly_slots, |obj| st.doc.feature(obj).map(|f| face_gpu(&st.look(f.material), 0))));
+        }
         if flags != self.flags || flags.is_empty() {
             self.r.upload_faces(device, queue, &flags);
             self.flags = flags;
+        }
+        // the Bevel modifier drawn only: not while faces are drawn moved by
+        // a drag (its edges are where the kernel's model has them)
+        let bkey = if self.preview_key.is_some() { 1 } else { crate::bevel_look::key(st) };
+        if bkey != self.bevel_key {
+            self.bevel_key = bkey;
+            let look = match (&st.model, self.preview_key.is_none()) {
+                (Some(m), true) => crate::bevel_look::compute(st, m),
+                _ => Default::default(),
+            };
+            self.r.upload_bevel(device, queue, &look.faces, &look.segs);
         }
         // outlines: the shape being created, the shapes being moved, the
         // selected cutters (their faces are the part's holes)
@@ -397,13 +454,13 @@ impl Drawer {
         if st.workspace == crate::workspace::Workspace::Sdf {
             if let Some(f) = st.sdf_target().and_then(|id| st.doc.feature(id)).filter(|f| f.visible) {
                 if let Some(scene) = crate::sdf::scene_of(f) {
-                    let picked = st.sdf_sel.map(|(_, n)| n);
+                    let picked: Vec<forme_core::NodeId> = st.sdf_all().into_iter().map(|(_, n)| n).collect();
                     // the shapes built only (not those past the history
                     // marker, nor those turned off)
                     let built = crate::sdf::built_shapes(f);
                     for n in crate::sdf::shapes(scene).into_iter().filter(|n| built.contains(n) && scene.node(*n).map(|x| x.visible).unwrap_or(false)) {
                         let carve_mode = scene.node(n).map(|x| x.combine.mode != forme_core::CombineMode::Add).unwrap_or(false);
-                        let on = picked == Some(n);
+                        let on = picked.contains(&n);
                         // the Studio interface: the picked shape's outline
                         // lighter and wider, as the mock-up's
                         let studio = st.settings.studio;
@@ -492,6 +549,9 @@ impl Drawer {
             let lines: Vec<Vec<[f32; 3]>> = st.poly_loop.iter().map(|(a, b)| vec![a.to_array(), b.to_array()]).collect();
             line_vertices(&lines, [accent.r(), accent.g(), accent.b(), 235], 1.8, &mut over);
         }
+        if let Some(p) = st.fpoly_editor() {
+            crate::fpoly::draw::overlay(p, &mut over);
+        }
         if over.len() != self.overlay.len() || bytemuck::cast_slice::<_, u8>(&over) != bytemuck::cast_slice::<_, u8>(&self.overlay) {
             self.r.upload_overlay(device, queue, &over);
             self.overlay = over;
@@ -504,24 +564,31 @@ impl Drawer {
         self.sync(device, queue, st);
         // faces picked or being worked on: green, like their mode
         let sel = if face_mode(st) || st.push.is_some() || st.selected_push().is_some() { rgb(theme::FACE_SEL) } else { rgb(theme::accent()) };
+        // the Poly tab: Forme Poly's view and tints
+        let editor = st.fpoly_editor();
+        let (tsel, thover) = match editor {
+            Some(p) => crate::fpoly::draw::tints(p),
+            None => ((sel, if object_mode(st) { 0.18 } else { 0.45 }), (sel, if object_mode(st) { 0.08 } else { 0.2 })),
+        };
         let frame = Frame {
-            view: st.view().scaled(ppp),
+            view: editor.map(|p| p.view()).unwrap_or_else(|| st.view()).scaled(ppp),
             points_to_px: ppp,
             light: st.settings.light,
             studio: st.settings.studio,
             grid: st.settings.grid,
             origin: st.settings.origin,
             base: CLAY,
-            sel: (sel, if object_mode(st) { 0.18 } else { 0.45 }),
-            hover: (sel, if object_mode(st) { 0.08 } else { 0.2 }),
+            sel: tsel,
+            hover: thover,
             reference: match (st.reference.is_some(), st.ref_shown, st.ref_ghost) {
                 (true, true, false) => RefDraw::Solid,
                 (true, true, true) => RefDraw::Ghost,
                 _ => RefDraw::Hidden,
             },
             ref_color: REF_GREY,
-            xray: st.xray,
+            xray: st.xray || editor.is_some_and(|p| p.xray),
             deviation: st.deviation_shown().map(|_| (st.dev_range as f32, st.dev_tol as f32)),
+            sdf_scale: st.settings.sdf_ray_scale.clamp(1, 4),
             paint,
             textures,
         };

@@ -302,6 +302,9 @@ pub fn spec_of(f: &Feature) -> Value {
     if f.suspended {
         o["suspended"] = json!(true);
     }
+    if f.blend > 0.0 {
+        o["blend"] = json!(r(f.blend));
+    }
     if let Some(rd) = &f.round {
         o["kind"] = json!(if rd.chamfer { "chamfer" } else { "fillet" });
         o["size"] = json!(r(rd.size));
@@ -382,6 +385,27 @@ pub fn spec_of(f: &Feature) -> Value {
             o["radius"] = json!(r(radius));
             o["height"] = json!(r(height));
         }
+        Prim::Sphere { radius } => {
+            o["kind"] = json!("sphere");
+            o["radius"] = json!(r(radius));
+        }
+        Prim::Capsule { radius, height } => {
+            o["kind"] = json!("capsule");
+            o["radius"] = json!(r(radius));
+            o["height"] = json!(r(f.prim.height()));
+            let _ = height;
+        }
+        Prim::Torus { radius, tube } => {
+            o["kind"] = json!("torus");
+            o["radius"] = json!(r(radius));
+            o["tube"] = json!(r(tube));
+        }
+        Prim::Cone { radius, top, height } => {
+            o["kind"] = json!("cone");
+            o["radius"] = json!(r(radius));
+            o["top"] = json!(r(top));
+            o["height"] = json!(r(height));
+        }
         Prim::Profile { x, y, z } => {
             o["kind"] = json!("sketch");
             o["height"] = json!(r(y));
@@ -413,7 +437,7 @@ pub fn spec_of(f: &Feature) -> Value {
 }
 
 /// A shape from a spec, over `base` (an edit) or new. Only primitives
-/// (cube, cylinder, sketch).
+/// (cube, cylinder, sphere, capsule, torus, cone, sketch).
 fn apply_spec(spec: &Value, base: Option<&Feature>) -> Result<(Op, Prim, DVec3, DQuat, Option<Profile>), String> {
     let op = match spec.get("op").and_then(|v| v.as_str()) {
         Some("add") | Some("Add") => Op::Add,
@@ -426,12 +450,16 @@ fn apply_spec(spec: &Value, base: Option<&Feature>) -> Result<(Op, Prim, DVec3, 
         base.map(|f| match f.prim {
             Prim::Box { .. } => "cube".to_string(),
             Prim::Cylinder { .. } => "cylinder".to_string(),
+            Prim::Sphere { .. } => "sphere".to_string(),
+            Prim::Capsule { .. } => "capsule".to_string(),
+            Prim::Torus { .. } => "torus".to_string(),
+            Prim::Cone { .. } => "cone".to_string(),
             Prim::Profile { .. } => "sketch".to_string(),
             Prim::Path { .. } if f.is_sheet() => "surface".to_string(),
             Prim::Path { .. } => "path".to_string(),
         })
     });
-    let kind = kind.ok_or("kind: cube, cylinder or sketch")?;
+    let kind = kind.ok_or("kind: cube, cylinder, sphere, capsule, torus, cone or sketch")?;
     let mut origin = spec.get("origin").and_then(v3).or(base.map(|f| f.origin)).ok_or("origin [x, y, z] (the base's centre) is missing")?;
     let up = spec.get("up").and_then(axis_named).or(base.map(|f| f.rot * DVec3::Y)).unwrap_or(DVec3::Y);
     let x_axis = spec.get("x_axis").and_then(axis_named).or(base.map(|f| f.rot * DVec3::X)).unwrap_or(DVec3::X);
@@ -464,6 +492,46 @@ fn apply_spec(spec: &Value, base: Option<&Feature>) -> Result<(Op, Prim, DVec3, 
             };
             let radius = num("radius").or(num("diameter").map(|d| d * 0.5)).or(or);
             Ok((op, Prim::Cylinder { radius: pos("radius", radius)?, height: pos("height", num("height").or(oh))? }, origin, rot, None))
+        }
+        "sphere" | "ball" => {
+            let or = base.and_then(|f| f.prim.radius());
+            let radius = num("radius").or(num("diameter").map(|d| d * 0.5)).or(or);
+            Ok((op, Prim::Sphere { radius: pos("radius", radius)? }, origin, rot, None))
+        }
+        "capsule" | "pill" => {
+            let (or, oh) = match base.map(|f| f.prim) {
+                Some(p @ Prim::Capsule { radius, .. }) => (Some(radius), Some(p.height())),
+                Some(p) => (p.radius(), None),
+                None => (None, None),
+            };
+            let radius = pos("radius", num("radius").or(num("diameter").map(|d| d * 0.5)).or(or))?;
+            let height = pos("height", num("height").or(oh))?;
+            Ok((op, Prim::Capsule { radius, height: height.max(2.0 * radius) }, origin, rot, None))
+        }
+        "torus" | "ring" => {
+            let (or, ot) = match base.map(|f| f.prim) {
+                Some(Prim::Torus { radius, tube }) => (Some(radius), Some(tube)),
+                _ => (None, None),
+            };
+            let radius = pos("radius", num("radius").or(or))?;
+            let tube = pos("tube", num("tube").or(ot))?;
+            if tube >= radius {
+                return Err(format!("tube {tube}: must be smaller than the radius {radius}"));
+            }
+            Ok((op, Prim::Torus { radius, tube }, origin, rot, None))
+        }
+        "cone" | "taper" => {
+            let (or, ot, oh) = match base.map(|f| f.prim) {
+                Some(Prim::Cone { radius, top, height }) => (Some(radius), Some(top), Some(height)),
+                Some(Prim::Cylinder { radius, height }) => (Some(radius), Some(radius), Some(height)),
+                _ => (None, None, None),
+            };
+            let radius = num("radius").or(num("diameter").map(|d| d * 0.5)).or(or).unwrap_or(0.0);
+            let top = num("top").or(ot).unwrap_or(0.0);
+            if !(radius >= 0.0 && top >= 0.0 && radius.max(top) > 1e-4) {
+                return Err("radius and top: one must be > 0, neither < 0".into());
+            }
+            Ok((op, Prim::Cone { radius, top, height: pos("height", num("height").or(oh))? }, origin, rot, None))
         }
         "sketch" | "profile" | "outline" => {
             let (old_pts, old_h, old_corner) = match (base.map(|f| f.prim), base.and_then(|f| f.profile.as_ref())) {
@@ -686,6 +754,8 @@ fn primary_candidates(st: &mut AppState, p: &Value) -> Result<Value, String> {
             cable: None,
             stretch: None,
             project: None,
+            blend: 0.0,
+            text: None,
         };
         let mut v = spec_of(&f);
         if let Some(o) = v.as_object_mut() {
@@ -732,6 +802,10 @@ fn add_features(st: &mut AppState, p: &Value) -> Result<Value, String> {
             let base = s.get("name").and_then(|v| v.as_str()).unwrap_or(match prim {
                 Prim::Box { .. } => "Block",
                 Prim::Cylinder { .. } => "Cylinder",
+                Prim::Sphere { .. } => "Sphere",
+                Prim::Capsule { .. } => "Capsule",
+                Prim::Torus { .. } => "Torus",
+                Prim::Cone { .. } => "Cone",
                 _ => "Shape",
             });
             let name = d.fresh_name(base);
@@ -739,6 +813,7 @@ fn add_features(st: &mut AppState, p: &Value) -> Result<Value, String> {
                 f.name = name;
                 f.profile = profile.clone();
                 f.material = s.get("material").and_then(|v| v.as_u64()).map(|m| m as u32).unwrap_or(mat);
+                f.blend = s.get("blend").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
             }
             ids.push(id);
         }
@@ -793,6 +868,9 @@ fn edit_feature(st: &mut AppState, p: &Value) -> Result<Value, String> {
             }
             if let Some(m) = p.get("material").and_then(|v| v.as_u64()) {
                 g.material = m as u32;
+            }
+            if let Some(b) = p.get("blend").and_then(|v| v.as_f64()) {
+                g.blend = b.max(0.0);
             }
         }
     });

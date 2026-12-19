@@ -19,13 +19,14 @@ pub mod mesh;
 pub mod mesh_bevel;
 pub mod patch;
 pub mod remesh;
+pub mod text;
 
 #[cfg(feature = "occ")]
 pub mod build;
 #[cfg(feature = "occ")]
 pub mod quads;
 
-pub use doc::{Array, ArrayKind, BoolCorner, Bridge, Cable, Comp, Doc, EdgeRef, FaceRef, Feature, FeatureId, Form, FormKind, Frozen, Group, Knife, KnifePoint, Loft, Makes, MaterialLook, Mirror, Object, Op, Paint, Prim, Profile, Project, Push, RefMesh, Revolve, Round, Sheet, Shell, Sim, Sym, Tweak};
+pub use doc::{Array, ArrayKind, BoolCorner, Bridge, Cable, Comp, Doc, EdgeRef, FaceRef, Feature, FeatureId, Form, FormKind, Frozen, Group, Knife, KnifePoint, Loft, Makes, MaterialLook, Mirror, ModKind, Modifier, Object, Op, Paint, Prim, Profile, Project, Push, RefImage, RefMesh, Revolve, Round, Sheet, Shell, Sim, Sym, Tweak};
 pub use doc::{mat_to_rows, rows_to_mat};
 pub use mesh::{MeshData, MeshKind, MeshRef};
 pub use model::{Baked, Edge, Face, FaceTag, Model, Quads};

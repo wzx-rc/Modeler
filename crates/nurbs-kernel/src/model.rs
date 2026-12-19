@@ -14,6 +14,15 @@ pub struct FaceTag {
     pub sub: u16,
 }
 
+/// The sub of a shape's blend faces (`build::blended`, its boolean rounded
+/// where it meets the part): one no shape's own faces use, so they are told
+/// apart, and a click on them takes the shape.
+pub const BLEND_SUB: u16 = 0xfffe;
+
+/// The sub of the faces an Object's Bevel modifier makes (`build::modified`),
+/// tagged with its first shape: a click on them takes the Object.
+pub const BEVEL_SUB: u16 = 0xfffd;
+
 impl FaceTag {
     pub fn pack(self) -> i64 {
         ((self.feature as i64) << 16) | self.sub as i64
@@ -117,6 +126,9 @@ pub struct Model {
     /// Elements frozen at the app's request (`Feature::bake`, Delete
     /// History).
     pub baked: Vec<Baked>,
+    /// A STEP export's outcome: empty when written, else why not (None:
+    /// none asked).
+    pub exported: Option<String>,
 }
 
 /// An element's solid frozen (Delete History): its BRep text in its own
@@ -269,6 +281,14 @@ impl Model {
             w.u32(b.error.len() as u32);
             w.0.extend_from_slice(b.error.as_bytes());
         }
+        match &self.exported {
+            Some(e) => {
+                w.u8(1);
+                w.u32(e.len() as u32);
+                w.0.extend_from_slice(e.as_bytes());
+            }
+            None => w.u8(0),
+        }
         w.0
     }
 
@@ -383,6 +403,12 @@ impl Model {
             let error = text(&mut r)?;
             m.baked.push(Baked { id, brep, origin, rot, size, old_tags, error });
         }
+        if r.u8()? == 1 {
+            let n = r.u32()? as usize;
+            let s = r.b.get(r.at..r.at + n)?;
+            r.at += n;
+            m.exported = Some(String::from_utf8_lossy(s).into_owned());
+        }
         Some(m)
     }
 }
@@ -474,10 +500,15 @@ mod tests {
             tension_limits: vec![(5, 0.54)],
             curves: vec![(7, vec![vec![[0.0; 3], [1.0, 2.0, 3.0]], vec![[4.0, 5.0, 6.0]]])],
             baked: vec![Baked { id: 9, brep: "DBRep".into(), origin: [1.0, 2.0, 3.0], rot: [0.0, 0.0, 0.0, 1.0], size: [4.0, 5.0, 6.0], old_tags: vec![-1, 1 << 16], error: String::new() }],
+            exported: None,
         };
         assert_eq!(Model::decode(&m.encode()).unwrap(), m);
         let q = Model { quads: Some(Quads { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], quads: vec![[0, 1, 2, 3]], quad_face: vec![0], skipped: vec![(2, "a face with a hole".into())] }), ..m.clone() };
         assert_eq!(Model::decode(&q.encode()).unwrap(), q);
+        for e in ["", "could not write x.step"] {
+            let x = Model { exported: Some(e.into()), ..m.clone() };
+            assert_eq!(Model::decode(&x.encode()).unwrap(), x);
+        }
         assert_eq!(FaceTag::unpack(FaceTag { feature: 70000, sub: 5 }.pack()), Some(FaceTag { feature: 70000, sub: 5 }));
         assert_eq!(FaceTag::unpack(-1), None);
     }
