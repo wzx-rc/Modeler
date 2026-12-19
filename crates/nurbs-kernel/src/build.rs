@@ -494,6 +494,21 @@ fn revolve_tool(doc: &Doc, f: &Feature) -> Result<Shape, String> {
 fn loft_tool(doc: &Doc, f: &Feature) -> Result<Shape, String> {
     let l = f.loft.as_ref().ok_or("not a loft")?;
     let secs: Vec<&Feature> = l.sections.iter().filter_map(|id| doc.feature(*id)).collect();
+    // a Sweep: its sections along its path
+    if let Some(pid) = l.path {
+        let path = doc.feature(pid).ok_or("its path is gone")?;
+        if secs.is_empty() {
+            return Err("a sweep needs a curve to sweep".into());
+        }
+        let closed = secs.iter().all(|g| doc.is_closed_curve(g.id));
+        if !closed && secs.iter().any(|g| doc.is_closed_curve(g.id)) {
+            return Err("the curves swept must be all closed or all open".into());
+        }
+        let shapes: Vec<Shape> = secs.iter().map(|g| section(doc, g)).collect::<Result<_, _>>()?;
+        let refs: Vec<&Shape> = shapes.iter().collect();
+        let spine = section(doc, path)?;
+        return Ok(tag_all(Shape::sweep(&refs, &spine, closed)?, f.id));
+    }
     if secs.len() < 2 {
         return Err("a loft needs 2 curves at least".into());
     }
@@ -4034,9 +4049,11 @@ fn build_objects<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache
             // same way, so its first move finds what was built before it
             let inv = ob.frame.inverse();
             let mut features: Vec<Feature> = sub.iter().map(|f| rounded(&f.similar_by(&inv))).collect();
-            // the curves its projections read (in no Object), brought back too
+            // the curves its projections, lofts, sweeps and 2D booleans read
+            // (in no Object), brought back too
             for f in sub.iter() {
-                if let Some(c) = f.project.as_ref().and_then(|p| doc.feature(p.curve)) {
+                let read = f.project.as_ref().map(|p| p.curve).into_iter().chain(doc.with_operands(&[f.id]).into_iter().filter(|id| *id != f.id));
+                for c in read.filter_map(|id| doc.feature(id)) {
                     if !features.iter().any(|g| g.id == c.id) {
                         features.push(rounded(&c.similar_by(&inv)));
                     }
@@ -6194,7 +6211,7 @@ mod tests {
         d.feature_mut(c).unwrap().curve = Some(CurveKind::Polygon.new_curve());
         d.regen_curves();
         let l = d.add(Op::Add, Prim::Path { x: 1.0, z: 1.0 }, DVec3::ZERO, DQuat::IDENTITY);
-        d.feature_mut(l).unwrap().loft = Some(Loft { sections: vec![a, b, c], ruled: false });
+        d.feature_mut(l).unwrap().loft = Some(Loft { sections: vec![a, b, c], ruled: false, path: None });
         d.regen_curves();
         let f = d.feature(l).unwrap();
         assert!(!f.is_path());
@@ -6224,12 +6241,84 @@ mod tests {
         let s1 = path_of(&mut d, &[[-10.0, 0.0], [0.0, -4.0], [10.0, 0.0]], true, true, DVec3::ZERO);
         let s2 = path_of(&mut d, &[[-10.0, 0.0], [0.0, 4.0], [10.0, 0.0]], true, true, DVec3::new(0.0, 15.0, 0.0));
         let l = d.add(Op::Add, Prim::Path { x: 1.0, z: 1.0 }, DVec3::ZERO, DQuat::IDENTITY);
-        d.feature_mut(l).unwrap().loft = Some(Loft { sections: vec![s1, s2], ruled: false });
+        d.feature_mut(l).unwrap().loft = Some(Loft { sections: vec![s1, s2], ruled: false, path: None });
         d.regen_curves();
         assert_eq!(d.makes(d.feature(l).unwrap()), Makes::Sheet);
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(m.faces.len(), 2, "one face per span");
+    }
+
+    #[test]
+    fn sweep_curves() {
+        use crate::doc::{CurveKind, Loft, Prim};
+        // a circle (r 3) swept along an L on the ground (40 then 30 mm, a
+        // sharp corner): a solid about π r² × 70; a rectangle along a
+        // curved path; an open line along it: a sheet; the path deleted:
+        // gone (one section); a section deleted: gone too
+        let mut d = Doc::default();
+        let c = d.add(Op::Add, Prim::Path { x: 6.0, z: 6.0 }, DVec3::new(-20.0, 0.0, 0.0), DQuat::IDENTITY);
+        d.feature_mut(c).unwrap().curve = Some(CurveKind::Circle.new_curve());
+        let p = path_of(&mut d, &[[-20.0, 0.0], [20.0, 0.0], [20.0, 30.0]], true, false, DVec3::ZERO);
+        d.feature_mut(p).unwrap().profile.as_mut().unwrap().smooth = vec![false; 3];
+        d.regen_curves();
+        let s = d.add(Op::Add, Prim::Path { x: 1.0, z: 1.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        d.feature_mut(s).unwrap().loft = Some(Loft { sections: vec![c], ruled: false, path: Some(p) });
+        d.regen_curves();
+        let f = d.feature(s).unwrap();
+        assert_eq!(f.kind_label(), "Sweep");
+        assert_eq!(d.makes(f), Makes::Solid);
+        assert_eq!(d.with_operands(&[s]).len(), 3);
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v = mesh_volume(&m);
+        let want = std::f64::consts::PI * 9.0 * 70.0;
+        let (lo, hi) = m.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])]));
+        eprintln!("tube {v:.0} mm³ (π r² × 70 = {want:.0}), {lo:?} {hi:?}");
+        assert!((v - want).abs() < 0.02 * want, "the tube's volume {v:.0}, about {want:.0}");
+        assert!((lo[0] + 20.0).abs() < 0.05 && (hi[2] - 30.0).abs() < 0.05 && (hi[0] - 23.0).abs() < 0.05 && (hi[1] - 3.0).abs() < 0.05, "its ends at the path's: {lo:?} {hi:?}");
+        // in an Object (its curves in none): the same tube
+        let mut o = d.clone();
+        o.settle_objects(None);
+        assert!(o.object_of(s).is_some(), "the sweep is in an Object");
+        let m = build(&o, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty() && (mesh_volume(&m) - v).abs() < 1.0, "in an Object: {:?} {}", m.errors, mesh_volume(&m));
+        // a rectangle along a curve
+        let mut e = d.clone();
+        let r = e.add(Op::Add, Prim::Path { x: 8.0, z: 4.0 }, DVec3::new(-20.0, 0.0, 0.0), DQuat::IDENTITY);
+        e.feature_mut(r).unwrap().curve = Some(CurveKind::Rectangle.new_curve());
+        let q = path_of(&mut e, &[[-20.0, 0.0], [0.0, 15.0], [20.0, 0.0]], true, true, DVec3::ZERO);
+        e.feature_mut(s).unwrap().loft = Some(Loft { sections: vec![r], ruled: false, path: Some(q) });
+        e.regen_curves();
+        let m = build(&e, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "a rectangle along a curve: {:?}", m.errors);
+        assert!(mesh_volume(&m) > 8.0 * 4.0 * 40.0, "{}", mesh_volume(&m));
+        // a circle far wider than the curve's bend: refused, not a pipe
+        // folded through itself
+        let big = e.add(Op::Add, Prim::Path { x: 60.0, z: 60.0 }, DVec3::new(-20.0, 0.0, 0.0), DQuat::IDENTITY);
+        e.feature_mut(big).unwrap().curve = Some(CurveKind::Circle.new_curve());
+        e.feature_mut(s).unwrap().loft = Some(Loft { sections: vec![big], ruled: false, path: Some(q) });
+        e.regen_curves();
+        let m = build(&e, true, false, &[], &mut Cache::default());
+        eprintln!("too wide: {:?} {}", m.errors, mesh_volume(&m));
+        assert!(m.errors.iter().any(|x| x.contains("bend")) || m.errors.iter().any(|x| x.contains("sweep")), "{:?}", m.errors);
+        // an open line swept: a sheet
+        let mut e = d.clone();
+        let o = path_of(&mut e, &[[-24.0, 0.0], [-20.0, 3.0], [-16.0, 0.0]], true, true, DVec3::ZERO);
+        e.feature_mut(s).unwrap().loft = Some(Loft { sections: vec![o], ruled: false, path: Some(p) });
+        e.regen_curves();
+        assert_eq!(e.makes(e.feature(s).unwrap()), Makes::Sheet);
+        let m = build(&e, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "an open line swept: {:?}", m.errors);
+        assert!(!m.faces.is_empty());
+        // the path deleted: one section left, no sweep
+        let mut e = d.clone();
+        e.remove(&[p]);
+        assert!(e.feature(s).is_none(), "a sweep without its path goes");
+        let mut e = d.clone();
+        e.remove(&[c]);
+        assert!(e.feature(s).is_none(), "a sweep without a curve goes");
+        assert!(e.feature(p).is_some(), "its path stays");
     }
 
     #[test]

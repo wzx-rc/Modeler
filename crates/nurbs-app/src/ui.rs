@@ -7446,6 +7446,22 @@ fn combine_card(ui: &mut Ui, st: &mut AppState) {
         }
         ui.label(egui::RichText::new(format!("Base: {first}")).font(regular(12.0)).color(TEXT2()));
     }
+    // swept along one of them (19 Dec.): the only open one, else the last
+    section(ui, "Sweep");
+    let open: Vec<FeatureId> = st.selection.iter().copied().filter(|id| !st.doc.is_closed_curve(*id)).collect();
+    let path = if open.len() == 1 { open[0] } else { *st.selection.last().unwrap_or(&0) };
+    let path_name = st.doc.feature(path).map(|f| f.name.clone()).unwrap_or_default();
+    let swept_closed = st.selection.iter().filter(|id| **id != path && st.doc.is_closed_curve(**id)).count();
+    if swept_closed != 0 && swept_closed != n - 1 {
+        ui.label(egui::RichText::new("The curves swept are all closed or all open").font(regular(12.0)).color(TEXT2()));
+    } else {
+        let what = if swept_closed == n - 1 { "a solid (Add / Sub / Intersect: the top bar)" } else { "a surface" };
+        let r = ui.add_sized(vec2(ui.available_width(), 30.0), egui::Button::new(egui::RichText::new("Sweep").font(semibold(13.0)).color(on_accent())).fill(PATH).corner_radius(15.0));
+        if r.on_hover_text(format!("The other curves swept along {path_name}: {what}")).clicked() {
+            st.make_sweep();
+        }
+        ui.label(egui::RichText::new(format!("Along {path_name}: {what}")).font(regular(12.0)).color(TEXT2()));
+    }
     // a loft through them, in the order picked (20 nov.)
     section(ui, "Loft");
     if closed != 0 && closed != n {
@@ -7562,11 +7578,52 @@ fn curve_make_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     }
 }
 
+/// A Sweep: its path, its curves swept (a click selects one, "Path" makes
+/// it the path), what the kernel said.
+fn sweep_card(ui: &mut Ui, st: &mut AppState, f: &Feature, l: &nurbs_kernel::doc::Loft, path: FeatureId) {
+    let id = f.id;
+    section(ui, "Sweep");
+    let solid = st.doc.makes(f) == nurbs_kernel::Makes::Solid;
+    let what = if solid { format!("A solid · {} (the top bar)", f.op.label()) } else { "A surface (open curves)".to_string() };
+    ui.label(egui::RichText::new(what).font(regular(12.0)).color(TEXT2()));
+    if let Some(g) = st.doc.feature(path).cloned() {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Path").font(regular(12.0)).color(LABEL()));
+            let r = ui.add(egui::Label::new(egui::RichText::new(&g.name).font(medium(13.0)).color(TEXT())).sense(Sense::click()));
+            if r.on_hover_text("Select the path: its settings, its points (Vertex mode)").clicked() {
+                st.selection = vec![path];
+            }
+        });
+    }
+    section(ui, "Curves swept");
+    for o in l.sections.iter() {
+        let Some(g) = st.doc.feature(*o).cloned() else { continue };
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::Label::new(egui::RichText::new(&g.name).font(medium(13.0)).color(TEXT())).sense(Sense::click()));
+            if r.on_hover_text("Select this curve: its settings, its points (Vertex mode)").clicked() {
+                st.selection = vec![*o];
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Label::new(egui::RichText::new("Path").font(medium(12.0)).color(LABEL())).sense(Sense::click())).on_hover_text("Make this curve the path, the path swept in its place").clicked() {
+                    st.sweep_path(id, *o);
+                }
+            });
+        });
+    }
+    if let Some(e) = st.feature_error(f) {
+        ui.label(egui::RichText::new(e).font(regular(12.0)).color(carve()));
+    }
+}
+
 /// A loft: its curves in order (a click selects one, ↑ moves it earlier),
 /// smooth or ruled, what the kernel said.
 fn loft_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     let Some(l) = f.loft.clone() else { return };
     let id = f.id;
+    if let Some(path) = l.path {
+        sweep_card(ui, st, f, &l, path);
+        return;
+    }
     section(ui, "Loft");
     let items = [(false, "Smooth", PATH), (true, "Ruled", PATH)];
     if let Some(r) = segmented(ui, &items, l.ruled, 36.0) {

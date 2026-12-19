@@ -28,6 +28,8 @@
 #include <Geom2d_Curve.hxx>
 #include <Geom_Plane.hxx>
 #include <BRepLProp_SLProps.hxx>
+#include <BRepLProp_CLProps.hxx>
+#include <BRepAdaptor_CompCurve.hxx>
 #include <BRepTools.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
@@ -1053,6 +1055,118 @@ FShape* focc_loft(const FShape* const* secs, int n, int solid, int ruled) {
                 }
             }
             return wrap(r);
+        },
+        (FShape*)nullptr);
+}
+
+// A shape's line: a face's outer wire, else its first wire.
+static TopoDS_Wire line_of(const TopoDS_Shape& s) {
+    TopExp_Explorer fx(s, TopAbs_FACE);
+    if (fx.More()) return BRepTools::OuterWire(TopoDS::Face(fx.Current()));
+    TopExp_Explorer wx(s, TopAbs_WIRE);
+    if (wx.More()) return TopoDS::Wire(wx.Current());
+    return TopoDS_Wire();
+}
+
+// A Sweep (19 Dec.): the sections' lines swept along the spine's line,
+// each turned square to it where it is (sharp corners
+// of the spine kept sharp); closed sections capped into a solid.
+FShape* focc_sweep(const FShape* const* secs, int n, const FShape* spine_s, int solid) {
+    return guard(
+        [&]() -> FShape* {
+            if (n < 1) {
+                set_err("a sweep needs a curve to sweep");
+                return nullptr;
+            }
+            TopoDS_Wire spine = line_of(spine_s->s);
+            if (spine.IsNull()) {
+                set_err("the sweep's path has no line");
+                return nullptr;
+            }
+            std::vector<TopoDS_Wire> ws;
+            for (int i = 0; i < n; i++) {
+                TopoDS_Wire w = line_of(secs[i]->s);
+                if (w.IsNull()) {
+                    set_err("a curve of the sweep has no line");
+                    return nullptr;
+                }
+                ws.push_back(w);
+            }
+            // a section reaching further from the path than its tightest
+            // bend folds the pipe through itself (BRepCheck may let it pass,
+            // and its volume is still the section's area times the path's
+            // length): refused
+            gp_Pnt start;
+            {
+                BRepAdaptor_CompCurve cc(spine);
+                start = cc.Value(cc.FirstParameter());
+            }
+            double reach = 0.0, kmax = 0.0;
+            for (auto& w : ws)
+                for (TopExp_Explorer x(w, TopAbs_EDGE); x.More(); x.Next()) {
+                    BRepAdaptor_Curve c(TopoDS::Edge(x.Current()));
+                    for (int k = 0; k <= 32; k++) {
+                        double u = c.FirstParameter() + (c.LastParameter() - c.FirstParameter()) * k / 32.0;
+                        reach = std::max(reach, c.Value(u).Distance(start));
+                    }
+                }
+            for (TopExp_Explorer x(spine, TopAbs_EDGE); x.More(); x.Next()) {
+                TopoDS_Edge e = TopoDS::Edge(x.Current());
+                if (BRep_Tool::Degenerated(e)) continue;
+                BRepAdaptor_Curve c(e);
+                for (int k = 1; k < 64; k++) {
+                    double u = c.FirstParameter() + (c.LastParameter() - c.FirstParameter()) * k / 64.0;
+                    BRepLProp_CLProps pr(c, u, 2, 1e-7);
+                    if (pr.IsTangentDefined()) kmax = std::max(kmax, std::abs(pr.Curvature()));
+                }
+            }
+            static const bool any_bend = getenv("FORME_SWEEP_ANY_BEND") != nullptr;
+            if (!any_bend && kmax > 1e-9 && reach > 0.98 / kmax) {
+                set_err("the curve swept reaches " + std::to_string((int)std::round(reach * 10) / 10.0).substr(0, 5) + " mm from the path, past its tightest bend (" + std::to_string(std::round(10.0 / kmax) / 10.0).substr(0, 5) + " mm): make it smaller or the bend wider");
+                return nullptr;
+            }
+            // the sections swept from where they are (in contact, OpenCascade
+            // moves each until its line touches the spine: a tube off by its
+            // radius); FORME_SWEEP_CONTACT=1: so
+            static const int contact = getenv("FORME_SWEEP_CONTACT") ? 1 : 0;
+            TopoDS_Shape out;
+            // the corrected Frenet frame first, then the discrete one (a
+            // spine whose straight runs make the first spin)
+            for (int way = 0; way < 2 && out.IsNull(); way++) {
+                BRepOffsetAPI_MakePipeShell ps(spine);
+                if (way == 0)
+                    ps.SetMode(Standard_False);
+                else
+                    ps.SetDiscreteMode();
+                ps.SetTransitionMode(BRepBuilderAPI_RightCorner);
+                for (auto& w : ws) ps.Add(w, contact != 0, Standard_True);
+                ps.Build();
+                if (!ps.IsDone()) continue;
+                if (solid && !ps.MakeSolid()) continue;
+                TopoDS_Shape r = ps.Shape();
+                if (!valid(r)) {
+                    ShapeFix_Shape fix(r);
+                    fix.Perform();
+                    r = fix.Shape();
+                }
+                if (valid(r)) out = r;
+            }
+            if (out.IsNull()) {
+                set_err("the sweep could not be made: its curve may be bigger than the path's tightest bend");
+                return nullptr;
+            }
+            if (solid) {
+                TopoDS_Shape one;
+                for (TopExp_Explorer x(out, TopAbs_SOLID); x.More(); x.Next()) one = x.Current();
+                if (one.IsNull()) {
+                    set_err("the sweep gave no solid");
+                    return nullptr;
+                }
+                TopoDS_Solid sol = TopoDS::Solid(one);
+                BRepLib::OrientClosedSolid(sol);
+                return wrap(sol);
+            }
+            return wrap(out);
         },
         (FShape*)nullptr);
 }

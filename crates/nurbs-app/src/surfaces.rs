@@ -225,12 +225,59 @@ impl AppState {
             id = d.add(op, first.prim, first.origin, first.rot);
             if let Some(f) = d.feature_mut(id) {
                 f.name = name;
-                f.loft = Some(Loft { sections: ids.clone(), ruled: false });
+                f.loft = Some(Loft { sections: ids.clone(), ruled: false, path: None });
             }
             d.regen_curves();
         });
         self.selection = vec![id];
         self.sel_mode = SelMode::Object;
+    }
+
+    /// The curves picked swept along one of them (a Sweep, 19 Dec.): the
+    /// only open one when the others are closed (a profile along a path),
+    /// else the last picked; a solid when the curves swept are closed (as
+    /// the top bar says), else a surface.
+    pub fn make_sweep(&mut self) {
+        let ids: Vec<FeatureId> = self.selection.clone();
+        if ids.len() < 2 || !ids.iter().all(|id| self.doc.feature(*id).map(|f| f.is_path()).unwrap_or(false)) {
+            self.toast("Pick the curves to sweep and the path, 2 curves or more", true);
+            return;
+        }
+        let open: Vec<FeatureId> = ids.iter().copied().filter(|id| !self.doc.is_closed_curve(*id)).collect();
+        let path = if open.len() == 1 && ids.len() > 1 { open[0] } else { *ids.last().unwrap() };
+        let secs: Vec<FeatureId> = ids.iter().copied().filter(|id| *id != path).collect();
+        let closed = secs.iter().filter(|id| self.doc.is_closed_curve(**id)).count();
+        if closed != 0 && closed != secs.len() {
+            self.toast("The curves swept are all closed or all open", true);
+            return;
+        }
+        let Some(first) = self.doc.feature(secs[0]).cloned() else { return };
+        let op = self.mode;
+        let mut id = 0;
+        self.edit("Sweep", |d| {
+            let name = d.fresh_name("Sweep");
+            id = d.add(op, first.prim, first.origin, first.rot);
+            if let Some(f) = d.feature_mut(id) {
+                f.name = name;
+                f.loft = Some(Loft { sections: secs.clone(), ruled: false, path: Some(path) });
+            }
+            d.regen_curves();
+        });
+        self.selection = vec![id];
+        self.sel_mode = SelMode::Object;
+    }
+
+    /// Another curve of a Sweep made its path, the path swept in its place.
+    pub fn sweep_path(&mut self, id: FeatureId, curve: FeatureId) {
+        self.edit("Sweep path", |d| {
+            if let Some(l) = d.feature_mut(id).and_then(|f| f.loft.as_mut()) {
+                if let (Some(old), Some(k)) = (l.path, l.sections.iter().position(|s| *s == curve)) {
+                    l.sections[k] = old;
+                    l.path = Some(curve);
+                }
+            }
+            d.regen_curves();
+        });
     }
 
     /// A loft straight between its curves, or smooth through them.

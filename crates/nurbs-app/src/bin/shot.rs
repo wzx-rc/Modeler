@@ -11078,6 +11078,120 @@ fn main() {
         h.shot("zero-surf-loft-4-follows");
     }
 
+    if want("sweep") {
+        // Sweep (19 Dec., the list of 18 Dec.): curves swept along a path.
+        // A circle at the start of a curve drawn over a block's top, picked
+        // with it, Sub: a groove along the curve; a rounded rectangle at
+        // the start of an L above: Add, a bent bar; the circle made bigger
+        // (the groove follows); Ctrl + Z / Y.
+        use nurbs_kernel::doc::{CurveKind, Profile};
+        let mut doc = Doc::default();
+        let block = doc.add(Op::Add, Prim::Box { x: 64.0, y: 16.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        doc.feature_mut(block).unwrap().name = "Block".into();
+        let path = |d: &mut Doc, pts: &[[f64; 2]], y: f64, spline: bool, name: &str| {
+            let lo = pts.iter().fold([f64::MAX; 2], |a, q| [a[0].min(q[0]), a[1].min(q[1])]);
+            let hi = pts.iter().fold([f64::MIN; 2], |a, q| [a[0].max(q[0]), a[1].max(q[1])]);
+            let (w, dp) = ((hi[0] - lo[0]).max(0.01), (hi[1] - lo[1]).max(0.01));
+            let c = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+            let id = d.add(Op::Add, Prim::Path { x: w, z: dp }, DVec3::new(c[0], y, c[1]), DQuat::IDENTITY);
+            let n = pts.len();
+            let f = d.feature_mut(id).unwrap();
+            f.name = name.into();
+            f.profile = Some(Profile { points: pts.iter().map(|q| [(q[0] - c[0]) / w, (q[1] - c[1]) / dp]).collect(), smooth: vec![spline; n], corner: vec![], tension: vec![], open: true, spline });
+            id
+        };
+        let groove = path(&mut doc, &[[-32.0, -6.0], [-10.0, 4.0], [10.0, -4.0], [32.0, 6.0]], 16.0, true, "Groove path");
+        let circle = doc.add(Op::Add, Prim::Path { x: 6.0, z: 6.0 }, DVec3::new(-32.0, 16.0, -6.0), DQuat::IDENTITY);
+        doc.feature_mut(circle).unwrap().curve = Some(CurveKind::Circle.new_curve());
+        doc.feature_mut(circle).unwrap().name = "Circle".into();
+        // an L in a plane above the block, its corner rounded
+        let ell = path(&mut doc, &[[-30.0, -26.0], [30.0, -26.0], [30.0, 6.0]], 30.0, false, "L path");
+        doc.feature_mut(ell).unwrap().profile.as_mut().unwrap().corner = vec![0.0, 6.0, 0.0];
+        let bar = doc.add(Op::Add, Prim::Path { x: 8.0, z: 4.0 }, DVec3::new(-30.0, 30.0, -26.0), DQuat::IDENTITY);
+        doc.feature_mut(bar).unwrap().curve = Some(CurveKind::Rectangle.new_curve());
+        doc.feature_mut(bar).unwrap().name = "Bar section".into();
+        doc.regen_curves();
+        h.reset(doc, "Sweep");
+        h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+        h.st.camera.frame(Vec3::new(-36.0, 0.0, -32.0), Vec3::new(36.0, 34.0, 24.0));
+        h.st.camera.yaw = 0.55;
+        h.st.camera.pitch = 0.5;
+        h.steps(4);
+        h.settle();
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        let errs = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        let vol = |h: &Harness| {
+            h.st.model.as_ref().map_or(0.0, |m| {
+                let p = |i: u32| { let v = m.positions[i as usize]; DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64) };
+                m.triangles.iter().map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.0).sum::<f64>()
+            })
+        };
+        let v0 = vol(&h);
+        // the circle, then the path: the Curves card's Sweep, as Sub
+        h.key_now(egui::Key::Num4);
+        h.st.selection = vec![circle, groove];
+        h.steps(4);
+        h.shot("sweep/01-curves");
+        h.st.mode = Op::Carve;
+        let n0 = h.st.undo.len();
+        h.st.make_sweep();
+        h.settle();
+        let g = h.st.selection[0];
+        let v1 = vol(&h);
+        eprintln!("  groove: {:?} | volume {v0:.0} → {v1:.0} mm³ | errors {:?} | undo {}", h.st.doc.feature(g).map(|f| (f.name.clone(), f.op, f.loft.clone())), errs(&h), h.st.undo.len() - n0);
+        eprintln!("  a groove cut along the curve, one undo step: {}", ok(v1 < v0 - 300.0 && errs(&h).is_empty() && h.st.undo.len() == n0 + 1));
+        h.shot("sweep/02-groove");
+        // the bar: section then L, Add
+        h.st.mode = Op::Add;
+        h.st.selection = vec![bar, ell];
+        h.steps(2);
+        h.st.make_sweep();
+        h.settle();
+        let b = h.st.selection[0];
+        let v2 = vol(&h);
+        let want = 8.0 * 4.0 * (60.0 + 32.0);
+        eprintln!("  bar: volume +{:.0} mm³ (8 × 4 × about 92 = {want:.0}) | errors {:?}", v2 - v1, errs(&h));
+        eprintln!("  a bar along the L: {}", ok(((v2 - v1) - want).abs() < 0.1 * want && errs(&h).is_empty()));
+        h.shot("sweep/03-bar");
+        // the circle made bigger: the groove follows
+        h.st.edit("Radius", |d| {
+            let f = d.feature_mut(circle).unwrap();
+            let Some(c) = f.curve else { return };
+            f.reshape_curve(c, 5.0);
+        });
+        h.st.selection = vec![g];
+        h.settle();
+        let v3 = vol(&h);
+        eprintln!("  the circle 10 mm across: volume {v2:.0} → {v3:.0} | errors {:?} | the groove follows: {}", errs(&h), ok(v3 < v2 - 300.0 && v3 > v2 - 4000.0 && errs(&h).is_empty()));
+        h.shot("sweep/04-follows");
+        h.st.selection = vec![];
+        h.st.camera.yaw = 2.4;
+        h.st.camera.pitch = 0.35;
+        h.steps(3);
+        h.settle();
+        h.shot("sweep/05-behind");
+        // too big for the curve's tightest bend: refused with its reason,
+        // then Ctrl + Z
+        h.st.edit("Radius", |d| {
+            let f = d.feature_mut(circle).unwrap();
+            let Some(c) = f.curve else { return };
+            f.reshape_curve(c, 10.0);
+        });
+        h.settle();
+        let e = errs(&h);
+        eprintln!("  the circle 20 mm across: {:?} | refused, its reason said: {}", e, ok(e.iter().any(|m| m.contains("bend"))));
+        h.shot("sweep/06-too-big");
+        h.st.undo_doc();
+        h.settle();
+        // undo and redo (of the document)
+        h.st.undo_doc();
+        h.settle();
+        let vu = vol(&h);
+        h.st.redo_doc();
+        h.settle();
+        eprintln!("  Ctrl + Z: {vu:.0}, Ctrl + Y: {:.0}: {}", vol(&h), ok((vu - v2).abs() < 1.0 && (vol(&h) - v3).abs() < 1.0));
+    }
+
     if want("forms") {
         // Forms (Romain 20 nov., 13 h 05: "le feeling… Nomad ou ZBrush…
         // une move brush"): M, a click on the ground makes a sphere; the

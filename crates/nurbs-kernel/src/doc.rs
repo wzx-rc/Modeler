@@ -1577,12 +1577,28 @@ impl Default for Revolve {
 }
 
 /// Loft's settings: the curves in order (each a Path of the document).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// With a `path` it is a Sweep (19 Dec., the list of 18 Dec.): its curves
+/// (one or more) swept along that curve, in the order given.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Loft {
     pub sections: Vec<FeatureId>,
     /// Straight between the curves (else smooth through them).
     #[serde(default, skip_serializing_if = "is_false")]
     pub ruled: bool,
+    /// The curve the sections are swept along (a Sweep).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<FeatureId>,
+}
+
+impl Loft {
+    /// Its sections, then its path.
+    pub fn curves(&self) -> Vec<FeatureId> {
+        self.sections.iter().copied().chain(self.path).collect()
+    }
+    /// How many sections it needs at least: a Sweep one, a loft two.
+    pub fn least(&self) -> usize {
+        if self.path.is_some() { 1 } else { 2 }
+    }
 }
 
 /// What a form started as.
@@ -2232,8 +2248,8 @@ impl Feature {
         if self.cable.is_some() {
             return "Cable";
         }
-        if self.loft.is_some() {
-            return "Loft";
+        if let Some(l) = &self.loft {
+            return if l.path.is_some() { "Sweep" } else { "Loft" };
         }
         if self.revolve.is_some() {
             return "Revolve";
@@ -3081,7 +3097,7 @@ impl Doc {
                 let loft = self.features[k].loft.is_some();
                 let list = match (&self.features[k].shape_bool, &self.features[k].loft) {
                     (Some(b), _) => b.operands.clone(),
-                    (_, Some(l)) => l.sections.clone(),
+                    (_, Some(l)) => l.curves(),
                     _ => continue,
                 };
                 let ops: Vec<&Feature> = list.iter().filter_map(|id| self.feature(*id)).collect();
@@ -3136,7 +3152,7 @@ impl Doc {
             return Makes::Sheet;
         }
         if let Some(l) = &f.loft {
-            let closed = l.sections.len() >= 2 && l.sections.iter().all(|s| self.is_closed_curve(*s));
+            let closed = l.sections.len() >= l.least() && l.sections.iter().all(|s| self.is_closed_curve(*s));
             return if closed { Makes::Solid } else { Makes::Sheet };
         }
         if f.is_path() {
@@ -3149,7 +3165,7 @@ impl Doc {
     }
     /// The loft that takes this curve in (the first, when several).
     pub fn loft_of(&self, id: FeatureId) -> Option<FeatureId> {
-        self.features.iter().find(|f| f.loft.as_ref().map(|l| l.sections.contains(&id)).unwrap_or(false)).map(|f| f.id)
+        self.features.iter().find(|f| f.loft.as_ref().map(|l| l.curves().contains(&id)).unwrap_or(false)).map(|f| f.id)
     }
     /// "Cube", then "Cube 2", "Cube 3"…
     pub fn fresh_name(&self, base: &str) -> String {
@@ -3203,13 +3219,16 @@ impl Doc {
                 }
                 if let Some(l) = f.loft.as_mut() {
                     l.sections.retain(|o| !out.contains(o));
+                    if l.path.is_some_and(|o| out.contains(&o)) {
+                        l.path = None;
+                    }
                 }
                 if let Some(a) = f.array.as_mut() {
                     a.sources.retain(|o| !out.contains(o));
                 }
             }
             // (a projection goes with its curve)
-            let empty: Vec<FeatureId> = self.features.iter().filter(|f| f.shape_bool.as_ref().map(|b| b.operands.is_empty()).unwrap_or(false) || f.loft.as_ref().map(|l| l.sections.len() < 2).unwrap_or(false) || f.array.as_ref().map(|a| a.sources.is_empty()).unwrap_or(false) || f.project.as_ref().is_some_and(|p| out.contains(&p.curve))).map(|f| f.id).collect();
+            let empty: Vec<FeatureId> = self.features.iter().filter(|f| f.shape_bool.as_ref().map(|b| b.operands.is_empty()).unwrap_or(false) || f.loft.as_ref().map(|l| l.sections.len() < l.least()).unwrap_or(false) || f.array.as_ref().map(|a| a.sources.is_empty()).unwrap_or(false) || f.project.as_ref().is_some_and(|p| out.contains(&p.curve))).map(|f| f.id).collect();
             if empty.is_empty() {
                 break;
             }
@@ -3692,7 +3711,7 @@ impl Doc {
                 }
             }
             if let Some(l) = f.loft.as_mut() {
-                for o in l.sections.iter_mut() {
+                for o in l.sections.iter_mut().chain(l.path.as_mut()) {
                     if let Some(n) = map.get(o) {
                         *o = *n;
                     }
@@ -3708,10 +3727,10 @@ impl Doc {
         let mut k = 0;
         while k < out.len() {
             if let Some(f) = self.feature(out[k]) {
-                let ops = f.shape_bool.iter().flat_map(|b| b.operands.iter()).chain(f.loft.iter().flat_map(|l| l.sections.iter()));
+                let ops = f.shape_bool.iter().flat_map(|b| b.operands.iter()).copied().chain(f.loft.iter().flat_map(|l| l.curves()));
                 for o in ops {
-                    if !out.contains(o) {
-                        out.push(*o);
+                    if !out.contains(&o) {
+                        out.push(o);
                     }
                 }
             }

@@ -496,7 +496,7 @@ impl AppState {
                     b.operands.iter_mut().for_each(|o| *o = map.get(o).copied().unwrap_or(*o));
                 }
                 if let Some(l) = g.loft.as_mut() {
-                    l.sections.iter_mut().for_each(|o| *o = map.get(o).copied().unwrap_or(*o));
+                    l.sections.iter_mut().chain(l.path.as_mut()).for_each(|o| *o = map.get(o).copied().unwrap_or(*o));
                 }
                 let base = f.name.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ').to_string();
                 g.name = d.fresh_name(if base.is_empty() { f.kind_label() } else { &base });
