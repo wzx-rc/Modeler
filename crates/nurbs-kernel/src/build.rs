@@ -973,6 +973,10 @@ fn plain_error(e: &str) -> String {
 /// A fillet or chamfer of `edges` on `acc` at `size`: with Only Selected,
 /// cut back to them (`only_selected`).
 fn made_on(acc: &Shape, edges: &[i32], r: &Round, size: f64, fresh: i64) -> Result<Shape, String> {
+    if r.two_sizes() {
+        let s = two_sized(acc, edges, r, size, fresh)?;
+        return if r.only { only_selected(acc, edges, size.max(r.size2 * size / r.size.max(1e-9)), fresh, s) } else { Ok(s) };
+    }
     let s = match if r.chamfer { acc.chamfer(edges, size, fresh) } else { acc.fillet(edges, size, fresh) } {
         Ok(s) => s,
         Err(e) => unlined(acc, edges, r, size, fresh).ok_or(e)?,
@@ -982,6 +986,30 @@ fn made_on(acc: &Shape, edges: &[i32], r: &Round, size: f64, fresh: i64) -> Resu
     } else {
         Ok(s)
     }
+}
+
+/// A fillet whose radius goes from `size` to its second size along its run
+/// (from its end nearest `Round.from`), or a chamfer cut `size` on each
+/// edge's first face (`flip`: its second) and its second size on the other
+/// (Romain's list of 18 Dec.). A smaller size asked (a size search) scales
+/// both alike.
+fn two_sized(acc: &Shape, edges: &[i32], r: &Round, size: f64, fresh: i64) -> Result<Shape, String> {
+    let size2 = if r.size > 1e-9 { r.size2 * size / r.size } else { r.size2 };
+    if r.chamfer {
+        let faces = acc.edge_faces();
+        let list: Vec<(i32, f64, f64, i64)> = edges
+            .iter()
+            .map(|&i| {
+                let tags = faces.get(i as usize - 1).map(|f| [acc.face_tag(f[0].max(0) as usize), acc.face_tag(f[1].max(0) as usize)]).unwrap_or([-1, -1]);
+                let key = if tags[0] <= tags[1] { tags } else { [tags[1], tags[0]] };
+                let named = r.edges.iter().find(|e| e.key() == key).map(|e| e.faces[r.flip as usize]);
+                (i, size, size2, named.unwrap_or(tags[r.flip as usize]))
+            })
+            .collect();
+        return acc.chamfer_two(&list, fresh);
+    }
+    let from = r.from.map(|p| p.to_array()).or_else(|| edges.first().and_then(|&i| acc.edge(i, 2)).map(|e| e.pts[0])).unwrap_or([0.0; 3]);
+    acc.fillet_var(&edges.iter().map(|&i| (i, size, size2, from)).collect::<Vec<_>>(), fresh)
 }
 
 /// A fillet or chamfer OpenCascade cannot make where lines drawn on flat
@@ -1231,7 +1259,7 @@ fn blended(s: &Rc<Shape>, f: &Feature, way: Option<&RoundWay>) -> Blended {
         return plain(None, None);
     }
     let fresh = FaceTag { feature: f.id, sub: BLEND_SUB }.pack();
-    let r = Round { size: f.blend, chamfer: false, edges: vec![], blend: false, tension: 0.0, only: false, images: 0 };
+    let r = Round { size: f.blend, chamfer: false, edges: vec![], blend: false, tension: 0.0, only: false, images: 0, size2: 0.0, from: None, flip: false };
     let size = |x: f64| (x * 1000.0).round() / 1000.0;
     match made_on(s, &edges, &r, f.blend, fresh) {
         Ok(d) => return Blended { shape: Rc::new(d), limit: None, error: None, way: None },
@@ -1421,6 +1449,10 @@ fn blend(befores: &[(&Feature, Stage)], f: &Feature, r: &Round) -> Option<(Shape
     let mut tensions = vec![];
     for (g, _) in &befores[k + first..=n] {
         let gr = g.round.as_ref()?;
+        // (a fillet of two sizes is made on its own)
+        if gr.two_sizes() {
+            return None;
+        }
         if g.id != f.id && gr.tension > 0.0 {
             tensions.push((g.id, gr.tension));
         }
@@ -1734,8 +1766,18 @@ fn push_tool(acc: &Shape, f: &Feature, p: &Push, limit: &mut Option<f64>) -> Res
     let o = DVec3::from_array(info.point);
     // carving: from a little outside the face, so no face of the tool lies on it
     let start = if p.depth < 0.0 { 0.1 } else { 0.0 };
-    let base = if start > 0.0 { inner.transformed(rows(DMat4::from_translation(n * start)))? } else { inner };
-    let mut prism = base.extrude((n * (p.depth - start)).to_array())?;
+    let draft = p.draft.clamp(-80.0, 80.0);
+    let mut prism = if draft.abs() > 1e-6 {
+        // a draft (Romain's list of 18 Dec.): the sides lean from the
+        // face's outline as they go, out or in; a pocket's tool stands
+        // straight over the face where it starts outside it, so its mouth
+        // is the outline exactly
+        let leaned = inner.extrude_draft(p.depth, draft.to_radians())?;
+        if start > 0.0 { leaned.fuse(&inner.extrude((n * start).to_array())?)? } else { leaned }
+    } else {
+        let base = if start > 0.0 { inner.transformed(rows(DMat4::from_translation(n * start)))? } else { inner };
+        base.extrude((n * (p.depth - start)).to_array())?
+    };
     let mut side = 2u16;
     let tags: Vec<i64> = (0..prism.face_count())
         .map(|i| {
@@ -3052,7 +3094,7 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
         if let Some(r) = &f.round {
             if let Some(acc) = stage.shape.clone() {
                 let name_of = |id: u32| doc.feature(id).map(|g| g.name.clone()).unwrap_or_default();
-                let own = (r.tension > 0.0 && !r.chamfer && !skipped("round")).then_some((f.id, r.tension));
+                let own = (r.tension > 0.0 && !r.chamfer && !r.two_sizes() && !skipped("round")).then_some((f.id, r.tension));
                 // the tensions `ts` put back on a solid made circular, this
                 // step's own too, in one go: the solid, the fillets whose
                 // faces all took it, how many tensions are lost (of `ts`
@@ -3078,7 +3120,7 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
                 // turn round because one is made next to it (or because
                 // its corner is blended)
                 let mut partial = None;
-                if r.blend && !r.chamfer && !r.only && !skipped("round") {
+                if r.blend && !r.chamfer && !r.only && !r.two_sizes() && !skipped("round") {
                     if let Some((b, run)) = blend(&befores, f, r) {
                         let (t, full, lost, errs) = finish(b, &run);
                         if lost == 0 {
@@ -4303,7 +4345,7 @@ fn bevel_all(s: &Rc<Shape>, ob: &Object, m: &Modifier, size: f64, way: Option<Mo
     }
     let master = ob.members.first().copied().unwrap_or(ob.id);
     let fresh = FaceTag { feature: master, sub: BEVEL_SUB }.pack();
-    let r = Round { size, chamfer: m.chamfer, edges: vec![], blend: false, tension: 0.0, only: false, images: 0 };
+    let r = Round { size, chamfer: m.chamfer, edges: vec![], blend: false, tension: 0.0, only: false, images: 0, size2: 0.0, from: None, flip: false };
     let mm = |x: f64| (x * 1000.0).round() / 1000.0;
     let why = format!("OpenCascade cannot round its {} hard edges at {} mm", edges.len(), mm(size));
     let rooms = std::cell::OnceCell::new();
@@ -5256,8 +5298,8 @@ mod tests {
                 d.add_round(2.0, false, vec![e(2, 0, DVec3::new(30.0, 8.0, 0.0)), e(2, 1, DVec3::new(-10.0, 8.0, 0.0)), e(2, 4, DVec3::new(10.0, 8.0, 10.0)), e(2, 5, DVec3::new(10.0, 8.0, -10.0))]);
             }
             if with.contains(&2) {
-                let i = d.add_push(Push { face: FaceRef { tag: tag(b, 2), at: DVec3::new(10.0, 8.0, 0.0) }, inset: 4.0, depth: 0.0, keep: false });
-                d.add_push(Push { face: FaceRef { tag: tag(i, 1), at: DVec3::new(10.0, 8.0, 0.0) }, inset: 0.0, depth: -3.0, keep: true });
+                let i = d.add_push(Push { face: FaceRef { tag: tag(b, 2), at: DVec3::new(10.0, 8.0, 0.0) }, inset: 4.0, depth: 0.0, keep: false, draft: 0.0 });
+                d.add_push(Push { face: FaceRef { tag: tag(i, 1), at: DVec3::new(10.0, 8.0, 0.0) }, inset: 0.0, depth: -3.0, keep: true, draft: 0.0 });
             }
             if with.contains(&3) {
                 d.add(Op::Carve, Prim::Cylinder { radius: 2.5, height: 20.0 }, DVec3::new(-5.0, -2.0, 0.0), DQuat::IDENTITY);
@@ -5305,7 +5347,7 @@ mod tests {
         // the +X end pushed out by 3: the −X end too (its face 8 high under
         // the fillet)
         let v1 = mesh_volume(&m);
-        let p = d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: w(DVec3::new(20.0, 3.0, 5.0)) }, inset: 0.0, depth: 3.0, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: w(DVec3::new(20.0, 3.0, 5.0)) }, inset: 0.0, depth: 3.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: p, sub: 1 })).count(), 2);
@@ -5367,7 +5409,7 @@ mod tests {
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(r)).count(), 4);
         d.remove(&[r]);
-        let p = d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: w(DVec3::new(20.0, 3.0, 8.0)) }, inset: 0.0, depth: 3.0, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: w(DVec3::new(20.0, 3.0, 8.0)) }, inset: 0.0, depth: 3.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: p, sub: 1 })).count(), 2);
@@ -5438,7 +5480,7 @@ mod tests {
         // a push of the front face on the mirror side alone
         d.feature_mut(mi).unwrap().mirror.as_mut().unwrap().single = true;
         let front = FaceRef { tag: tag(b, 4), at: DVec3::new(-20.0, 5.0, 10.0) };
-        let p = d.add_push(Push { face: front, inset: 4.0, depth: 2.0, keep: false });
+        let p = d.add_push(Push { face: front, inset: 4.0, depth: 2.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(h)).count(), 1);
@@ -5456,7 +5498,7 @@ mod tests {
         d.remove(&[c]);
         // the front face (across the plane) pushed out by 3: once, not twice
         let front = FaceRef { tag: tag(b, 4), at: DVec3::new(-20.0, 5.0, 10.0) };
-        let p = d.add_push(Push { face: front, inset: 0.0, depth: 3.0, keep: false });
+        let p = d.add_push(Push { face: front, inset: 0.0, depth: 3.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         let (lo, hi) = m.bounds().unwrap();
@@ -5616,7 +5658,7 @@ mod tests {
             let m = build(&d, true, false, &[], &mut cache);
             eprintln!("mirrored {mirrored}: {} faces {:?}", m.faces.len(), m.errors);
             let front = FaceRef { tag: tag(b, 4), at: DVec3::new(-20.0, 5.0, 10.0) };
-            d.add_push(Push { face: front, inset: 0.0, depth: 3.0, keep: false });
+            d.add_push(Push { face: front, inset: 0.0, depth: 3.0, keep: false, draft: 0.0 });
             let t0 = Instant::now();
             let m = build(&d, true, false, &[], &mut cache);
             eprintln!("  push: {} faces {:?} {:.0} ms", m.faces.len(), m.errors, t0.elapsed().as_secs_f64() * 1e3);
@@ -5949,7 +5991,7 @@ mod tests {
         assert!((mesh_volume(&m) - full).abs() < 1.0);
         // its smaller side (the −X +Z corner) extruded up by 4 from a point in it
         let mut e = d.clone();
-        e.add_push(Push { face: FaceRef { tag: top, at: DVec3::new(-15.0, 20.0, 10.0) }, inset: 0.0, depth: 4.0, keep: false });
+        e.add_push(Push { face: FaceRef { tag: top, at: DVec3::new(-15.0, 20.0, 10.0) }, inset: 0.0, depth: 4.0, keep: false, draft: 0.0 });
         let m = build(&e, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         let v = mesh_volume(&m) - full;
@@ -7378,7 +7420,7 @@ mod tests {
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
         let mut ids = vec![];
         for (sub, at) in [(0u16, DVec3::new(20.0, 10.0, 0.0)), (1, DVec3::new(-20.0, 10.0, 0.0)), (2, DVec3::new(0.0, 20.0, 0.0)), (4, DVec3::new(0.0, 10.0, 15.0))] {
-            ids.push(d.add_push(Push { face: FaceRef { tag: tag(b, sub), at }, inset: 3.0, depth: 4.0, keep: false }));
+            ids.push(d.add_push(Push { face: FaceRef { tag: tag(b, sub), at }, inset: 3.0, depth: 4.0, keep: false, draft: 0.0 }));
         }
         let mut cache = Cache::default();
         let m = build(&d, true, false, &[], &mut cache);
@@ -7423,7 +7465,7 @@ mod tests {
         // a block, its front inset 2 mm as a line
         let mut d = Doc::default();
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::new(100.0, 0.0, 0.0), DQuat::IDENTITY);
-        let i = d.add_push(Push { face: FaceRef { tag: tag(b, 4), at: DVec3::new(100.0, 10.0, 15.0) }, inset: 2.0, depth: 0.0, keep: false });
+        let i = d.add_push(Push { face: FaceRef { tag: tag(b, 4), at: DVec3::new(100.0, 10.0, 15.0) }, inset: 2.0, depth: 0.0, keep: false, draft: 0.0 });
         // its inside: 36 × 16, the ring round it still the block's front
         let line = |m: &Model| {
             let inner: Vec<usize> = (0..m.faces.len()).filter(|k| m.faces[*k].tag == Some(FaceTag { feature: i, sub: 1 })).collect();
@@ -7565,7 +7607,7 @@ mod tests {
         let top = d.feature(b).unwrap().matrix().transform_point3(DVec3::new(0.0, 10.0, 10.0));
         let f = d.add_round(2.0, false, vec![edge_near(&m, top)]);
         let side = d.feature(b).unwrap().matrix().transform_point3(DVec3::new(10.0, 5.0, 0.0));
-        let p = d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: side }, inset: 3.0, depth: 4.0, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: side }, inset: 3.0, depth: 4.0, keep: false, draft: 0.0 });
         let m0 = build(&d, true, false, &[], &mut Cache::default());
         assert!(m0.errors.is_empty(), "{:?}", m0.errors);
         d.feature_mut(b).unwrap().bake = vec![f, p];
@@ -7677,7 +7719,7 @@ mod tests {
         // its own (its box meets no shape's), built alone it cut nothing
         let mut d = Doc::default();
         let a = d.add(Op::Add, Prim::Box { x: 20.0, y: 10.0, z: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
-        d.add_push(Push { face: FaceRef { tag: tag(a, 0), at: DVec3::new(10.0, 5.0, 0.0) }, inset: 0.0, depth: 40.0, keep: false });
+        d.add_push(Push { face: FaceRef { tag: tag(a, 0), at: DVec3::new(10.0, 5.0, 0.0) }, inset: 0.0, depth: 40.0, keep: false, draft: 0.0 });
         let cuts: Vec<FeatureId> = [0.0, 18.0, 30.0, 42.0].iter().map(|x| d.add(Op::Carve, Prim::Box { x: 3.0, y: 4.0, z: 30.0 }, DVec3::new(*x, 7.0, 0.0), DQuat::IDENTITY)).collect();
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
@@ -7736,7 +7778,7 @@ mod tests {
         // the first block's +X face pulled out into the second: they are one
         // lump, as in one history (found by their boxes once built)
         let mut e = d.clone();
-        e.add_push(Push { face: FaceRef { tag: tag(a, 0), at: DVec3::new(10.0, 4.0, 0.0) }, inset: 0.0, depth: 45.0, keep: false });
+        e.add_push(Push { face: FaceRef { tag: tag(a, 0), at: DVec3::new(10.0, 4.0, 0.0) }, inset: 0.0, depth: 45.0, keep: false, draft: 0.0 });
         let mut cache = Cache::default();
         let m = build(&e, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
@@ -8368,7 +8410,7 @@ mod tests {
         assert_eq!(m.faces.len(), 7, "the block and a sheet");
         // a leg pushed down from the bottom, its faces copied forward
         let mut leg = d.clone();
-        leg.add_push(Push { face: FaceRef { tag: tag(b, 3), at: DVec3::new(0.0, 0.0, 0.0) }, inset: 0.0, depth: 10.0, keep: false });
+        leg.add_push(Push { face: FaceRef { tag: tag(b, 3), at: DVec3::new(0.0, 0.0, 0.0) }, inset: 0.0, depth: 10.0, keep: false, draft: 0.0 });
         let mid = build(&leg, true, false, &[], &mut Cache::default());
         assert!(mid.errors.is_empty(), "{:?}", mid.errors);
         let pid = leg.features.last().unwrap().id;
@@ -8730,7 +8772,7 @@ mod tests {
                 d.feature_mut(r).unwrap().round.as_mut().unwrap().tension = tension;
             })
         };
-        let push = |face: FaceRef, inset: f64, depth: f64| -> Op_ { Box::new(move |d: &mut Doc| { d.add_push(Push { face: face.clone(), inset, depth, keep: false }); }) };
+        let push = |face: FaceRef, inset: f64, depth: f64| -> Op_ { Box::new(move |d: &mut Doc| { d.add_push(Push { face: face.clone(), inset, depth, keep: false, draft: 0.0 }); }) };
         let tweak = |comp: Comp, delta: DVec3| -> Op_ { Box::new(move |d: &mut Doc| { d.add_tweak(Tweak { comp: comp.clone(), delta , more: vec![], scale: DVec3::ONE, copy: false, about: None, sweep: true, bend: true }); }) };
         vec![
             ("fillet top-front", round(2.0, false, 0.0, er(tag(b, 2), tag(b, 4), -12.0, 20.0, 15.0))),
@@ -9533,7 +9575,7 @@ mod tests {
             for (inset, depth) in [(2.0, 0.0), (2.0, 3.0), (2.0, -2.0), (0.5, -1.0), (6.0, 0.0), (0.0, 2.0)] {
                 let mut d = doc.clone();
                 let base = build(&d, true, false, &[], &mut Cache::default());
-                let p = d.add_push(Push { face: face.clone(), inset, depth, keep: false });
+                let p = d.add_push(Push { face: face.clone(), inset, depth, keep: false, draft: 0.0 });
                 let m = build(&d, true, false, &[], &mut Cache::default());
                 let mine = m.faces.iter().filter(|f| f.tag.map(|t| t.feature) == Some(p)).count();
                 let ok = m.errors.is_empty() && mine > 0;
@@ -9554,7 +9596,7 @@ mod tests {
         let mut d = Doc::default();
         let c = d.add(Op::Add, Prim::Cylinder { radius: 10.0, height: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
         let side = FaceRef { tag: tag(c, 0), at: DVec3::new(10.0, 10.0, 0.0) };
-        let p = d.add_push(Push { face: side, inset: 0.0, depth: 3.0, keep: false });
+        let p = d.add_push(Push { face: side, inset: 0.0, depth: 3.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         let (lo, hi) = m.bounds().unwrap();
@@ -9573,7 +9615,7 @@ mod tests {
         let r = d.add_round(5.0, false, vec![EdgeRef { faces: [tag(b, 2), tag(b, 4)], at: DVec3::new(0.0, 20.0, 15.0) }]);
         let m1 = build(&d, true, false, &[], &mut Cache::default());
         let fl = m1.faces.iter().find(|f| f.tag.map(|t| t.feature) == Some(r)).unwrap();
-        let p = d.add_push(Push { face: FaceRef { tag: tag(r, 0), at: DVec3::from_array(fl.point) }, inset: 0.0, depth: 1.0, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(r, 0), at: DVec3::from_array(fl.point) }, inset: 0.0, depth: 1.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: p, sub: 1 }) && f.kind == SurfKind::Cylinder), "{:?}", m.faces.iter().map(|f| (f.tag, f.kind)).collect::<Vec<_>>());
@@ -9699,7 +9741,7 @@ mod tests {
         d.add(Op::Carve, Prim::Cylinder { radius: 5.0, height: 30.0 }, DVec3::new(-8.0, -5.0, 0.0), DQuat::IDENTITY);
         let e = EdgeRef { faces: [tag(b, 2), tag(b, 4)], at: DVec3::new(0.0, 20.0, 15.0) };
         d.add_round(3.0, false, vec![e]);
-        d.add_push(Push { face: FaceRef { tag: tag(b, 2), at: DVec3::new(10.0, 20.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false });
+        d.add_push(Push { face: FaceRef { tag: tag(b, 2), at: DVec3::new(10.0, 20.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
         d.add(Op::Add, Prim::Box { x: 5.0, y: 5.0, z: 5.0 }, DVec3::new(100.0, 0.0, 0.0), DQuat::IDENTITY);
         assert!(d.settle_objects(None));
         let o = d.object_of(b).unwrap();
@@ -9771,7 +9813,7 @@ mod tests {
         assert_eq!(planes, 6, "{:?}", m0.faces.iter().map(|f| (f.tag, f.kind)).collect::<Vec<_>>());
         // a hole after it, through the stretched block (now 10 high)
         let h = d.add(Op::Carve, Prim::Cylinder { radius: 4.0, height: 20.0 }, DVec3::new(-10.0, -5.0, 0.0), DQuat::IDENTITY);
-        let ins = d.add_push(Push { face: FaceRef { tag: tag(b, 2), at: DVec3::new(15.0, 10.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false });
+        let ins = d.add_push(Push { face: FaceRef { tag: tag(b, 2), at: DVec3::new(15.0, 10.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
         assert!(d.settle_objects(None) || d.object_of(h) == Some(o));
         assert_eq!(d.object_of(h), Some(o));
         let m1 = build(&d, true, false, &[], &mut cache);
@@ -9811,7 +9853,7 @@ mod tests {
         let mut d = Doc::default();
         let c = d.add(Op::Add, Prim::Cylinder { radius: 10.0, height: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
         let side = FaceRef { tag: tag(c, 0), at: DVec3::new(10.0, 10.0, 0.0) };
-        let p = d.add_push(Push { face: side, inset: 2.0, depth: 0.0, keep: false });
+        let p = d.add_push(Push { face: side, inset: 2.0, depth: 0.0, keep: false, draft: 0.0 });
         let mut cache = Cache::default();
         fn mine(m: &Model, p: FeatureId, sub: u16) -> Vec<&crate::model::Face> {
             m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: p, sub })).collect()
@@ -9835,7 +9877,7 @@ mod tests {
         let mut d = Doc::default();
         d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
         let boss = d.add(Op::Add, Prim::Cylinder { radius: 7.0, height: 10.0 }, DVec3::new(10.0, 20.0, 0.0), DQuat::IDENTITY);
-        let p = d.add_push(Push { face: FaceRef { tag: tag(boss, 0), at: DVec3::new(10.0, 25.0, 7.0) }, inset: 2.0, depth: 1.0, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(boss, 0), at: DVec3::new(10.0, 25.0, 7.0) }, inset: 2.0, depth: 1.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert!(mine(&m, p, 1).iter().any(|f| f.kind == SurfKind::Cylinder && (f.radius - 8.0).abs() < 1e-3));
@@ -9847,7 +9889,7 @@ mod tests {
         let m1 = build(&d, true, false, &[], &mut Cache::default());
         assert!(m1.errors.is_empty(), "{:?}", m1.errors);
         let fl = m1.faces.iter().find(|f| f.tag.map(|t| t.feature) == Some(r)).unwrap();
-        let p = d.add_push(Push { face: FaceRef { tag: tag(r, 0), at: DVec3::from_array(fl.point) }, inset: 0.5, depth: 0.5, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(r, 0), at: DVec3::from_array(fl.point) }, inset: 0.5, depth: 0.5, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert!(!mine(&m, p, 1).is_empty());
@@ -9859,7 +9901,7 @@ mod tests {
         let r = d.add_round(5.0, false, vec![EdgeRef { faces: [tag(b, 2), tag(b, 4)], at: DVec3::new(0.0, 20.0, 15.0) }]);
         let m1 = build(&d, true, false, &[], &mut Cache::default());
         let fl = m1.faces.iter().find(|f| f.tag.map(|t| t.feature) == Some(r)).unwrap();
-        let p = d.add_push(Push { face: FaceRef { tag: tag(r, 0), at: DVec3::from_array(fl.point) }, inset: 1.0, depth: 0.0, keep: false });
+        let p = d.add_push(Push { face: FaceRef { tag: tag(r, 0), at: DVec3::from_array(fl.point) }, inset: 1.0, depth: 0.0, keep: false, draft: 0.0 });
         let mine = |m: &Model, sub: u16| m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: p, sub })).count();
         let mut cache = Cache::default();
         let m = build(&d, true, false, &[], &mut cache);
@@ -9892,7 +9934,7 @@ mod tests {
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
         d.add(Op::Carve, Prim::Cylinder { radius: 5.0, height: 30.0 }, DVec3::new(0.0, -5.0, 0.0), DQuat::IDENTITY);
         let top = FaceRef { tag: tag(b, 2), at: DVec3::new(12.0, 20.0, 8.0) };
-        let p = d.add_push(Push { face: top, inset: 3.0, depth: 0.0, keep: false });
+        let p = d.add_push(Push { face: top, inset: 3.0, depth: 0.0, keep: false, draft: 0.0 });
         assert_eq!(d.feature(p).unwrap().kind_label(), "Inset");
         let mut cache = Cache::default();
         let mine = |m: &Model, sub: u16| m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: p, sub })).count();
@@ -9950,7 +9992,7 @@ mod tests {
         assert!(l > 0.0 && l < 20.0, "{l}");
         // a round face (the hole's wall): moved along its normals; an inset
         // on it too since 23 nov. (its outline moved in on its surface)
-        d.feature_mut(p).unwrap().push = Some(Push { face: FaceRef { tag: tag(2, 0), at: DVec3::new(5.0, 10.0, 0.0) }, inset: 0.0, depth: 1.0, keep: false });
+        d.feature_mut(p).unwrap().push = Some(Push { face: FaceRef { tag: tag(2, 0), at: DVec3::new(5.0, 10.0, 0.0) }, inset: 0.0, depth: 1.0, keep: false, draft: 0.0 });
         let m = build(&d, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         d.feature_mut(p).unwrap().push.as_mut().unwrap().inset = 1.0;
@@ -10069,7 +10111,7 @@ mod tests {
         let mut d = Doc::default();
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
         let top = FaceRef { tag: FaceTag { feature: b, sub: 2 }.pack(), at: DVec3::new(0.0, 20.0, 0.0) };
-        let p = d.add_push(Push { face: top, inset: 5.0, depth: -8.0, keep: false });
+        let p = d.add_push(Push { face: top, inset: 5.0, depth: -8.0, keep: false, draft: 0.0 });
         let mut cache = Cache::default();
         let m = build(&d, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
@@ -10087,6 +10129,109 @@ mod tests {
         let m = build(&d, true, false, &[], &mut cache);
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert!((mesh_volume(&m) - (v0 + 30.0 * 30.0 * 6.0)).abs() < 1.0);
+    }
+
+    #[test]
+    fn drafts_variable_fillets_and_chamfers_of_two_distances() {
+        // Romain's list of 18 Dec.: a draft on an extrusion, a fillet whose
+        // radius varies along its edge, a chamfer of two distances
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let tag = |sub: u16| FaceTag { feature: b, sub }.pack();
+        let top = FaceRef { tag: tag(2), at: DVec3::new(0.0, 20.0, 0.0) };
+        let p = d.add_push(Push { face: top, inset: 5.0, depth: 6.0, keep: false, draft: 10.0 });
+        let mut cache = Cache::default();
+        let v0 = 40.0 * 20.0 * 40.0;
+        // a frustum of a square base `a`, `h` high, its sides leaning `deg`
+        let frustum = |a: f64, h: f64, deg: f64| {
+            let s = a - 2.0 * h * deg.to_radians().tan();
+            h / 3.0 * (a * a + s * s + a * s)
+        };
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v = mesh_volume(&m);
+        assert!((v - (v0 + frustum(30.0, 6.0, 10.0))).abs() < 1.0, "a boss drafted 10°: {v}");
+        // its end keeps its tag, narrower
+        let end: Vec<[f32; 3]> = m.triangles.iter().enumerate().filter(|(i, _)| m.faces[m.tri_face[*i] as usize].tag == Some(FaceTag { feature: p, sub: 1 })).flat_map(|(_, t)| t.iter().map(|&k| m.positions[k as usize])).collect();
+        let half = 15.0 - 6.0 * 10f64.to_radians().tan();
+        assert!(!end.is_empty() && end.iter().all(|q| (q[1] - 26.0).abs() < 1e-3 && q[0].abs() < half as f32 + 1e-3), "its end at 26, {half} across");
+        // a pocket drafted in, then a hole through it, tapering
+        d.feature_mut(p).unwrap().push.as_mut().unwrap().depth = -8.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v = mesh_volume(&m);
+        assert!((v - (v0 - frustum(30.0, 8.0, 10.0))).abs() < 1.0, "a pocket drafted 10°: {v}");
+        {
+            let q = d.feature_mut(p).unwrap().push.as_mut().unwrap();
+            q.depth = -30.0;
+            q.draft = 5.0;
+        }
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v = mesh_volume(&m);
+        assert!((v - (v0 - frustum(30.0, 20.0, 5.0))).abs() < 1.0, "a hole drafted 5°: {v}");
+        // leaning out (< 0): wider at its end
+        {
+            let q = d.feature_mut(p).unwrap().push.as_mut().unwrap();
+            q.depth = 6.0;
+            q.draft = -10.0;
+        }
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!(mesh_volume(&m) > v0 + 30.0 * 30.0 * 6.0 + 1.0);
+        d.remove(&[p]);
+        // the top front edge: 1 mm at −X going to 4 mm at +X
+        let edge = EdgeRef { faces: [tag(2), tag(4)], at: DVec3::new(0.0, 20.0, 20.0) };
+        let f = d.add_round(1.0, false, vec![edge.clone()]);
+        let solo = |d: &Doc, cache: &mut Cache| {
+            let m = build(d, true, false, &[], cache);
+            assert!(m.errors.is_empty(), "{:?}", m.errors);
+            m
+        };
+        let (small, big) = {
+            let a = mesh_volume(&solo(&d, &mut cache));
+            d.feature_mut(f).unwrap().round.as_mut().unwrap().size = 4.0;
+            let z = mesh_volume(&solo(&d, &mut cache));
+            (a, z)
+        };
+        {
+            let r = d.feature_mut(f).unwrap().round.as_mut().unwrap();
+            r.size = 1.0;
+            r.size2 = 4.0;
+            r.from = Some(DVec3::new(-20.0, 20.0, 20.0));
+        }
+        let m = solo(&d, &mut cache);
+        let v = mesh_volume(&m);
+        assert!(v < small - 1.0 && v > big + 1.0, "{v} between {big} and {small}");
+        // the front face's top: 19 at −X, 16 at +X
+        let front_top = |m: &Model, x: f32| m.positions.iter().filter(|q| (q[2] - 20.0).abs() < 1e-4 && (q[0] - x).abs() < 1e-3).map(|q| q[1]).fold(f32::MIN, f32::max);
+        assert!((front_top(&m, -20.0) - 19.0).abs() < 1e-3 && (front_top(&m, 20.0) - 16.0).abs() < 1e-3);
+        d.feature_mut(f).unwrap().round.as_mut().unwrap().from = Some(DVec3::new(20.0, 20.0, 20.0));
+        let m = solo(&d, &mut cache);
+        assert!((front_top(&m, 20.0) - 19.0).abs() < 1e-3 && (front_top(&m, -20.0) - 16.0).abs() < 1e-3, "turned round");
+        // scaled with its Object: both sizes and its start
+        let sim = Sim { t: DVec3::new(5.0, 0.0, 0.0), q: DQuat::IDENTITY, s: 2.0 };
+        let g = d.feature(f).unwrap().similar_by(&sim);
+        let r = g.round.as_ref().unwrap();
+        assert_eq!((r.size, r.size2, r.from), (2.0, 8.0, Some(DVec3::new(45.0, 40.0, 40.0))));
+        // a chamfer: 1 on the top, 4 down the front; flipped the other way
+        {
+            let r = d.feature_mut(f).unwrap().round.as_mut().unwrap();
+            r.chamfer = true;
+            r.from = None;
+        }
+        let m = solo(&d, &mut cache);
+        assert!((mesh_volume(&m) - (v0 - 80.0)).abs() < 0.5);
+        assert!((front_top(&m, -20.0) - 16.0).abs() < 1e-3, "4 down the front {}", front_top(&m, -20.0));
+        d.feature_mut(f).unwrap().round.as_mut().unwrap().flip = true;
+        let m = solo(&d, &mut cache);
+        assert!((front_top(&m, -20.0) - 19.0).abs() < 1e-3, "1 down the front");
+        // saved and read again; one size: written as before
+        let back: Doc = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert_eq!(back.feature(f).unwrap().round, d.feature(f).unwrap().round);
+        let plain = Round { size: 1.0, chamfer: false, edges: vec![edge], blend: true, tension: 0.0, only: false, images: 0, size2: 0.0, from: None, flip: false };
+        let txt = serde_json::to_string(&plain).unwrap();
+        assert!(!txt.contains("size2") && !txt.contains("from") && !txt.contains("flip"));
     }
 
     #[test]

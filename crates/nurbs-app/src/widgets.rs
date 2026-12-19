@@ -255,6 +255,11 @@ pub fn value_field(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32
         let (esc, enter) = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
         if te.lost_focus() || enter {
             ui.data_mut(|d| d.remove::<String>(edit_key));
+            // the Enter that kept the value is the field's: the view's keys
+            // (Enter: what an operation made picked) no longer see it
+            if enter {
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            }
             if !esc {
                 let t = text.trim().trim_end_matches(suffix).trim().replace(',', ".");
                 if let Ok(x) = t.parse::<f64>() {
@@ -305,6 +310,8 @@ pub fn value_field(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32
 /// (label and field on its first 24 points, the slider on its last 22),
 /// with its label: `Id::new((SLIDER_ROW, label.to_string()))`.
 pub const SLIDER_ROW: &str = "slider-row";
+/// Each `toggle_row`'s switch rect, by its label: `Id::new((TOGGLE_ROW, label.to_string()))`.
+pub const TOGGLE_ROW: &str = "toggle-row";
 
 /// label · slider · value. Returns (changed, gesture started).
 pub fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, suffix: &str) -> (bool, bool) {
@@ -396,6 +403,8 @@ pub fn toggle_row(ui: &mut Ui, label: &str, on: bool) -> bool {
         let (lr, _) = ui.allocate_exact_size(vec2(ui.available_width() - tw - ui.spacing().item_spacing.x, row - 4.0), Sense::hover());
         ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, label, regular(if DESK { 12.5 } else { 13.0 }), LABEL());
         let (r, resp) = ui.allocate_exact_size(vec2(tw, th), Sense::click());
+        // (its switch's rect by its label, as `SLIDER_ROW`'s)
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new((TOGGLE_ROW, label.to_string())), r));
         let p = ui.painter();
         p.rect_filled(r, th * 0.5, if on { accent() } else { RAISED() });
         let knob = if on { r.right_center() - vec2(th * 0.5, 0.0) } else { r.left_center() + vec2(th * 0.5, 0.0) };

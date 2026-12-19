@@ -7980,7 +7980,7 @@ fn round_card(ui: &mut Ui, st: &mut AppState) {
         }
     }
     // the fillet's tension (straight fillets between flat ends)
-    if let (Some(r), Some(id)) = (existing.as_ref().filter(|r| !r.chamfer), st.selected_round().map(|f| f.id)) {
+    if let (Some(r), Some(id)) = (existing.as_ref().filter(|r| !r.chamfer && !r.two_sizes()), st.selected_round().map(|f| f.id)) {
         ui.add_space(2.0);
         if let Some((t, start)) = tension_rows(ui, r.tension, nurbs_kernel::doc::circle_rho(std::f64::consts::FRAC_PI_2)) {
             st.set_round_tension(id, t, start || t == 0.0);
@@ -7989,8 +7989,33 @@ fn round_card(ui: &mut Ui, st: &mut AppState) {
             }
         }
     }
+    // a second size (Romain's list of 18 Dec.): a fillet's radius at the
+    // far end of its run, a chamfer's distance on the other face
+    if let (Some(r), Some(id)) = (existing.as_ref(), st.selected_round().map(|f| f.id)) {
+        ui.add_space(2.0);
+        let two = r.two_sizes();
+        let (label, hint) = if r.chamfer { ("Two distances", "A second distance on the edges' other face") } else { ("Variable radius", "The radius goes from its size at one end of the run to a second one at the other") };
+        let _ = hint;
+        if toggle_row(ui, label, two) {
+            st.set_round_size2(id, if two { 0.0 } else { (r.size * 2.0).max(0.1) }, true);
+            st.end_live();
+        }
+        if two {
+            let mut v = r.size2 as f32;
+            let (ch, start) = slider_row(ui, if r.chamfer { "Distance 2" } else { "End radius" }, &mut v, 0.01..=max.max(r.size2.ceil() as f32), 0.1, "mm");
+            if ch {
+                st.set_round_size2(id, (v as f64).max(0.01), start || !st.is_live());
+            }
+            let swap = if r.chamfer { "Swap the faces" } else { "Swap the ends" };
+            let b = secondary_btn(ui, swap, ui.available_width());
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("round-swap"), b.rect));
+            if b.on_hover_text(if r.chamfer { "Each distance on the other face" } else { "The start radius at the other end" }).clicked() {
+                st.swap_round_sizes(id);
+            }
+        }
+    }
     // fillets made one after the other meet in one rounded corner
-    if let Some(r) = existing.as_ref().filter(|r| !r.chamfer && !r.only) {
+    if let Some(r) = existing.as_ref().filter(|r| !r.chamfer && !r.only && !r.two_sizes()) {
         ui.add_space(2.0);
         if toggle_row(ui, "Blend corners", r.blend) {
             st.set_blend(!r.blend);
@@ -8071,6 +8096,16 @@ fn push_card(ui: &mut Ui, st: &mut AppState) {
     let (ch, start) = slider_row(ui, "Depth", &mut depth, -span..=span, 0.1, "mm");
     if ch {
         st.set_push(p.inset, depth as f64, start || !st.is_live());
+    }
+    // a draft (Romain's list of 18 Dec.): the sides lean in as they go,
+    // out or in (< 0: out); flat faces only
+    let flat = st.selected_push().is_some_and(|f| st.push_face_flat(f.id));
+    if p.depth.abs() > 1e-6 && flat {
+        let mut draft = p.draft as f32;
+        let (ch, start) = slider_row(ui, "Draft", &mut draft, -30.0..=30.0, 0.5, "°");
+        if ch {
+            st.set_push_draft(draft as f64, start || !st.is_live());
+        }
     }
     // the base line kept (Maya's polygon Extrude), out only
     if p.depth > 1e-6 && p.inset <= 0.0 {

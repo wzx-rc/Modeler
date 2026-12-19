@@ -905,7 +905,7 @@ impl AppState {
         self.edit("Inset", |d| {
             for r in &refs {
                 let name = d.fresh_name("Inset");
-                let id = d.add_push(Push { face: r.clone(), inset: DEFAULT_INSET, depth: 0.0, keep: false });
+                let id = d.add_push(Push { face: r.clone(), inset: DEFAULT_INSET, depth: 0.0, keep: false, draft: 0.0 });
                 if let Some(f) = d.feature_mut(id) {
                     f.name = name;
                 }
@@ -967,9 +967,9 @@ impl AppState {
         let mut id = 0;
         let mut others = vec![];
         self.live(|d| {
-            id = d.add_push(Push { face: FaceRef { tag: r.tag, at: origin }, inset: 0.0, depth: 0.0, keep: true });
+            id = d.add_push(Push { face: FaceRef { tag: r.tag, at: origin }, inset: 0.0, depth: 0.0, keep: true, draft: 0.0 });
             for m in &more {
-                others.push(d.add_push(Push { face: m.clone(), inset: 0.0, depth: 0.0, keep: true }));
+                others.push(d.add_push(Push { face: m.clone(), inset: 0.0, depth: 0.0, keep: true, draft: 0.0 }));
             }
         });
         let (ro, rd) = self.ray(p);
@@ -1895,10 +1895,10 @@ impl AppState {
                     let mut id = 0;
                     let mut others = vec![];
                     self.live(|d| {
-                        id = d.add_push(Push { face: FaceRef { tag: r.tag, at: origin }, inset: 0.1, depth: 0.0, keep: false });
+                        id = d.add_push(Push { face: FaceRef { tag: r.tag, at: origin }, inset: 0.1, depth: 0.0, keep: false, draft: 0.0 });
                         for m in &more {
                             let name = d.fresh_name("Inset");
-                            let o = d.add_push(Push { face: m.clone(), inset: 0.1, depth: 0.0, keep: false });
+                            let o = d.add_push(Push { face: m.clone(), inset: 0.1, depth: 0.0, keep: false, draft: 0.0 });
                             if let Some(f) = d.feature_mut(o) {
                                 f.name = name;
                             }
@@ -2302,6 +2302,94 @@ impl AppState {
                 r.tension = t;
             }
         });
+    }
+
+    /// The draft of the selected extrusions (degrees; < 0 leaning out),
+    /// one undo step per slider drag.
+    pub fn set_push_draft(&mut self, deg: f64, start: bool) {
+        let ids = self.selected_pushes();
+        if start || !self.is_live() {
+            self.end_live();
+            self.begin_live("Draft");
+        }
+        let deg = deg.clamp(-80.0, 80.0);
+        self.live(|d| {
+            for &id in &ids {
+                if let Some(p) = d.feature_mut(id).and_then(|f| f.push.as_mut()) {
+                    p.draft = deg;
+                }
+            }
+        });
+    }
+
+    /// An extrusion of a flat face (its end flat), what a draft works on.
+    pub fn push_face_flat(&self, id: FeatureId) -> bool {
+        let Some(m) = self.model.as_ref() else { return true };
+        let ends: Vec<_> = m.faces.iter().filter(|f| f.tag.is_some_and(|t| t.feature == id && t.sub == 1)).collect();
+        ends.is_empty() || ends.iter().all(|f| f.kind == SurfKind::Plane)
+    }
+
+    /// A fillet's or chamfer's second size (Romain's list of 18 Dec.; 0:
+    /// one size again): a fillet's radius at the far end of its run, from
+    /// its size at the start (`Round.from`, put at one end of it the first
+    /// time), a chamfer's distance on its edges' other face.
+    pub fn set_round_size2(&mut self, id: FeatureId, v: f64, start: bool) {
+        let ends = self.round_ends(id);
+        if start || !self.is_live() {
+            self.end_live();
+            self.begin_live(if v > 0.0 { "Second size" } else { "One size" });
+        }
+        self.live(|d| {
+            if let Some(r) = d.feature_mut(id).and_then(|f| f.round.as_mut()) {
+                r.size2 = v.max(0.0);
+                if v > 0.0 && !r.chamfer && r.from.is_none() {
+                    r.from = ends.map(|e| e.0);
+                }
+            }
+        });
+    }
+
+    /// A fillet of two sizes turned round (its start at the other end of
+    /// its run), a chamfer's two distances swapped between its faces.
+    pub fn swap_round_sizes(&mut self, id: FeatureId) {
+        let ends = self.round_ends(id);
+        self.edit("Swap the sizes", |d| {
+            if let Some(r) = d.feature_mut(id).and_then(|f| f.round.as_mut()) {
+                if r.chamfer {
+                    r.flip = !r.flip;
+                } else if let Some((a, b)) = ends {
+                    let cur = r.from.unwrap_or(a);
+                    r.from = Some(if cur.distance(a) <= cur.distance(b) { b } else { a });
+                }
+            }
+        });
+    }
+
+    /// The two ends of a fillet's run as built: its faces' points at both
+    /// ends of their longest spread (a straight or gently curved run).
+    pub fn round_ends(&self, id: FeatureId) -> Option<(DVec3, DVec3)> {
+        let m = self.model.as_ref()?;
+        let pts: Vec<DVec3> = m
+            .triangles
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| m.faces.get(m.tri_face[*i] as usize).and_then(|f| f.tag).is_some_and(|t| t.feature == id))
+            .flat_map(|(_, t)| t.iter().map(|&k| Vec3::from_array(m.positions[k as usize]).as_dvec3()))
+            .collect();
+        if pts.len() < 3 {
+            return None;
+        }
+        let c = pts.iter().copied().sum::<DVec3>() / pts.len() as f64;
+        // the main axis of the points (a few steps of the power method)
+        let mut axis = pts.iter().map(|p| *p - c).max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))?.normalize_or_zero();
+        for _ in 0..12 {
+            let next = pts.iter().map(|p| (*p - c) * (*p - c).dot(axis)).sum::<DVec3>();
+            axis = next.try_normalize()?;
+        }
+        let along = |p: &DVec3| (*p - c).dot(axis);
+        let lo = pts.iter().min_by(|a, b| along(a).total_cmp(&along(b)))?;
+        let hi = pts.iter().max_by(|a, b| along(a).total_cmp(&along(b)))?;
+        Some((*lo, *hi))
     }
 
     /// Sketch corners' tension (0: circular).

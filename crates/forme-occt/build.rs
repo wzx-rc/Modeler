@@ -6,7 +6,7 @@ use std::path::PathBuf;
 /// OpenCascade toolkits used by forme_occt.cpp, dependents first (static
 /// linking order). The first ones are the STEP writer's (names, colours).
 const LIBS: &[&str] = &[
-    "TKDESTEP", "TKXCAF", "TKVCAF", "TKV3d", "TKService", "TKHLR", "TKCAF", "TKLCAF", "TKCDF", "TKXSBase", "TKDE", "TKOffset", "TKFillet", "TKBool", "TKBO", "TKPrim", "TKShHealing", "TKMesh", "TKTopAlgo", "TKGeomAlgo", "TKBRep", "TKGeomBase", "TKG3d", "TKG2d", "TKMath", "TKernel",
+    "TKDESTEP", "TKXCAF", "TKVCAF", "TKV3d", "TKService", "TKHLR", "TKCAF", "TKLCAF", "TKCDF", "TKXSBase", "TKDE", "TKFeat", "TKOffset", "TKFillet", "TKBool", "TKBO", "TKPrim", "TKShHealing", "TKMesh", "TKTopAlgo", "TKGeomAlgo", "TKBRep", "TKGeomBase", "TKG3d", "TKG2d", "TKMath", "TKernel",
 ];
 
 fn occt_root() -> PathBuf {

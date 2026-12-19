@@ -970,7 +970,7 @@ fn object(h: &mut Harness) {
     timed(h, &mut log, "Array line x5 (vent)", |d| {
         d.add_array(nurbs_kernel::Array { sources: vec![vent], kind: nurbs_kernel::ArrayKind::Line, count: 5, step: DVec3::new(6.0, 0.0, 0.0), count2: 1, step2: DVec3::ZERO, axis: 1, centre: DVec3::ZERO, angle: 360.0 })
     });
-    timed(h, &mut log, "Inset camera top 2, -1", |d| d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: cam, sub: 2 }.pack(), at: DVec3::new(0.0, 16.0, 40.0) }, inset: 2.0, depth: -1.0, keep: false }));
+    timed(h, &mut log, "Inset camera top 2, -1", |d| d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: cam, sub: 2 }.pack(), at: DVec3::new(0.0, 16.0, 40.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 }));
     timed(h, &mut log, "Mirror X", |d| d.add_mirror(nurbs_kernel::Mirror { axis: 0, offset: 0.0, flip: false, single: false }));
     let ant = timed(h, &mut log, "Antenna (cylinder)", |d| named(d, Op::Add, Prim::Cylinder { radius: 1.5, height: 20.0 }, DVec3::new(15.0, 24.0, -12.0), up, "Antenna"));
     let e = edges_between(h, (ant, 0), (ant, 1));
@@ -3673,7 +3673,7 @@ fn main() {
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
         d.add(Op::Carve, Prim::Cylinder { radius: 5.0, height: 30.0 }, DVec3::new(-8.0, -5.0, 0.0), DQuat::IDENTITY);
         d.add_round(3.0, false, vec![EdgeRef { faces: [tg(b, 2), tg(b, 4)], at: DVec3::new(0.0, 20.0, 15.0) }]);
-        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(b, 2), at: DVec3::new(10.0, 20.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false });
+        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(b, 2), at: DVec3::new(10.0, 20.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
         d.add(Op::Add, Prim::Cylinder { radius: 6.0, height: 15.0 }, DVec3::new(60.0, 0.0, 0.0), DQuat::IDENTITY);
         h.reset(d, "Block");
         let mut log: Vec<String> = vec![];
@@ -3789,9 +3789,9 @@ fn main() {
         // an extrusion keeping its base line
         let mut d = Doc::default();
         let bb = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
-        let ins = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(bb, 4), at: DVec3::new(0.0, 10.0, 15.0) }, inset: 5.0, depth: 0.0, keep: false });
-        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: ins, sub: 1 }.pack(), at: DVec3::new(0.0, 10.0, 15.0) }, inset: 0.0, depth: 8.0, keep: true });
-        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(bb, 2), at: DVec3::new(0.0, 20.0, 0.0) }, inset: 0.0, depth: 6.0, keep: true });
+        let ins = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(bb, 4), at: DVec3::new(0.0, 10.0, 15.0) }, inset: 5.0, depth: 0.0, keep: false, draft: 0.0 });
+        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: ins, sub: 1 }.pack(), at: DVec3::new(0.0, 10.0, 15.0) }, inset: 0.0, depth: 8.0, keep: true, draft: 0.0 });
+        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(bb, 2), at: DVec3::new(0.0, 20.0, 0.0) }, inset: 0.0, depth: 6.0, keep: true, draft: 0.0 });
         h.reset(d, "Block");
         eprintln!("  extrusions kept: {} faces, errors {:?}", h.st.model.as_ref().map_or(0, |m| m.faces.len()), h.st.model.as_ref().map(|m| m.errors.clone()));
         h.shot("zero-object-xf-8-keep-line");
@@ -4148,8 +4148,8 @@ fn main() {
         timed(&mut h, &mut log, "Fillet 2 on the 4 top edges", |d| {
             d.add_round(2.0, false, vec![e(top, s(0), DVec3::new(hi.x, hi.y, c.z)), e(top, s(1), DVec3::new(lo.x, hi.y, c.z)), e(top, s(4), DVec3::new(c.x, hi.y, hi.z)), e(top, s(5), DVec3::new(c.x, hi.y, lo.z))])
         });
-        let inset = timed(&mut h, &mut log, "Inset 4 on the top", |d| d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::doc::FaceRef { tag: top, at: DVec3::new(c.x, hi.y, c.z) }, inset: 4.0, depth: 0.0, keep: false }));
-        timed(&mut h, &mut log, "Extrude its inside 3 down", |d| d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::doc::FaceRef { tag: FaceTag { feature: inset, sub: 1 }.pack(), at: DVec3::new(c.x, hi.y, c.z) }, inset: 0.0, depth: -3.0, keep: true }));
+        let inset = timed(&mut h, &mut log, "Inset 4 on the top", |d| d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::doc::FaceRef { tag: top, at: DVec3::new(c.x, hi.y, c.z) }, inset: 4.0, depth: 0.0, keep: false, draft: 0.0 }));
+        timed(&mut h, &mut log, "Extrude its inside 3 down", |d| d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::doc::FaceRef { tag: FaceTag { feature: inset, sub: 1 }.pack(), at: DVec3::new(c.x, hi.y, c.z) }, inset: 0.0, depth: -3.0, keep: true, draft: 0.0 }));
         let hole = timed(&mut h, &mut log, "A hole through it", |d| d.add(Op::Carve, Prim::Cylinder { radius: 2.5, height: 20.0 }, DVec3::new(lo.x + 5.0, -2.0, c.z), DQuat::IDENTITY));
         timed(&mut h, &mut log, "Move its +X face 5 out", |d| {
             let mut t = nurbs_kernel::Tweak::new(vec![nurbs_kernel::Comp::Face(nurbs_kernel::doc::FaceRef { tag: s(0), at: DVec3::new(hi.x, (lo.y + hi.y) * 0.5, c.z) })]).unwrap();
@@ -4337,7 +4337,7 @@ fn main() {
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
         d.add_round(3.0, false, vec![EdgeRef { faces: [tg(b, 2), tg(b, 4)], at: DVec3::new(0.0, 20.0, 15.0) }]);
         d.add(Op::Carve, Prim::Cylinder { radius: 5.0, height: 30.0 }, DVec3::new(-8.0, -5.0, 0.0), DQuat::IDENTITY);
-        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(b, 2), at: DVec3::new(10.0, 20.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false });
+        d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: tg(b, 2), at: DVec3::new(10.0, 20.0, -5.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
         h.reset(d, "Legacy");
         h.st.settings.scale_legacy = true;
         let hot = scale_side(&mut h, Vec3::new(0.0, 20.0, 0.0), Vec3::new(20.0, 10.0, 0.0), Vec3::new(40.0, 10.0, 0.0));
@@ -4741,7 +4741,7 @@ fn main() {
         // History off turned on with an inset made before
         let mut d = Doc::default();
         let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
-        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::doc::FaceRef { tag: FaceTag { feature: b, sub: 2 }.pack(), at: DVec3::new(0.0, 20.0, 0.0) }, inset: 3.0, depth: -4.0, keep: false });
+        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::doc::FaceRef { tag: FaceTag { feature: b, sub: 2 }.pack(), at: DVec3::new(0.0, 20.0, 0.0) }, inset: 3.0, depth: -4.0, keep: false, draft: 0.0 });
         h.reset(d, "Block");
         for _ in 0..3 {
             h.settle();
@@ -4857,7 +4857,7 @@ fn main() {
                 let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
                 for (sub, at) in [(0u16, DVec3::new(20.0, 10.0, 0.0)), (1, DVec3::new(-20.0, 10.0, 0.0)), (2, DVec3::new(0.0, 20.0, 0.0)), (4, DVec3::new(0.0, 10.0, 15.0))] {
                     let face = nurbs_kernel::FaceRef { tag: FaceTag { feature: b, sub }.pack(), at };
-                    d.add_push(nurbs_kernel::Push { face, inset: 3.0, depth: 4.0, keep: false });
+                    d.add_push(nurbs_kernel::Push { face, inset: 3.0, depth: 4.0, keep: false, draft: 0.0 });
                 }
                 d
             }
@@ -5199,8 +5199,8 @@ fn main() {
         // from the slot), the top round the boss (the boss crosses its
         // border), a pocket; then one too wide that stops
         let mut d = test_part();
-        let p1 = d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 2 }.pack(), at: DVec3::new(-15.0, 20.0, 10.0) }, inset: 2.0, depth: -2.0, keep: false });
-        let p2 = d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 2 }.pack(), at: DVec3::new(15.0, 20.0, 10.0) }, inset: 2.0, depth: 1.5, keep: false });
+        let p1 = d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 2 }.pack(), at: DVec3::new(-15.0, 20.0, 10.0) }, inset: 2.0, depth: -2.0, keep: false, draft: 0.0 });
+        let p2 = d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 2 }.pack(), at: DVec3::new(15.0, 20.0, 10.0) }, inset: 2.0, depth: 1.5, keep: false, draft: 0.0 });
         h.reset(d, "Insets");
         h.settle();
         eprintln!("  errors {:?}", h.st.model.as_ref().map(|m| m.errors.clone()));
@@ -5241,8 +5241,8 @@ fn main() {
         // second column
         let mut d = test_part();
         d.add_round(2.0, false, vec![EdgeRef { faces: [FaceTag { feature: 1, sub: 2 }.pack(), FaceTag { feature: 1, sub: 4 }.pack()], at: DVec3::new(12.0, 20.0, 15.0) }]);
-        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 4 }.pack(), at: DVec3::new(-12.0, 8.0, 15.0) }, inset: 2.0, depth: -1.0, keep: false });
-        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 3, sub: 1 }.pack(), at: DVec3::new(10.0, 30.0, 0.0) }, inset: 2.0, depth: 2.0, keep: false });
+        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 4 }.pack(), at: DVec3::new(-12.0, 8.0, 15.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
+        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 3, sub: 1 }.pack(), at: DVec3::new(10.0, 30.0, 0.0) }, inset: 2.0, depth: 2.0, keep: false, draft: 0.0 });
         h.reset(d, "Test part");
         h.st.select(Some(1), false);
         h.settle();
@@ -5487,7 +5487,7 @@ fn main() {
             Err(_) => {
                 let mut d = test_part();
                 d.add_round(2.0, false, vec![EdgeRef { faces: [FaceTag { feature: 1, sub: 2 }.pack(), FaceTag { feature: 1, sub: 4 }.pack()], at: DVec3::new(12.0, 20.0, 15.0) }]);
-                d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 4 }.pack(), at: DVec3::new(-12.0, 8.0, 15.0) }, inset: 2.0, depth: -1.0, keep: false });
+                d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 4 }.pack(), at: DVec3::new(-12.0, 8.0, 15.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
                 (d, 1)
             }
         };
@@ -5693,7 +5693,7 @@ fn main() {
                 let mut d = test_part();
                 d.add_round(2.0, false, vec![EdgeRef { faces: [FaceTag { feature: 1, sub: 2 }.pack(), FaceTag { feature: 1, sub: 4 }.pack()], at: DVec3::new(12.0, 20.0, 15.0) }]);
                 d.add_round(1.0, false, vec![EdgeRef { faces: [FaceTag { feature: 3, sub: 0 }.pack(), FaceTag { feature: 3, sub: 1 }.pack()], at: DVec3::new(17.0, 30.0, 0.0) }]);
-                d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 3, sub: 1 }.pack(), at: DVec3::new(10.0, 30.0, 0.0) }, inset: 2.0, depth: 2.0, keep: false });
+                d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 3, sub: 1 }.pack(), at: DVec3::new(10.0, 30.0, 0.0) }, inset: 2.0, depth: 2.0, keep: false, draft: 0.0 });
                 // the boss gone, as an old Delete left it
                 d.features.retain(|f| f.id != 3);
                 d
@@ -5724,8 +5724,8 @@ fn main() {
         // the pop-up; the fixed Sub Outliner; the scene's undo history
         let mut d = test_part();
         d.add_round(2.0, false, vec![EdgeRef { faces: [FaceTag { feature: 1, sub: 2 }.pack(), FaceTag { feature: 1, sub: 4 }.pack()], at: DVec3::new(12.0, 20.0, 15.0) }]);
-        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 4 }.pack(), at: DVec3::new(-12.0, 8.0, 15.0) }, inset: 2.0, depth: -1.0, keep: false });
-        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 3, sub: 1 }.pack(), at: DVec3::new(10.0, 30.0, 0.0) }, inset: 2.0, depth: 2.0, keep: false });
+        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 4 }.pack(), at: DVec3::new(-12.0, 8.0, 15.0) }, inset: 2.0, depth: -1.0, keep: false, draft: 0.0 });
+        d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 3, sub: 1 }.pack(), at: DVec3::new(10.0, 30.0, 0.0) }, inset: 2.0, depth: 2.0, keep: false, draft: 0.0 });
         h.reset(d, "Test part");
         let cell = |h: &Harness, i: usize| h.ctx.data(|d| d.get_temp::<Pos2>(egui::Id::new(("hist-cell", i)))).expect("cell drawn");
         let row = |h: &Harness, id: u64| h.ctx.data(|d| d.get_temp::<Pos2>(egui::Id::new(("row", id)))).expect("row drawn");
@@ -5778,7 +5778,7 @@ fn main() {
         h.st.set_marker(1, 1);
         h.settle();
         h.st.edit("Inset", |d| {
-            d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 0 }.pack(), at: DVec3::new(20.0, 10.0, 0.0) }, inset: 3.0, depth: -1.0, keep: false });
+            d.add_push(nurbs_kernel::doc::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: 1, sub: 0 }.pack(), at: DVec3::new(20.0, 10.0, 0.0) }, inset: 3.0, depth: -1.0, keep: false, draft: 0.0 });
         });
         h.settle();
         eprintln!("  order {:?}", h.st.doc.features.iter().map(|f| format!("{}{}", f.name, if f.suspended { " (out)" } else { "" })).collect::<Vec<_>>());
@@ -7448,7 +7448,7 @@ fn main() {
         h.settle();
         let at = h.st.model.as_ref().unwrap().faces.iter().find(|f| f.tag.map(|t| t.feature) == Some(r)).map(|f| DVec3::from_array(f.point)).unwrap();
         let mut p = 0;
-        h.st.edit("Inset", |d| p = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: r, sub: 0 }.pack(), at }, inset: 1.0, depth: -1.0, keep: false }));
+        h.st.edit("Inset", |d| p = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: r, sub: 0 }.pack(), at }, inset: 1.0, depth: -1.0, keep: false, draft: 0.0 }));
         h.st.selection = vec![p];
         h.settle();
         eprintln!("  fillet face {:?} errors {:?}", ex(&h), h.st.model.as_ref().map(|m| m.errors.clone()));
@@ -7456,7 +7456,7 @@ fn main() {
         // the Hole's wall: a groove 1 mm into the block, 3 mm in from its rims
         let hole = h.st.doc.features.iter().find(|f| f.name == "Hole").map(|f| f.id).unwrap();
         let mut q = 0;
-        h.st.edit("Inset", |d| q = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: hole, sub: 0 }.pack(), at: DVec3::new(-10.0, 10.0, 5.0) }, inset: 3.0, depth: -1.0, keep: false }));
+        h.st.edit("Inset", |d| q = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: hole, sub: 0 }.pack(), at: DVec3::new(-10.0, 10.0, 5.0) }, inset: 3.0, depth: -1.0, keep: false, draft: 0.0 }));
         h.st.selection = vec![q];
         h.settle();
         eprintln!("  hole wall {:?} errors {:?}", ex(&h), h.st.model.as_ref().map(|m| m.errors.clone()));
@@ -7497,7 +7497,7 @@ fn main() {
         // the Hole's wall pushed in 2 mm (into the block): a bigger hole
         let hole = h.st.doc.features.iter().find(|f| f.name == "Hole").map(|f| f.id).unwrap();
         let mut q = 0;
-        h.st.edit("Extrude", |d| q = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: hole, sub: 0 }.pack(), at: DVec3::new(-10.0, 10.0, 5.0) }, inset: 0.0, depth: -2.0, keep: false }));
+        h.st.edit("Extrude", |d| q = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: hole, sub: 0 }.pack(), at: DVec3::new(-10.0, 10.0, 5.0) }, inset: 0.0, depth: -2.0, keep: false, draft: 0.0 }));
         h.st.selection = vec![q];
         h.settle();
         eprintln!("  hole wall pushed {:?} errors {:?}", ex(&h), h.st.model.as_ref().map(|m| m.errors.clone()));
@@ -7519,7 +7519,7 @@ fn main() {
         h.settle();
         let at = h.st.model.as_ref().unwrap().faces.iter().find(|f| f.tag.map(|t| t.feature) == Some(r)).map(|f| DVec3::from_array(f.point)).unwrap();
         let mut p = 0;
-        h.st.edit("Extrude", |d| p = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: r, sub: 0 }.pack(), at }, inset: 0.0, depth: 1.5, keep: false }));
+        h.st.edit("Extrude", |d| p = d.add_push(nurbs_kernel::Push { face: nurbs_kernel::FaceRef { tag: FaceTag { feature: r, sub: 0 }.pack(), at }, inset: 0.0, depth: 1.5, keep: false, draft: 0.0 }));
         h.st.selection = vec![p];
         h.settle();
         eprintln!("  fillet face pulled {:?} errors {:?}", ex(&h), h.st.model.as_ref().map(|m| m.errors.clone()));
@@ -9950,7 +9950,7 @@ fn main() {
         h.settle();
         h.st.select(None, false);
         let mut push = 0;
-        h.st.edit("Extrude", |d| push = d.add_push(Push { face: FaceRef { tag: tag(blk, 1), at: DVec3::new(10.0, 15.0, 0.0) }, inset: 4.0, depth: 6.0, keep: false }));
+        h.st.edit("Extrude", |d| push = d.add_push(Push { face: FaceRef { tag: tag(blk, 1), at: DVec3::new(10.0, 15.0, 0.0) }, inset: 4.0, depth: 6.0, keep: false, draft: 0.0 }));
         h.settle();
         eprintln!("  toast {:?}, after mirror {}, errors {:?}", h.st.toast.as_ref().map(|t| t.text.clone()), h.st.after_mirror(push), errors(&h));
         h.st.selection = vec![push];
@@ -9970,7 +9970,7 @@ fn main() {
         h.settle();
         eprintln!("  mirror single: {:?}, x {:?}, errors {:?}", h.st.doc.feature(mir).and_then(|f| f.mirror).map(|m| m.single), vol(&h), errors(&h));
         let mut p2 = 0;
-        h.st.edit("Extrude", |d| p2 = d.add_push(Push { face: FaceRef { tag: tag(blk, 4), at: DVec3::new(20.0, 15.0, 10.0) }, inset: 3.0, depth: 4.0, keep: false }));
+        h.st.edit("Extrude", |d| p2 = d.add_push(Push { face: FaceRef { tag: tag(blk, 4), at: DVec3::new(20.0, 15.0, 10.0) }, inset: 3.0, depth: 4.0, keep: false, draft: 0.0 }));
         h.settle();
         eprintln!("  second extrude: toast {:?}, z {:?}", h.st.toast.as_ref().map(|t| t.text.clone()), h.st.model.as_ref().and_then(|m| m.bounds()).map(|(lo, hi)| (lo[2], hi[2])));
         let _ = p2;
@@ -9984,7 +9984,7 @@ fn main() {
         let blk = d.add(Op::Add, Prim::Box { x: 30.0, y: 30.0, z: 30.0 }, DVec3::new(0.0, 0.0, 0.0), DQuat::IDENTITY);
         d.feature_mut(blk).unwrap().name = "Block".into();
         d.add_round(4.0, false, vec![EdgeRef { faces: [tag(blk, 0), tag(blk, 3)], at: DVec3::new(15.0, 0.0, 0.0) }]);
-        let ins = d.add_push(Push { face: FaceRef { tag: tag(blk, 0), at: DVec3::new(15.0, 15.0, 0.0) }, inset: 3.0, depth: 0.0, keep: false });
+        let ins = d.add_push(Push { face: FaceRef { tag: tag(blk, 0), at: DVec3::new(15.0, 15.0, 0.0) }, inset: 3.0, depth: 0.0, keep: false, draft: 0.0 });
         h.reset(d, "Move inset face");
         h.st.camera.yaw += 0.8;
         h.settle();
@@ -10090,7 +10090,7 @@ fn main() {
         let h0 = d.add(Op::Carve, Prim::Cylinder { radius: 4.0, height: 24.0 }, w(DVec3::new(14.0, -4.0, 0.0)), q);
         d.feature_mut(h0).unwrap().name = "Hole".into();
         d.add_round(3.0, false, vec![EdgeRef { faces: [tag(b, 0), tag(b, 2)], at: w(DVec3::new(25.0, 16.0, 0.0)) }]);
-        d.add_push(Push { face: FaceRef { tag: tag(b, 4), at: w(DVec3::new(15.0, 8.0, 12.0)) }, inset: 3.0, depth: -2.0, keep: false });
+        d.add_push(Push { face: FaceRef { tag: tag(b, 4), at: w(DVec3::new(15.0, 8.0, 12.0)) }, inset: 3.0, depth: -2.0, keep: false, draft: 0.0 });
         h.reset(d, "Symmetry");
         h.st.settings.mirror_bar = true;
         h.st.settings.mirror_plane = true;
@@ -10146,7 +10146,7 @@ fn main() {
         let h0 = d.add(Op::Carve, Prim::Cylinder { radius: 3.5, height: 8.0 }, w(DVec3::new(15.0, 12.0, 10.0)), q);
         d.feature_mut(h0).unwrap().name = "Pocket".into();
         d.add_round(3.0, false, vec![EdgeRef { faces: [tag(b, 0), tag(b, 4)], at: w(DVec3::new(25.0, 8.0, 18.0)) }]);
-        d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: w(DVec3::new(25.0, 8.0, 6.0)) }, inset: 2.5, depth: -2.0, keep: false });
+        d.add_push(Push { face: FaceRef { tag: tag(b, 0), at: w(DVec3::new(25.0, 8.0, 6.0)) }, inset: 2.5, depth: -2.0, keep: false, draft: 0.0 });
         h.reset(d, "Symmetry axes");
         h.st.settings.mirror_bar = true;
         h.st.settings.mirror_plane = true;
@@ -10613,7 +10613,7 @@ fn main() {
         eprintln!("  on: {} mirrors, state {:?}", h.st.scene_mirror_ids().len(), h.st.mirror_state());
         h.shot("zero-mirror-bar-2-on-leg");
         let mut push = 0;
-        h.st.edit("Extrude", |d| push = d.add_push(Push { face: FaceRef { tag: tag(leg, 4), at: DVec3::new(20.0, 15.0, 10.0) }, inset: 4.0, depth: 5.0, keep: false }));
+        h.st.edit("Extrude", |d| push = d.add_push(Push { face: FaceRef { tag: tag(leg, 4), at: DVec3::new(20.0, 15.0, 10.0) }, inset: 4.0, depth: 5.0, keep: false, draft: 0.0 }));
         h.settle();
         h.st.selection = vec![push];
         h.steps(3);
@@ -11171,6 +11171,141 @@ fn main() {
         let json = serde_json::to_string(&h.st.doc).unwrap();
         let back: Doc = serde_json::from_str(&json).unwrap();
         eprintln!("  written and read again: {}", ok(back.feature(t).and_then(|f| f.text.clone()) == h.st.doc.feature(t).and_then(|f| f.text.clone()) && back.feature(c).and_then(|f| f.text.clone()).is_some()));
+    }
+
+    if want("draft") {
+        // A draft on an extrusion, a variable fillet, a chamfer of two
+        // distances (19 Dec., the list of 18 Dec.): a block's top inset 5
+        // and pulled 6 out, its card's Draft typed 10 (the boss narrower at
+        // its end), then pushed 8 in (a pocket narrower at its floor); its
+        // top front edge filleted 1 mm, "Variable radius" switched on and
+        // its End radius typed 5 (1 at one end, 5 at the other), its ends
+        // swapped; made a chamfer: "Two distances", 1 on one face and 4 on
+        // the other, swapped; Ctrl + Z / Y.
+        use nurbs_kernel::doc::{FaceRef, Push};
+        let mut doc = Doc::default();
+        let b = doc.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        doc.features.last_mut().unwrap().name = "Block".into();
+        let tag = |sub: u16| FaceTag { feature: b, sub }.pack();
+        let p = doc.add_push(Push { face: FaceRef { tag: tag(2), at: DVec3::new(0.0, 20.0, 0.0) }, inset: 5.0, depth: 6.0, keep: false, draft: 0.0 });
+        h.reset(doc, "Draft");
+        h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+        h.st.camera.frame(Vec3::new(-24.0, 0.0, -24.0), Vec3::new(24.0, 28.0, 24.0));
+        h.st.camera.yaw = 0.5;
+        h.st.camera.pitch = 0.45;
+        h.steps(4);
+        h.settle();
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        let volume = |h: &Harness| {
+            h.st.model.as_ref().map_or(0.0, |m| {
+                m.triangles
+                    .iter()
+                    .map(|t| {
+                        let [a, b, c] = t.map(|k| Vec3::from_array(m.positions[k as usize]).as_dvec3());
+                        a.dot(b.cross(c)) / 6.0
+                    })
+                    .sum::<f64>()
+            })
+        };
+        let errs = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        let row = |h: &Harness, label: &str| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::SLIDER_ROW, label.to_string()))));
+        let switch = |h: &Harness, label: &str| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::TOGGLE_ROW, label.to_string()))));
+        let type_in = |h: &mut Harness, label: &str, v: &str| -> bool {
+            let Some(r) = row(h, label) else { return false };
+            h.click(pos2(r.max.x - 39.0, r.min.y + 13.0));
+            h.steps(2);
+            h.key_now(egui::Key::End);
+            for _ in 0..8 {
+                h.key(egui::Key::Backspace);
+            }
+            h.type_text(v);
+            h.key(egui::Key::Enter);
+            h.settle();
+            true
+        };
+        let v0 = 40.0 * 20.0 * 40.0;
+        let frustum = |a: f64, hh: f64, deg: f64| {
+            let s = a - 2.0 * hh * deg.to_radians().tan();
+            hh / 3.0 * (a * a + s * s + a * s)
+        };
+        // 1. the extrusion selected, its Draft typed 10
+        h.st.selection = vec![p];
+        h.settle();
+        h.shot("draft/01-straight");
+        let typed = type_in(&mut h, "Draft", "10");
+        let (v, e) = (volume(&h), errs(&h));
+        let want = v0 + frustum(30.0, 6.0, 10.0);
+        let d = h.st.doc.feature(p).and_then(|f| f.push.as_ref()).map_or(0.0, |q| q.draft);
+        eprintln!("  draft typed 10: {d}°, volume {v:.1} (a frustum: {want:.1}), errors {e:?}: {}", ok(typed && (d - 10.0).abs() < 1e-9 && (v - want).abs() < 2.0 && e.is_empty()));
+        h.shot("draft/02-boss-drafted");
+        // 2. pushed in: a pocket narrower at its floor
+        let typed = type_in(&mut h, "Depth", "-8");
+        let (v, e) = (volume(&h), errs(&h));
+        let want = v0 - frustum(30.0, 8.0, 10.0);
+        let dp = h.st.doc.feature(p).and_then(|f| f.push.as_ref()).map_or(0.0, |q| q.depth);
+        eprintln!("  depth -8 (typed {typed}: {dp}): volume {v:.1} (a pocket: {want:.1}), errors {e:?}: {}", ok(typed && (v - want).abs() < 2.0 && e.is_empty()));
+        h.st.camera.pitch = 0.9;
+        h.settle();
+        h.shot("draft/03-pocket-drafted");
+        h.st.camera.pitch = 0.45;
+        // 3. the pocket gone, the top front edge filleted 1 mm, variable
+        h.st.edit("Remove", |d| d.remove(&[p]));
+        let mut f = 0;
+        h.st.edit("Fillet", |d| f = d.add_round(1.0, false, vec![EdgeRef { faces: [tag(2), tag(4)], at: DVec3::new(0.0, 20.0, 20.0) }]));
+        h.st.selection = vec![f];
+        h.settle();
+        let plain = volume(&h);
+        let on = switch(&h, "Variable radius");
+        if let Some(r) = on {
+            h.click(r.center());
+            h.settle();
+        }
+        let typed = type_in(&mut h, "End radius", "5");
+        let r = h.st.doc.feature(f).and_then(|g| g.round.clone()).unwrap();
+        let (v, e) = (volume(&h), errs(&h));
+        // the front face's top at both ends: 1 below the top at one, 5 at the other
+        let front_top = |h: &Harness, x: f32| h.st.model.as_ref().map_or(f32::MIN, |m| m.positions.iter().filter(|q| (q[2] - 20.0).abs() < 1e-4 && (q[0] - x).abs() < 1e-3).map(|q| q[1]).fold(f32::MIN, f32::max));
+        let ends = (front_top(&h, -20.0), front_top(&h, 20.0));
+        eprintln!("  variable radius: size {} → {}, from {:?}, volume {v:.1} (1 mm alone {plain:.1}), the front's top at the ends {ends:?}, errors {e:?}: {}", r.size, r.size2, r.from, ok(on.is_some() && typed && (r.size2 - 5.0).abs() < 1e-9 && r.from.is_some() && v < plain - 1.0 && e.is_empty() && ((ends.0 - 19.0).abs() < 1e-3 && (ends.1 - 15.0).abs() < 1e-3 || (ends.0 - 15.0).abs() < 1e-3 && (ends.1 - 19.0).abs() < 1e-3)));
+        h.shot("draft/04-variable-fillet");
+        let swap = |h: &mut Harness| {
+            if let Some(r) = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("round-swap"))) {
+                h.click(r.center());
+                h.settle();
+                true
+            } else {
+                false
+            }
+        };
+        let swapped = swap(&mut h);
+        let after = (front_top(&h, -20.0), front_top(&h, 20.0));
+        eprintln!("  ends swapped: the front's top {ends:?} → {after:?}: {}", ok(swapped && (after.0 - ends.1).abs() < 1e-3 && (after.1 - ends.0).abs() < 1e-3));
+        h.shot("draft/05-variable-swapped");
+        // 4. a chamfer of two distances: 1 then 4
+        h.st.set_round(1.0, true, true);
+        h.st.end_live();
+        h.settle();
+        let typed = type_in(&mut h, "Distance 2", "4");
+        let (v, e) = (volume(&h), errs(&h));
+        let a = front_top(&h, -20.0);
+        eprintln!("  a chamfer of 1 and 4: volume {v:.1} ({:.1}), the front's top {a}, errors {e:?}: {}", v0 - 80.0, ok(typed && (v - (v0 - 80.0)).abs() < 1.0 && e.is_empty() && ((a - 16.0).abs() < 1e-3 || (a - 19.0).abs() < 1e-3)));
+        h.shot("draft/06-chamfer-two");
+        let swapped = swap(&mut h);
+        let b2 = front_top(&h, -20.0);
+        eprintln!("  faces swapped: the front's top {a} → {b2}: {}", ok(swapped && (a + b2 - 35.0).abs() < 1e-3));
+        h.shot("draft/07-chamfer-swapped");
+        // 5. Ctrl + Z, Ctrl + Y
+        h.hold(Modifiers::CTRL);
+        h.key_now(egui::Key::Z);
+        h.hold(Modifiers::NONE);
+        h.settle();
+        let undone = front_top(&h, -20.0);
+        h.hold(Modifiers::CTRL);
+        h.key_now(egui::Key::Y);
+        h.hold(Modifiers::NONE);
+        h.settle();
+        let redone = front_top(&h, -20.0);
+        eprintln!("  Ctrl + Z {undone}, Ctrl + Y {redone}: {}", ok((undone - a).abs() < 1e-3 && (redone - b2).abs() < 1e-3));
     }
 
     if want("measure") {

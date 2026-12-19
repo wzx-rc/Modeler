@@ -812,6 +812,20 @@ pub struct Round {
     /// not found (an image another shape covers) is no error.
     #[serde(default, skip_serializing_if = "is_none_usize")]
     pub images: usize,
+    /// A second size (Romain's list of 18 Dec.): a fillet's radius at the
+    /// far end of its run (a variable radius, `size` at its end nearest
+    /// `from`), a chamfer's distance on its edges' other face (`size` on
+    /// the face `flip` names). 0: none, one size.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub size2: f64,
+    /// Where a variable fillet starts at `size`: the end of its run
+    /// nearest it (a point, carried as the edges' are).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<DVec3>,
+    /// A chamfer of two distances: `size` on each edge's second face
+    /// (`EdgeRef.faces[1]`) instead of its first.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip: bool,
 }
 
 fn is_none_usize(x: &usize) -> bool {
@@ -825,6 +839,10 @@ fn is_zero(x: &f64) -> bool {
 impl Round {
     pub fn label(&self) -> &'static str {
         if self.chamfer { "Chamfer" } else { "Fillet" }
+    }
+    /// A fillet whose radius varies, or a chamfer of two distances.
+    pub fn two_sizes(&self) -> bool {
+        self.size2 > 1e-9
     }
 }
 
@@ -852,6 +870,11 @@ pub struct Push {
     /// union's clean-up no longer makes its sides one with them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep: bool,
+    /// A draft on an extrusion of a flat face (Romain's list of 18 Dec.):
+    /// its sides lean in by this angle in degrees as they go (out, the end
+    /// narrower; in, the pocket's floor); < 0 they lean out. 0: straight.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub draft: f64,
 }
 
 impl Push {
@@ -1847,6 +1870,7 @@ impl Feature {
             for e in &mut r.edges {
                 e.at = m(e.at);
             }
+            r.from = r.from.map(m);
         }
         if let Some(p) = f.push.as_mut() {
             p.face.at = m(p.face.at);
@@ -1942,6 +1966,7 @@ impl Feature {
         }
         if let Some(r) = f.round.as_mut() {
             r.size *= k;
+            r.size2 *= k;
         }
         f.blend *= k;
         if let Some(p) = f.push.as_mut() {
@@ -2880,7 +2905,7 @@ impl Doc {
     pub fn add_round(&mut self, size: f64, chamfer: bool, edges: Vec<EdgeRef>) -> FeatureId {
         let id = self.next_id;
         self.next_id += 1;
-        let round = Round { size, chamfer, edges, blend: !chamfer, tension: 0.0, only: false, images: 0 };
+        let round = Round { size, chamfer, edges, blend: !chamfer, tension: 0.0, only: false, images: 0, size2: 0.0, from: None, flip: false };
         let name = self.fresh_name(round.label());
         let origin = round.edges.iter().map(|e| e.at).sum::<DVec3>() / round.edges.len().max(1) as f64;
         self.features.push(Feature { id, name, op: Op::Add, prim: Prim::Box { x: 0.0, y: 0.0, z: 0.0 }, origin, rot: DQuat::IDENTITY, visible: true, material: 0, round: Some(round), profile: None, push: None, tweak: None, cut: None, sheet: None, curve: None, shape_bool: None, suspended: false, fill: false, revolve: None, loft: None, form: None, mirror: None, array: None, shell: None, bridge: None, one_side: false, frozen: None, bake: vec![], sym: None, cable: None, stretch: None, project: None, blend: 0.0, text: None, mesh: None });
@@ -3054,6 +3079,7 @@ impl Doc {
                         for e in r.edges.iter_mut().filter(|e| e.faces.iter().any(|t| tag_in(*t, &ids))) {
                             e.at = back(e.at).transform_point3(e.at);
                         }
+                        r.from = r.from.map(|p| back(p).transform_point3(p));
                     } else {
                         let p = g.push.as_ref().map(|p| p.face.at).or(g.tweak.as_ref().map(|t| t.at())).or(g.cut.as_ref().and_then(|k| k.pts.first().map(|p| p.at).or(k.remove_faces.first().map(|r| r.at)).or(k.remove_edges.first().map(|e| e.at)).or(k.fill.first().map(|e| e.at))));
                         if let Some(p) = p {
@@ -3844,7 +3870,7 @@ mod tests {
         let on_a = d.add_round(2.0, false, vec![EdgeRef { faces: [tag(a, 2), tag(a, 0)], at: DVec3::ZERO }]);
         let on_b = d.add_round(2.0, false, vec![EdgeRef { faces: [tag(b, 2), tag(b, 0)], at: DVec3::ZERO }]);
         // on the fillet's own face, then on that step's
-        let push = d.add_push(Push { face: FaceRef { tag: tag(on_b, 0), at: DVec3::ZERO }, inset: 0.0, depth: 1.0, keep: false });
+        let push = d.add_push(Push { face: FaceRef { tag: tag(on_b, 0), at: DVec3::ZERO }, inset: 0.0, depth: 1.0, keep: false, draft: 0.0 });
         let knife = d.add_knife(Knife { pts: vec![KnifePoint { edge: EdgeRef { faces: [tag(push, 1), tag(b, 2)], at: DVec3::ZERO }, f: 0.5, at: DVec3::ZERO }], segs: vec![], remove_faces: vec![], remove_edges: vec![], fill: vec![] }, "Knife");
         // between both shapes: it keeps a face that is there
         let both = d.add_round(1.0, false, vec![EdgeRef { faces: [tag(a, 0), tag(b, 1)], at: DVec3::ZERO }]);

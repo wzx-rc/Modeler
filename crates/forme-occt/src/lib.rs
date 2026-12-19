@@ -80,6 +80,9 @@ extern "C" {
     fn focc_inset_face(s: *const FShape, face: c_int, d: c_double) -> *mut FShape;
     fn focc_inset_curved(s: *const FShape, face: c_int, d: c_double) -> *mut FShape;
     fn focc_extrude(s: *const FShape, dx: c_double, dy: c_double, dz: c_double) -> *mut FShape;
+    fn focc_extrude_draft(s: *const FShape, h: c_double, angle: c_double) -> *mut FShape;
+    fn focc_fillet_var(s: *const FShape, idx: *const c_int, r1: *const c_double, r2: *const c_double, from: *const c_double, n: c_int, fresh: i64) -> *mut FShape;
+    fn focc_chamfer_two(s: *const FShape, idx: *const c_int, d1: *const c_double, d2: *const c_double, r: *const i64, n: c_int, fresh: i64) -> *mut FShape;
     fn focc_thicken_face(s: *const FShape, index: c_int, t: c_double, base: i64, top: i64, side: i64) -> *mut FShape;
     fn focc_move_face(s: *const FShape, index: c_int, d: c_double) -> *mut FShape;
     fn focc_imprint(s: *const FShape, tool: *const FShape) -> *mut FShape;
@@ -887,6 +890,30 @@ impl Shape {
     /// A face swept along `v` into a solid.
     pub fn extrude(&self, v: [f64; 3]) -> Result<Shape, String> {
         shape(unsafe { focc_extrude(self.0, v[0], v[1], v[2]) })
+    }
+    /// Each face swept `h` along its own normal (< 0: the other way), its
+    /// sides leaning by `angle` radians (a draft: > 0 narrower towards the
+    /// far end).
+    pub fn extrude_draft(&self, h: f64, angle: f64) -> Result<Shape, String> {
+        shape(unsafe { focc_extrude_draft(self.0, h, angle) })
+    }
+    /// A fillet whose radius goes from `r1` to `r2` along the run of tangent
+    /// edges each edge (1-based) is in, `r1` at its end nearest `from`.
+    pub fn fillet_var(&self, edges: &[(i32, f64, f64, [f64; 3])], fresh: i64) -> Result<Shape, String> {
+        let idx: Vec<c_int> = edges.iter().map(|e| e.0).collect();
+        let r1: Vec<c_double> = edges.iter().map(|e| e.1).collect();
+        let r2: Vec<c_double> = edges.iter().map(|e| e.2).collect();
+        let from: Vec<c_double> = edges.iter().flat_map(|e| e.3).collect();
+        shape(unsafe { focc_fillet_var(self.0, idx.as_ptr(), r1.as_ptr(), r2.as_ptr(), from.as_ptr(), idx.len() as c_int, fresh) })
+    }
+    /// Chamfers of two distances: each edge (1-based) cut `d1` on its face
+    /// tagged `face` (else its first face) and `d2` on the other.
+    pub fn chamfer_two(&self, edges: &[(i32, f64, f64, i64)], fresh: i64) -> Result<Shape, String> {
+        let idx: Vec<c_int> = edges.iter().map(|e| e.0).collect();
+        let d1: Vec<c_double> = edges.iter().map(|e| e.1).collect();
+        let d2: Vec<c_double> = edges.iter().map(|e| e.2).collect();
+        let r: Vec<i64> = edges.iter().map(|e| e.3).collect();
+        shape(unsafe { focc_chamfer_two(self.0, idx.as_ptr(), d1.as_ptr(), d2.as_ptr(), r.as_ptr(), idx.len() as c_int, fresh) })
     }
     /// A face (index in the face map) copied and made a solid `t` thick
     /// along its outward normal (< 0: inwards), for any surface: tags

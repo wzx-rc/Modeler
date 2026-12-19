@@ -61,6 +61,8 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
+#include <LocOpe_DPrism.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepFilletAPI_MakeFillet2d.hxx>
 #include <BRepGProp.hxx>
@@ -4449,6 +4451,175 @@ FShape* focc_extrude(const FShape* s, double dx, double dy, double dz) {
                 return nullptr;
             }
             return wrap(r);
+        },
+        (FShape*)nullptr);
+}
+
+// Each face of `s` (one face, or a compound of faces from an inset) swept
+// `h` along its own normal (< 0: the other way) with its sides leaning by
+// `angle` radians (a draft: > 0 narrower towards the far end), by
+// LocOpe_DPrism; several faces' prisms put side by side (a compound).
+FShape* focc_extrude_draft(const FShape* s, double h, double angle) {
+    return guard(
+        [&]() -> FShape* {
+            TopTools_IndexedMapOfShape fm;
+            face_map(s->s, fm);
+            if (fm.Extent() == 0) {
+                set_err("nothing to extrude");
+                return nullptr;
+            }
+            if (std::fabs(h) < 1e-6) {
+                set_err("no depth");
+                return nullptr;
+            }
+            TopoDS_Compound all;
+            BRep_Builder b;
+            b.MakeCompound(all);
+            int made = 0;
+            TopoDS_Shape one;
+            for (int i = 1; i <= fm.Extent(); i++) {
+                TopoDS_Face f = TopoDS::Face(fm(i));
+                // the prism goes along the face's normal: a negative height
+                // is the face turned over, swept the other way
+                // (a negative height sweeps it the other way)
+                // OpenCascade measures the height along the leaning sides:
+                // the side length that reaches h square to the face
+                LocOpe_DPrism op(f, h / std::cos(angle), h < 0 ? -angle : angle);
+                if (!op.IsDone()) {
+                    set_err("the drafted extrusion failed (OpenCascade)");
+                    return nullptr;
+                }
+                TopoDS_Shape r = op.Shape();
+                if (!valid(r)) {
+                    ShapeFix_Shape fix(r);
+                    fix.SetPrecision(1e-6);
+                    fix.SetMaxTolerance(1e-3);
+                    fix.Perform();
+                    if (valid(fix.Shape())) r = fix.Shape();
+                }
+                if (!valid(r)) {
+                    dump_check(r);
+                    set_err("the drafted extrusion gave an invalid solid: try a smaller draft");
+                    return nullptr;
+                }
+                // a solid turned inside out (the face reversed): oriented
+                BRepClass3d_SolidClassifier cls;
+                for (TopExp_Explorer e(r, TopAbs_SOLID); e.More(); e.Next()) {
+                    TopoDS_Solid so = TopoDS::Solid(e.Current());
+                    cls.Load(so);
+                    cls.PerformInfinitePoint(1e-7);
+                    if (cls.State() == TopAbs_IN) so.Reverse();
+                    b.Add(all, so);
+                    one = so;
+                    made++;
+                }
+            }
+            if (made == 0) {
+                set_err("the drafted extrusion made nothing");
+                return nullptr;
+            }
+            return wrap(made == 1 ? one : TopoDS_Shape(all));
+        },
+        (FShape*)nullptr);
+}
+
+// A fillet whose radius goes from r1[i] to r2[i] along the run of tangent
+// edges each edge idx[i] (1-based) is in, r1 at its end nearest the point
+// from[3 i…] (Romain's list of 18 Dec.: "congé à rayon variable"); new
+// faces get `fresh`.
+FShape* focc_fillet_var(const FShape* s, const int* idx, const double* r1, const double* r2, const double* from, int n, long long fresh) {
+    return guard(
+        [&] {
+            const FShape copy = pristine(s);
+            const FShape* s = &copy;
+            TopTools_IndexedMapOfShape m;
+            edge_map(s->s, m);
+            BRepFilletAPI_MakeFillet op(s->s);
+            double rmax = 0;
+            for (int i = 0; i < n; i++) {
+                if (idx[i] < 1 || idx[i] > m.Extent()) continue;
+                TopoDS_Edge e = TopoDS::Edge(m(idx[i]));
+                op.Add(r1[i], r2[i], e);
+                rmax = std::max(rmax, std::max(r1[i], r2[i]));
+                int ic = op.Contour(e);
+                if (ic < 1) continue;
+                gp_Pnt p(from[3 * i], from[3 * i + 1], from[3 * i + 2]);
+                gp_Pnt a = BRep_Tool::Pnt(op.FirstVertex(ic)), z = BRep_Tool::Pnt(op.LastVertex(ic));
+                if (z.Distance(p) < a.Distance(p) - 1e-9) {
+                    // the run goes the other way: its law turned round
+                    op.Remove(e);
+                    op.Add(r2[i], r1[i], e);
+                }
+            }
+            op.Build();
+            if (!op.IsDone()) {
+                set_err("fillet failed");
+                return (FShape*)nullptr;
+            }
+            if (!valid(op.Shape())) {
+                dump_check(op.Shape());
+                set_err("fillet gave an invalid solid");
+                return (FShape*)nullptr;
+            }
+            if (ran_off(op, s->s, op.Shape(), rmax)) {
+                set_err(RAN_OFF);
+                return (FShape*)nullptr;
+            }
+            FShape* res = wrap(op.Shape());
+            if (res) carry_tags(op, s, res, fresh);
+            return res;
+        },
+        (FShape*)nullptr);
+}
+
+// Chamfers of two distances (Romain's list of 18 Dec.: "chanfrein à deux
+// distances"): edge idx[i] (1-based) cut d1[i] on its face tagged ref[i]
+// (else its first face) and d2[i] on the other; new faces get `fresh`.
+FShape* focc_chamfer_two(const FShape* s, const int* idx, const double* d1, const double* d2, const long long* ref, int n, long long fresh) {
+    return guard(
+        [&] {
+            const FShape copy = pristine(s);
+            const FShape* s = &copy;
+            TopTools_IndexedMapOfShape m, fm;
+            edge_map(s->s, m);
+            face_map(s->s, fm);
+            TopTools_IndexedDataMapOfShapeListOfShape ef;
+            TopExp::MapShapesAndAncestors(s->s, TopAbs_EDGE, TopAbs_FACE, ef);
+            BRepFilletAPI_MakeChamfer op(s->s);
+            double dmax = 0;
+            for (int i = 0; i < n; i++) {
+                if (idx[i] < 1 || idx[i] > m.Extent()) continue;
+                TopoDS_Edge e = TopoDS::Edge(m(idx[i]));
+                if (!ef.Contains(e)) continue;
+                const TopTools_ListOfShape& fs = ef.FindFromKey(e);
+                if (fs.IsEmpty()) continue;
+                TopoDS_Face pick = TopoDS::Face(fs.First());
+                for (TopTools_ListIteratorOfListOfShape it(fs); it.More(); it.Next()) {
+                    int k = fm.FindIndex(it.Value());
+                    if (k >= 1 && k - 1 < (int)s->tags.size() && s->tags[k - 1] == ref[i]) {
+                        pick = TopoDS::Face(it.Value());
+                        break;
+                    }
+                }
+                op.Add(d1[i], d2[i], e, pick);
+                dmax = std::max(dmax, std::max(d1[i], d2[i]));
+            }
+            op.Build();
+            if (!op.IsDone()) {
+                set_err("chamfer failed");
+                return (FShape*)nullptr;
+            }
+            if (!valid(op.Shape())) {
+                set_err("chamfer gave an invalid solid");
+                return (FShape*)nullptr;
+            }
+            if (ran_off(op, s->s, op.Shape(), dmax)) {
+                set_err("the chamfer ran off the part at a corner (OpenCascade)");
+                return (FShape*)nullptr;
+            }
+            FShape* res = wrap(op.Shape());
+            if (res) carry_tags(op, s, res, fresh);
+            return res;
         },
         (FShape*)nullptr);
 }

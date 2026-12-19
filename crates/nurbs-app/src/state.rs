@@ -5667,6 +5667,9 @@ impl AppState {
                 let name = f.name.clone();
                 if let Some(r) = f.round.as_mut() {
                     if r.size > l + 1e-6 {
+                        // (a second size made smaller alike: the kernel's
+                        // search scales both)
+                        r.size2 *= *l / r.size;
                         r.size = *l;
                         said = Some(format!("{name}: {} mm is its largest size", crate::widgets::fmt_mm(*l as f32)));
                     }
