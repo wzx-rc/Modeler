@@ -4305,6 +4305,126 @@ FShape* focc_inset_curved(const FShape* s, int index, double d) {
 }
 
 // A face swept along (dx, dy, dz) into a solid.
+// A text's letters (nurbs_kernel::text::encode): flat faces on the XY
+// plane at z0, each an outer loop and its holes, pieces 0 a line, 1 a
+// quadratic, 2 a cubic (Bezier), extruded h along +Z into solids; letters
+// whose boxes meet are made one by a union (a font's contours may
+// overlap). Faces turned to face +Z whatever the font's winding.
+FShape* focc_glyphs(const double* d, int n, double z0, double h) {
+    return guard(
+        [&]() -> FShape* {
+            int at = 0;
+            auto next = [&]() -> double { return at < n ? d[at++] : 0.0; };
+            int nf = (int)next();
+            gp_Pln pln(gp_Pnt(0, 0, z0), gp_Dir(0, 0, 1));
+            std::vector<TopoDS_Shape> solids;
+            std::vector<Bnd_Box> boxes;
+            for (int f = 0; f < nf && at < n; f++) {
+                int nl = (int)next();
+                TopoDS_Face face;
+                for (int l = 0; l < nl && at < n; l++) {
+                    int ns = (int)next();
+                    double sx = next();
+                    double sy = next();
+                    gp_Pnt start(sx, sy, z0);
+                    gp_Pnt cur = start;
+                    TopoDS_Vertex v0 = BRepBuilderAPI_MakeVertex(start).Vertex();
+                    TopoDS_Vertex vc = v0;
+                    BRepBuilderAPI_MakeWire mw;
+                    for (int k = 0; k < ns && at < n; k++) {
+                        int kind = (int)next();
+                        int np = kind == 0 ? 1 : kind == 1 ? 2 : 3;
+                        TColgp_Array1OfPnt poles(1, np + 1);
+                        poles(1) = cur;
+                        for (int j = 0; j < np; j++) {
+                            double x = next(), y = next();
+                            poles(j + 2) = gp_Pnt(x, y, z0);
+                        }
+                        gp_Pnt end = poles(np + 1);
+                        // the last piece ends exactly where the loop began
+                        if (k == ns - 1) end = start, poles(np + 1) = start;
+                        if (cur.Distance(end) < 1e-7 && kind == 0) continue;
+                        TopoDS_Vertex ve = k == ns - 1 ? v0 : BRepBuilderAPI_MakeVertex(end).Vertex();
+                        if (kind == 0) {
+                            mw.Add(BRepBuilderAPI_MakeEdge(vc, ve).Edge());
+                        } else {
+                            opencascade::handle<Geom_BezierCurve> c = new Geom_BezierCurve(poles);
+                            mw.Add(BRepBuilderAPI_MakeEdge(c, vc, ve).Edge());
+                        }
+                        cur = end;
+                        vc = ve;
+                    }
+                    if (!mw.IsDone()) {
+                        set_err("a letter's outline does not close");
+                        return nullptr;
+                    }
+                    if (l == 0) {
+                        BRepBuilderAPI_MakeFace mf(pln, mw.Wire(), Standard_True);
+                        if (!mf.IsDone()) {
+                            set_err("a letter could not be filled");
+                            return nullptr;
+                        }
+                        face = mf.Face();
+                    } else {
+                        BRepBuilderAPI_MakeFace mf(face);
+                        mf.Add(mw.Wire());
+                        face = mf.Face();
+                    }
+                }
+                if (face.IsNull()) continue;
+                // (the outer loop comes counter-clockwise, its holes
+                // clockwise: the face faces +Z)
+                BRepPrimAPI_MakePrism op(face, gp_Vec(0, 0, h));
+                if (!op.IsDone()) {
+                    set_err("a letter could not be extruded");
+                    return nullptr;
+                }
+                TopoDS_Shape sol = op.Shape();
+                Bnd_Box b;
+                BRepBndLib::Add(sol, b);
+                solids.push_back(sol);
+                boxes.push_back(b);
+            }
+            if (solids.empty()) {
+                set_err("the text has no letter to make");
+                return nullptr;
+            }
+            bool meet = false;
+            for (size_t i = 0; i < boxes.size() && !meet; i++)
+                for (size_t j = i + 1; j < boxes.size() && !meet; j++)
+                    if (!boxes[i].IsOut(boxes[j])) meet = true;
+            TopoDS_Shape r;
+            if (meet && solids.size() > 1) {
+                BRepAlgoAPI_Fuse op;
+                TopTools_ListOfShape args, tools;
+                args.Append(solids[0]);
+                for (size_t i = 1; i < solids.size(); i++) tools.Append(solids[i]);
+                op.SetArguments(args);
+                op.SetTools(tools);
+                op.Build();
+                if (!op.IsDone()) {
+                    set_err("the letters could not be joined");
+                    return nullptr;
+                }
+                op.SimplifyResult();
+                r = op.Shape();
+            } else {
+                BRep_Builder bb;
+                TopoDS_Compound c;
+                bb.MakeCompound(c);
+                for (auto& sol : solids) bb.Add(c, sol);
+                r = c;
+            }
+            if (!valid(r)) {
+                dump_check(r);
+                set_err("the letters gave an invalid solid");
+                return nullptr;
+            }
+            return wrap(r);
+        },
+        (FShape*)nullptr);
+}
+
 FShape* focc_extrude(const FShape* s, double dx, double dy, double dz) {
     return guard(
         [&]() -> FShape* {

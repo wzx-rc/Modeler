@@ -11078,6 +11078,101 @@ fn main() {
         h.shot("zero-surf-loft-4-follows");
     }
 
+    if want("text") {
+        // Text (19 Dec., the list of 18 Dec.): the rail's TEXT card, the
+        // letters shown under the pointer on a plate's top, a click places
+        // them (Add), the string typed over in its window; another font,
+        // bigger letters; a text carved (Sub) into the plate's front; Ctrl
+        // + Z / Y; written and read again.
+        let mut doc = Doc::default();
+        let plate = doc.add(Op::Add, Prim::Box { x: 90.0, y: 12.0, z: 50.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        doc.feature_mut(plate).unwrap().name = "Plate".into();
+        h.reset(doc, "Text");
+        h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+        h.st.camera.frame(Vec3::new(-50.0, 0.0, -30.0), Vec3::new(50.0, 14.0, 30.0));
+        h.st.camera.yaw = 0.35;
+        h.st.camera.pitch = 0.75;
+        h.steps(4);
+        h.settle();
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        let errs = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        let vol = |h: &Harness| {
+            h.st.model.as_ref().map_or(0.0, |m| {
+                let p = |i: u32| { let v = m.positions[i as usize]; DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64) };
+                m.triangles.iter().map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.0).sum::<f64>()
+            })
+        };
+        let v0 = vol(&h);
+        h.st.arm_text();
+        let top = h.screen_of(Vec3::new(0.0, 12.0, 4.0));
+        h.move_to(top);
+        h.steps(3);
+        h.shot("text/01-preview");
+        let n0 = h.st.undo.len();
+        h.click(top);
+        h.settle();
+        let t = h.st.selection.first().copied().unwrap_or(0);
+        eprintln!("  placed: {:?} | tool {:?}", h.st.doc.feature(t).map(|f| (f.name.clone(), f.op, f.prim, f.text.clone())), h.st.tool);
+        // the string typed over (it comes selected), Enter
+        h.type_text("FORME 42");
+        h.steps(2);
+        h.key(egui::Key::Enter);
+        h.settle();
+        let v1 = vol(&h);
+        let f = h.st.doc.feature(t).cloned();
+        eprintln!("  typed: {:?} | volume {v0:.0} → {v1:.0} | errors {:?} | undo steps {}", f.as_ref().and_then(|f| f.text.as_ref().map(|t| t.string.clone())), errs(&h), h.st.undo.len() - n0);
+        eprintln!("  the text placed and typed, standing 1 mm out, two undo steps: {}", ok(f.as_ref().and_then(|f| f.text.as_ref()).is_some_and(|x| x.string == "FORME 42") && v1 > v0 + 20.0 && errs(&h).is_empty() && h.st.undo.len() == n0 + 2));
+        h.shot("text/02-typed");
+        // another font, bigger letters, higher
+        h.st.set_text(t, false, |x, size, depth| {
+            x.font = nurbs_kernel::text::TextFont::Mono;
+            *size = 12.0;
+            *depth = 2.0;
+        });
+        h.settle();
+        let v2 = vol(&h);
+        let (w, z) = match h.st.doc.feature(t).map(|f| f.prim) { Some(Prim::Profile { x, z, .. }) => (x, z), _ => (0.0, 0.0) };
+        eprintln!("  Mono, 12 mm, 2 mm high: {w:.1} × {z:.1} mm | volume {v2:.0} | errors {:?}: {}", errs(&h), ok(v2 > v1 && errs(&h).is_empty() && w > 60.0));
+        h.shot("text/03-mono");
+        // carved into the front face
+        h.st.mode = Op::Carve;
+        h.st.text.string = "SUB".into();
+        h.st.text.size = 6.0;
+        h.st.text.depth = 1.5;
+        h.st.arm_text();
+        h.st.camera.yaw = 0.2;
+        h.st.camera.pitch = 0.3;
+        h.steps(3);
+        let front = h.screen_of(Vec3::new(0.0, 6.0, 25.0));
+        h.move_to(front);
+        h.steps(2);
+        h.click(front);
+        h.key(egui::Key::Enter);
+        h.settle();
+        let c = h.st.selection.first().copied().unwrap_or(0);
+        let v3 = vol(&h);
+        eprintln!("  carved: {:?} | volume {v2:.0} → {v3:.0} | errors {:?}: {}", h.st.doc.feature(c).map(|f| (f.op, f.origin, f.prim)), errs(&h), ok(v3 < v2 - 5.0 && errs(&h).is_empty()));
+        h.shot("text/04-carved");
+        h.st.selection = vec![];
+        h.move_to(pos2(120.0, 820.0));
+        h.steps(2);
+        h.st.camera.pitch = 0.55;
+        h.steps(2);
+        h.settle();
+        h.shot("text/05-both");
+        // undo / redo
+        h.st.undo_doc();
+        h.settle();
+        let vu = vol(&h);
+        h.st.redo_doc();
+        h.settle();
+        eprintln!("  Ctrl + Z: {vu:.0}, Ctrl + Y: {:.0}: {}", vol(&h), ok((vu - v2).abs() < 1.0 && (vol(&h) - v3).abs() < 1.0));
+        // written and read again
+        let json = serde_json::to_string(&h.st.doc).unwrap();
+        let back: Doc = serde_json::from_str(&json).unwrap();
+        eprintln!("  written and read again: {}", ok(back.feature(t).and_then(|f| f.text.clone()) == h.st.doc.feature(t).and_then(|f| f.text.clone()) && back.feature(c).and_then(|f| f.text.clone()).is_some()));
+    }
+
     if want("sweep") {
         // Sweep (19 Dec., the list of 18 Dec.): curves swept along a path.
         // A circle at the start of a curve drawn over a block's top, picked

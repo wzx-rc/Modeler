@@ -49,6 +49,8 @@ pub enum Tool {
     Cable,
     /// A Library sample placed with clicks on the faces (`library.rs`).
     Place,
+    /// Text: a click places letters on a face or the ground (`text.rs`).
+    Text,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -776,6 +778,10 @@ pub struct AppState {
     /// The next cable's radius and slack; the points of the one being drawn.
     pub cable: crate::cable::CableSettings,
     pub cable_draw: Option<Vec<DVec3>>,
+    /// The next text's settings (`text.rs`).
+    pub text: crate::text::TextSettings,
+    /// A text just placed: its window's string field takes the keys once.
+    pub text_focus: Option<FeatureId>,
     /// The last Library copy placed (its sample, its frame): the same again
     /// at the same place is refused.
     pub last_place: Option<(usize, DMat4)>,
@@ -1129,6 +1135,8 @@ impl AppState {
             form_brush: None,
             cable: Default::default(),
             cable_draw: None,
+            text: Default::default(),
+            text_focus: None,
             last_place: None,
             library: Default::default(),
             place: None,

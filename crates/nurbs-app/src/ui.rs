@@ -355,6 +355,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     Tool::Align => "ALIGN · PICK THE TARGET".into(),
                     Tool::ShellPick => "SHELL · PICK FACES TO OPEN".into(),
                     Tool::Cable => "CABLE".into(),
+                    Tool::Text => format!("TEXT · {}", st.mode.label().to_uppercase()),
                     Tool::Place => format!("LIBRARY · {}", st.place.as_ref().and_then(|p| st.library.samples.get(p.sample)).map(|s| s.name.to_uppercase()).unwrap_or_default()),
                     Tool::Select => format!("SELECTION · {}", st.sel_mode.label().to_uppercase()),
                     Tool::Sculpt => st.sculpt.brush.label().to_uppercase(),
@@ -2351,6 +2352,13 @@ fn rail(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                             st.arm_cable();
                         }
                     }
+                    {
+                        let tip = "Text: click a face or the ground to place letters there, read from where the view is (a hole's or a face's centre catches it); added, carved (Sub) or intersected as the top bar says. Its string, font, letter height, depth and spacing in its window";
+                        let sub = format!("{} mm · {}", fmt_mm(st.text.size as f32), st.text.font.label().to_uppercase());
+                        if card(ui, Some(Icon::Sketch), "TEXT", &sub, st.tool == Tool::Text, op_color(mode), tip).clicked() {
+                            st.arm_text();
+                        }
+                    }
                     divider(ui);
                     for (k, icon, tip) in [
                         (PushKind::Inset, Icon::Inset, "Inset (I): a face's outline moved in (2 mm, on its surface when it is round), sized with its dot; its arrow raises or sinks it. Click a face, or pick a face (3) and press I"),
@@ -3227,6 +3235,7 @@ fn help_title(st: &AppState) -> String {
         Tool::Align => "Align · pick the target".into(),
         Tool::ShellPick => "Shell · pick faces to open".into(),
         Tool::Cable => "Cable".into(),
+        Tool::Text => format!("Text · {}", st.mode.label()),
         Tool::Place => format!("Library · {}", st.place.as_ref().and_then(|p| st.library.samples.get(p.sample)).map(|s| s.name.clone()).unwrap_or_default()),
         Tool::Select if st.align_open() => "Align".into(),
         Tool::Select => format!("{} · {}", st.gizmo.label(), st.sel_mode.label()),
@@ -3336,6 +3345,7 @@ fn help_box(ctx: &egui::Context, st: &mut AppState) {
         Tool::Align => TEXT2(),
         Tool::ShellPick => FACE_SEL,
         Tool::Cable => CABLE,
+        Tool::Text => op_color(st.mode),
         Tool::Place => accent(),
         Tool::Select if st.sel_mode == SelMode::Edge => EDGE_SEL,
         Tool::Select if st.sel_mode == SelMode::Face => FACE_SEL,
@@ -7025,6 +7035,68 @@ fn state_buttons(ui: &mut Ui, items: &[(nurbs_kernel::patch::PatchState, &str, W
 }
 
 /// The selected shape's sizes (the operation window).
+/// The id of a text's string field (its window).
+fn text_field_id(id: FeatureId) -> egui::Id {
+    egui::Id::new(("text-string", id))
+}
+
+/// A text's rows: its string (typed live, one undo step until the field is
+/// left), its font, its letters' height, its depth and spacing.
+fn text_rows(ui: &mut Ui, st: &mut AppState, f: &Feature) {
+    let id = f.id;
+    let (Some(t), Prim::Profile { x, y, z }) = (f.text.clone(), f.prim) else { return };
+    let tid = text_field_id(id);
+    let mut buf = t.string.clone();
+    let w = ui.available_width();
+    let resp = ui.add(egui::TextEdit::singleline(&mut buf).id(tid).desired_width(w).font(regular(14.0)).hint_text("Text"));
+    // a text just placed: its string selected, ready to be typed over
+    if st.text_focus == Some(id) {
+        st.text_focus = None;
+        resp.request_focus();
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), tid) {
+            let n = buf.chars().count();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+            state.store(ui.ctx(), tid);
+        }
+    }
+    if resp.changed() && !buf.trim().is_empty() {
+        st.set_text(id, true, |t, _, _| t.string = buf.clone());
+    }
+    if resp.lost_focus() && st.is_live() {
+        st.end_live();
+    }
+    let fonts: Vec<(nurbs_kernel::text::TextFont, &str, &str)> = nurbs_kernel::text::TextFont::ALL.iter().map(|f| (*f, f.label(), "")).collect();
+    if let Some(font) = seg_inline(ui, "text-font", &fonts, t.font) {
+        st.set_text(id, false, |t, _, _| t.font = font);
+    }
+    let carve = f.op != Op::Add;
+    let mut size = crate::text::cap_height(&t, z) as f32;
+    let (ch, start) = slider_row(ui, "Letter height", &mut size, 0.5..=500.0, 0.1, "mm");
+    if ch {
+        if start {
+            st.end_live();
+        }
+        st.set_text(id, true, |_, s, _| *s = size.max(0.1) as f64);
+    }
+    let mut depth = (if carve { y - 0.1 } else { y }) as f32;
+    let (ch, start) = slider_row(ui, if carve { "Depth" } else { "Height" }, &mut depth, 0.01..=200.0, 0.05, "mm");
+    if ch {
+        if start {
+            st.end_live();
+        }
+        st.set_text(id, true, |_, _, d| *d = depth.max(0.01) as f64);
+    }
+    let mut sp = (t.spacing * 100.0) as f32;
+    let (ch, start) = slider_row(ui, "Spacing", &mut sp, -10.0..=100.0, 0.5, "%");
+    if ch {
+        if start {
+            st.end_live();
+        }
+        st.set_text(id, true, |t, _, _| t.spacing = (sp as f64 / 100.0).clamp(-0.1, 1.0));
+    }
+    ui.label(egui::RichText::new(format!("{} × {} mm · its letters made solid", fmt_mm(x as f32), fmt_mm(z as f32))).font(regular(11.5)).color(TEXT2()));
+}
+
 fn shape_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
     if f.is_extruded_curve() {
         extruded_card(ui, st, f);
@@ -7137,9 +7209,10 @@ fn shape_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
         }
         section(ui, "Size");
     } else {
-        section(ui, "Shape");
+        section(ui, if f.text.is_some() { "Text" } else { "Shape" });
     }
     match f.prim {
+        Prim::Profile { .. } if f.text.is_some() => text_rows(ui, st, f),
         Prim::Box { x, y, z } | Prim::Profile { x, y, z } => {
             for (k, label, v) in [(0, "Width", x), (1, "Height", y), (2, "Depth", z)] {
                 let mut val = v as f32;
@@ -7241,7 +7314,9 @@ fn shape_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             modifier_rows(ui, st, ob);
         }
     }
-    if !any_down && st.is_live() && !st.gesture_live() {
+    // a text's string typed: one undo step until the field is left
+    let typing = ui.ctx().memory(|m| m.has_focus(text_field_id(id)));
+    if !any_down && st.is_live() && !st.gesture_live() && !typing {
         st.end_live();
     }
     // a plain Cube or Cylinder: made a linked object (NURBS, Poly, Sculpt)

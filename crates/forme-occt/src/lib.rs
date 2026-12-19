@@ -61,6 +61,7 @@ extern "C" {
     fn focc_form(poles: *const c_double, nu: c_int, nv: c_int) -> *mut FShape;
     fn focc_cable(pts: *const c_double, n: c_int, r: c_double) -> *mut FShape;
     fn focc_loft(secs: *const *const FShape, n: c_int, solid: c_int, ruled: c_int) -> *mut FShape;
+    fn focc_glyphs(d: *const f64, n: c_int, z0: f64, h: f64) -> *mut FShape;
     fn focc_sweep(secs: *const *const FShape, n: c_int, spine: *const FShape, solid: c_int) -> *mut FShape;
     fn focc_fillet2d(s: *const FShape, xyz: *const c_double, size: *const c_double, n: c_int, tol: c_double, done: *mut c_int) -> *mut FShape;
     fn focc_section_count(s: *const FShape) -> c_int;
@@ -601,6 +602,12 @@ impl Shape {
     pub fn sweep(secs: &[&Shape], spine: &Shape, solid: bool) -> Result<Shape, String> {
         let ptrs: Vec<*const FShape> = secs.iter().map(|s| s.0 as *const FShape).collect();
         shape(unsafe { focc_sweep(ptrs.as_ptr(), ptrs.len() as c_int, spine.0, solid as c_int) })
+    }
+
+    /// A text's letters as solids: `d` its faces as `nurbs_kernel::text::encode`
+    /// writes them (on the XY plane at `z0`), extruded `h` along +Z.
+    pub fn glyphs(d: &[f64], z0: f64, h: f64) -> Result<Shape, String> {
+        shape(unsafe { focc_glyphs(d.as_ptr(), d.len() as c_int, z0, h) })
     }
 
     pub fn loft(secs: &[&Shape], solid: bool, ruled: bool) -> Result<Shape, String> {

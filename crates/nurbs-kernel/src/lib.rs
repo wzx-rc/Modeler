@@ -19,6 +19,7 @@ pub mod mesh;
 pub mod mesh_bevel;
 pub mod patch;
 pub mod remesh;
+pub mod text;
 
 #[cfg(feature = "occ")]
 pub mod build;

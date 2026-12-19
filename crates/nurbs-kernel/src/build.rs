@@ -361,6 +361,9 @@ fn sub_of(f: &Feature, kind: OccSurf, n: DVec3, at: DVec3) -> u16 {
                 1
             } else if kind == OccSurf::Plane && n.y < -0.5 {
                 2
+            } else if f.text.is_some() {
+                // a text's sides: one tag
+                3
             } else {
                 // the piece nearest the side's middle, seen from above
                 let q = [at.x, at.z];
@@ -674,6 +677,14 @@ fn tool(f: &Feature) -> Result<Shape, String> {
             let (r1, r2) = (radius.max(0.0), top.max(0.0));
             Shape::cone(if r1.max(r2) < 0.01 { 0.01 } else { r1 }, r2, h)?
         }
+        // a text: its letters' faces (the letters' up its local −Z, which
+        // the turn below makes the plane's +Y) extruded through its depth
+        Prim::Profile { x, z, .. } if f.text.is_some() => {
+            let t = f.text.as_ref().unwrap();
+            let d = crate::text::encode(&crate::text::regions(t), x.max(0.01), z.max(0.01));
+            let s = Shape::glyphs(&d, -h * 0.5, h)?;
+            s.transformed(rows(DMat4::from_rotation_x(-std::f64::consts::FRAC_PI_2)))?
+        }
         Prim::Profile { x, z, .. } => {
             let pr = f.profile.as_ref().ok_or("a sketch without its outline")?;
             let (pts, smooth, cuts) = occ_outline(pr, x.max(0.01), z.max(0.01));
@@ -711,7 +722,7 @@ const PAST: f64 = 0.1;
 /// it sits on (facing each other) put on it. None when nothing moves. Each
 /// face moves at most a quarter of the shape's size across it.
 fn settle(acc: &Shape, f: &Feature, t: &Shape) -> Option<Feature> {
-    if !f.is_solid() || f.is_path() || f.is_sheet() || f.shape_bool.is_some() || f.form.is_some() || f.cable.is_some() || f.frozen.is_some() {
+    if !f.is_solid() || f.is_path() || f.is_sheet() || f.shape_bool.is_some() || f.form.is_some() || f.cable.is_some() || f.frozen.is_some() || f.text.is_some() {
         return None;
     }
     let rot = f.rot;
@@ -6247,6 +6258,64 @@ mod tests {
         let m = build(&d, true, false, &[], &mut Cache::default());
         assert!(m.errors.is_empty(), "{:?}", m.errors);
         assert_eq!(m.faces.len(), 2, "one face per span");
+    }
+
+    #[test]
+    fn text_letters_built() {
+        use crate::doc::Prim;
+        use crate::text::{regions, Text, TextFont};
+        // "Bob" raised 2 mm on a block's top, 10 mm high: its volume the
+        // letters' area × 2 (holes taken out); its faces (id, 1 top / 2
+        // bottom / 3 sides); its box as wide as the text says; then carved
+        // 1 mm into the block: the block loses the letters' area × 1
+        let shoelace = |p: &[[f64; 2]]| p.windows(2).map(|w| w[0][0] * w[1][1] - w[1][0] * w[0][1]).sum::<f64>() * 0.5;
+        let area = |t: &Text, x: f64, z: f64| -> f64 {
+            regions(t).iter().map(|r| {
+                let a = |l: &crate::text::Loop| shoelace(&l.polyline().iter().map(|q| [q[0] * x, q[1] * z]).collect::<Vec<_>>()).abs();
+                a(&r.outer) - r.holes.iter().map(|h| a(h)).sum::<f64>()
+            }).sum()
+        };
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 80.0, y: 10.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let block = build(&d, true, false, &[], &mut Cache::default());
+        let v0 = mesh_volume(&block);
+        let t = d.add(Op::Add, Prim::Profile { x: 1.0, y: 2.0, z: 10.0 }, DVec3::new(0.0, 10.0, 0.0), DQuat::IDENTITY);
+        d.feature_mut(t).unwrap().text = Some(Text::new("Bob"));
+        d.regen_curves();
+        let f = d.feature(t).unwrap();
+        assert_eq!(f.kind_label(), "Text");
+        let Prim::Profile { x, z, .. } = f.prim else { panic!() };
+        assert!(x > 10.0 && x < 30.0, "its width from its letters: {x}");
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let want = area(&Text::new("Bob"), x, z) * 2.0;
+        let got = mesh_volume(&m) - v0;
+        eprintln!("Bob: {got:.1} mm³ added (letters' area × 2 = {want:.1}), width {x:.2}");
+        assert!((got - want).abs() < 0.03 * want, "{got} vs {want}");
+        let subs: std::collections::BTreeSet<u16> = m.faces.iter().filter_map(|fc| fc.tag).filter(|tg| tg.feature == t).map(|tg| tg.sub).collect();
+        assert!(subs.contains(&1) && subs.contains(&3) && subs.iter().all(|s| [1, 2, 3].contains(s)), "{subs:?}");
+        let (lo, hi) = m.positions.iter().filter(|p| p[1] > 10.01).fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])]));
+        assert!(hi[0] as f64 <= x * 0.5 + 0.05 && lo[0] as f64 >= -x * 0.5 - 0.05 && (hi[1] - 12.0).abs() < 0.01 && (hi[2] as f64) <= z * 0.5 + 0.05, "{lo:?} {hi:?}");
+        // read from the top, B on the left: the letters' up is −Z, their
+        // first letter at −X (the B's stem is its leftmost point)
+        // carved 1 mm, the other fonts too
+        for font in TextFont::ALL {
+            let mut e = Doc::default();
+            e.add(Op::Add, Prim::Box { x: 80.0, y: 10.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+            let mut tx = Text::new("A8 g?");
+            tx.font = font;
+            let c = e.add(Op::Carve, Prim::Profile { x: 1.0, y: 1.1, z: 10.0 }, DVec3::new(0.0, 9.0, 0.0), DQuat::IDENTITY);
+            e.feature_mut(c).unwrap().text = Some(tx.clone());
+            e.regen_curves();
+            let Prim::Profile { x, z, .. } = e.feature(c).unwrap().prim else { panic!() };
+            let m = build(&e, true, false, &[], &mut Cache::default());
+            assert!(m.errors.is_empty(), "{font:?}: {:?}", m.errors);
+            let want = area(&tx, x, z) * 1.0;
+            let got = v0 - mesh_volume(&m);
+            eprintln!("{font:?}: {got:.1} mm³ carved (want {want:.1})");
+            assert!((got - want).abs() < 0.03 * want, "{font:?}: {got} vs {want}");
+        }
+        let _ = b;
     }
 
     #[test]

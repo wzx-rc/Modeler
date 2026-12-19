@@ -10,6 +10,7 @@ pub mod array;
 pub mod shell;
 pub mod bools;
 pub mod cable;
+pub mod text;
 pub mod library;
 pub mod cage;
 pub mod camera;

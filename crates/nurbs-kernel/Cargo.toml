@@ -8,6 +8,8 @@ description = "Forme NURBS: the document (features), the model the kernel sends 
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# letters read from the app's fonts (the Text tool)
+ttf-parser = "0.25"
 # the SDF tab's engine (Forme SDF's scene, compiler and dual contouring)
 forme-core = { path = "../forme-core" }
 forme-poly = { path = "../forme-poly" }

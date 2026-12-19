@@ -46,6 +46,7 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
         draw_poly_cut(p, st, ctx.input(|i| i.pointer.hover_pos()));
         draw_form_brush(p, st, ctx.input(|i| i.pointer.latest_pos()));
         draw_cable(p, st, ctx.input(|i| i.pointer.hover_pos()));
+        draw_text_preview(p, st, ctx.input(|i| i.pointer.hover_pos()));
         draw_place(p, st);
         if let (Some(g), Some(h)) = (&st.round_drag, ctx.input(|i| i.pointer.latest_pos())) {
             if g.size > 1e-9 {
@@ -1107,6 +1108,16 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
                 }
             }
         }
+        Tool::Text => {
+            // a click places the text (`text.rs`); a right click: Select
+            if resp.clicked_by(PointerButton::Primary) {
+                if let Some(p) = resp.interact_pointer_pos().or(hover) {
+                    st.text_click(p2(p));
+                }
+            } else if resp.clicked_by(PointerButton::Secondary) {
+                st.select_tool();
+            }
+        }
         Tool::Place => {
             // a Library sample put on the face under the pointer (`library.rs`)
             let (ctrl, shift) = ctx.input(|i| (i.modifiers.ctrl || i.modifiers.mac_cmd, i.modifiers.shift));
@@ -2037,6 +2048,33 @@ fn draw_brush(p: &Painter, st: &AppState, pointer: Option<Pos2>, in_view: bool) 
         }
     }
     p.circle_filled(c, 1.6, a);
+}
+
+/// The Text tool under the pointer: the letters' outlines where a click
+/// puts them, lying on the face, with the size by the pointer.
+fn draw_text_preview(p: &Painter, st: &AppState, pointer: Option<Pos2>) {
+    if st.tool != Tool::Text {
+        return;
+    }
+    let Some(at) = pointer else { return };
+    let Some(spot) = st.text_spot(p2(at)) else { return };
+    let mut t = nurbs_kernel::text::Text::new(if st.text.string.trim().is_empty() { "Text" } else { &st.text.string });
+    t.font = st.text.font;
+    let z = crate::text::box_height(&t, st.text.size);
+    let x = z * nurbs_kernel::text::layout(&t).map(|l| l.aspect()).unwrap_or(1.0);
+    let m = spot.matrix();
+    let col = crate::ui::op_color(st.mode);
+    for r in nurbs_kernel::text::regions(&t) {
+        for l in std::iter::once(&r.outer).chain(r.holes.iter()) {
+            // the letters' up is the frame's −Z
+            let pts: Vec<Pos2> = l.polyline().iter().filter_map(|q| world(st, m.transform_point3(DVec3::new(q[0] * x, 0.0, -q[1] * z)))).collect();
+            if pts.len() >= 2 {
+                p.add(Shape::line(pts, Stroke::new(1.5, col)));
+            }
+        }
+    }
+    let txt = format!("Text · {} mm · {}", fmt_mm(st.text.size as f32), st.mode.label());
+    chip(p, at + vec2(16.0, 16.0), Align2::LEFT_TOP, &txt, col, col);
 }
 
 /// The cable being drawn: its curve through its points and the pointer's,
@@ -3454,6 +3492,7 @@ fn hint_of(st: &AppState) -> String {
             Some(p) if p.len() < 2 => "Click: the next point · Backspace: the last point off · Esc: drop it".into(),
             Some(_) => "Click: one more point · Enter, a double-click or a right click: make the cable · Backspace: the last point off · Esc: drop it".into(),
         },
+        (None, Tool::Text) => "Click: place the text on a face or the ground, read from this view (a hole's or a face's centre catches it) · Its string, font and sizes: in its window · Esc or a right click: done".into(),
         (None, Tool::Place) => "Click: place it on the face (its normal is its up; a hole's or a face's centre catches it) · [ ]: turn it by 15° · Esc or a right click: done".into(),
         (None, Tool::ShellPick) => "Click: a face of the part to open · Esc, Enter or right click: done · The window's ×: close one again".into(),
         (None, Tool::Select) if st.align_open() => "Min / Max: the box's sides · Center: its middle · Pivot: the base's centre (or the one put with D) · Apply: keep and go on · Enter: OK · Esc: cancel".into(),
