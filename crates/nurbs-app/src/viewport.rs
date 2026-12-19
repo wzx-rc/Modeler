@@ -47,6 +47,7 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
         draw_form_brush(p, st, ctx.input(|i| i.pointer.latest_pos()));
         draw_cable(p, st, ctx.input(|i| i.pointer.hover_pos()));
         draw_text_preview(p, st, ctx.input(|i| i.pointer.hover_pos()));
+        draw_measures(p, st, ctx.input(|i| i.pointer.hover_pos()), ctx.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd));
         draw_place(p, st);
         if let (Some(g), Some(h)) = (&st.round_drag, ctx.input(|i| i.pointer.latest_pos())) {
             if g.size > 1e-9 {
@@ -1108,6 +1109,20 @@ fn handle_input(ctx: &egui::Context, st: &mut AppState, resp: &egui::Response, r
                 }
             }
         }
+        Tool::Measure => {
+            // a click takes a point (two make a measure, `measure.rs`); a
+            // right click drops the first point, else goes back to Select
+            let free = ctx.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
+            if resp.clicked_by(PointerButton::Primary) {
+                if let Some(p) = resp.interact_pointer_pos().or(hover) {
+                    st.measure_click(p2(p), free);
+                }
+            } else if resp.clicked_by(PointerButton::Secondary) {
+                if st.measure_from.take().is_none() {
+                    st.select_tool();
+                }
+            }
+        }
         Tool::Text => {
             // a click places the text (`text.rs`); a right click: Select
             if resp.clicked_by(PointerButton::Primary) {
@@ -2075,6 +2090,68 @@ fn draw_text_preview(p: &Painter, st: &AppState, pointer: Option<Pos2>) {
     }
     let txt = format!("Text · {} mm · {}", fmt_mm(st.text.size as f32), st.mode.label());
     chip(p, at + vec2(16.0, 16.0), Align2::LEFT_TOP, &txt, col, col);
+}
+
+/// The measures taken, the one under way and, with the Measure tool and no
+/// point taken, what the pointer is over (`measure.rs`).
+fn draw_measures(p: &Painter, st: &AppState, pointer: Option<Pos2>, free: bool) {
+    let measuring = st.tool == Tool::Measure;
+    let line = |m: &crate::measure::Measure, live: bool| {
+        let (Some(a), Some(b)) = (world(st, m.a.at), world(st, m.b.at)) else { return };
+        // the run along X, then Y, then Z, dashed in the axes' colours
+        if live || measuring {
+            let d = m.delta();
+            let mut q = m.a.at;
+            for (k, col) in [(DVec3::X * d.x, AXIS_X), (DVec3::Y * d.y, AXIS_Y), (DVec3::Z * d.z, AXIS_Z)] {
+                if k.length() > 1e-6 {
+                    if let (Some(s0), Some(s1)) = (world(st, q), world(st, q + k)) {
+                        p.extend(Shape::dashed_line(&[s0, s1], Stroke::new(1.1, tint(col, 0.75)), 4.0, 3.0));
+                    }
+                }
+                q += k;
+            }
+        }
+        p.line_segment([a, b], Stroke::new(3.2, Color32::from_rgba_unmultiplied(10, 12, 16, 140)));
+        p.line_segment([a, b], Stroke::new(1.6, MEASURE));
+        for s in [a, b] {
+            p.circle(s, 3.2, MEASURE, Stroke::new(1.0, Color32::from_rgb(20, 22, 26)));
+        }
+        let mid = a + (b - a) * 0.5;
+        let mut txt = m.label();
+        if live {
+            let d = m.delta();
+            txt += &format!("  ΔX {} ΔY {} ΔZ {}", crate::measure::fmt2(d.x), crate::measure::fmt2(d.y), crate::measure::fmt2(d.z));
+        }
+        chip(p, mid + vec2(0.0, -10.0), Align2::CENTER_BOTTOM, &txt, MEASURE, MEASURE);
+    };
+    for m in &st.measures {
+        line(m, false);
+    }
+    if !measuring {
+        return;
+    }
+    let at = pointer.map(p2);
+    if let Some(m) = st.measure_pending(at, free) {
+        line(&m, true);
+        return;
+    }
+    let Some(ptr) = pointer else { return };
+    // the point a click would take, ringed
+    if let Some(e) = st.measure_point_at(p2(ptr), free) {
+        if let Some(s) = world(st, e.at) {
+            p.circle_stroke(s, 5.0, Stroke::new(1.4, MEASURE));
+        }
+    }
+    let Some(r) = st.measure_reading(p2(ptr), free) else { return };
+    if let crate::measure::Reading::Edge { edge, .. } = &r {
+        if let Some(e) = st.model.as_ref().and_then(|m| m.edges.get(*edge)) {
+            let pts: Vec<Pos2> = e.pts.iter().filter_map(|q| world(st, DVec3::new(q[0] as f64, q[1] as f64, q[2] as f64))).collect();
+            if pts.len() >= 2 {
+                p.add(Shape::line(pts, Stroke::new(2.4, MEASURE)));
+            }
+        }
+    }
+    chip(p, ptr + vec2(16.0, 16.0), Align2::LEFT_TOP, &r.text(), MEASURE, MEASURE);
 }
 
 /// The cable being drawn: its curve through its points and the pointer's,
@@ -3492,6 +3569,13 @@ fn hint_of(st: &AppState) -> String {
             Some(p) if p.len() < 2 => "Click: the next point · Backspace: the last point off · Esc: drop it".into(),
             Some(_) => "Click: one more point · Enter, a double-click or a right click: make the cable · Backspace: the last point off · Esc: drop it".into(),
         },
+        (None, Tool::Measure) => {
+            if st.measure_from.is_some() {
+                "Click: the second point (a corner, a middle, a centre catches it) · Ctrl: free · Esc or a right click: drop the first point".into()
+            } else {
+                "Hover: read a point, an edge, a face · Click: a measure's first point · Ctrl: free · Delete: the last measure away · Esc: done".into()
+            }
+        }
         (None, Tool::Text) => "Click: place the text on a face or the ground, read from this view (a hole's or a face's centre catches it) · Its string, font and sizes: in its window · Esc or a right click: done".into(),
         (None, Tool::Place) => "Click: place it on the face (its normal is its up; a hole's or a face's centre catches it) · [ ]: turn it by 15° · Esc or a right click: done".into(),
         (None, Tool::ShellPick) => "Click: a face of the part to open · Esc, Enter or right click: done · The window's ×: close one again".into(),

@@ -51,6 +51,9 @@ pub enum Tool {
     Place,
     /// Text: a click places letters on a face or the ground (`text.rs`).
     Text,
+    /// Measure: what is under the pointer read, two clicks a distance
+    /// (`measure.rs`); nothing is changed.
+    Measure,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -782,6 +785,10 @@ pub struct AppState {
     pub text: crate::text::TextSettings,
     /// A text just placed: its window's string field takes the keys once.
     pub text_focus: Option<FeatureId>,
+    /// The Measure tool's first point, and the measures taken (not in the
+    /// document: drawn until cleared).
+    pub measure_from: Option<crate::measure::MeasureEnd>,
+    pub measures: Vec<crate::measure::Measure>,
     /// The last Library copy placed (its sample, its frame): the same again
     /// at the same place is refused.
     pub last_place: Option<(usize, DMat4)>,
@@ -1137,6 +1144,8 @@ impl AppState {
             cable_draw: None,
             text: Default::default(),
             text_focus: None,
+            measure_from: None,
+            measures: vec![],
             last_place: None,
             library: Default::default(),
             place: None,
@@ -3371,6 +3380,7 @@ impl AppState {
         self.slot_draw = None;
         self.scan_box_from = None;
         self.sketch = None;
+        self.measure_from = None;
         self.knife = None;
         self.knife_hover = None;
         self.knife_hover_point = false;

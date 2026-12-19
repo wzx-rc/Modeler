@@ -11,6 +11,7 @@ pub mod shell;
 pub mod bools;
 pub mod cable;
 pub mod text;
+pub mod measure;
 pub mod library;
 pub mod cage;
 pub mod camera;

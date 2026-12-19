@@ -146,6 +146,8 @@ pub enum Icon {
     Library,
     /// The Cable (`cable.rs`): a hanging cable between two plugs.
     Cable,
+    /// Measure (`measure.rs`): a ruler with its ticks.
+    Measure,
 }
 
 struct Pen<'a> {
@@ -821,6 +823,16 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.closed(&[(2.5, 4.0), (5.5, 4.0), (5.5, 7.5), (2.5, 7.5)]);
             pen.closed(&[(14.5, 4.0), (17.5, 4.0), (17.5, 7.5), (14.5, 7.5)]);
             pen.line(&[(4.0, 7.5), (4.2, 10.5), (5.2, 13.2), (7.0, 15.0), (10.0, 15.8), (13.0, 15.0), (14.8, 13.2), (15.8, 10.5), (16.0, 7.5)]);
+        }
+        Icon::Measure => {
+            // a ruler laid slanted, its ticks along one side
+            pen.closed(&[(2.0, 13.0), (13.0, 2.0), (18.0, 7.0), (7.0, 18.0)]);
+            for i in 1..6 {
+                let t = i as f32 / 6.0;
+                let (x, y) = (2.0 + 11.0 * t, 13.0 - 11.0 * t);
+                let l = if i % 2 == 0 { 3.2 } else { 2.0 };
+                pen.line(&[(x, y), (x + l * 0.707, y + l * 0.707)]);
+            }
         }
         Icon::Group => {
             for (cx, cy, dx, dy) in [(2.5, 2.5, 1.0, 1.0), (17.5, 2.5, -1.0, 1.0), (17.5, 17.5, -1.0, -1.0), (2.5, 17.5, 1.0, -1.0)] {

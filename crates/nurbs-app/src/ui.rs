@@ -356,6 +356,7 @@ fn top_bar(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                     Tool::ShellPick => "SHELL · PICK FACES TO OPEN".into(),
                     Tool::Cable => "CABLE".into(),
                     Tool::Text => format!("TEXT · {}", st.mode.label().to_uppercase()),
+                    Tool::Measure => "MEASURE".into(),
                     Tool::Place => format!("LIBRARY · {}", st.place.as_ref().and_then(|p| st.library.samples.get(p.sample)).map(|s| s.name.to_uppercase()).unwrap_or_default()),
                     Tool::Select => format!("SELECTION · {}", st.sel_mode.label().to_uppercase()),
                     Tool::Sculpt => st.sculpt.brush.label().to_uppercase(),
@@ -2359,6 +2360,14 @@ fn rail(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                             st.arm_text();
                         }
                     }
+                    {
+                        let tip = "Measure: hover to read a point, an edge's length or a circle's diameter, a face's area; click two points for the distance between them, its run along X, Y, Z, and between two flat faces their gap or angle. Corners, middles and centres catch the clicks (Ctrl: free). The measures stay drawn until cleared in its window";
+                        let n = st.measures.len();
+                        let sub = if n == 0 { "DISTANCE".to_string() } else { format!("{n} MEASURE{}", if n == 1 { "" } else { "S" }) };
+                        if card(ui, Some(Icon::Measure), "MEASURE", &sub, st.tool == Tool::Measure, MEASURE, tip).clicked() {
+                            st.arm_measure();
+                        }
+                    }
                     divider(ui);
                     for (k, icon, tip) in [
                         (PushKind::Inset, Icon::Inset, "Inset (I): a face's outline moved in (2 mm, on its surface when it is round), sized with its dot; its arrow raises or sinks it. Click a face, or pick a face (3) and press I"),
@@ -3236,6 +3245,7 @@ fn help_title(st: &AppState) -> String {
         Tool::ShellPick => "Shell · pick faces to open".into(),
         Tool::Cable => "Cable".into(),
         Tool::Text => format!("Text · {}", st.mode.label()),
+        Tool::Measure => "Measure".into(),
         Tool::Place => format!("Library · {}", st.place.as_ref().and_then(|p| st.library.samples.get(p.sample)).map(|s| s.name.clone()).unwrap_or_default()),
         Tool::Select if st.align_open() => "Align".into(),
         Tool::Select => format!("{} · {}", st.gizmo.label(), st.sel_mode.label()),
@@ -3346,6 +3356,7 @@ fn help_box(ctx: &egui::Context, st: &mut AppState) {
         Tool::ShellPick => FACE_SEL,
         Tool::Cable => CABLE,
         Tool::Text => op_color(st.mode),
+        Tool::Measure => MEASURE,
         Tool::Place => accent(),
         Tool::Select if st.sel_mode == SelMode::Edge => EDGE_SEL,
         Tool::Select if st.sel_mode == SelMode::Face => FACE_SEL,
@@ -3951,7 +3962,7 @@ fn op_pop(st: &AppState) -> Option<OpPop> {
     if st.align.is_some() {
         return None;
     }
-    if (st.tool == Tool::Create(PrimKind::Surface) || st.tool == Tool::Create(PrimKind::Path) || st.tool == Tool::Form || (st.tool == Tool::Slot && st.slot_draw.is_none())) && st.creation.is_none() {
+    if (st.tool == Tool::Create(PrimKind::Surface) || st.tool == Tool::Create(PrimKind::Path) || st.tool == Tool::Form || st.tool == Tool::Measure || (st.tool == Tool::Slot && st.slot_draw.is_none())) && st.creation.is_none() {
         return Some(OpPop::Tool);
     }
     // picking a Shell's faces: its window stays
@@ -4470,6 +4481,7 @@ fn op_window(ctx: &egui::Context, st: &mut AppState) {
                     mirror_side_row(ui, st, &f);
                 }
                 OpPop::Tool if st.tool == Tool::Slot => slot_options(ui, st),
+                OpPop::Tool if st.tool == Tool::Measure => measure_options(ui, st),
                 OpPop::Tool if st.tool == Tool::Form => form_options(ui, st),
                 OpPop::Tool if st.tool == Tool::Create(PrimKind::Path) => path_options(ui, st),
                 OpPop::Tool => surface_options(ui, st),
@@ -4842,6 +4854,48 @@ fn poly_bevel_card(ui: &mut Ui, st: &mut AppState) {
 
 /// The Slot tool's options (Romain, 20 nov. 5 h 55: by hand by default,
 /// reading the scan as an option): BY HAND or ON SCAN.
+/// The Measure tool's window: the measures taken, each its distance, its
+/// run along X, Y, Z and between flat faces the gap or angle, × to take it
+/// away; Clear all.
+fn measure_options(ui: &mut Ui, st: &mut AppState) {
+    use crate::measure::{fmt1, fmt2, Faces};
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Measure").font(semibold(14.0)).color(TEXT()));
+        chip_label(ui, "Tool", RAISED(), LABEL());
+    });
+    ui.add_space(4.0);
+    if st.measures.is_empty() {
+        let first = if st.measure_from.is_some() { "Click the second point" } else { "Click two points" };
+        ui.label(egui::RichText::new(first).font(regular(12.0)).color(LABEL()));
+        return;
+    }
+    let mut gone = None;
+    for (i, m) in st.measures.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{} · {} mm", i + 1, fmt2(m.distance()))).font(semibold(12.5)).color(MEASURE));
+            if ui.small_button("×").on_hover_text("Take this measure away").clicked() {
+                gone = Some(i);
+            }
+        });
+        let d = m.delta();
+        let mut more = format!("ΔX {} · ΔY {} · ΔZ {}", fmt2(d.x), fmt2(d.y), fmt2(d.z));
+        match m.faces() {
+            Some(Faces::Gap(g)) if g > 5e-3 => more += &format!(" · gap {}", fmt2(g)),
+            Some(Faces::Angle(a)) => more += &format!(" · {}°", fmt1(a)),
+            _ => {}
+        }
+        ui.label(egui::RichText::new(more).font(regular(11.5)).color(LABEL()));
+        ui.label(egui::RichText::new(format!("{} to {}", m.a.what, m.b.what)).font(regular(11.0)).color(LABEL()));
+    }
+    if let Some(i) = gone {
+        st.measures.remove(i);
+    }
+    ui.add_space(4.0);
+    if ui.button("Clear all").clicked() {
+        st.clear_measures();
+    }
+}
+
 fn slot_options(ui: &mut Ui, st: &mut AppState) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Slot").font(semibold(14.0)).color(TEXT()));
@@ -8691,6 +8745,8 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
             st.select_tool();
         } else if st.creation.is_some() || st.drag.is_some() || st.sketch.is_some() || st.scan_round.is_some() || st.scan_slot.is_some() || st.slot_draw.is_some() || st.curve_pull.is_some() {
             st.abort_gestures();
+        } else if st.tool == Tool::Measure && st.measure_from.is_some() {
+            st.measure_from = None;
         } else if st.tool != Tool::Select {
             st.select_tool();
         } else if !st.edge_sel.is_empty() || !st.face_sel.is_empty() || !st.vert_sel.is_empty() {
@@ -8747,6 +8803,13 @@ fn shortcuts(ctx: &egui::Context, st: &mut AppState) {
     }
     if pressed(Key::H) && !shift && !ctx.input(|i| i.modifiers.alt) {
         st.arm_cable();
+    }
+    // the Measure tool: Delete or Backspace takes the last measure away
+    if st.tool == Tool::Measure && (pressed(Key::Backspace) || pressed(Key::Delete)) {
+        if st.measure_from.take().is_none() {
+            st.measures.pop();
+        }
+        return;
     }
     // the cable being drawn: Enter makes it, Backspace takes its last point off
     if st.tool == Tool::Cable && st.cable_draw.is_some() {

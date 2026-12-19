@@ -11173,6 +11173,76 @@ fn main() {
         eprintln!("  written and read again: {}", ok(back.feature(t).and_then(|f| f.text.clone()) == h.st.doc.feature(t).and_then(|f| f.text.clone()) && back.feature(c).and_then(|f| f.text.clone()).is_some()));
     }
 
+    if want("measure") {
+        // Measure (19 Dec., the list of 18 Dec.): the test part read with
+        // the Measure tool: a hole's rim, an edge; a corner to a corner; a
+        // point on the top to one on the ground (the gap), the top to the
+        // front (the angle), Ctrl held; the measures kept after the tool,
+        // the last one taken away with Delete.
+        h.reset(test_part(), "Measure");
+        h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+        h.st.camera.frame(Vec3::new(-28.0, 0.0, -22.0), Vec3::new(28.0, 30.0, 22.0));
+        h.st.camera.yaw = 0.45;
+        h.st.camera.pitch = 0.5;
+        h.steps(4);
+        h.settle();
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        h.st.arm_measure();
+        let rim = h.screen_of(Vec3::new(-15.0, 20.0, 0.0));
+        h.move_to(rim);
+        h.steps(3);
+        let r1 = h.st.measure_reading([rim.x, rim.y], false).map(|r| r.text());
+        eprintln!("  the hole's rim: {r1:?}: {}", ok(r1.as_deref().is_some_and(|t| t.contains("Ø 10,00"))));
+        h.shot("measure/01-rim");
+        let edge = h.screen_of(Vec3::new(-17.0, 20.0, 15.0));
+        h.move_to(edge);
+        h.steps(3);
+        let r2 = h.st.measure_reading([edge.x, edge.y], false).map(|r| r.text());
+        eprintln!("  the top front edge: {r2:?}: {}", ok(r2.as_deref().is_some_and(|t| t.contains("length 16,00"))));
+        h.shot("measure/02-edge");
+        // a corner to a corner
+        let (a, b) = (h.screen_of(Vec3::new(-20.0, 20.0, 15.0)), h.screen_of(Vec3::new(20.0, 0.0, 15.0)));
+        h.move_to(a);
+        h.steps(2);
+        h.click(a);
+        h.steps(2);
+        h.move_to(b);
+        h.steps(3);
+        h.shot("measure/03-pending");
+        h.click(b);
+        h.steps(2);
+        let d1 = h.st.measures.first().map(|m| m.distance()).unwrap_or(0.0);
+        eprintln!("  corner to corner: {d1:.3} (√2000 = 44.721): {}", ok((d1 - 2000f64.sqrt()).abs() < 1e-3));
+        // free points (Ctrl): the top to the ground, the top to the front
+        h.mods = egui::Modifiers::CTRL;
+        for q in [Vec3::new(-14.0, 20.0, -9.0), Vec3::new(-14.0, 0.0, 26.0), Vec3::new(-14.0, 20.0, 6.0), Vec3::new(-12.0, 9.0, 15.0)] {
+            let s = h.screen_of(q);
+            h.move_to(s);
+            h.steps(2);
+            h.click(s);
+            h.steps(2);
+        }
+        h.mods = egui::Modifiers::NONE;
+        let faces: Vec<_> = h.st.measures.iter().map(|m| (m.label(), m.faces())).collect();
+        eprintln!("  measures: {faces:?}");
+        let gap = matches!(h.st.measures.get(1).and_then(|m| m.faces()), Some(nurbs_app::measure::Faces::Gap(g)) if (g - 20.0).abs() < 1e-3);
+        let angle = matches!(h.st.measures.get(2).and_then(|m| m.faces()), Some(nurbs_app::measure::Faces::Angle(a)) if (a - 90.0).abs() < 0.1);
+        eprintln!("  the top to the ground: gap 20; the top to the front: 90°: {}", ok(h.st.measures.len() == 3 && gap && angle));
+        h.move_to(pos2(120.0, 820.0));
+        h.steps(3);
+        h.shot("measure/04-three");
+        // the tool left: the measures stay; Delete with the tool: the last goes
+        h.key(egui::Key::Escape);
+        h.steps(3);
+        h.shot("measure/05-kept");
+        let kept = h.st.measures.len();
+        h.st.arm_measure();
+        h.steps(1);
+        h.key(egui::Key::Delete);
+        h.steps(2);
+        eprintln!("  kept after the tool: {kept}, Delete: {}: {}", h.st.measures.len(), ok(kept == 3 && h.st.measures.len() == 2 && h.st.doc.features.len() == 4));
+    }
+
     if want("sweep") {
         // Sweep (19 Dec., the list of 18 Dec.): curves swept along a path.
         // A circle at the start of a curve drawn over a block's top, picked

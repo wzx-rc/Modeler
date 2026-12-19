@@ -258,7 +258,7 @@ impl AppState {
     }
 
     /// The point of interest under the pointer, whatever the Snap setting.
-    fn nearest_snap(&self, p: [f32; 2], skip: &[FeatureId]) -> Option<&SnapPoint> {
+    pub(crate) fn nearest_snap(&self, p: [f32; 2], skip: &[FeatureId]) -> Option<&SnapPoint> {
         let v = self.view();
         let mut cands: Vec<(f32, &SnapPoint)> = self
             .snaps
