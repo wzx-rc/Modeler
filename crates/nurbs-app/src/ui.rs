@@ -5217,128 +5217,142 @@ fn group_rows(ui: &mut Ui, st: &mut AppState, ops_of: &dyn Fn(&AppState, Feature
         return;
     }
     let selected_group = st.selected_group().map(|g| g.id);
-    for g in groups {
-        let gid = Id::new(("tree-group-fold", g.id));
-        let shut = ui.data(|d| d.get_temp::<bool>(gid)).unwrap_or(false);
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
-        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("group-row", g.id)), r.center()));
-        let selected = selected_group == Some(g.id);
-        let lit = !g.open && st.hover_feature.is_some_and(|h| g.members.contains(&h));
-        let shown = g.members.iter().any(|m| st.doc.feature(*m).is_some_and(|f| f.visible));
-        let dim = if shown { 1.0 } else { 0.4 };
-        let p = ui.painter();
-        if selected {
-            p.rect(r, 6.0, accent_bg(), Stroke::new(1.0, accent_border()), StrokeKind::Inside);
-        } else if resp.hovered() || lit {
-            p.rect_filled(r, 6.0, RAISED());
-        }
-        // its arrow (Maya): its shapes shown under it or not
-        let ar = Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), vec2(10.0, 10.0));
-        let aresp = ui.interact(ar.expand(5.0), Id::new(("group-arrow", g.id)), Sense::click());
-        icons::paint(ui.painter(), ar, if shut { Icon::ChevronRight } else { Icon::Chevron }, if aresp.hovered() { TEXT() } else { TEXT2() });
-        let p = ui.painter();
-        let x0 = r.min.x + 18.0;
-        let br = Rect::from_min_size(pos2(x0, r.center().y - 8.0), vec2(16.0, 16.0));
-        p.rect_filled(br, 4.0, tint(TEXT(), 0.12 * dim));
-        icons::paint(p, br.shrink(2.0), Icon::Group, tint(TEXT(), dim));
-        let name_color = if selected { TEXT_STRONG() } else { tint(TEXT(), dim) };
-        let n = g.members.len();
-        let info_g = p.layout_no_wrap(format!("{n} shape{}", if n > 1 { "s" } else { "" }), regular(12.0), tint(TEXT2(), dim));
-        let info_x = r.max.x - 62.0 - info_g.size().x;
-        p.galley(pos2(info_x, r.center().y - info_g.size().y * 0.5), info_g, Color32::WHITE);
-        let max_w = (info_x - 8.0 - (x0 + 24.0)).max(20.0);
-        let mut job = egui::text::LayoutJob::single_section(g.name.clone(), egui::TextFormat::simple(if selected { semibold(13.0) } else { regular(13.0) }, name_color));
-        job.wrap = egui::text::TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-        let name_r = Rect::from_min_max(pos2(x0 + 20.0, r.min.y + 3.0), pos2(info_x - 4.0, r.max.y - 3.0));
-        match rename_in_row(ui, (1, g.id), name_r, &g.name) {
-            Some(Some(name)) => st.rename_group(g.id, &name),
-            Some(None) => {}
-            None => {
-                let name_g = ui.painter().layout_job(job);
-                ui.painter().galley(pos2(x0 + 24.0, r.center().y - name_g.size().y * 0.5), name_g, name_color);
-            }
-        }
-        if resp.double_clicked() {
-            start_rename(ui, (1, g.id), &g.name);
-        }
-        // closed or open, then the eye
-        let lr = Rect::from_center_size(pos2(r.max.x - 42.0, r.center().y), vec2(15.0, 15.0));
-        let lresp = ui.interact(lr.expand(5.0), Id::new(("group-lock", g.id)), Sense::click());
-        if g.open {
-            ui.painter().rect_filled(lr.expand(3.0), 4.0, accent_bg());
-        }
-        icons::paint(ui.painter(), lr, if g.open { Icon::Unlock } else { Icon::Lock }, if g.open { accent() } else { tint(TEXT2(), if lresp.hovered() { 1.0 } else { 0.8 }) });
-        let lresp = lresp.on_hover_text(if g.open { "Open: its shapes are picked one by one. Click: close it" } else { "Closed: a click takes the whole group. Click: open it" });
-        let er = Rect::from_center_size(pos2(r.max.x - 18.0, r.center().y), vec2(16.0, 16.0));
-        let eresp = ui.interact(er.expand(6.0), Id::new(("group-eye", g.id)), Sense::click()).on_hover_text("Show / hide its shapes");
-        icons::paint(ui.painter(), er, if shown { Icon::Eye } else { Icon::EyeOff }, tint(TEXT2(), 0.8));
-        resp.context_menu(|ui| {
-            ui.set_min_width(160.0);
-            ui.spacing_mut().button_padding = vec2(8.0, 3.0);
-            ui.spacing_mut().interact_size.y = 24.0;
-            ui.style_mut().override_font_id = Some(regular(12.5));
-            if ui.button("Rename").clicked() {
-                start_rename(ui, (1, g.id), &g.name);
-                ui.close();
-            }
-            if ui.button(if g.open { "Close" } else { "Open" }).clicked() {
-                st.set_group_open(g.id, !g.open);
-                ui.close();
-            }
-            if ui.button("Ungroup").clicked() {
-                st.ungroup(g.id);
-                ui.close();
-            }
-            if ui.button(if shown { "Hide" } else { "Show" }).clicked() {
-                st.toggle_group_visible(g.id);
-                ui.close();
-            }
-            if ui.button("Delete").clicked() {
-                st.set_sel_mode(SelMode::Object);
-                st.select_group(g.id, false);
-                st.delete_selected();
-                ui.close();
-            }
-        });
-        if aresp.clicked() {
-            ui.data_mut(|d| d.insert_temp(gid, !shut));
-        } else if lresp.clicked() {
-            st.set_group_open(g.id, !g.open);
-        } else if eresp.clicked() {
-            st.toggle_group_visible(g.id);
-        } else if resp.clicked() {
-            let add = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl);
-            st.set_sel_mode(SelMode::Object);
-            st.select_group(g.id, add);
-        }
-        if shut {
-            continue;
-        }
-        // its Objects (a group is a folder of Objects), then its shapes in none
-        let mut shown_obj: Vec<FeatureId> = vec![];
-        for m in &g.members {
-            if let Some(o) = st.doc.object_of(*m) {
-                if !shown_obj.contains(&o) {
-                    shown_obj.push(o);
-                    if let Some(ob) = st.doc.object(o).cloned() {
-                        object_rows(ui, st, &ob, 1, ops_of, focus);
-                    }
-                }
-                continue;
-            }
-            let Some(f) = st.doc.feature(*m).cloned() else { continue };
-            let n = ops_of(st, f.id);
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
-                ui.vertical(|ui| tree_row(ui, st, &f, n, focus == Some(f.id)));
-            });
-            sdf_shape_rows(ui, st, &f, 14.0);
-            if f.shape_bool.is_some() {
-                operand_rows(ui, st, &f, 2);
-            }
-        }
+    for g in groups.iter().filter(|g| g.parent.is_none()) {
+        group_row(ui, st, g, 0, selected_group, ops_of, focus);
     }
     ui.add_space(3.0);
+}
+
+/// One group's row in the outliner, indented by its depth, then (unfolded)
+/// its subgroups' rows, its Objects and its shapes.
+fn group_row(ui: &mut Ui, st: &mut AppState, g: &nurbs_kernel::Group, depth: usize, selected_group: Option<FeatureId>, ops_of: &dyn Fn(&AppState, FeatureId) -> usize, focus: Option<FeatureId>) {
+    let g = g.clone();
+    let gid = Id::new(("tree-group-fold", g.id));
+    let shut = ui.data(|d| d.get_temp::<bool>(gid)).unwrap_or(false);
+    let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    let r = Rect::from_min_max(pos2(full.min.x + 14.0 * depth as f32, full.min.y), full.max);
+    ui.ctx().data_mut(|d| d.insert_temp(Id::new(("group-row", g.id)), r.center()));
+    let selected = selected_group == Some(g.id);
+    let lit = !g.open && st.hover_feature.is_some_and(|h| g.members.contains(&h));
+    let shown = g.members.iter().any(|m| st.doc.feature(*m).is_some_and(|f| f.visible));
+    let dim = if shown { 1.0 } else { 0.4 };
+    let p = ui.painter();
+    if selected {
+        p.rect(r, 6.0, accent_bg(), Stroke::new(1.0, accent_border()), StrokeKind::Inside);
+    } else if resp.hovered() || lit {
+        p.rect_filled(r, 6.0, RAISED());
+    }
+    // its arrow (Maya): its shapes shown under it or not
+    let ar = Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), vec2(10.0, 10.0));
+    let aresp = ui.interact(ar.expand(5.0), Id::new(("group-arrow", g.id)), Sense::click());
+    icons::paint(ui.painter(), ar, if shut { Icon::ChevronRight } else { Icon::Chevron }, if aresp.hovered() { TEXT() } else { TEXT2() });
+    let p = ui.painter();
+    let x0 = r.min.x + 18.0;
+    let br = Rect::from_min_size(pos2(x0, r.center().y - 8.0), vec2(16.0, 16.0));
+    p.rect_filled(br, 4.0, tint(TEXT(), 0.12 * dim));
+    icons::paint(p, br.shrink(2.0), Icon::Group, tint(TEXT(), dim));
+    let name_color = if selected { TEXT_STRONG() } else { tint(TEXT(), dim) };
+    let n = g.members.len();
+    let info_g = p.layout_no_wrap(format!("{n} shape{}", if n > 1 { "s" } else { "" }), regular(12.0), tint(TEXT2(), dim));
+    let info_x = r.max.x - 62.0 - info_g.size().x;
+    p.galley(pos2(info_x, r.center().y - info_g.size().y * 0.5), info_g, Color32::WHITE);
+    let max_w = (info_x - 8.0 - (x0 + 24.0)).max(20.0);
+    let mut job = egui::text::LayoutJob::single_section(g.name.clone(), egui::TextFormat::simple(if selected { semibold(13.0) } else { regular(13.0) }, name_color));
+    job.wrap = egui::text::TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let name_r = Rect::from_min_max(pos2(x0 + 20.0, r.min.y + 3.0), pos2(info_x - 4.0, r.max.y - 3.0));
+    match rename_in_row(ui, (1, g.id), name_r, &g.name) {
+        Some(Some(name)) => st.rename_group(g.id, &name),
+        Some(None) => {}
+        None => {
+            let name_g = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(x0 + 24.0, r.center().y - name_g.size().y * 0.5), name_g, name_color);
+        }
+    }
+    if resp.double_clicked() {
+        start_rename(ui, (1, g.id), &g.name);
+    }
+    // closed or open, then the eye
+    let lr = Rect::from_center_size(pos2(r.max.x - 42.0, r.center().y), vec2(15.0, 15.0));
+    let lresp = ui.interact(lr.expand(5.0), Id::new(("group-lock", g.id)), Sense::click());
+    if g.open {
+        ui.painter().rect_filled(lr.expand(3.0), 4.0, accent_bg());
+    }
+    icons::paint(ui.painter(), lr, if g.open { Icon::Unlock } else { Icon::Lock }, if g.open { accent() } else { tint(TEXT2(), if lresp.hovered() { 1.0 } else { 0.8 }) });
+    let lresp = lresp.on_hover_text(if g.open { "Open: its shapes are picked one by one. Click: close it" } else { "Closed: a click takes the whole group. Click: open it" });
+    let er = Rect::from_center_size(pos2(r.max.x - 18.0, r.center().y), vec2(16.0, 16.0));
+    let eresp = ui.interact(er.expand(6.0), Id::new(("group-eye", g.id)), Sense::click()).on_hover_text("Show / hide its shapes");
+    icons::paint(ui.painter(), er, if shown { Icon::Eye } else { Icon::EyeOff }, tint(TEXT2(), 0.8));
+    resp.context_menu(|ui| {
+        ui.set_min_width(160.0);
+        ui.spacing_mut().button_padding = vec2(8.0, 3.0);
+        ui.spacing_mut().interact_size.y = 24.0;
+        ui.style_mut().override_font_id = Some(regular(12.5));
+        if ui.button("Rename").clicked() {
+            start_rename(ui, (1, g.id), &g.name);
+            ui.close();
+        }
+        if ui.button(if g.open { "Close" } else { "Open" }).clicked() {
+            st.set_group_open(g.id, !g.open);
+            ui.close();
+        }
+        if ui.button("Ungroup").clicked() {
+            st.ungroup(g.id);
+            ui.close();
+        }
+        if ui.button(if shown { "Hide" } else { "Show" }).clicked() {
+            st.toggle_group_visible(g.id);
+            ui.close();
+        }
+        if ui.button("Delete").clicked() {
+            st.set_sel_mode(SelMode::Object);
+            st.select_group(g.id, false);
+            st.delete_selected();
+            ui.close();
+        }
+    });
+    if aresp.clicked() {
+        ui.data_mut(|d| d.insert_temp(gid, !shut));
+    } else if lresp.clicked() {
+        st.set_group_open(g.id, !g.open);
+    } else if eresp.clicked() {
+        st.toggle_group_visible(g.id);
+    } else if resp.clicked() {
+        let add = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl);
+        st.set_sel_mode(SelMode::Object);
+        st.select_group(g.id, add);
+    }
+    if shut {
+        return;
+    }
+    // its subgroups (Maya's hierarchy), then its Objects (a group is a
+    // folder of Objects), then its shapes in none, those of a subgroup left
+    // to its rows
+    let subs: Vec<nurbs_kernel::Group> = st.doc.child_groups(Some(g.id)).into_iter().cloned().collect();
+    for c in &subs {
+        group_row(ui, st, c, depth + 1, selected_group, ops_of, focus);
+    }
+    let mut shown_obj: Vec<FeatureId> = vec![];
+    for m in g.members.iter().filter(|m| !subs.iter().any(|c| c.members.contains(m))) {
+        if let Some(o) = st.doc.object_of(*m) {
+            if !shown_obj.contains(&o) {
+                shown_obj.push(o);
+                if let Some(ob) = st.doc.object(o).cloned() {
+                    object_rows(ui, st, &ob, depth + 1, ops_of, focus);
+                }
+            }
+            continue;
+        }
+        let Some(f) = st.doc.feature(*m).cloned() else { continue };
+        let n = ops_of(st, f.id);
+        ui.horizontal(|ui| {
+            ui.add_space(14.0 * (depth + 1) as f32);
+            ui.vertical(|ui| tree_row(ui, st, &f, n, focus == Some(f.id)));
+        });
+        sdf_shape_rows(ui, st, &f, 14.0 * (depth + 1) as f32);
+        if f.shape_bool.is_some() {
+            operand_rows(ui, st, &f, depth + 2);
+        }
+    }
 }
 
 /// The outliner's OBJECTS (Romain 24 nov., 6 h 01: "un UberMesh qui
@@ -6028,8 +6042,10 @@ fn rename_key(ui: &Ui, st: &AppState) {
         return;
     }
     if let Some(o) = st.selected_object() {
-        if let Some(g) = o.members.iter().find_map(|m| st.doc.group_of(*m).map(|g| g.id)) {
-            ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tree-group-fold", g)), false));
+        if let Some(m) = o.members.first() {
+            for g in st.doc.group_chain(*m) {
+                ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tree-group-fold", g.id)), false));
+            }
         }
         start_rename(ui, (2, o.id), &o.name);
         return;
@@ -6038,8 +6054,8 @@ fn rename_key(ui: &Ui, st: &AppState) {
     if let Some(o) = st.doc.object_of(f.id) {
         ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tree-object-fold", o)), false));
     }
-    if let Some(g) = st.doc.group_of(f.id).map(|g| g.id) {
-        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tree-group-fold", g)), false));
+    for g in st.doc.group_chain(f.id) {
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tree-group-fold", g.id)), false));
     }
     start_rename(ui, (0, f.id), &f.name);
 }
@@ -8147,6 +8163,22 @@ fn tension_rows(ui: &mut Ui, cur: f64, circle: f64) -> Option<(f64, bool)> {
 fn vertex_card(ui: &mut Ui, st: &mut AppState) {
     // a curve's points (20 nov.): moved by the gizmo in its plane; a
     // spline's made sharp or smooth
+    // a cable's points (19 Dec.): moved in space by the gizmo, one
+    // inserted after each, or deleted
+    if let Some(pts) = st.picked_cable_points() {
+        let n = pts.len();
+        section(ui, if n > 1 { "Cable points" } else { "Cable point" });
+        ui.horizontal_wrapped(|ui| {
+            if chip(ui, None, "Insert point", false, "A point after each picked one, half-way to the next").clicked() {
+                st.insert_cable_points(&pts);
+            }
+            if chip(ui, Some(Icon::Trash), "Delete", false, "Take the picked points away (two stay)").clicked() {
+                st.delete_cable_points(&pts);
+            }
+        });
+        ui.label(egui::RichText::new("W: the arrows move them").font(regular(12.0)).color(TEXT2()));
+        return;
+    }
     if let Some(pts) = st.picked_path_points() {
         let n = pts.len();
         section(ui, if n > 1 { "Curve points" } else { "Curve point" });

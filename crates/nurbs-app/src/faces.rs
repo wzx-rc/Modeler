@@ -389,9 +389,16 @@ impl AppState {
                 }
             }
         }
+        // a cable's points (moved after it is made)
+        out.extend(self.cable_vertices().into_iter().map(|c| c.1));
         // a 2D boolean's own corners (where its curves cross)
         out.extend(self.bool_corners().into_iter().map(|c| c.1.as_vec3()));
         out
+    }
+
+    /// The visible cables' points, with their cable.
+    pub fn cable_vertices(&self) -> Vec<(FeatureId, Vec3)> {
+        self.doc.features.iter().filter(|f| f.visible && f.cable.is_some()).flat_map(|f| f.cable_points().into_iter().map(move |q| (f.id, q.as_vec3()))).collect()
     }
 
     /// The curves' own points (Vertex mode draws them bigger).
@@ -405,6 +412,7 @@ impl AppState {
                 }
             }
         }
+        out.extend(self.cable_vertices().into_iter().map(|c| c.1));
         out
     }
 
@@ -456,7 +464,18 @@ impl AppState {
         }
         let mut memo = self.vert_hidden.borrow_mut();
         if memo.0 != key || memo.1.len() != all.len() {
-            *memo = (key, all.iter().map(|q| self.hidden(*q)).collect());
+            // a cable's point lies inside its own tube: only another face
+            // in front of it hides it
+            let cables = self.cable_vertices();
+            *memo = (
+                key,
+                all.iter()
+                    .map(|q| match cables.iter().find(|c| c.1.distance(*q) < 1e-3) {
+                        Some(c) => self.hidden_but(*q, &[c.0]),
+                        None => self.hidden(*q),
+                    })
+                    .collect(),
+            );
         }
         all.into_iter().zip(memo.1.iter()).filter(|(_, h)| !**h).filter_map(|(q, _)| v.project(q).map(|s| (q, s))).collect()
     }

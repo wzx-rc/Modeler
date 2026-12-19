@@ -64,6 +64,14 @@ pub fn path_point_pos(f: &Feature, i: usize) -> Option<DVec3> {
     Some(f.matrix().transform_point3(DVec3::new(q[0], 0.0, q[1])))
 }
 
+/// Where point `i` of a curve or a cable is shown (world).
+pub fn point_pos(f: &Feature, i: usize) -> Option<DVec3> {
+    if f.cable.is_some() {
+        return f.cable_points().get(i).copied();
+    }
+    path_point_pos(f, i)
+}
+
 impl AppState {
     /// The path point shown at `v` (any of its points: corners, curve
     /// points, a spline's), on a curve drawn by hand or a 3ds Max shape.
@@ -74,6 +82,12 @@ impl AppState {
                 if path_point_pos(f, i).map(|q| q.distance(v) < 1e-3).unwrap_or(false) {
                     return Some((f.id, i));
                 }
+            }
+        }
+        // a cable's points (19 Dec.: moved after it is made)
+        for f in self.doc.features.iter().filter(|f| f.visible && f.cable.is_some()) {
+            if let Some(i) = f.cable_points().iter().position(|q| q.distance(v) < 1e-3) {
+                return Some((f.id, i));
             }
         }
         None
@@ -108,6 +122,21 @@ impl AppState {
         let delta = DVec3::new(self.snap(raw.x), self.snap(raw.y), self.snap(raw.z));
         let mut out: Vec<Feature> = vec![];
         for f0 in &d.start {
+            // a cable's points move in space, its box fitted again
+            if f0.cable.is_some() {
+                let mut pts = f0.cable_points();
+                for (id, i) in &d.pts {
+                    if *id == f0.id {
+                        if let Some(q) = pts.get_mut(*i) {
+                            *q += delta;
+                        }
+                    }
+                }
+                let mut f = f0.clone();
+                f.set_cable_points(&pts);
+                out.push(f);
+                continue;
+            }
             let (Prim::Path { x, z }, Some(pr)) = (f0.prim, f0.profile.as_ref()) else { continue };
             let ld = f0.rot.inverse() * delta;
             let mut local = pr.scaled(x, z);
@@ -133,7 +162,7 @@ impl AppState {
             }
         });
         // the picks follow their points
-        self.vert_sel = d.pts.iter().filter_map(|(id, i)| self.doc.feature(*id).and_then(|f| path_point_pos(f, *i))).collect();
+        self.vert_sel = d.pts.iter().filter_map(|(id, i)| self.doc.feature(*id).and_then(|f| point_pos(f, *i))).collect();
         self.gizmo_readout = Some(format!("{:.2}, {:.2}, {:.2}", delta.x, delta.y, delta.z));
     }
 

@@ -61,6 +61,7 @@ extern "C" {
     fn focc_form(poles: *const c_double, nu: c_int, nv: c_int) -> *mut FShape;
     fn focc_cable(pts: *const c_double, n: c_int, r: c_double) -> *mut FShape;
     fn focc_loft(secs: *const *const FShape, n: c_int, solid: c_int, ruled: c_int) -> *mut FShape;
+    fn focc_bridge_faces(s: *const FShape, a: c_int, b: c_int) -> *mut FShape;
     fn focc_glyphs(d: *const f64, n: c_int, z0: f64, h: f64) -> *mut FShape;
     fn focc_sweep(secs: *const *const FShape, n: c_int, spine: *const FShape, solid: c_int) -> *mut FShape;
     fn focc_fillet2d(s: *const FShape, xyz: *const c_double, size: *const c_double, n: c_int, tol: c_double, done: *mut c_int) -> *mut FShape;
@@ -616,6 +617,12 @@ impl Shape {
     pub fn loft(secs: &[&Shape], solid: bool, ruled: bool) -> Result<Shape, String> {
         let ptrs: Vec<*const FShape> = secs.iter().map(|s| s.0 as *const FShape).collect();
         shape(unsafe { focc_loft(ptrs.as_ptr(), ptrs.len() as c_int, solid as c_int, ruled as c_int) })
+    }
+
+    /// A solid bridging faces `a` and `b` (0-based) of any kind: the ruled
+    /// surface between their outer outlines, closed by the faces.
+    pub fn bridge_faces(&self, a: usize, b: usize) -> Result<Shape, String> {
+        shape(unsafe { focc_bridge_faces(self.0, a as c_int, b as c_int) })
     }
 
     /// A flat outline (Forme Rectify's Pen) through `pts` on the plane

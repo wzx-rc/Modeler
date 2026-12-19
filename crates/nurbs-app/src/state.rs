@@ -2547,15 +2547,24 @@ impl AppState {
                     d.features.push(f);
                 }
             }
+            let mut gmap: std::collections::HashMap<FeatureId, FeatureId> = std::collections::HashMap::new();
             for g in &groups {
                 let members: Vec<FeatureId> = g.members.iter().filter_map(|m| map.get(m).copied()).collect();
                 if members.len() == g.members.len() {
                     let id = d.next_id;
                     d.next_id += 1;
+                    gmap.insert(g.id, id);
                     d.groups.push(nurbs_kernel::Group { id, name: d.fresh_group_name(), members, origin: g.origin + offset, ..g.clone() });
                     new_groups.push(id);
                 }
             }
+            // a subgroup copied with its group is in the copy; copied alone,
+            // it stands at the top
+            for g in d.groups.iter_mut().filter(|g| new_groups.contains(&g.id)) {
+                g.parent = g.parent.and_then(|p| gmap.get(&p).copied());
+            }
+            let tops: Vec<FeatureId> = d.groups.iter().filter(|g| new_groups.contains(&g.id) && g.parent.is_none()).map(|g| g.id).collect();
+            new_groups = tops;
             // a whole Object copied is a new Object; a shape of one copied
             // alone stays in it
             let srcs: Vec<FeatureId> = plan.iter().map(|p| p.0).collect();

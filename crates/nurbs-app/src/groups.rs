@@ -28,9 +28,14 @@ impl AppState {
         if self.sel_mode != SelMode::Object {
             return None;
         }
-        let g = self.doc.group_of(*self.selection.first()?)?;
-        let whole = g.members.len() == self.selection.len() && g.members.iter().all(|m| self.selection.contains(m));
-        (whole && (!g.open || self.group_sel == Some(g.id))).then_some(g)
+        // the outermost group of the first shape that is all the selection
+        // (groups of groups: a subgroup is the selection when its parent is
+        // open, or when its row was clicked)
+        let first = *self.selection.first()?;
+        self.doc.group_chain(first).into_iter().find(|g| {
+            let whole = g.members.len() == self.selection.len() && g.members.iter().all(|m| self.selection.contains(m));
+            whole && (self.group_sel == Some(g.id) || (!g.open && self.group_sel.is_none_or(|s| !self.doc.group_ancestors(s).contains(&g.id) && s != g.id)))
+        })
     }
 
     /// The group whose bar shows in the view: the selected one, else the
@@ -39,15 +44,16 @@ impl AppState {
         if self.sel_mode != SelMode::Object {
             return None;
         }
-        self.selected_group().or_else(|| self.selection.iter().find_map(|id| self.doc.group_of(self.element_of(*id)).filter(|g| g.open)))
+        self.selected_group().or_else(|| self.selection.iter().find_map(|id| self.doc.group_chain(self.element_of(*id)).into_iter().rev().find(|g| g.open)))
     }
 
-    /// What a click on a shape takes in Object mode: its closed group's
-    /// shapes, else the shape alone.
+    /// What a click on a shape takes in Object mode: the shapes of the
+    /// outermost closed group it is in (the groups round it open: Maya's
+    /// pick walk), else the shape alone.
     pub fn pick_ids(&self, id: FeatureId) -> Vec<FeatureId> {
-        let ids = match self.doc.group_of(id) {
-            Some(g) if !g.open => g.members.clone(),
-            _ => vec![id],
+        let ids = match self.doc.group_chain(id).into_iter().find(|g| !g.open) {
+            Some(g) => g.members.clone(),
+            None => vec![id],
         };
         // each shape's Object whole, unless it is the one entered
         self.object_ids(&ids)
@@ -108,8 +114,18 @@ impl AppState {
     /// The groups a move of these shapes carries: those whose shapes are
     /// all among them, as groups (an open group's shapes moved one by one
     /// leave its transform where it is, as children do in Maya).
+    /// A group inside a group carried is carried too (its pivot follows).
     pub fn whole_groups(&self, ids: &[FeatureId]) -> Vec<Group> {
-        self.doc.groups.iter().filter(|g| g.members.iter().all(|m| ids.contains(m)) && (!g.open || self.group_sel == Some(g.id))).cloned().collect()
+        let mut gs: Vec<&Group> = self.doc.groups.iter().collect();
+        gs.sort_by_key(|g| self.doc.group_depth(g.id));
+        let mut out: Vec<Group> = vec![];
+        for g in gs {
+            let all = g.members.iter().all(|m| ids.contains(m));
+            if all && (!g.open || self.group_sel == Some(g.id) || g.parent.is_some_and(|p| out.iter().any(|o| o.id == p))) {
+                out.push(g.clone());
+            }
+        }
+        out
     }
 
     /// The shapes Ctrl + G would group: the elements selected in Object
@@ -129,18 +145,15 @@ impl AppState {
         self.doc.whole_objects(&ids)
     }
 
-    /// Whether Group has something to do: shapes selected that are not
-    /// one group already.
+    /// Whether Group has something to do: shapes selected (a group selected
+    /// is put in a new one, as in Maya).
     pub fn can_group(&self) -> bool {
-        !self.groupable().is_empty() && self.selected_group().is_none()
+        !self.groupable().is_empty()
     }
 
-    /// Ctrl + G: the selected shapes made a group, closed, selected.
+    /// Ctrl + G: the selected shapes made a group, closed, selected; groups
+    /// among them go inside it, a group they are in holds it.
     pub fn group_selection(&mut self) {
-        if self.selected_group().is_some() {
-            self.toast("Already a group · Ctrl + Shift + G: ungroup", false);
-            return;
-        }
         let ids = self.groupable();
         if ids.is_empty() {
             self.toast("Group: select the shapes to group first (Object mode)", true);
@@ -151,7 +164,10 @@ impl AppState {
         let Some(id) = made else { return };
         self.select_group(id, false);
         let n = ids.len();
-        self.toast(&format!("Group of {n} shape{} · closed: a click takes {} · Ctrl + Shift + G: ungroup", if n > 1 { "s" } else { "" }, if n > 1 { "them all" } else { "it" }), false);
+        let inner = self.doc.child_groups(Some(id)).len();
+        let within = self.doc.group(id).and_then(|g| g.parent).and_then(|p| self.doc.group(p)).map(|p| format!(" in {}", p.name)).unwrap_or_default();
+        let subs = if inner > 0 { format!(" and {inner} group{}", if inner > 1 { "s" } else { "" }) } else { String::new() };
+        self.toast(&format!("Group of {n} shape{}{subs}{within} · closed: a click takes {} · Ctrl + Shift + G: ungroup", if n > 1 { "s" } else { "" }, if n > 1 { "them all" } else { "it" }), false);
     }
 
     /// Ctrl + Shift + G: the group taken away, its shapes left where they
@@ -309,6 +325,9 @@ impl AppState {
         } else if !self.is_live() {
             self.begin_live(label);
         }
+        // its subgroups, carried from where they are now (as its shapes)
+        let subs: Vec<FeatureId> = self.doc.groups.iter().filter(|g| self.doc.group_ancestors(g.id).contains(&id)).map(|g| g.id).collect();
+        let sub0: Vec<Group> = self.doc.groups.iter().filter(|g| subs.contains(&g.id)).cloned().collect();
         let k = scale / g0.scale;
         let dq = (rot * g0.rot.inverse()).normalize();
         let ids = self.doc.with_operands(&g0.members);
@@ -337,6 +356,17 @@ impl AppState {
                 g.origin = origin;
                 g.rot = rot;
                 g.scale = scale;
+            }
+            // its subgroups' transforms go with it
+            for g in d.groups.iter_mut().filter(|g| g.id != id) {
+                if !subs.contains(&g.id) {
+                    continue;
+                }
+                let Some(s0) = sub0.iter().find(|s| s.id == g.id) else { continue };
+                let local = g0.rot.inverse() * (s0.origin - g0.origin);
+                g.origin = origin + rot * (local * k);
+                g.rot = (dq * s0.rot).normalize();
+                g.scale = s0.scale * k;
             }
         });
         self.custom_pivot = None;

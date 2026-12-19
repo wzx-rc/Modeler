@@ -2755,6 +2755,11 @@ pub struct Group {
     pub scale: DVec3,
     #[serde(default)]
     pub open: bool,
+    /// The group it is in (Maya's hierarchy: groups of groups), None at the
+    /// top. Its shapes are all in that one's `members` too: `members` is
+    /// every shape under a group, its subgroups' included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<FeatureId>,
 }
 
 fn group_scale() -> DVec3 {
@@ -2950,7 +2955,24 @@ impl Doc {
     /// Adds a Shell step at the end (`origin`: where its thickness handle
     /// starts, on the part).
     /// Adds a Bridge between two faces at the end; its id.
+    /// Its two faces in two Objects: the second Object's shapes go into the
+    /// first's (a bridge makes one solid, and booleans act only inside an
+    /// Object).
     pub fn add_bridge(&mut self, faces: [FaceRef; 2]) -> FeatureId {
+        if !self.objects.is_empty() {
+            let refs: Vec<&Feature> = self.features.iter().collect();
+            let part = self.partition(&refs);
+            let of = |tag: i64| {
+                let fid = (tag >> 16) as FeatureId;
+                refs.iter().zip(&part).find(|(f, _)| f.id == fid).and_then(|(_, p)| p.flatten())
+            };
+            if let (Some(a), Some(b)) = (of(faces[0].tag), of(faces[1].tag)) {
+                if a != b {
+                    let ms = self.object(b).map(|o| o.members.clone()).unwrap_or_default();
+                    self.move_to_object(&ms, Some(a));
+                }
+            }
+        }
         let id = self.next_id;
         self.next_id += 1;
         let name = self.fresh_name("Bridge");
@@ -3294,11 +3316,54 @@ impl Doc {
     pub fn group_mut(&mut self, id: FeatureId) -> Option<&mut Group> {
         self.groups.iter_mut().find(|g| g.id == id)
     }
-    /// The group a shape is in.
+    /// The group a shape is in: the outermost one (a group at the top holds
+    /// every shape of its subgroups).
     pub fn group_of(&self, member: FeatureId) -> Option<&Group> {
-        self.groups.iter().find(|g| g.members.contains(&member))
+        self.groups.iter().find(|g| g.parent.is_none() && g.members.contains(&member)).or_else(|| self.groups.iter().find(|g| g.members.contains(&member)))
     }
-    /// The shapes gone leave their groups; a group left with none goes.
+    /// The innermost group a shape is in.
+    pub fn inner_group_of(&self, member: FeatureId) -> Option<&Group> {
+        self.group_chain(member).into_iter().last()
+    }
+    /// The groups a shape is in, the outermost first.
+    pub fn group_chain(&self, member: FeatureId) -> Vec<&Group> {
+        let mut gs: Vec<&Group> = self.groups.iter().filter(|g| g.members.contains(&member)).collect();
+        gs.sort_by_key(|g| self.group_depth(g.id));
+        gs
+    }
+    /// How many groups a group is in (0 at the top).
+    pub fn group_depth(&self, id: FeatureId) -> usize {
+        let mut n = 0;
+        let mut at = self.group(id).and_then(|g| g.parent);
+        while let Some(p) = at {
+            n += 1;
+            if n > self.groups.len() {
+                break;
+            }
+            at = self.group(p).and_then(|g| g.parent);
+        }
+        n
+    }
+    /// The groups a group is in, its parent first.
+    pub fn group_ancestors(&self, id: FeatureId) -> Vec<FeatureId> {
+        let mut out = vec![];
+        let mut at = self.group(id).and_then(|g| g.parent);
+        while let Some(p) = at {
+            if out.contains(&p) || out.len() > self.groups.len() {
+                break;
+            }
+            out.push(p);
+            at = self.group(p).and_then(|g| g.parent);
+        }
+        out
+    }
+    /// The groups right inside a group (None: those at the top), in the
+    /// document's order.
+    pub fn child_groups(&self, id: Option<FeatureId>) -> Vec<&Group> {
+        self.groups.iter().filter(|g| g.parent == id).collect()
+    }
+    /// The shapes gone leave their groups; a group left with none goes, its
+    /// subgroups then in the group it was in.
     pub fn clean_groups(&mut self) {
         if self.groups.is_empty() {
             return;
@@ -3307,7 +3372,21 @@ impl Doc {
         for g in self.groups.iter_mut() {
             g.members.retain(|m| ids.contains(m));
         }
-        self.groups.retain(|g| !g.members.is_empty());
+        loop {
+            let Some(gone) = self.groups.iter().position(|g| g.members.is_empty()) else { break };
+            let g = self.groups.remove(gone);
+            for c in self.groups.iter_mut().filter(|c| c.parent == Some(g.id)) {
+                c.parent = g.parent;
+            }
+        }
+        // a parent that is no longer there (an older file, a group taken
+        // away by hand): its subgroups at the top
+        let gids: Vec<FeatureId> = self.groups.iter().map(|g| g.id).collect();
+        for g in self.groups.iter_mut() {
+            if g.parent.is_some_and(|p| p == g.id || !gids.contains(&p)) {
+                g.parent = None;
+            }
+        }
     }
     /// The box round a group's shapes in its own frame (lo, hi), from the
     /// shapes' own boxes.
@@ -3316,8 +3395,12 @@ impl Doc {
         g.members.iter().filter_map(|m| self.feature(*m)).flat_map(|f| f.corners()).map(|c| inv.transform_point3(c)).fold(None, |b: Option<(DVec3, DVec3)>, p| Some(b.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p)))))
     }
     /// These shapes made a group, closed, its pivot at the middle of their
-    /// box, square to the world. One already in a group leaves it (groups
-    /// are not nested yet). None when no shape of these is in the document.
+    /// box, square to the world (Maya's Ctrl + G). Groups nest: a group
+    /// whose shapes are all among these goes inside the new one (when the
+    /// group it was in is not wholly among them too: that one does), the
+    /// smallest group holding more than these is the new one's parent, and
+    /// a group holding some of these and not all lets them go. None when no
+    /// shape of these is in the document.
     pub fn add_group(&mut self, members: &[FeatureId]) -> Option<FeatureId> {
         let mut ms: Vec<FeatureId> = vec![];
         for m in members {
@@ -3328,26 +3411,44 @@ impl Doc {
         if ms.is_empty() {
             return None;
         }
-        for g in self.groups.iter_mut() {
-            g.members.retain(|m| !ms.contains(m));
-        }
-        self.groups.retain(|g| !g.members.is_empty());
         let (lo, hi) = ms.iter().filter_map(|m| self.feature(*m)).map(|f| f.bounds()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+        let inside = |g: &Group| g.members.iter().all(|m| ms.contains(m));
+        let holds = |g: &Group| ms.iter().all(|m| g.members.contains(m)) && g.members.len() > ms.len();
+        // the new group's parent: the smallest holding more than these
+        let parent = self.groups.iter().filter(|g| holds(g)).min_by_key(|g| (g.members.len(), usize::MAX - self.group_depth(g.id))).map(|g| g.id);
         let id = self.next_id;
         self.next_id += 1;
+        let within: Vec<FeatureId> = self.groups.iter().filter(|g| inside(g)).map(|g| g.id).collect();
+        let snap = self.groups.clone();
+        for g in self.groups.iter_mut() {
+            if within.contains(&g.id) {
+                // the outermost of those inside goes in the new one
+                if !g.parent.is_some_and(|p| within.contains(&p)) {
+                    g.parent = Some(id);
+                }
+            } else if !snap.iter().find(|x| x.id == g.id).is_some_and(holds) {
+                // some of these only: they leave it
+                g.members.retain(|m| !ms.contains(m));
+            }
+        }
         let name = self.fresh_group_name();
-        self.groups.push(Group { id, name, members: ms, origin: (lo + hi) * 0.5, rot: DQuat::IDENTITY, scale: DVec3::ONE, open: false });
+        self.groups.push(Group { id, name, members: ms, origin: (lo + hi) * 0.5, rot: DQuat::IDENTITY, scale: DVec3::ONE, open: false, parent });
+        self.clean_groups();
         Some(id)
     }
     /// "Group", "Group 2"…: the first no group has.
     pub fn fresh_group_name(&self) -> String {
         (1..).map(|i| if i == 1 { "Group".to_string() } else { format!("Group {i}") }).find(|n| !self.groups.iter().any(|g| &g.name == n)).unwrap()
     }
-    /// Takes a group away; its shapes stay where they are. Returns them.
+    /// Takes a group away; its shapes stay where they are (and in the group
+    /// it was in), its subgroups go into that one. Returns its shapes.
     pub fn ungroup(&mut self, id: FeatureId) -> Vec<FeatureId> {
-        let ms = self.group(id).map(|g| g.members.clone()).unwrap_or_default();
-        self.groups.retain(|g| g.id != id);
-        ms
+        let Some(g) = self.group(id).cloned() else { return vec![] };
+        self.groups.retain(|x| x.id != id);
+        for c in self.groups.iter_mut().filter(|c| c.parent == Some(id)) {
+            c.parent = g.parent;
+        }
+        g.members
     }
     // ------------------------------------------------------------ objects
 
@@ -3839,6 +3940,49 @@ mod tests {
         assert_eq!(d.group(g2).unwrap().members, vec![c]);
         assert_eq!(d.ungroup(g2), vec![c]);
         assert!(d.groups.is_empty() && d.feature(c).is_some(), "ungrouped: the shape stays");
+    }
+
+    /// Groups of groups (19 Dec.): a group put in a new one goes inside it,
+    /// a group grouped again is wrapped, a group holding the new shapes
+    /// holds the new group, one holding some lets them go; ungrouped, its
+    /// subgroups go up a level; a group left empty goes, its subgroups up.
+    #[test]
+    fn groups_nested() {
+        let mut d = Doc::default();
+        let s: Vec<FeatureId> = (0..5).map(|i| d.add(Op::Add, Prim::Box { x: 10.0, y: 10.0, z: 10.0 }, DVec3::new(30.0 * i as f64, 0.0, 0.0), DQuat::IDENTITY)).collect();
+        let g1 = d.add_group(&[s[0], s[1]]).unwrap();
+        let g2 = d.add_group(&[s[0], s[1], s[2]]).unwrap();
+        assert_eq!(d.group(g1).unwrap().parent, Some(g2), "the first group inside the second");
+        assert_eq!(d.group(g2).unwrap().parent, None);
+        assert_eq!(d.group_of(s[0]).map(|g| g.id), Some(g2), "a shape's group: the outermost");
+        assert_eq!(d.inner_group_of(s[0]).map(|g| g.id), Some(g1));
+        assert_eq!(d.group_chain(s[1]).iter().map(|g| g.id).collect::<Vec<_>>(), vec![g2, g1]);
+        // grouped again: wrapped
+        let g3 = d.add_group(&[s[0], s[1], s[2]]).unwrap();
+        assert_eq!((d.group(g2).unwrap().parent, d.group(g3).unwrap().parent), (Some(g3), None));
+        assert_eq!(d.group_depth(g1), 2);
+        // a group made inside an open one: held by it
+        let g4 = d.add_group(&[s[2]]).unwrap();
+        assert_eq!(d.group(g4).unwrap().parent, Some(g2), "held by the smallest group holding more");
+        // some of a group's shapes with another: they leave it
+        let g5 = d.add_group(&[s[1], s[3]]).unwrap();
+        assert_eq!(d.group(g1).unwrap().members, vec![s[0]]);
+        assert!(!d.group(g2).unwrap().members.contains(&s[1]) && !d.group(g3).unwrap().members.contains(&s[1]));
+        assert_eq!(d.group(g5).unwrap().parent, None);
+        // the file keeps them; a file of no nesting writes no parent
+        let back = Doc::from_json(&d.to_json()).unwrap();
+        assert_eq!(back.groups, d.groups);
+        // ungrouped: its subgroups go up a level
+        d.ungroup(g2);
+        assert_eq!((d.group(g1).unwrap().parent, d.group(g4).unwrap().parent), (Some(g3), Some(g3)));
+        // a shape gone: its group left empty goes, its subgroups up
+        d.remove(&[s[0]]);
+        assert!(d.group(g1).is_none());
+        assert_eq!(d.child_groups(Some(g3)).iter().map(|g| g.id).collect::<Vec<_>>(), vec![g4]);
+        let mut e = Doc::default();
+        let a = e.add(Op::Add, Prim::Box { x: 10.0, y: 10.0, z: 10.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        e.add_group(&[a]);
+        assert!(!e.to_json().contains("parent"), "no nesting: the file as before");
     }
 
     #[test]

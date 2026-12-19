@@ -9070,6 +9070,82 @@ FShape* focc_move_lumps(const FShape* s, const int* vidx, int n, const double* m
         (FShape*)nullptr);
 }
 
+// A Bridge between two faces of any kind (19 Dec.: curved ones too): the
+// ruled surface from one outer outline to the other, closed by the two
+// faces themselves (their surfaces bounded by their outer outlines), sewn
+// into a solid. A flat face's bridge is still the loft's (`focc_loft`).
+FShape* focc_bridge_faces(const FShape* s, int ia, int ib) {
+    return guard(
+        [&]() -> FShape* {
+            TopTools_IndexedMapOfShape fm;
+            face_map(s->s, fm);
+            if (ia < 0 || ib < 0 || ia >= fm.Extent() || ib >= fm.Extent() || ia == ib) {
+                set_err("no such faces");
+                return nullptr;
+            }
+            BRepBuilderAPI_Sewing sew(1e-4);
+            std::vector<TopoDS_Wire> wires;
+            for (int k : {ia, ib}) {
+                TopoDS_Face f = TopoDS::Face(BRepBuilderAPI_Copy(fm(k + 1)).Shape());
+                TopoDS_Wire w = BRepTools::OuterWire(f);
+                if (w.IsNull()) {
+                    set_err("a face has no outline");
+                    return nullptr;
+                }
+                wires.push_back(w);
+                // the face as a cap: its holes left out
+                TopoDS_Face cap = f;
+                int nw = 0;
+                for (TopExp_Explorer x(f, TopAbs_WIRE); x.More(); x.Next()) nw++;
+                if (nw > 1) {
+                    BRepBuilderAPI_MakeFace mf(BRep_Tool::Surface(f), w, Standard_True);
+                    if (!mf.IsDone()) {
+                        set_err("a face's outline could not be closed");
+                        return nullptr;
+                    }
+                    ShapeFix_Face ff(mf.Face());
+                    ff.Perform();
+                    cap = ff.Face();
+                }
+                sew.Add(cap);
+            }
+            BRepOffsetAPI_ThruSections ts(Standard_False, Standard_True, 1e-6);
+            ts.CheckCompatibility(Standard_True);
+            ts.AddWire(wires[0]);
+            ts.AddWire(wires[1]);
+            ts.Build();
+            if (!ts.IsDone()) {
+                set_err("the two outlines could not be joined");
+                return nullptr;
+            }
+            sew.Add(ts.Shape());
+            sew.Perform();
+            TopoDS_Shape sh = sew.SewedShape();
+            BRepBuilderAPI_MakeSolid ms;
+            int shells = 0;
+            for (TopExp_Explorer x(sh, TopAbs_SHELL); x.More(); x.Next()) {
+                ms.Add(TopoDS::Shell(x.Current()));
+                shells++;
+            }
+            if (shells != 1 || !ms.IsDone()) {
+                set_err("the bridge does not close");
+                return nullptr;
+            }
+            ShapeFix_Solid fix;
+            fix.Init(ms.Solid());
+            fix.Perform();
+            TopoDS_Shape so = fix.Solid();
+            GProp_GProps gp;
+            BRepGProp::VolumeProperties(so, gp);
+            if (!valid(so) || gp.Mass() < 1e-6) {
+                set_err("the bridge twists through itself");
+                return nullptr;
+            }
+            return wrap(so);
+        },
+        (FShape*)nullptr);
+}
+
 FShape* focc_piece(const FShape* s, const int* idx, int n, const double* m, long long tag) {
     return guard(
         [&]() -> FShape* {

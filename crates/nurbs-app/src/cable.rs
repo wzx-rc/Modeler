@@ -5,6 +5,9 @@
 //! section swept along a smooth curve through them, sagging between them
 //! by its slack (`nurbs_kernel::Cable`, built by the kernel's `focc_cable`).
 //! A cable is an Object of its own: nothing is fused with it.
+//! Its points stay editable (19 Dec.): in Vertex mode they are picked as
+//! the curves' points are, moved by the gizmo in space, a point inserted
+//! after each one picked or the picked ones deleted.
 
 use crate::snap::SnapKind;
 use crate::state::*;
@@ -138,6 +141,80 @@ impl AppState {
             self.live(apply);
         } else {
             self.edit("Cable", apply);
+        }
+    }
+
+    /// The picked points that are all a cable's (Vertex mode).
+    pub fn picked_cable_points(&self) -> Option<Vec<(FeatureId, usize)>> {
+        let pts = self.picked_path_points()?;
+        pts.iter().all(|(id, _)| self.doc.feature(*id).map(|f| f.cable.is_some()).unwrap_or(false)).then_some(pts)
+    }
+
+    /// A point inserted after each picked cable point, half-way along the
+    /// run to the next one (to the one before for its last point), hung by
+    /// its slack; the new points picked (one undo step "Insert cable point").
+    pub fn insert_cable_points(&mut self, pts: &[(FeatureId, usize)]) {
+        let mut picked: Vec<DVec3> = vec![];
+        self.edit("Insert cable point", |d| {
+            let mut ids: Vec<FeatureId> = pts.iter().map(|p| p.0).collect();
+            ids.sort();
+            ids.dedup();
+            for id in ids {
+                let Some(f) = d.feature_mut(id) else { continue };
+                let slack = f.cable.as_ref().map(|c| c.slack).unwrap_or(0.0);
+                let old = f.cable_points();
+                if old.len() < 2 {
+                    continue;
+                }
+                let mut at: Vec<usize> = pts.iter().filter(|p| p.0 == id).map(|p| if p.1 + 1 < old.len() { p.1 } else { p.1 - 1 }).collect();
+                at.sort();
+                at.dedup();
+                let mut out = vec![];
+                for (i, q) in old.iter().enumerate() {
+                    out.push(*q);
+                    if at.contains(&i) {
+                        let (a, b) = (old[i], old[i + 1]);
+                        let dv = b - a;
+                        let horiz = DVec3::new(dv.x, 0.0, dv.z).length();
+                        let sag = if slack > 1e-6 { horiz * (3.0 * slack / 8.0).sqrt() } else { 0.0 };
+                        let m = (a + b) * 0.5 - DVec3::Y * sag;
+                        out.push(m);
+                        picked.push(m);
+                    }
+                }
+                f.set_cable_points(&out);
+            }
+        });
+        self.vert_sel = picked;
+    }
+
+    /// The picked cable points deleted, two kept on each cable at least
+    /// (one undo step "Delete cable point").
+    pub fn delete_cable_points(&mut self, pts: &[(FeatureId, usize)]) {
+        let left = |id: FeatureId| self.doc.feature(id).map(|f| f.cable_points().len()).unwrap_or(0) - pts.iter().filter(|p| p.0 == id).count();
+        if pts.iter().any(|p| left(p.0) < 2) {
+            self.toast("A cable keeps two points at least", false);
+            return;
+        }
+        let mut refused = false;
+        self.edit("Delete cable point", |d| {
+            let mut ids: Vec<FeatureId> = pts.iter().map(|p| p.0).collect();
+            ids.sort();
+            ids.dedup();
+            for id in ids {
+                let Some(f) = d.feature_mut(id) else { continue };
+                let old = f.cable_points();
+                let out: Vec<DVec3> = old.iter().enumerate().filter(|(i, _)| !pts.contains(&(id, *i))).map(|(_, q)| *q).collect();
+                if out.len() < 2 {
+                    refused = true;
+                    continue;
+                }
+                f.set_cable_points(&out);
+            }
+        });
+        self.vert_sel.clear();
+        if refused {
+            self.toast("A cable keeps two points at least", false);
         }
     }
 }

@@ -2250,10 +2250,14 @@ fn bridge(acc: &Shape, f: &Feature, b: &crate::doc::Bridge) -> Result<Shape, Str
         return Err("it needs two different faces".into());
     }
     let (ia, ib) = (acc.face_info(fa).ok_or("its first face is gone")?, acc.face_info(fb).ok_or("its second face is gone")?);
-    if ia.kind != OccSurf::Plane || ib.kind != OccSurf::Plane {
-        return Err("only flat faces can be bridged for now".into());
-    }
     mark(&step("bridge", f));
+    // a curved face (19 Dec.): the ruled sides closed by the faces themselves
+    if ia.kind != OccSurf::Plane || ib.kind != OccSurf::Plane {
+        let mut tool = acc.bridge_faces(fa, fb)?;
+        let tags: Vec<i64> = (0..tool.face_count()).map(|i| FaceTag { feature: f.id, sub: (i + 1).min(u16::MAX as usize) as u16 }.pack()).collect();
+        tool.set_tags(&tags);
+        return acc.fuse(&tool);
+    }
     let (a, c) = (acc.inset_face(fa, 0.0)?, acc.inset_face(fb, 0.0)?);
     let (na, nb) = (DVec3::from_array(ia.normal).normalize_or_zero(), DVec3::from_array(ib.normal).normalize_or_zero());
     let (pa, pb) = (DVec3::from_array(ia.point), DVec3::from_array(ib.point));
@@ -8593,6 +8597,43 @@ mod tests {
         e.add_knife(Knife { pts: vec![], segs: vec![], remove_faces: vec![], remove_edges: vec![EdgeRef { faces: [front, front], at: DVec3::new(0.0, 10.0, 15.0) }], fill: vec![] }, "Delete edges");
         let m2 = build(&e, true, false, &[], &mut Cache::default());
         assert!(m2.errors.iter().any(|x| x.contains("5 degrees")), "{:?}", m2.errors);
+    }
+
+    #[test]
+    fn curved_faces_bridged() {
+        // 19 Dec. (the list's "Bridge sur faces courbes"): two blocks apart,
+        // the facing top edge of each rounded; the two fillets' faces bridged
+        let mut d = Doc::default();
+        let a = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::new(-30.0, 0.0, 0.0), DQuat::IDENTITY);
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::new(30.0, 0.0, 0.0), DQuat::IDENTITY);
+        let fa = d.add_round(6.0, false, vec![EdgeRef { faces: [tag(a, 0), tag(a, 2)], at: DVec3::new(-10.0, 20.0, 0.0) }]);
+        let fb = d.add_round(6.0, false, vec![EdgeRef { faces: [tag(b, 1), tag(b, 2)], at: DVec3::new(10.0, 20.0, 0.0) }]);
+        let m0 = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m0.errors.is_empty(), "{:?}", m0.errors);
+        let v0 = mesh_volume(&m0).abs();
+        let at = |x: f64| DVec3::new(x, 20.0 - 6.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2), 0.0);
+        let k = d.add_bridge([FaceRef { tag: tag(fa, 0), at: at(-10.0 - 6.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2)) }, FaceRef { tag: tag(fb, 0), at: at(10.0 + 6.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2)) }]);
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v = mesh_volume(&m).abs();
+        // the bridge spans the 20 mm gap and the fillets' depth, 30 mm long
+        assert!(v > v0 + 20.0 * 30.0 * 2.0, "volume {v0} -> {v}");
+        assert!(v < v0 + 32.0 * 30.0 * 8.0, "volume {v0} -> {v}");
+        assert!(m.faces.iter().any(|f| f.tag.map(|t| t.feature == k).unwrap_or(false)), "the bridge's faces are its own");
+        // one piece: no face left at the gap's middle below the bridge
+        let (lo, hi) = m.bounds().unwrap();
+        assert!(lo[0] < -49.0 && hi[0] > 49.0, "bounds {lo:?} {hi:?}");
+        // the blocks in two Objects (as the app makes them): the bridge puts
+        // them in one, else it could not find its second face
+        let mut d2 = d.clone();
+        d2.remove(&[k]);
+        d2.settle_objects(None);
+        assert_eq!(d2.objects.len(), 2, "{:?}", d2.objects);
+        d2.add_bridge([FaceRef { tag: tag(fa, 0), at: at(-10.0 - 6.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2)) }, FaceRef { tag: tag(fb, 0), at: at(10.0 + 6.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2)) }]);
+        assert_eq!(d2.objects.len(), 1, "{:?}", d2.objects);
+        let m2 = build(&d2, true, false, &[], &mut Cache::default());
+        assert!(m2.errors.is_empty(), "{:?}", m2.errors);
+        assert!((mesh_volume(&m2).abs() - v).abs() < 1.0, "volume {} against {v}", mesh_volume(&m2).abs());
     }
 
     #[test]

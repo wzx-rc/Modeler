@@ -684,6 +684,307 @@ fn cable(h: &mut Harness) {
     }
 }
 
+/// Groups of groups (19 Dec., the list of 18 Dec.): two blocks grouped,
+/// that group and a post grouped again (Ctrl + G), a click takes the whole
+/// outer group; opened, a click takes the inner group, moved alone; closed,
+/// all moved (both pivots follow); the outer group ungrouped, Ctrl + Z.
+fn nested_groups(h: &mut Harness) {
+    let mut d = Doc::default();
+    let a = d.add(Op::Add, Prim::Box { x: 20.0, y: 20.0, z: 20.0 }, DVec3::new(-30.0, 0.0, 0.0), DQuat::IDENTITY);
+    let b = d.add(Op::Add, Prim::Box { x: 20.0, y: 12.0, z: 20.0 }, DVec3::new(0.0, 0.0, 0.0), DQuat::IDENTITY);
+    let c = d.add(Op::Add, Prim::Cylinder { radius: 8.0, height: 30.0 }, DVec3::new(32.0, 0.0, 0.0), DQuat::IDENTITY);
+    let e = d.add(Op::Add, Prim::Box { x: 14.0, y: 14.0, z: 14.0 }, DVec3::new(0.0, 0.0, 40.0), DQuat::IDENTITY);
+    h.reset(d, "Nested groups");
+    h.st.camera.frame(Vec3::new(-50.0, 0.0, -20.0), Vec3::new(50.0, 35.0, 55.0));
+    h.steps(2);
+    h.settle();
+    h.key(egui::Key::F8);
+    let say = |h: &Harness, what: &str| {
+        eprintln!("  {what}: selection {:?}, selected group {:?}", h.st.selection, h.st.selected_group().map(|g| g.name.clone()));
+        for g in &h.st.doc.groups {
+            eprintln!("    {} {:?} parent {:?} at ({:.1} {:.1} {:.1}) {}", g.name, g.members, g.parent.and_then(|p| h.st.doc.group(p)).map(|p| p.name.clone()), g.origin.x, g.origin.y, g.origin.z, if g.open { "open" } else { "closed" });
+        }
+        if let Some(t) = h.st.toast.as_ref() {
+            eprintln!("    toast: {}", t.text);
+        }
+    };
+    let top = |h: &Harness, id: u32| {
+        let f = h.st.doc.feature(id).unwrap();
+        h.screen_of((f.origin + f.axis() * f.prim.height()).as_vec3())
+    };
+    let at = |h: &Harness, id: u32| h.st.doc.feature(id).map(|f| format!("({:.1} {:.1} {:.1})", f.origin.x, f.origin.y, f.origin.z)).unwrap_or_default();
+    let ctrl_g = |h: &mut Harness, shift: bool| {
+        h.hold(if shift { Modifiers::CTRL | Modifiers::SHIFT } else { Modifiers::CTRL });
+        h.key(egui::Key::G);
+        h.hold(Modifiers::NONE);
+        h.settle();
+    };
+    // the two blocks grouped
+    h.click(top(h, a));
+    h.hold(Modifiers::SHIFT);
+    h.click(top(h, b));
+    h.hold(Modifiers::NONE);
+    ctrl_g(h, false);
+    say(h, "two blocks grouped");
+    // a click on a block takes that group; Shift + click the post; Ctrl + G
+    h.key(egui::Key::Escape);
+    h.steps(2);
+    h.click(top(h, a));
+    h.hold(Modifiers::SHIFT);
+    h.click(top(h, c));
+    h.hold(Modifiers::NONE);
+    h.settle();
+    say(h, "the group and the post picked");
+    ctrl_g(h, false);
+    say(h, "grouped again");
+    let outer = h.st.selected_group().map(|g| g.id).expect("the outer group selected");
+    let inner = h.st.doc.child_groups(Some(outer)).first().map(|g| g.id).expect("a group inside");
+    h.shot("nested-groups-1-grouped");
+    // a click on a block: the whole outer group
+    h.key(egui::Key::Escape);
+    h.steps(2);
+    h.click(top(h, b));
+    h.settle();
+    say(h, "a block clicked (outer closed)");
+    h.shot("nested-groups-2-outer");
+    // the outer group opened: a click on a block takes the inner group
+    h.st.set_group_open(outer, true);
+    h.key(egui::Key::Escape);
+    h.steps(2);
+    // (the other block: a second click on the same one so soon is a
+    // double-click, which enters its Object)
+    h.click(top(h, a));
+    h.settle();
+    say(h, "a block clicked (outer open)");
+    let in_at = h.st.doc.group(inner).unwrap().origin;
+    let out_at = h.st.doc.group(outer).unwrap().origin;
+    h.key(egui::Key::W);
+    h.settle();
+    let hot = user_arrow(h, Vec3::Z, -15.0);
+    h.settle();
+    say(h, "the inner group moved 15 along -Z");
+    eprintln!("    arrow grabbed {hot} | a {} b {} c {} | inner pivot moved {:.1}, outer {:.1}", at(h, a), at(h, b), at(h, c), h.st.doc.group(inner).unwrap().origin.distance(in_at), h.st.doc.group(outer).unwrap().origin.distance(out_at));
+    h.shot("nested-groups-3-inner-moved");
+    // closed again: a click on the post takes all; moved up 10
+    h.st.set_group_open(outer, false);
+    h.key(egui::Key::Escape);
+    h.steps(2);
+    h.click(top(h, c));
+    h.settle();
+    say(h, "the post clicked (outer closed again)");
+    let in_at = h.st.doc.group(inner).unwrap().origin;
+    let out_at = h.st.doc.group(outer).unwrap().origin;
+    user_arrow(h, Vec3::X, 12.0);
+    h.settle();
+    eprintln!("    all moved 12 along X: a {} b {} c {} e {} | inner pivot moved {:.1}, outer {:.1}", at(h, a), at(h, b), at(h, c), at(h, e), h.st.doc.group(inner).unwrap().origin.distance(in_at), h.st.doc.group(outer).unwrap().origin.distance(out_at));
+    h.shot("nested-groups-4-all-moved");
+    // Ctrl + D: the outer group copied with the inner one
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::D);
+    h.hold(Modifiers::NONE);
+    h.settle();
+    say(h, "Ctrl + D");
+    h.shot("nested-groups-5-copied");
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::Z);
+    h.hold(Modifiers::NONE);
+    h.settle();
+    // the outer group ungrouped: the inner one stays, at the top
+    h.st.select_group(outer, false);
+    ctrl_g(h, true);
+    say(h, "the outer group ungrouped");
+    h.shot("nested-groups-6-ungrouped");
+    for _ in 0..3 {
+        h.hold(Modifiers::CTRL);
+        h.key(egui::Key::Z);
+        h.hold(Modifiers::NONE);
+        h.settle();
+        if h.st.doc.group(outer).is_some() {
+            break;
+        }
+    }
+    say(h, "Ctrl + Z");
+    let back = Doc::from_json(&h.st.doc.to_json()).unwrap();
+    eprintln!("    written and read again: groups the same {}", back.groups == h.st.doc.groups);
+}
+
+/// `cable-edit` (the list of 18 Dec.: a cable's points edited after it is
+/// made): a cable between two plugs made by the tool, then in Vertex mode
+/// its middle point picked by a click and raised by the gizmo's arrow, a
+/// point inserted after it, an end point moved along X, a point deleted,
+/// the last two refused, Ctrl + Z / Y.
+fn cable_edit(h: &mut Harness) {
+    let up = DQuat::IDENTITY;
+    let mut d = Doc::default();
+    named(&mut d, Op::Add, Prim::Box { x: 50.0, y: 30.0, z: 40.0 }, DVec3::new(-50.0, 0.0, 0.0), up, "Box A");
+    named(&mut d, Op::Add, Prim::Cylinder { radius: 5.0, height: 4.0 }, DVec3::new(-40.0, 30.0, 0.0), up, "Plug A");
+    named(&mut d, Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::new(60.0, 0.0, 10.0), up, "Box B");
+    named(&mut d, Op::Add, Prim::Cylinder { radius: 5.0, height: 4.0 }, DVec3::new(60.0, 10.0, 30.0), DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2), "Plug B");
+    h.reset(d, "Cable edit");
+    h.st.camera.yaw = 0.35;
+    h.st.camera.pitch = 0.45;
+    h.st.frame_all();
+    h.settle();
+    h.key(egui::Key::H);
+    for w in [Vec3::new(-40.0, 34.0, 0.0), Vec3::new(0.0, 0.0, 35.0), Vec3::new(60.0, 10.0, 34.0)] {
+        let at = h.screen_of(w);
+        h.move_to(at);
+        h.steps(2);
+        h.click(at);
+        h.steps(30);
+    }
+    h.key(egui::Key::Enter);
+    h.settle();
+    let Some(id) = h.st.selection.first().copied() else {
+        eprintln!("  !! no cable made");
+        return;
+    };
+    let pts = |h: &Harness| h.st.doc.feature(id).map(|f| f.cable_points().iter().map(|q| format!("({:.1}, {:.1}, {:.1})", q.x, q.y, q.z)).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    let errs = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+    eprintln!("  made: {} | errors {:?}", pts(h), errs(h));
+    h.key(egui::Key::Q);
+    h.key(egui::Key::Escape);
+    h.st.selection.clear();
+    // Vertex mode (the harness's old number row: 2)
+    h.key(egui::Key::Num2);
+    h.key(egui::Key::W);
+    h.settle();
+    eprintln!("  Vertex mode: {} vertices seen, cable points among them {}", h.st.visible_vertices().len(), h.st.cable_vertices().iter().filter(|c| h.st.visible_vertices().iter().any(|v| v.0.distance(c.1) < 1e-3)).count());
+    h.shot("zero-cable-edit-1-points");
+    // the middle point clicked, raised 15 mm by the Y arrow
+    let mid = h.st.doc.feature(id).unwrap().cable_points()[1];
+    let at = h.screen_of(mid.as_vec3());
+    h.move_to(at);
+    h.steps(2);
+    h.click(at);
+    h.steps(3);
+    eprintln!("  picked {:?} cable points {:?}", h.st.vert_sel.len(), h.st.picked_cable_points());
+    h.shot("zero-cable-edit-2-picked");
+    let hot = user_arrow(h, Vec3::Y, 15.0);
+    h.settle();
+    eprintln!("  raised (arrow hot {hot}): {} | errors {:?} | undo {:?}", pts(h), errs(h), h.st.undo_labels().last());
+    h.shot("zero-cable-edit-3-raised");
+    // a point inserted after it (the card's button)
+    if let Some(p) = h.st.picked_cable_points() {
+        h.st.insert_cable_points(&p);
+    }
+    h.settle();
+    eprintln!("  inserted: {} | picked {} | errors {:?}", pts(h), h.st.vert_sel.len(), errs(h));
+    h.shot("zero-cable-edit-4-inserted");
+    // the new point moved out along Z
+    let hot = user_arrow(h, Vec3::Z, 12.0);
+    h.settle();
+    eprintln!("  new point out (arrow hot {hot}): {} | errors {:?}", pts(h), errs(h));
+    h.shot("zero-cable-edit-5-out");
+    // the first point deleted, then the last two refused
+    let first = h.st.doc.feature(id).unwrap().cable_points()[0];
+    h.st.vert_sel = vec![first];
+    h.steps(2);
+    if let Some(p) = h.st.picked_cable_points() {
+        h.st.delete_cable_points(&p);
+    }
+    h.settle();
+    eprintln!("  first deleted: {} | errors {:?}", pts(h), errs(h));
+    let all = h.st.doc.feature(id).unwrap().cable_points();
+    h.st.vert_sel = all.clone();
+    h.steps(2);
+    let n0 = all.len();
+    if let Some(p) = h.st.picked_cable_points() {
+        h.st.delete_cable_points(&p);
+    }
+    h.steps(2);
+    eprintln!("  all asked away: {} -> {} points, toast {:?}", n0, h.st.doc.feature(id).unwrap().cable_points().len(), h.st.toast.as_ref().map(|t| t.text.clone()));
+    // Ctrl + Z goes through the selection's steps too: until the points change
+    let before = pts(h);
+    let mut n = 0;
+    while pts(h) == before && n < 6 {
+        h.hold(Modifiers::CTRL);
+        h.key(egui::Key::Z);
+        h.hold(Modifiers::NONE);
+        h.settle();
+        n += 1;
+    }
+    eprintln!("  Ctrl + Z ×{n}: {}", pts(h));
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::Y);
+    h.hold(Modifiers::NONE);
+    h.settle();
+    eprintln!("  Ctrl + Y: {}", pts(h));
+    h.shot("zero-cable-edit-6-final");
+}
+
+/// `bridge-curved` (the list of 18 Dec.: Bridge on curved faces): two
+/// blocks apart, the facing top edge of each rounded; in Face mode the two
+/// fillets' faces picked by a click and a Shift + click, Ctrl + B bridges
+/// them; then a block's side and the other's fillet; Ctrl + Z / Y.
+fn bridge_curved(h: &mut Harness) {
+    let up = DQuat::IDENTITY;
+    let mut d = Doc::default();
+    let a = named(&mut d, Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::new(-30.0, 0.0, 0.0), up, "Block A");
+    let b = named(&mut d, Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 30.0 }, DVec3::new(30.0, 0.0, 0.0), up, "Block B");
+    let t = |f: u32, s: u16| nurbs_kernel::FaceTag { feature: f, sub: s }.pack();
+    let fa = d.add_round(6.0, false, vec![EdgeRef { faces: [t(a, 0), t(a, 2)], at: DVec3::new(-10.0, 20.0, 0.0) }]);
+    let fb = d.add_round(6.0, false, vec![EdgeRef { faces: [t(b, 1), t(b, 2)], at: DVec3::new(10.0, 20.0, 0.0) }]);
+    let _ = (fa, fb);
+    h.reset(d, "Bridge curved");
+    h.st.camera.yaw = 0.5;
+    h.st.camera.pitch = 0.5;
+    h.st.frame_all();
+    h.settle();
+    let m = |h: &Harness| {
+        h.st.model
+            .as_ref()
+            .map(|m| {
+                let v: f64 = m.triangles.iter().map(|t| {
+                    let [a, b, c] = t.map(|k| Vec3::from_array(m.positions[k as usize]).as_dvec3());
+                    a.dot(b.cross(c)) / 6.0
+                }).sum();
+                format!("{} faces, volume {:.0}, errors {:?}", m.faces.len(), v.abs(), m.errors)
+            })
+            .unwrap_or_default()
+    };
+    eprintln!("  before: {}", m(h));
+    h.key(egui::Key::F11);
+    let k = 6.0 * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+    let pa = h.screen_of(Vec3::new(-10.0 - k, 20.0 - k, 0.0));
+    let pb = h.screen_of(Vec3::new(10.0 + k, 20.0 - k, 0.0));
+    h.move_to(pa);
+    h.click(pa);
+    h.hold(Modifiers::SHIFT);
+    h.move_to(pb);
+    h.click(pb);
+    h.hold(Modifiers::NONE);
+    h.steps(3);
+    eprintln!("  picked {} faces: {:?}", h.st.face_sel.len(), h.st.face_sel.iter().map(|f| (f.tag >> 16, f.tag & 0xffff)).collect::<Vec<_>>());
+    h.shot("zero-bridge-curved-1-picked");
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::B);
+    h.hold(Modifiers::NONE);
+    h.settle();
+    eprintln!("  bridged: {} | toast {:?}", m(h), h.st.toast.as_ref().map(|t| t.text.clone()));
+    h.key(egui::Key::Num1);
+    h.st.selection.clear();
+    h.settle();
+    h.shot("zero-bridge-curved-2-made");
+    h.st.camera.yaw = 0.0;
+    h.st.camera.pitch = 0.05;
+    h.settle();
+    h.shot("zero-bridge-curved-3-front");
+    h.hold(Modifiers::CTRL);
+    h.key(egui::Key::Z);
+    h.hold(Modifiers::NONE);
+    h.settle();
+    let mut n = 1;
+    while h.st.doc.features.iter().any(|f| f.bridge.is_some()) && n < 5 {
+        h.hold(Modifiers::CTRL);
+        h.key(egui::Key::Z);
+        h.hold(Modifiers::NONE);
+        h.settle();
+        n += 1;
+    }
+    eprintln!("  Ctrl + Z ×{n}: {}", m(h));
+}
+
 /// `gear` (Romain 24 nov., 7 h 45: "faire un engrenage avec le array
 /// radial"): a spur gear made as a user would, step by step: the disc, a
 /// boss, one tooth (a Sketch with its tip rounded, its top edges
@@ -9710,6 +10011,18 @@ fn main() {
         cable(&mut h);
     }
 
+    if want("bridge-curved") {
+        bridge_curved(&mut h);
+    }
+
+    if want("cable-edit") {
+        cable_edit(&mut h);
+    }
+
+    if want("nested-groups") {
+        nested_groups(&mut h);
+    }
+
     if want("heavy") {
         // FORME_DOC = a scene: the tools tried on it as it is (nothing kept),
         // each frame's tick + interface time in ms (the drawing is left out:
@@ -11447,7 +11760,7 @@ fn main() {
         h.steps(2);
         h.st.make_sweep();
         h.settle();
-        let b = h.st.selection[0];
+        let _b = h.st.selection[0];
         let v2 = vol(&h);
         let want = 8.0 * 4.0 * (60.0 + 32.0);
         eprintln!("  bar: volume +{:.0} mm³ (8 × 4 × about 92 = {want:.0}) | errors {:?}", v2 - v1, errs(&h));
