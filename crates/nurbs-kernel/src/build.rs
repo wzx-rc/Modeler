@@ -327,10 +327,23 @@ fn sub_of(f: &Feature, kind: OccSurf, n: DVec3, at: DVec3) -> u16 {
                 5
             }
         }
-        Prim::Cylinder { .. } => {
+        Prim::Cylinder { .. } | Prim::Cone { .. } => {
             if kind != OccSurf::Plane {
                 0
             } else if n.y > 0.0 {
+                1
+            } else {
+                2
+            }
+        }
+        // a ball and a ring: one face
+        Prim::Sphere { .. } | Prim::Torus { .. } => 0,
+        // a capsule: its side, its top cap, its bottom cap (with no
+        // straight part left it is a ball: one face)
+        Prim::Capsule { radius, height } => {
+            if kind != OccSurf::Sphere || height <= radius * 2.0 + 1e-7 {
+                0
+            } else if at.y > 0.0 {
                 1
             } else {
                 2
@@ -632,6 +645,13 @@ fn tool(f: &Feature) -> Result<Shape, String> {
     let s = match f.prim {
         Prim::Box { x, z, .. } => Shape::cuboid(x.max(0.01), h, z.max(0.01))?,
         Prim::Cylinder { radius, .. } => Shape::cylinder(radius.max(0.01), h)?,
+        Prim::Sphere { .. } => Shape::sphere(h * 0.5)?,
+        Prim::Capsule { radius, .. } => Shape::capsule(radius.clamp(0.005, h * 0.5), h)?,
+        Prim::Torus { radius, .. } => Shape::torus(radius.max(h * 0.51), h * 0.5)?,
+        Prim::Cone { radius, top, .. } => {
+            let (r1, r2) = (radius.max(0.0), top.max(0.0));
+            Shape::cone(if r1.max(r2) < 0.01 { 0.01 } else { r1 }, r2, h)?
+        }
         Prim::Profile { x, z, .. } => {
             let pr = f.profile.as_ref().ok_or("a sketch without its outline")?;
             let (pts, smooth, cuts) = occ_outline(pr, x.max(0.01), z.max(0.01));
@@ -679,7 +699,9 @@ fn settle(acc: &Shape, f: &Feature, t: &Shape) -> Option<Feature> {
     let (sx, sz) = match f.prim {
         Prim::Box { x, z, .. } | Prim::Profile { x, z, .. } => (x, z),
         Prim::Cylinder { radius, .. } => (radius * 2.0, radius * 2.0),
-        Prim::Path { .. } => return None,
+        Prim::Cone { radius, top, .. } => (radius.max(top) * 2.0, radius.max(top) * 2.0),
+        // no flat face to settle
+        Prim::Sphere { .. } | Prim::Capsule { .. } | Prim::Torus { .. } | Prim::Path { .. } => return None,
     };
     let is_box = matches!(f.prim, Prim::Box { .. });
     let local = |sub: u16| -> Option<(DVec3, f64)> {
@@ -748,7 +770,7 @@ fn settle(acc: &Shape, f: &Feature, t: &Shape) -> Option<Feature> {
                 *z += d;
                 g.origin += w * d * 0.5;
             }
-            (Prim::Box { y, .. } | Prim::Profile { y, .. } | Prim::Cylinder { height: y, .. }, v) => {
+            (Prim::Box { y, .. } | Prim::Profile { y, .. } | Prim::Cylinder { height: y, .. } | Prim::Cone { height: y, .. }, v) => {
                 *y += d;
                 if v.y < 0.0 {
                     g.origin += w * d;
@@ -2558,9 +2580,10 @@ fn local_doc(doc: &Doc) -> Option<Doc> {
 fn sym_tool(t: &Shape, f: &Feature) -> Result<Option<Shape>, String> {
     let (Some(s), Some(rw), Some((c, _))) = (f.sym, f.sym_rows(), f.sym_plane()) else { return Ok(None) };
     let image = t.transformed(rw)?;
-    // (only a box or a cylinder keeps its own faces on both sides: their
-    // tags across the plane are known, `sym_image_tag`)
-    let plain = f.frozen.is_none() && matches!(f.prim, Prim::Box { .. } | Prim::Cylinder { .. });
+    // (only a box or a round primitive keeps its own faces on both sides:
+    // their tags across the plane are known, `sym_image_tag`; a cone is
+    // its own image across its X and Z only, which the volume says)
+    let plain = f.frozen.is_none() && (matches!(f.prim, Prim::Box { .. }) || f.prim.is_round());
     if plain {
         if let (Some((lo, hi)), Some((lo2, hi2))) = (shape_box(t), shape_box(&image)) {
         let tol = 1e-4 * (hi - lo).length() + 1e-5;
@@ -9288,6 +9311,169 @@ mod tests {
         let (lo, hi) = m.bounds().unwrap();
         assert!((lo[0] + 15.0).abs() < 0.01 && (hi[0] - 15.0).abs() < 0.01, "{lo:?} {hi:?}");
         assert!((hi[1] - 25.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn round_primitives_in_booleans() {
+        // Romain 18 Dec.: what the Forme tab lacked next to SDF: "Pas de
+        // Sphère, Capsule, Tore, cône". A 60 x 20 x 60 block; a ball
+        // standing on its top, a capsule sunk through its top (a hole with
+        // a round floor), a ring half sunk in its top (a groove), a cone on
+        // it: exact solids, their faces tagged
+        use std::f64::consts::PI;
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 60.0, y: 20.0, z: 60.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let mut cache = Cache::default();
+        let v0 = 60.0 * 20.0 * 60.0;
+        let ball = d.add(Op::Add, Prim::Sphere { radius: 8.0 }, DVec3::new(-18.0, 16.0, -18.0), DQuat::IDENTITY);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        // the ball's centre is 4 above the top: a cap of height 4 is sunk
+        let cap = PI * 16.0 * (3.0 * 8.0 - 4.0) / 3.0;
+        let want = v0 + 4.0 / 3.0 * PI * 512.0 - cap;
+        assert!((mesh_volume(&m) - want).abs() < want * 0.002, "ball: {} for {want}", mesh_volume(&m));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: ball, sub: 0 }) && f.kind == SurfKind::Sphere));
+        // the capsule from y 8 to 28, radius 4: its side and its bottom cap
+        // are in the block, its top cap in the air
+        let caps = d.add(Op::Carve, Prim::Capsule { radius: 4.0, height: 20.0 }, DVec3::new(18.0, 8.0, -18.0), DQuat::IDENTITY);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let hole = PI * 16.0 * 8.0 + 2.0 / 3.0 * PI * 64.0;
+        let want2 = want - hole;
+        assert!((mesh_volume(&m) - want2).abs() < want2 * 0.002, "capsule: {} for {want2}", mesh_volume(&m));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: caps, sub: 0 }) && f.kind == SurfKind::Cylinder));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: caps, sub: 2 }) && f.kind == SurfKind::Sphere));
+        assert!(!m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: caps, sub: 1 })));
+        // the ring's middle in the top's plane: half of it is cut away
+        let ring = d.add(Op::Carve, Prim::Torus { radius: 10.0, tube: 3.0 }, DVec3::new(-15.0, 17.0, 15.0), DQuat::IDENTITY);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let want3 = want2 - PI * PI * 10.0 * 9.0;
+        assert!((mesh_volume(&m) - want3).abs() < want3 * 0.002, "ring: {} for {want3}", mesh_volume(&m));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: ring, sub: 0 }) && f.kind == SurfKind::Torus));
+        // a cone closing on a point, then made a taper: its top appears
+        let cone = d.add(Op::Add, Prim::Cone { radius: 8.0, top: 0.0, height: 15.0 }, DVec3::new(15.0, 20.0, 15.0), DQuat::IDENTITY);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let want4 = want3 + PI * 64.0 * 15.0 / 3.0;
+        assert!((mesh_volume(&m) - want4).abs() < want4 * 0.002, "cone: {} for {want4}", mesh_volume(&m));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: cone, sub: 0 }) && f.kind == SurfKind::Cone));
+        assert!(!m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: cone, sub: 1 })));
+        d.feature_mut(cone).unwrap().prim = Prim::Cone { radius: 8.0, top: 4.0, height: 15.0 };
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let want5 = want3 + PI * 15.0 / 3.0 * (64.0 + 32.0 + 16.0);
+        assert!((mesh_volume(&m) - want5).abs() < want5 * 0.002, "taper: {} for {want5}", mesh_volume(&m));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: cone, sub: 1 }) && f.kind == SurfKind::Plane));
+        // a fillet round the taper's foot (its side and the block's top)
+        // and round its top rim, named by their faces' tags
+        let top_tag = FaceTag { feature: b, sub: 2 }.pack();
+        let side = FaceTag { feature: cone, sub: 0 }.pack();
+        let lid = FaceTag { feature: cone, sub: 1 }.pack();
+        let foot = EdgeRef { faces: [side, top_tag], at: DVec3::new(23.0, 20.0, 15.0) };
+        let rim = EdgeRef { faces: [side, lid], at: DVec3::new(19.0, 35.0, 15.0) };
+        let fil = d.add_round(1.5, false, vec![foot, rim]);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!(m.faces.iter().filter(|f| f.tag.is_some_and(|t| t.feature == fil)).count() >= 2);
+        // sizes: each kind's height and reach, carried by an Object's scale
+        let t = Prim::Torus { radius: 10.0, tube: 3.0 };
+        assert_eq!((t.height(), t.half_xz()), (6.0, (13.0, 13.0)));
+        assert_eq!(Prim::Sphere { radius: 8.0 }.height(), 16.0);
+        assert_eq!(Prim::Capsule { radius: 5.0, height: 4.0 }.height(), 10.0);
+        // a tube as wide as its ring is built just under it
+        assert!(Prim::Torus { radius: 5.0, tube: 9.0 }.tube() < 5.0);
+        let sim = crate::doc::Sim { t: DVec3::ZERO, q: DQuat::IDENTITY, s: 2.0 };
+        assert_eq!(d.feature(ring).unwrap().similar_by(&sim).prim, Prim::Torus { radius: 20.0, tube: 6.0 });
+        assert_eq!(d.feature(cone).unwrap().similar_by(&sim).prim, Prim::Cone { radius: 16.0, top: 8.0, height: 30.0 });
+        // saved and read again
+        let back: Doc = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        for id in [ball, caps, ring, cone] {
+            assert_eq!(back.feature(id).unwrap().prim, d.feature(id).unwrap().prim);
+        }
+        // a scale across takes none of the round ones exactly, but the
+        // taper when it is the same both ways across its axis
+        let across = DMat4::from_scale(DVec3::new(1.5, 1.0, 1.5));
+        assert!(d.feature(cone).unwrap().absorbs(across));
+        assert!(!d.feature(ball).unwrap().absorbs(across) && !d.feature(caps).unwrap().absorbs(across) && !d.feature(ring).unwrap().absorbs(across));
+    }
+
+    #[test]
+    fn smart_extrude_goes_in_and_through() {
+        // Romain 18 Dec., 18 h 53: "smart extrude comme dans 3dsMax ou ça
+        // rentre l'extrusion par l'intérieur en enlevant la matière". The
+        // Extrude in is a cut: a 40 x 20 x 40 block, its top inset 5 then
+        // pushed 8 in (a pocket), then 30 in (deeper than the block: a hole
+        // through it); out, it is a union
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let top = FaceRef { tag: FaceTag { feature: b, sub: 2 }.pack(), at: DVec3::new(0.0, 20.0, 0.0) };
+        let p = d.add_push(Push { face: top, inset: 5.0, depth: -8.0, keep: false });
+        let mut cache = Cache::default();
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v0 = 40.0 * 20.0 * 40.0;
+        let v = mesh_volume(&m);
+        assert!((v - (v0 - 30.0 * 30.0 * 8.0)).abs() < 1.0, "pocket {v}");
+        d.feature_mut(p).unwrap().push.as_mut().unwrap().depth = -30.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v = mesh_volume(&m);
+        assert!((v - (v0 - 30.0 * 30.0 * 20.0)).abs() < 1.0, "through {v}");
+        // the bottom face is a frame now: it has a hole (its middle is gone)
+        assert!(!m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: b, sub: 3 }) && f.kind == SurfKind::Plane && m.triangles.iter().enumerate().any(|(i, t)| m.tri_face[i] as usize == m.faces.iter().position(|g| std::ptr::eq(g, f)).unwrap() && t.iter().all(|&k| { let q = m.positions[k as usize]; q[0].abs() < 10.0 && q[2].abs() < 10.0 }))));
+        d.feature_mut(p).unwrap().push.as_mut().unwrap().depth = 6.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!((mesh_volume(&m) - (v0 + 30.0 * 30.0 * 6.0)).abs() < 1.0);
+    }
+
+    #[test]
+    fn round_primitives_with_their_own_symmetry() {
+        // each new shape alone with its own symmetry across its Y (the
+        // plane through its middle): a ball, a capsule and a ring are their
+        // own images (the capsule's caps swap), a cone is cut at the plane
+        // and its lower half mirrored (two frustums back to back)
+        use std::f64::consts::PI;
+        for (prim, want) in [
+            (Prim::Sphere { radius: 6.0 }, 4.0 / 3.0 * PI * 216.0),
+            (Prim::Capsule { radius: 3.0, height: 16.0 }, PI * 9.0 * 10.0 + 4.0 / 3.0 * PI * 27.0),
+            (Prim::Torus { radius: 8.0, tube: 2.0 }, 2.0 * PI * PI * 8.0 * 4.0),
+            // the half kept is the top one (its +Y side): the cone's tip,
+            // of radius 4 at the plane and height 6, twice
+            (Prim::Cone { radius: 8.0, top: 0.0, height: 12.0 }, 2.0 * PI * 16.0 * 6.0 / 3.0),
+        ] {
+            let mut d = Doc::default();
+            let id = d.add(Op::Add, prim, DVec3::ZERO, DQuat::IDENTITY);
+            d.feature_mut(id).unwrap().sym = Some(crate::doc::Sym { axis: 1, flip: false });
+            let mut cache = Cache::default();
+            let m = build(&d, true, false, &[], &mut cache);
+            assert!(m.errors.is_empty(), "{prim:?}: {:?}", m.errors);
+            let v = mesh_volume(&m);
+            // (the mesh's facets: a small ball reads half a percent under)
+            assert!((v - want).abs() < want * 0.01, "{prim:?}: {v} for {want}");
+        }
+        // a hole drilled in a capsule's top cap is drilled in its bottom
+        // cap too: twice what one hole takes with no symmetry (each volume
+        // read on the same mesh, so its facets cancel out)
+        let take = |sym: bool| -> f64 {
+            let mut d = Doc::default();
+            let c = d.add(Op::Add, Prim::Capsule { radius: 6.0, height: 30.0 }, DVec3::ZERO, DQuat::IDENTITY);
+            if sym {
+                d.feature_mut(c).unwrap().sym = Some(crate::doc::Sym { axis: 1, flip: false });
+            }
+            let mut cache = Cache::default();
+            let m = build(&d, true, false, &[], &mut cache);
+            assert!(m.errors.is_empty(), "{:?}", m.errors);
+            let whole = mesh_volume(&m);
+            d.add(Op::Carve, Prim::Cylinder { radius: 1.5, height: 6.0 }, DVec3::new(0.0, 26.0, 0.0), DQuat::IDENTITY);
+            let m = build(&d, true, false, &[], &mut cache);
+            assert!(m.errors.is_empty(), "{:?}", m.errors);
+            whole - mesh_volume(&m)
+        };
+        let (one, both) = (take(false), take(true));
+        assert!(one > PI * 2.25 * 3.0 && one < PI * 2.25 * 4.5, "one hole takes {one}");
+        assert!((both - 2.0 * one).abs() < 0.05 * one, "both sides take {both}, one {one}");
     }
 }
 

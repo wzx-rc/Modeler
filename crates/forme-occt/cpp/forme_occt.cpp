@@ -53,6 +53,7 @@
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <IMeshTools_Parameters.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <GeomLProp_SLProps.hxx>
@@ -479,6 +480,66 @@ FShape* focc_sphere(double r) {
 
 FShape* focc_torus(double big, double small) {
     return guard([&] { return wrap(BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), big, small).Shape()); }, (FShape*)nullptr);
+}
+
+// A cone or a taper: radius r1 at its base, r2 at its top (either may be
+// 0: a point), full height h. Equal radii give the cylinder.
+FShape* focc_cone(double r1, double r2, double h) {
+    return guard(
+        [&]() -> FShape* {
+            gp_Ax2 ax(gp_Pnt(0, -h / 2, 0), gp_Dir(0, 1, 0));
+            if (std::abs(r1 - r2) < 1e-7) return wrap(BRepPrimAPI_MakeCylinder(ax, std::max(r1, r2), h).Shape());
+            return wrap(BRepPrimAPI_MakeCone(ax, r1, r2, h).Shape());
+        },
+        (FShape*)nullptr);
+}
+
+// A capsule: a cylinder of radius r closed by two half spheres, full
+// height h (never under 2 r: then it is the sphere). Its half outline
+// turned round Y, so it has three faces: the side and the two caps.
+FShape* focc_capsule(double r, double h) {
+    return guard(
+        [&]() -> FShape* {
+            double c = h / 2 - r;
+            if (c < 1e-7) return wrap(BRepPrimAPI_MakeSphere(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), r).Shape());
+            double k = r * std::sqrt(0.5);
+            gp_Pnt p0(0, -h / 2, 0), p1(r, -c, 0), p2(r, c, 0), p3(0, h / 2, 0);
+            Handle(Geom_TrimmedCurve) a0 = GC_MakeArcOfCircle(p0, gp_Pnt(k, -c - k, 0), p1).Value();
+            Handle(Geom_TrimmedCurve) a1 = GC_MakeArcOfCircle(p2, gp_Pnt(k, c + k, 0), p3).Value();
+            BRepBuilderAPI_MakeWire mw;
+            mw.Add(BRepBuilderAPI_MakeEdge(a0).Edge());
+            mw.Add(BRepBuilderAPI_MakeEdge(p1, p2).Edge());
+            mw.Add(BRepBuilderAPI_MakeEdge(a1).Edge());
+            mw.Add(BRepBuilderAPI_MakeEdge(p3, p0).Edge());
+            if (!mw.IsDone()) {
+                set_err("the capsule's outline could not be made");
+                return nullptr;
+            }
+            BRepBuilderAPI_MakeFace mf(mw.Wire(), Standard_True);
+            if (!mf.IsDone()) {
+                set_err("the capsule's outline could not be filled");
+                return nullptr;
+            }
+            BRepPrimAPI_MakeRevol mk(mf.Face(), gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 1, 0)), 2 * M_PI, Standard_True);
+            mk.Build();
+            if (!mk.IsDone()) {
+                set_err("the capsule could not be turned round its axis");
+                return nullptr;
+            }
+            TopoDS_Shape out = mk.Shape();
+            for (TopExp_Explorer x(out, TopAbs_SOLID); x.More(); x.Next()) {
+                TopoDS_Solid so = TopoDS::Solid(x.Current());
+                BRepLib::OrientClosedSolid(so);
+                out = so;
+                break;
+            }
+            if (!valid(out)) {
+                set_err("the capsule is not a valid solid");
+                return nullptr;
+            }
+            return wrap(out);
+        },
+        (FShape*)nullptr);
 }
 
 // Copy of `s` moved by the affine map m (3 rows of 4: rotation and uniform

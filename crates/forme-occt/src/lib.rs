@@ -34,6 +34,8 @@ extern "C" {
     fn focc_cylinder(r: c_double, h: c_double) -> *mut FShape;
     fn focc_sphere(r: c_double) -> *mut FShape;
     fn focc_torus(big: c_double, small: c_double) -> *mut FShape;
+    fn focc_cone(r1: c_double, r2: c_double, h: c_double) -> *mut FShape;
+    fn focc_capsule(r: c_double, h: c_double) -> *mut FShape;
     fn focc_prism(xy: *const c_double, smooth: *const c_int, n: c_int, h: c_double) -> *mut FShape;
     fn focc_prism_cut(xy: *const c_double, smooth: *const c_int, cut: *const c_int, abm: *const c_double, n: c_int, h: c_double) -> *mut FShape;
     fn focc_outline(o: *const c_double, n: *const c_double, xyz: *const c_double, count: c_int, closed: c_int, cut: *const c_int, abm: *const c_double) -> *mut FShape;
@@ -482,6 +484,16 @@ impl Shape {
     /// Torus around Y: radius of the ring, radius of the tube.
     pub fn torus(big: f64, small: f64) -> Result<Shape, String> {
         shape(unsafe { focc_torus(big, small) })
+    }
+    /// Cone or taper along Y: radius r1 at its base, r2 at its top (0: a
+    /// point), full height h.
+    pub fn cone(r1: f64, r2: f64, h: f64) -> Result<Shape, String> {
+        shape(unsafe { focc_cone(r1, r2, h) })
+    }
+    /// Capsule along Y: radius r, full height h with its two half spheres
+    /// (2 r or less: the sphere).
+    pub fn capsule(r: f64, h: f64) -> Result<Shape, String> {
+        shape(unsafe { focc_capsule(r, h) })
     }
 
     /// Closed outline in the XY plane extruded along Z between -h and +h.

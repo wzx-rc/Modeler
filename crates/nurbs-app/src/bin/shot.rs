@@ -6878,6 +6878,163 @@ fn main() {
         eprintln!("  undo steps: {:?}", h.st.undo_labels());
     }
 
+    if want("prims") {
+        // The round primitives (Romain 18 Dec., the list's point 5): Sphere,
+        // Capsule, Torus, Cone drawn with the pointer (on the ground and on
+        // the block's top), the cone's card (its top radius typed), the
+        // Boss made a taper from its card, then Sub by quick creation on
+        // four posts (a dimple, a capsule through, a groove, a
+        // countersink), Ctrl + Z / Y.
+        let mut doc = test_part();
+        let mut posts = vec![];
+        for (i, (x, z)) in [(52.0, -12.0), (72.0, -12.0), (52.0, 12.0), (72.0, 12.0)].into_iter().enumerate() {
+            posts.push(named(&mut doc, Op::Add, Prim::Box { x: 14.0, y: 10.0, z: 14.0 }, DVec3::new(x, 0.0, z), DQuat::IDENTITY, &format!("Post {}", i + 1)));
+        }
+        let boss = doc.features.iter().find(|f| f.name == "Boss").map(|f| f.id).unwrap();
+        h.reset(doc, "Prims");
+        h.key_now(egui::Key::Num4);
+        h.settle();
+        // (framed once the first model is there and any flight is over)
+        h.st.camera.frame(Vec3::new(-62.0, 0.0, -38.0), Vec3::new(82.0, 38.0, 42.0));
+        h.steps(30);
+        h.settle();
+        let at = |h: &Harness, x: f32, y: f32, z: f32| h.screen_of(Vec3::new(x, y, z));
+        let report = |h: &Harness, what: &str| {
+            let m = h.st.model.as_ref();
+            let f = h.st.doc.features.last().unwrap();
+            let errs = m.map(|m| m.errors.clone()).unwrap_or_default();
+            eprintln!("  {} {what}: {} {:?} {:?} at {:?}; {} features, {} faces, errors {errs:?}", if errs.is_empty() { "ok" } else { "!!" }, f.name, f.op, f.prim, f.origin, h.st.doc.features.len(), m.map_or(0, |m| m.faces.len()));
+        };
+        let row = |h: &Harness, label: &str| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::SLIDER_ROW, label.to_string()))));
+        let type_in = |h: &mut Harness, label: &str, v: &str| -> bool {
+            let Some(r) = row(h, label) else { return false };
+            h.click(pos2(r.max.x - 39.0, r.min.y + 13.0));
+            h.steps(2);
+            h.key_now(egui::Key::End);
+            for _ in 0..8 {
+                h.key(egui::Key::Backspace);
+            }
+            h.type_text(v);
+            h.key(egui::Key::Enter);
+            h.settle();
+            true
+        };
+        // 1. a sphere on the ground: the drag is its radius, the release ends it
+        let look = |h: &mut Harness, lo: [f32; 3], hi: [f32; 3]| {
+            h.st.camera.frame(Vec3::from(lo), Vec3::from(hi));
+            h.steps(4);
+        };
+        look(&mut h, [-60.0, 0.0, -20.0], [40.0, 30.0, 50.0]);
+        h.st.arm(PrimKind::Sphere);
+        let c = at(&h, -8.0, 0.0, 34.0);
+        h.move_to(c);
+        h.steps(2);
+        h.shot("prims/01-sphere-armed");
+        h.drag(c, at(&h, -1.0, 0.0, 34.0), 10, false);
+        h.steps(2);
+        h.shot("prims/02-sphere-radius");
+        h.press(at(&h, -1.0, 0.0, 34.0), false);
+        h.settle();
+        report(&h, "sphere drawn");
+        // 2. a capsule on the block's top: radius, then its height
+        look(&mut h, [-25.0, 0.0, -20.0], [25.0, 40.0, 20.0]);
+        h.st.arm(PrimKind::Capsule);
+        let c = at(&h, -12.0, 20.0, -8.0);
+        h.drag(c, at(&h, -9.0, 20.0, -8.0), 8, true);
+        let up = at(&h, -12.0, 38.0, -8.0);
+        h.move_to(up);
+        h.settle();
+        h.shot("prims/03-capsule-height");
+        h.click(up);
+        h.settle();
+        report(&h, "capsule drawn on the block");
+        // 3. a torus on the ground: radius, then its tube
+        look(&mut h, [10.0, 0.0, 10.0], [50.0, 20.0, 50.0]);
+        h.st.arm(PrimKind::Torus);
+        let c = at(&h, 30.0, 0.0, 30.0);
+        h.drag(c, at(&h, 40.0, 0.0, 30.0), 10, true);
+        let up = at(&h, 30.0, 6.0, 30.0);
+        h.move_to(up);
+        h.settle();
+        h.shot("prims/04-torus-tube");
+        h.click(up);
+        h.settle();
+        report(&h, "torus drawn");
+        // 4. a cone on the ground: radius, height
+        look(&mut h, [-60.0, 0.0, 0.0], [-30.0, 30.0, 40.0]);
+        h.st.arm(PrimKind::Cone);
+        let c = at(&h, -46.0, 0.0, 22.0);
+        h.drag(c, at(&h, -38.0, 0.0, 22.0), 10, true);
+        let up = at(&h, -46.0, 18.0, 22.0);
+        h.move_to(up);
+        h.settle();
+        h.click(up);
+        h.settle();
+        report(&h, "cone drawn");
+        let cone = h.st.doc.features.last().unwrap().id;
+        // its card: the top radius typed (a point, then 3 mm)
+        look(&mut h, [-62.0, 0.0, -38.0], [82.0, 38.0, 42.0]);
+        h.st.tool = Tool::Select;
+        h.st.selection = vec![cone];
+        h.settle();
+        h.shot("prims/05-cone-card");
+        let typed = type_in(&mut h, "Top radius", "3");
+        let p = h.st.doc.feature(cone).unwrap().prim;
+        eprintln!("  {} the cone's top radius typed 3: {:?}", if typed && matches!(p, Prim::Cone { top, .. } if (top - 3.0).abs() < 1e-6) { "ok" } else { "!!" }, p);
+        h.shot("prims/06-cone-top-3");
+        // 5. the Boss made a taper from its card
+        h.st.selection = vec![boss];
+        h.settle();
+        let typed = type_in(&mut h, "Top radius", "4");
+        let p = h.st.doc.feature(boss).unwrap().prim;
+        let errs = h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        eprintln!("  {} the Boss's top radius typed 4: {:?}, errors {errs:?}", if typed && matches!(p, Prim::Cone { radius, top, .. } if (top - 4.0).abs() < 1e-6 && (radius - 7.0).abs() < 1e-6) && errs.is_empty() { "ok" } else { "!!" }, p);
+        h.shot("prims/07-boss-taper");
+        // 6. Sub by quick creation on the four posts
+        h.st.mode = Op::Carve;
+        for (post, kind) in posts.iter().zip([PrimKind::Sphere, PrimKind::Capsule, PrimKind::Torus, PrimKind::Cone]) {
+            h.st.selection = vec![*post];
+            h.st.quick_add(kind);
+            h.settle();
+            report(&h, &format!("quick {} into {}", kind.label(), h.st.doc.feature(*post).unwrap().name));
+        }
+        h.st.mode = Op::Add;
+        h.st.selection.clear();
+        h.settle();
+        h.shot("prims/08-all");
+        h.st.camera.frame(Vec3::new(44.0, 0.0, -20.0), Vec3::new(80.0, 12.0, 20.0));
+        h.settle();
+        h.shot("prims/09-subs-close");
+        // 7. Ctrl + Z until the four Subs are gone (the selection's own
+        // steps come between them), then Ctrl + Y as many times
+        let n = h.st.doc.features.len();
+        let mut presses = 0;
+        h.hold(Modifiers::CTRL);
+        while h.st.doc.features.len() + 4 > n && presses < 16 {
+            h.key(egui::Key::Z);
+            presses += 1;
+        }
+        h.hold(Modifiers::NONE);
+        h.settle();
+        let after_undo = h.st.doc.features.len();
+        let plain = posts.iter().all(|p| h.st.doc.feature(*p).is_some());
+        h.hold(Modifiers::CTRL);
+        for _ in 0..presses {
+            h.key(egui::Key::Y);
+        }
+        h.hold(Modifiers::NONE);
+        h.settle();
+        let errs = h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        eprintln!("  {} Ctrl + Z ×{presses}: {n} → {after_undo} features (posts kept {plain}), Ctrl + Y ×{presses}: {}, errors {errs:?}", if after_undo + 4 == n && plain && h.st.doc.features.len() == n && errs.is_empty() { "ok" } else { "!!" }, h.st.doc.features.len());
+        // 8. close-ups: the sphere, the cone, the capsule on the block
+        h.st.camera.frame(Vec3::new(-60.0, 0.0, -36.0), Vec3::new(-20.0, 40.0, 36.0));
+        h.settle();
+        h.shot("prims/10-sphere-cone-capsule");
+        if let Ok(p) = std::env::var("FORME_SAVE") {
+            let _ = std::fs::write(&p, serde_json::to_string_pretty(&h.st.doc).unwrap());
+        }
+    }
+
     if want("shapes-many") {
         // Several shapes set together (Romain 18 Dec.: what the SDF tab's
         // "n shapes" window does, for NURBS shapes): four posts, one
@@ -16804,6 +16961,22 @@ fn poly_tools(h: &mut Harness) {
     pt_click_face(h, o, pt_face(&m, x), false);
     pt_gizmo_shift(h, 0, 50.0);
     log.note(h, "Shift + drag on the gizmo's X arrow, the +X face", o, Some(true), "04-gizmo-extrude-x");
+
+    // 2b. 3ds Max's Smart Extrude (Romain 18 Dec.): an inset face pushed
+    // in by Shift + the Y arrow (along its normal, a closed part) cuts a
+    // pocket; pushed further, a hole through
+    for (x, px, what, shot) in [(-80.0, -30.0, "a pocket", "04b-smart-pocket"), (-140.0, -260.0, "through: a hole", "04c-smart-hole")] {
+        let o = pt_cube(h, x);
+        h.key(Key::Num4);
+        let m = pt_obj(h, o);
+        pt_click_face(h, o, pt_face(&m, y), false);
+        h.key(Key::I);
+        h.steps(2);
+        let v0 = pt_obj(h, o).volume();
+        pt_gizmo_shift(h, 1, px);
+        let m = pt_obj(h, o);
+        log.note(h, &format!("Smart Extrude, the inset top pushed in by Shift + the Y arrow, {what} (volume {:.1} → {:.1})", v0, m.volume()), o, Some(true), shot);
+    }
 
     // 3. Quick edge extrude, Ctrl + E on edges, Fill Hole
     let o = pt_cube(h, 120.0);

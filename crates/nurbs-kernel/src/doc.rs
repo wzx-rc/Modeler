@@ -53,6 +53,19 @@ pub enum Prim {
     /// Width (local X), height (local Y), depth (local Z).
     Box { x: f64, y: f64, z: f64 },
     Cylinder { radius: f64, height: f64 },
+    /// A ball (18 Dec.): its base is its lowest point, its centre one
+    /// radius up its local Y. One face.
+    Sphere { radius: f64 },
+    /// A cylinder closed by two half spheres: its radius, its full height
+    /// with both caps (never under two radii: then it is the sphere).
+    Capsule { radius: f64, height: f64 },
+    /// A ring lying flat round its local Y: the radius of the ring (to the
+    /// tube's middle) and of the tube (always under the ring's, `tube()`).
+    /// Its height is the tube's diameter. One face.
+    Torus { radius: f64, tube: f64 },
+    /// A cone or a taper: the radius of its base, of its top (0: a point;
+    /// it may be the wider one), its height. Faces as the cylinder's.
+    Cone { radius: f64, top: f64, height: f64 },
     /// A sketched outline (`Feature::profile`) pulled to a height: the
     /// outline's box width (local X), the height (local Y), its box depth
     /// (local Z). Resizing it stretches the outline.
@@ -68,6 +81,10 @@ pub enum Prim {
 pub enum PrimKind {
     Box,
     Cylinder,
+    Sphere,
+    Capsule,
+    Torus,
+    Cone,
     /// The Sketch tool's outlines.
     Profile,
     /// The Path tool's curves.
@@ -81,16 +98,28 @@ impl PrimKind {
         match self {
             PrimKind::Box => "Cube",
             PrimKind::Cylinder => "Cylinder",
+            PrimKind::Sphere => "Sphere",
+            PrimKind::Capsule => "Capsule",
+            PrimKind::Torus => "Torus",
+            PrimKind::Cone => "Cone",
             PrimKind::Profile => "Sketch",
             PrimKind::Path => "Path",
             PrimKind::Surface => "Surface",
         }
+    }
+    /// Drawn from its centre out (its radius), not corner to corner.
+    pub fn is_round(self) -> bool {
+        matches!(self, PrimKind::Cylinder | PrimKind::Sphere | PrimKind::Capsule | PrimKind::Torus | PrimKind::Cone)
     }
     /// Default primitive: 20 mm.
     pub fn default_prim(self) -> Prim {
         match self {
             PrimKind::Box => Prim::Box { x: 20.0, y: 20.0, z: 20.0 },
             PrimKind::Cylinder => Prim::Cylinder { radius: 10.0, height: 20.0 },
+            PrimKind::Sphere => Prim::Sphere { radius: 10.0 },
+            PrimKind::Capsule => Prim::Capsule { radius: 5.0, height: 20.0 },
+            PrimKind::Torus => Prim::Torus { radius: 7.5, tube: 2.5 },
+            PrimKind::Cone => Prim::Cone { radius: 10.0, top: 0.0, height: 20.0 },
             PrimKind::Profile => Prim::Profile { x: 20.0, y: 20.0, z: 20.0 },
             PrimKind::Path | PrimKind::Surface => Prim::Path { x: 20.0, z: 20.0 },
         }
@@ -102,6 +131,10 @@ impl Prim {
         match self {
             Prim::Box { .. } => PrimKind::Box,
             Prim::Cylinder { .. } => PrimKind::Cylinder,
+            Prim::Sphere { .. } => PrimKind::Sphere,
+            Prim::Capsule { .. } => PrimKind::Capsule,
+            Prim::Torus { .. } => PrimKind::Torus,
+            Prim::Cone { .. } => PrimKind::Cone,
             Prim::Profile { .. } => PrimKind::Profile,
             Prim::Path { .. } => PrimKind::Path,
         }
@@ -109,14 +142,46 @@ impl Prim {
     pub fn height(&self) -> f64 {
         match *self {
             Prim::Box { y, .. } | Prim::Profile { y, .. } => y,
-            Prim::Cylinder { height, .. } => height,
+            Prim::Cylinder { height, .. } | Prim::Cone { height, .. } => height,
+            Prim::Sphere { radius } => radius * 2.0,
+            Prim::Capsule { radius, height } => height.max(radius * 2.0),
+            Prim::Torus { .. } => self.tube() * 2.0,
             Prim::Path { .. } => 0.0,
+        }
+    }
+    /// A torus's tube as it is built: under its ring's radius (a tube as
+    /// wide as its ring would close its hole and cross itself). 0 for any
+    /// other shape.
+    pub fn tube(&self) -> f64 {
+        match *self {
+            Prim::Torus { radius, tube } => tube.min(radius * 0.99).max(0.005),
+            _ => 0.0,
+        }
+    }
+    /// Whether it is round about its local Y (its size across is a radius).
+    pub fn is_round(&self) -> bool {
+        matches!(self, Prim::Cylinder { .. } | Prim::Sphere { .. } | Prim::Capsule { .. } | Prim::Torus { .. } | Prim::Cone { .. })
+    }
+    /// A round shape's radius (a torus's ring, a cone's base).
+    pub fn radius(&self) -> Option<f64> {
+        match *self {
+            Prim::Cylinder { radius, .. } | Prim::Sphere { radius } | Prim::Capsule { radius, .. } | Prim::Torus { radius, .. } | Prim::Cone { radius, .. } => Some(radius),
+            _ => None,
+        }
+    }
+    /// A round shape's radius set (a sphere's is its height too).
+    pub fn set_radius(&mut self, r: f64) {
+        match self {
+            Prim::Cylinder { radius, .. } | Prim::Sphere { radius } | Prim::Capsule { radius, .. } | Prim::Torus { radius, .. } | Prim::Cone { radius, .. } => *radius = r,
+            _ => {}
         }
     }
     pub fn set_height(&mut self, h: f64) {
         match self {
             Prim::Box { y, .. } | Prim::Profile { y, .. } => *y = h,
-            Prim::Cylinder { height, .. } => *height = h,
+            Prim::Cylinder { height, .. } | Prim::Capsule { height, .. } | Prim::Cone { height, .. } => *height = h,
+            Prim::Sphere { radius } => *radius = h * 0.5,
+            Prim::Torus { tube, .. } => *tube = h * 0.5,
             Prim::Path { .. } => {}
         }
     }
@@ -124,9 +189,23 @@ impl Prim {
     pub fn half_xz(&self) -> (f64, f64) {
         match *self {
             Prim::Box { x, z, .. } | Prim::Profile { x, z, .. } | Prim::Path { x, z } => (x * 0.5, z * 0.5),
-            Prim::Cylinder { radius, .. } => (radius, radius),
+            Prim::Cylinder { radius, .. } | Prim::Sphere { radius } | Prim::Capsule { radius, .. } => (radius, radius),
+            Prim::Torus { radius, .. } => (radius + self.tube(), radius + self.tube()),
+            Prim::Cone { radius, top, .. } => (radius.max(top), radius.max(top)),
         }
     }
+}
+
+/// A circle of 64 sides round `c` in the plane of `u` and `v` (their
+/// lengths its radii), taken through `m`: a round shape's outline.
+fn round_ring(m: &DMat4, c: DVec3, u: DVec3, v: DVec3) -> Vec<DVec3> {
+    let n = 64;
+    (0..=n)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / n as f64;
+            m.transform_point3(c + u * a.cos() + v * a.sin())
+        })
+        .collect()
 }
 
 fn is_false(b: &bool) -> bool {
@@ -1731,6 +1810,10 @@ impl Feature {
         f.prim = match self.prim {
             Prim::Box { x, y, z } => Prim::Box { x: x * k, y: y * k, z: z * k },
             Prim::Cylinder { radius, height } => Prim::Cylinder { radius: radius * k, height: height * k },
+            Prim::Sphere { radius } => Prim::Sphere { radius: radius * k },
+            Prim::Capsule { radius, height } => Prim::Capsule { radius: radius * k, height: height * k },
+            Prim::Torus { radius, tube } => Prim::Torus { radius: radius * k, tube: tube * k },
+            Prim::Cone { radius, top, height } => Prim::Cone { radius: radius * k, top: top * k, height: height * k },
             Prim::Profile { x, y, z } => Prim::Profile { x: x * k, y: y * k, z: z * k },
             Prim::Path { x, z } => Prim::Path { x: x * k, z: z * k },
         };
@@ -1807,7 +1890,9 @@ impl Feature {
         let same_across = (k.x - k.z).abs() <= 1e-9 * big;
         let cuts = self.profile.as_ref().is_some_and(|p| p.corner.iter().any(|c| c.abs() > 1e-12)) || self.curve.as_ref().is_some_and(|c| c.corner.abs() > 1e-12 || c.corner2.abs() > 1e-12);
         match self.prim {
-            Prim::Cylinder { .. } => same_across,
+            Prim::Cylinder { .. } | Prim::Cone { .. } => same_across,
+            // a ball, a capsule's caps, a ring's tube: round every way
+            Prim::Sphere { .. } | Prim::Capsule { .. } | Prim::Torus { .. } => same_across && (k.x - k.y).abs() <= 1e-9 * big,
             _ => !cuts || same_across,
         }
     }
@@ -1841,6 +1926,10 @@ impl Feature {
         f.prim = match self.prim {
             Prim::Box { x, y, z } => Prim::Box { x: x * kx, y: y * ky, z: z * kz },
             Prim::Cylinder { radius, height } => Prim::Cylinder { radius: radius * (kx + kz) * 0.5, height: height * ky },
+            Prim::Sphere { radius } => Prim::Sphere { radius: radius * (kx + ky + kz) / 3.0 },
+            Prim::Capsule { radius, height } => Prim::Capsule { radius: radius * (kx + kz) * 0.5, height: height * ky },
+            Prim::Torus { radius, tube } => Prim::Torus { radius: radius * (kx + kz) * 0.5, tube: tube * ky },
+            Prim::Cone { radius, top, height } => Prim::Cone { radius: radius * (kx + kz) * 0.5, top: top * (kx + kz) * 0.5, height: height * ky },
             Prim::Profile { x, y, z } => Prim::Profile { x: x * kx, y: y * ky, z: z * kz },
             Prim::Path { x, z } => Prim::Path { x: x * kx, z: z * kz },
         };
@@ -1896,7 +1985,7 @@ impl Feature {
             (Prim::Box { .. }, 0) => (0, 1),
             (Prim::Box { .. }, 1) => (2, 3),
             (Prim::Box { .. }, _) => (4, 5),
-            (Prim::Cylinder { .. }, 1) => (1, 2),
+            (Prim::Cylinder { .. } | Prim::Capsule { .. }, 1) => (1, 2),
             _ => return tag,
         };
         let sub = if ft.sub == pair.0 { pair.1 } else if ft.sub == pair.1 { pair.0 } else { ft.sub };
@@ -2173,6 +2262,61 @@ impl Feature {
                     let a = std::f64::consts::FRAC_PI_2 * k as f64;
                     let p = DVec3::new(radius * a.cos(), 0.0, radius * a.sin());
                     out.push(vec![m.transform_point3(p), m.transform_point3(p + DVec3::Y * h)]);
+                }
+                out
+            }
+            Prim::Sphere { radius } => {
+                // its equator and two meridians
+                let c = DVec3::Y * radius;
+                vec![round_ring(&m, c, DVec3::X * radius, DVec3::Z * radius), round_ring(&m, c, DVec3::X * radius, DVec3::Y * radius), round_ring(&m, c, DVec3::Z * radius, DVec3::Y * radius)]
+            }
+            Prim::Capsule { radius, .. } => {
+                // the two rims of its straight part, and its outline seen
+                // from the front and from the side
+                let r = radius.min(h * 0.5);
+                let (lo, hi) = (DVec3::Y * r, DVec3::Y * (h - r));
+                let mut out = vec![round_ring(&m, lo, DVec3::X * r, DVec3::Z * r), round_ring(&m, hi, DVec3::X * r, DVec3::Z * r)];
+                for across in [DVec3::X, DVec3::Z] {
+                    let n = 32;
+                    let mut l = Vec::with_capacity(2 * n + 3);
+                    for i in 0..=n {
+                        let a = std::f64::consts::PI * i as f64 / n as f64;
+                        l.push(m.transform_point3(hi + across * (r * a.cos()) + DVec3::Y * (r * a.sin())));
+                    }
+                    for i in 0..=n {
+                        let a = std::f64::consts::PI * i as f64 / n as f64;
+                        l.push(m.transform_point3(lo - across * (r * a.cos()) - DVec3::Y * (r * a.sin())));
+                    }
+                    l.push(l[0]);
+                    out.push(l);
+                }
+                out
+            }
+            Prim::Torus { radius, .. } => {
+                // its outer and inner equators, its top circle, and the
+                // tube's section at four places
+                let t = self.prim.tube();
+                let c = DVec3::Y * t;
+                let mut out = vec![round_ring(&m, c, DVec3::X * (radius + t), DVec3::Z * (radius + t)), round_ring(&m, c, DVec3::X * (radius - t), DVec3::Z * (radius - t)), round_ring(&m, c + DVec3::Y * t, DVec3::X * radius, DVec3::Z * radius)];
+                for k in 0..4 {
+                    let a = std::f64::consts::FRAC_PI_2 * k as f64;
+                    let d = DVec3::new(a.cos(), 0.0, a.sin());
+                    out.push(round_ring(&m, c + d * radius, d * t, DVec3::Y * t));
+                }
+                out
+            }
+            Prim::Cone { radius, top, .. } => {
+                let mut out = vec![];
+                if radius > 1e-9 {
+                    out.push(round_ring(&m, DVec3::ZERO, DVec3::X * radius, DVec3::Z * radius));
+                }
+                if top > 1e-9 {
+                    out.push(round_ring(&m, DVec3::Y * h, DVec3::X * top, DVec3::Z * top));
+                }
+                for k in 0..4 {
+                    let a = std::f64::consts::FRAC_PI_2 * k as f64;
+                    let d = DVec3::new(a.cos(), 0.0, a.sin());
+                    out.push(vec![m.transform_point3(d * radius), m.transform_point3(d * top + DVec3::Y * h)]);
                 }
                 out
             }
@@ -3226,7 +3370,8 @@ impl Doc {
                 if f.is_solid() && !f.absorbs(s) {
                     let why = match f.prim {
                         _ if f.frozen.is_some() => "is one solid already",
-                        Prim::Cylinder { .. } => "would no longer be round (scaled across its axis)",
+                        Prim::Cylinder { .. } | Prim::Cone { .. } => "would no longer be round (scaled across its axis)",
+                        Prim::Sphere { .. } | Prim::Capsule { .. } | Prim::Torus { .. } => "would no longer be round",
                         _ => "is turned across the scale, or has rounded corners",
                     };
                     return Err(format!("{} {why}: Delete History (Alt+Shift+D) keeps the look", f.name));

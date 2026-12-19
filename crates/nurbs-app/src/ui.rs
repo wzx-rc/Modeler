@@ -168,6 +168,10 @@ pub fn prim_icon(k: PrimKind) -> Icon {
     match k {
         PrimKind::Box => Icon::Box,
         PrimKind::Cylinder => Icon::Cylinder,
+        PrimKind::Sphere => Icon::Sphere,
+        PrimKind::Capsule => Icon::Capsule,
+        PrimKind::Torus => Icon::Torus,
+        PrimKind::Cone => Icon::Cone,
         PrimKind::Profile => Icon::Sketch,
         PrimKind::Path | PrimKind::Surface => Icon::Path,
     }
@@ -177,6 +181,8 @@ pub fn prim_key(k: PrimKind) -> &'static str {
     match k {
         PrimKind::Box => "B",
         PrimKind::Cylinder => "C",
+        // no key of their own: the rail's row under the Cylinder
+        PrimKind::Sphere | PrimKind::Capsule | PrimKind::Torus | PrimKind::Cone => "",
         PrimKind::Profile => "L",
         PrimKind::Path => "P",
         PrimKind::Surface => "U",
@@ -2237,6 +2243,21 @@ fn rail(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                             st.arm(k);
                         }
                     }
+                    // the round primitives (18 Dec.): a row under the Cylinder
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let w = ((CARDS_W - 12.0 - 3.0 * 4.0) / 4.0).floor();
+                        for (k, tip) in [
+                            (PrimKind::Sphere, "Sphere: drag from its centre out, its radius; let go, it is made (Add: standing on the face; Sub, Intersect: its middle on it). Click: 20 mm"),
+                            (PrimKind::Capsule, "Capsule: a cylinder with two half spheres. Drag its radius from its centre, then its height. Click: 20 mm"),
+                            (PrimKind::Torus, "Torus: drag the ring's radius from its centre, then the tube's thickness (Sub: half sunk, a groove). Click: 20 mm"),
+                            (PrimKind::Cone, "Cone: drag its radius from its centre, then its height; its top radius in its window (0: a point, else a taper). Click: 20 mm"),
+                        ] {
+                            if icon_btn(ui, prim_icon(k), st.tool == Tool::Create(k), tip, w).clicked() {
+                                st.arm(k);
+                            }
+                        }
+                    });
                     let sk = PrimKind::Profile;
                     let tip = "Sketch (L): on a face or the ground, click the corners, click the first point (or Enter) to close, then pull it up or down";
                     if card(ui, Some(Icon::Sketch), "SKETCH", &format!("{m} · L"), st.tool == Tool::Create(sk), op_color(mode), tip).clicked() {
@@ -6548,7 +6569,7 @@ fn shapes_card(ui: &mut Ui, st: &mut AppState) {
     // with one of them picked, no size is shared
     let sized = feats.iter().all(|f| f.frozen.is_none() && f.cable.is_none());
     let boxes = sized && feats.iter().all(|f| matches!(f.prim, Prim::Box { .. } | Prim::Profile { .. }));
-    let cyls = sized && feats.iter().all(|f| matches!(f.prim, Prim::Cylinder { .. }));
+    let cyls = sized && feats.iter().all(|f| f.prim.radius().is_some());
     // a row whose values differ says so by its value (painted over the
     // row: the row's label, so its slider's id, stays while it is dragged)
     let row = |ui: &mut Ui, label: &str, val: &mut f32, range: std::ops::RangeInclusive<f32>, of: &dyn Fn(&Feature) -> f64| {
@@ -6582,18 +6603,11 @@ fn shapes_card(ui: &mut Ui, st: &mut AppState) {
         }
     } else if sized {
         if cyls {
-            let radius = |f: &Feature| match f.prim {
-                Prim::Cylinder { radius, .. } => radius,
-                _ => 0.0,
-            };
+            let radius = |f: &Feature| f.prim.radius().unwrap_or(0.0);
             let mut r = radius(&lead) as f32;
             let (ch, start) = row(ui, "Radius", &mut r, 0.05..=1000.0, &radius);
             if ch {
-                features_edit(st, &ids, "Radius", start, |g| {
-                    if let Prim::Cylinder { radius, .. } = &mut g.prim {
-                        *radius = r.max(0.05) as f64;
-                    }
-                });
+                features_edit(st, &ids, "Radius", start, |g| g.prim.set_radius(r.max(0.05) as f64));
             }
         }
         let mut h = lead.prim.height() as f32;
@@ -6845,20 +6859,73 @@ fn shape_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
                 }
             }
         }
-        Prim::Cylinder { radius, height } => {
+        Prim::Cylinder { radius, height } | Prim::Cone { radius, height, .. } => {
             let mut r = radius as f32;
-            let (ch, start) = slider_row(ui, "Radius", &mut r, 0.05..=1000.0, 0.1, "mm");
+            let (ch, start) = slider_row(ui, "Radius", &mut r, 0.0..=1000.0, 0.1, "mm");
             if ch {
                 feature_edit(st, id, "Radius", start, |g| {
-                    if let Prim::Cylinder { radius, .. } = &mut g.prim {
-                        *radius = r.max(0.05) as f64;
-                    }
+                    let top = match g.prim {
+                        Prim::Cone { top, .. } => top,
+                        _ => 1.0,
+                    };
+                    g.prim.set_radius((r as f64).max(if top < 0.05 { 0.05 } else { 0.0 }));
+                });
+            }
+            // a cylinder given another top radius is a cone (a taper; 0: a
+            // point), the same faces
+            let top = match f.prim {
+                Prim::Cone { top, .. } => top,
+                _ => radius,
+            };
+            let mut t = top as f32;
+            let (ch, start) = slider_row(ui, "Top radius", &mut t, 0.0..=1000.0, 0.1, "mm");
+            if ch {
+                feature_edit(st, id, "Taper", start, |g| {
+                    let (r, h) = (g.prim.radius().unwrap_or(10.0), g.prim.height());
+                    let t = (t as f64).max(0.0);
+                    g.prim = Prim::Cone { radius: if t < 0.05 { r.max(0.05) } else { r }, top: t, height: h };
                 });
             }
             let mut h = height as f32;
             let (ch, start) = slider_row(ui, "Height", &mut h, 0.1..=2000.0, 0.1, "mm");
             if ch {
                 feature_edit(st, id, "Height", start, |g| g.prim.set_height(h.max(0.1) as f64));
+            }
+        }
+        Prim::Sphere { radius } => {
+            let mut r = radius as f32;
+            let (ch, start) = slider_row(ui, "Radius", &mut r, 0.05..=1000.0, 0.1, "mm");
+            if ch {
+                feature_edit(st, id, "Radius", start, |g| g.prim.set_radius(r.max(0.05) as f64));
+            }
+        }
+        Prim::Capsule { radius, height } => {
+            let mut r = radius as f32;
+            let (ch, start) = slider_row(ui, "Radius", &mut r, 0.05..=1000.0, 0.1, "mm");
+            if ch {
+                feature_edit(st, id, "Radius", start, |g| g.prim.set_radius(r.max(0.05) as f64));
+            }
+            // its full height, caps included (never under its diameter)
+            let mut h = height.max(radius * 2.0) as f32;
+            let (ch, start) = slider_row(ui, "Height", &mut h, 0.1..=2000.0, 0.1, "mm");
+            if ch {
+                feature_edit(st, id, "Height", start, |g| g.prim.set_height(h.max(0.1) as f64));
+            }
+        }
+        Prim::Torus { radius, .. } => {
+            let mut r = radius as f32;
+            let (ch, start) = slider_row(ui, "Radius", &mut r, 0.05..=1000.0, 0.1, "mm");
+            if ch {
+                feature_edit(st, id, "Radius", start, |g| g.prim.set_radius(r.max(0.05) as f64));
+            }
+            let mut t = f.prim.tube() as f32;
+            let (ch, start) = slider_row(ui, "Tube", &mut t, 0.02..=500.0, 0.1, "mm");
+            if ch {
+                feature_edit(st, id, "Tube", start, |g| {
+                    if let Prim::Torus { radius, tube } = &mut g.prim {
+                        *tube = (t as f64).clamp(0.02, *radius * 0.99);
+                    }
+                });
             }
         }
         Prim::Path { .. } => {}

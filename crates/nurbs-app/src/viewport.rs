@@ -1755,7 +1755,8 @@ fn draw_creation(p: &Painter, st: &AppState) {
         // a curve drawn from its centre: its radius
         (_, Prim::Path { x, z }) if f.curve.is_some_and(|k| k.kind.from_centre()) => format!("R {} mm", fmt_mm(f.curve.map(|k| k.radius(x, z)).unwrap_or(0.0) as f32)),
         (Phase::Base, Prim::Box { x, z, .. } | Prim::Profile { x, z, .. } | Prim::Path { x, z }) => format!("{} × {} mm", fmt_mm(x as f32), fmt_mm(z as f32)),
-        (Phase::Base, Prim::Cylinder { radius, .. }) => format!("R {} mm", fmt_mm(radius as f32)),
+        (Phase::Base, Prim::Cylinder { radius, .. } | Prim::Sphere { radius } | Prim::Capsule { radius, .. } | Prim::Torus { radius, .. } | Prim::Cone { radius, .. }) => format!("R {} mm", fmt_mm(radius as f32)),
+        (Phase::Height, Prim::Torus { .. }) => format!("Tube {} mm", fmt_mm(f.prim.tube() as f32)),
         // on the scan's middle: its whole depth, and whether it is the scan's
         (Phase::Height, _) if c.plane.centred && c.kind == PrimKind::Box => {
             let at_fit = c.fit.is_some_and(|f| (f - c.height).abs() < 1e-9);
@@ -3397,7 +3398,9 @@ fn hint_of(st: &AppState) -> String {
         },
         (Some(c), _) if c.phase == Phase::Base => match c.kind {
             PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => "Drag: the base · Shift: a square · Release: then the height".into(),
-            PrimKind::Cylinder => "Drag: the radius · Release: then the height".into(),
+            PrimKind::Cylinder | PrimKind::Capsule | PrimKind::Cone => "Drag: the radius · Release: then the height".into(),
+            PrimKind::Sphere => "Drag: the radius · Release: done".into(),
+            PrimKind::Torus => "Drag: the radius · Release: then the tube".into(),
         },
         (Some(_), _) => "Move: the height (up +, down −) · Click: done · Esc: cancel".into(),
         (None, Tool::Sculpt | Tool::PolyLoop | Tool::PolyCut) => String::new(),

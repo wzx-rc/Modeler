@@ -2647,12 +2647,21 @@ impl AppState {
                 let (hx, hz) = b.prim.half_xz();
                 // a quarter of the base's smaller side, at most 5 mm
                 let r = (hx.min(hz) * 0.5).clamp(0.2, 5.0);
-                let prim = match kind {
-                    PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => Prim::Box { x: 2.0 * r, y: h + 2.0, z: 2.0 * r },
-                    PrimKind::Cylinder => Prim::Cylinder { radius: r, height: h + 2.0 },
+                // (prim, how far above the top it starts): through the
+                // base, or a dimple, a groove, a countersink in its top
+                let (prim, above, how) = match kind {
+                    PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => (Prim::Box { x: 2.0 * r, y: h + 2.0, z: 2.0 * r }, 1.0, "through"),
+                    PrimKind::Cylinder => (Prim::Cylinder { radius: r, height: h + 2.0 }, 1.0, "through"),
+                    PrimKind::Capsule => (Prim::Capsule { radius: r, height: h + 2.0 + r }, 1.0 + r, "through"),
+                    PrimKind::Sphere => (Prim::Sphere { radius: r }, r, "into"),
+                    PrimKind::Torus => {
+                        let t = r * 0.4;
+                        (Prim::Torus { radius: (hx.min(hz) * 0.6).max(t * 1.5), tube: t }, t, "into")
+                    }
+                    PrimKind::Cone => (Prim::Cone { radius: r + 1.0, top: 0.0, height: r + 1.0 }, 1.0, "into"),
                 };
-                // from 1 mm above the top, down through the base
-                (prim, b.origin + b.axis() * (h + 1.0), b.rot * DQuat::from_rotation_x(std::f64::consts::PI), "through")
+                // from above the top, down into the base
+                (prim, b.origin + b.axis() * (h + above), b.rot * DQuat::from_rotation_x(std::f64::consts::PI), how)
             }
             // Intersect: centred on the base, so what they share shows
             (Some(b), Op::Intersect) => (kind.default_prim(), b.origin, b.rot, "over"),
@@ -3620,6 +3629,10 @@ impl AppState {
         let prim = match kind {
             PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => Prim::Box { x: 0.01, y: 0.01, z: 0.01 },
             PrimKind::Cylinder => Prim::Cylinder { radius: 0.01, height: 0.01 },
+            PrimKind::Sphere => Prim::Sphere { radius: 0.01 },
+            PrimKind::Capsule => Prim::Capsule { radius: 0.01, height: 0.02 },
+            PrimKind::Torus => Prim::Torus { radius: 0.01, tube: 0.0025 },
+            PrimKind::Cone => Prim::Cone { radius: 0.01, top: 0.0, height: 0.01 },
         };
         let mut id = 0;
         let mat = self.material;
@@ -3699,10 +3712,10 @@ impl AppState {
         if c.curve.map(|k| k.from_centre()).unwrap_or(false) {
             return c.plane.at(c.a);
         }
-        match c.kind {
-            PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => c.plane.at([(c.a[0] + c.b[0]) * 0.5, (c.a[1] + c.b[1]) * 0.5]),
-            PrimKind::Cylinder => c.plane.at(c.a),
+        if c.kind.is_round() {
+            return c.plane.at(c.a);
         }
+        c.plane.at([(c.a[0] + c.b[0]) * 0.5, (c.a[1] + c.b[1]) * 0.5])
     }
 
     /// Writes the creation into its feature.
@@ -3715,10 +3728,7 @@ impl AppState {
         use crate::snap::tidy;
         let (w, dpt) = (tidy((c.b[0] - c.a[0]).abs()), tidy((c.b[1] - c.a[1]).abs()));
         let r = tidy(((c.b[0] - c.a[0]).powi(2) + (c.b[1] - c.a[1]).powi(2)).sqrt());
-        let base_ok = match c.kind {
-            PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => w > 1e-6 && dpt > 1e-6,
-            PrimKind::Cylinder => r > 1e-6,
-        };
+        let base_ok = if c.kind.is_round() { r > 1e-6 } else { w > 1e-6 && dpt > 1e-6 };
         let h = match c.phase {
             Phase::Base => 0.0,
             Phase::Height => c.height,
@@ -3730,18 +3740,30 @@ impl AppState {
         let both = c.plane.centred && c.kind == PrimKind::Box && h.abs() > 1e-6;
         let (centre, shown_h, down) = if both { (centre - c.plane.n * h.abs(), 2.0 * h.abs(), false) } else { (centre, shown_h, down) };
         let rot = basis_rotation(c.plane.u, c.plane.n);
-        let rot = if down { rot * DQuat::from_rotation_x(std::f64::consts::PI) } else { rot };
+        // a ball and a ring are the same either way up: never turned over
+        let still = matches!(c.kind, PrimKind::Sphere | PrimKind::Torus);
+        let rot = if down && !still { rot * DQuat::from_rotation_x(std::f64::consts::PI) } else { rot };
+        let rr = r.max(0.01);
+        let prim = match c.kind {
+            PrimKind::Box => Prim::Box { x: w.max(0.01), y: shown_h, z: dpt.max(0.01) },
+            PrimKind::Cylinder => Prim::Cylinder { radius: rr, height: shown_h },
+            PrimKind::Sphere => Prim::Sphere { radius: rr },
+            PrimKind::Capsule => Prim::Capsule { radius: rr, height: shown_h.max(2.0 * rr) },
+            // the base drag sets the ring, the height its tube
+            PrimKind::Torus => Prim::Torus { radius: rr, tube: if h.abs() < 1e-6 { rr * 0.25 } else { h.abs() * 0.5 } },
+            PrimKind::Cone => Prim::Cone { radius: rr, top: 0.0, height: shown_h },
+            PrimKind::Profile => Prim::Profile { x: w.max(0.01), y: shown_h, z: dpt.max(0.01) },
+            PrimKind::Path | PrimKind::Surface => Prim::Path { x: w.max(0.01), z: dpt.max(0.01) },
+        };
+        // a ball or a ring stands on the plane as an Add, else its middle
+        // lies on it (a dimple, a groove)
+        let centre = if still && self.mode != Op::Add { centre - c.plane.n * prim.height() * 0.5 } else { centre };
         let id = c.id;
         self.live(|d| {
             if let Some(f) = d.feature_mut(id) {
                 f.origin = centre;
                 f.rot = rot;
-                f.prim = match c.kind {
-                    PrimKind::Box => Prim::Box { x: w.max(0.01), y: shown_h, z: dpt.max(0.01) },
-                    PrimKind::Cylinder => Prim::Cylinder { radius: r.max(0.01), height: shown_h },
-                    PrimKind::Profile => Prim::Profile { x: w.max(0.01), y: shown_h, z: dpt.max(0.01) },
-                    PrimKind::Path | PrimKind::Surface => Prim::Path { x: w.max(0.01), z: dpt.max(0.01) },
-                };
+                f.prim = prim;
                 // turned over to grow down: the outline mirrored stays in place
                 if let Some(pr) = &c.profile {
                     f.profile = Some(if down { pr.flipped() } else { pr.clone() });
@@ -3755,22 +3777,26 @@ impl AppState {
     /// places a 20 mm shape).
     pub fn base_released(&mut self, p: [f32; 2]) {
         let Some(mut c) = self.creation.clone() else { return };
-        let tiny = match c.kind {
-            PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => (c.b[0] - c.a[0]).abs() < 0.5 || (c.b[1] - c.a[1]).abs() < 0.5,
-            PrimKind::Cylinder => ((c.b[0] - c.a[0]).powi(2) + (c.b[1] - c.a[1]).powi(2)).sqrt() < 0.5,
+        let tiny = if c.kind.is_round() {
+            ((c.b[0] - c.a[0]).powi(2) + (c.b[1] - c.a[1]).powi(2)).sqrt() < 0.5
+        } else {
+            (c.b[0] - c.a[0]).abs() < 0.5 || (c.b[1] - c.a[1]).abs() < 0.5
         };
         if tiny {
             // direct: a default shape, centred on the click
-            let s = 10.0;
-            match c.kind {
-                PrimKind::Box | PrimKind::Profile | PrimKind::Path | PrimKind::Surface => {
-                    c.b = [c.a[0] + s, c.a[1] + s];
-                    c.a = [c.a[0] - s, c.a[1] - s];
-                }
-                PrimKind::Cylinder => c.b = [c.a[0] + s, c.a[1]],
+            let d = c.kind.default_prim();
+            if c.kind.is_round() {
+                c.b = [c.a[0] + d.radius().unwrap_or(10.0), c.a[1]];
+            } else {
+                let s = 10.0;
+                c.b = [c.a[0] + s, c.a[1] + s];
+                c.a = [c.a[0] - s, c.a[1] - s];
             }
             c.phase = Phase::Height;
             c.height = if self.mode == Op::Carve && c.plane.on_face() { -20.0 } else { 20.0 };
+            if c.kind == PrimKind::Torus {
+                c.height = d.height();
+            }
             if c.kind == PrimKind::Box && c.plane.centred {
                 self.centre_on_scan(&mut c);
                 c.height = c.fit.unwrap_or(10.0);
@@ -3790,6 +3816,14 @@ impl AppState {
         c.phase = Phase::Height;
         c.height_from = p;
         c.height = 0.0;
+        // a ball has no height to pull: made as it was let go
+        if c.kind == PrimKind::Sphere {
+            c.height = 2.0 * (((c.b[0] - c.a[0]).powi(2) + (c.b[1] - c.a[1]).powi(2)).sqrt());
+            self.creation = Some(c.clone());
+            self.apply_creation(&c);
+            self.finish_creation();
+            return;
+        }
         if c.kind == PrimKind::Box && c.plane.centred {
             self.centre_on_scan(&mut c);
             c.height = c.fit.unwrap_or(0.0);
@@ -3830,7 +3864,7 @@ impl AppState {
                     let up = f.rot * DVec3::Y;
                     let h = match &mut f.prim {
                         Prim::Box { y, .. } | Prim::Profile { y, .. } => Some(y),
-                        Prim::Cylinder { height, .. } => Some(height),
+                        Prim::Cylinder { height, .. } | Prim::Capsule { height, .. } | Prim::Cone { height, .. } => Some(height),
                         _ => None,
                     };
                     if let Some(h) = h {
@@ -4706,6 +4740,18 @@ impl AppState {
                         for [a, b, c] in ear_clip(&line) {
                             out.push([at(line[a], 0.0), at(line[b], 0.0), at(line[c], 0.0)]);
                             out.push([at(line[a], h), at(line[b], h), at(line[c], h)]);
+                        }
+                    }
+                }
+                Prim::Sphere { .. } | Prim::Capsule { .. } | Prim::Torus { .. } | Prim::Cone { .. } => {
+                    // its outline in (radius, height), turned round its axis
+                    let section = round_section(&f.prim);
+                    let n = 48;
+                    let at = |q: (f64, f64), a: f64| m.transform_point3(DVec3::new(q.0 * a.cos(), q.1, q.0 * a.sin()));
+                    for i in 0..n {
+                        let (a0, a1) = (std::f64::consts::TAU * i as f64 / n as f64, std::f64::consts::TAU * (i + 1) as f64 / n as f64);
+                        for w in section.windows(2) {
+                            quad(&mut out, at(w[0], a0), at(w[1], a0), at(w[1], a1), at(w[0], a1));
                         }
                     }
                 }
@@ -5956,11 +6002,44 @@ pub(crate) fn retag(f: &mut Feature, map: &std::collections::HashMap<FeatureId, 
     }
 }
 
+/// A round shape's outline from its axis's foot round to its top, as
+/// (distance from the axis, height): turned round the axis it is the
+/// shape (a ring's closes on itself).
+pub fn round_section(p: &Prim) -> Vec<(f64, f64)> {
+    let arc = |c: (f64, f64), r: f64, a0: f64, a1: f64, n: usize| -> Vec<(f64, f64)> {
+        (0..=n).map(|i| {
+            let a = a0 + (a1 - a0) * i as f64 / n as f64;
+            (c.0 + r * a.cos(), c.1 + r * a.sin())
+        }).collect()
+    };
+    use std::f64::consts::{FRAC_PI_2, PI};
+    match *p {
+        Prim::Sphere { radius } => arc((0.0, radius), radius, -FRAC_PI_2, FRAC_PI_2, 24),
+        Prim::Capsule { radius, .. } => {
+            let h = p.height();
+            let r = radius.min(h * 0.5);
+            let mut l = arc((0.0, r), r, -FRAC_PI_2, 0.0, 12);
+            l.extend(arc((0.0, h - r), r, 0.0, FRAC_PI_2, 12));
+            l
+        }
+        Prim::Torus { radius, .. } => {
+            let t = p.tube();
+            arc((radius, t), t, -PI, PI, 32)
+        }
+        Prim::Cone { radius, top, height } => vec![(0.0, 0.0), (radius, 0.0), (top, height), (0.0, height)],
+        Prim::Cylinder { radius, height } => vec![(0.0, 0.0), (radius, 0.0), (radius, height), (0.0, height)],
+        _ => vec![],
+    }
+}
+
 /// A shape's sizes along its own X, Y, Z.
 fn size3(f: &Feature) -> DVec3 {
     match f.prim {
         Prim::Box { x, y, z } | Prim::Profile { x, y, z } => DVec3::new(x, y, z),
-        Prim::Cylinder { radius, height } => DVec3::new(radius * 2.0, height, radius * 2.0),
+        Prim::Cylinder { .. } | Prim::Sphere { .. } | Prim::Capsule { .. } | Prim::Torus { .. } | Prim::Cone { .. } => {
+            let (hx, hz) = f.prim.half_xz();
+            DVec3::new(hx * 2.0, f.prim.height(), hz * 2.0)
+        }
         Prim::Path { x, z } => DVec3::new(x, 1.0, z),
     }
     .max(DVec3::splat(1e-6))
@@ -5992,10 +6071,29 @@ pub fn scaled(s: &Feature, pivot: DVec3, frame: DQuat, k: DVec3) -> Feature {
             *y = (*y * k.y).max(0.1);
             *z = (*z * k.z).max(0.1);
         }
-        Prim::Cylinder { radius, height } => {
+        Prim::Cylinder { radius, height } | Prim::Capsule { radius, height } => {
             let r = if (k.x - 1.0).abs() > 1e-9 { k.x } else { k.z };
             *radius = (*radius * r).max(0.05);
             *height = (*height * k.y).max(0.1);
+        }
+        Prim::Cone { radius, top, height } => {
+            let r = if (k.x - 1.0).abs() > 1e-9 { k.x } else { k.z };
+            *radius = (*radius * r).max(0.0);
+            *top = (*top * r).max(0.0);
+            if radius.max(*top) < 0.05 {
+                *radius = 0.05;
+            }
+            *height = (*height * k.y).max(0.1);
+        }
+        // a ball and a ring stay round: the axis that changed most
+        Prim::Sphere { radius } => {
+            let r = [k.x, k.y, k.z].into_iter().fold(1.0f64, |a, b| if (b - 1.0).abs() > (a - 1.0).abs() { b } else { a });
+            *radius = (*radius * r).max(0.05);
+        }
+        Prim::Torus { radius, tube } => {
+            let r = if (k.x - 1.0).abs() > 1e-9 { k.x } else { k.z };
+            *radius = (*radius * r).max(0.05);
+            *tube = (*tube * if (k.y - 1.0).abs() > 1e-9 { k.y } else { r }).max(0.02);
         }
         Prim::Path { x, z } => {
             *x = (*x * k.x).max(0.1);
@@ -6028,7 +6126,7 @@ pub fn size_handle_pos(f: &Feature, h: Handle) -> Option<DVec3> {
         (Handle::Size(0), Prim::Box { .. } | Prim::Profile { .. } | Prim::Path { .. }) => DVec3::new(hx, hh * 0.5, 0.0),
         (Handle::Size(2), Prim::Box { .. } | Prim::Profile { .. } | Prim::Path { .. }) => DVec3::new(0.0, hh * 0.5, hz),
         (Handle::Size(1), _) => DVec3::new(0.0, hh, 0.0),
-        (Handle::Size(3), Prim::Cylinder { .. }) => DVec3::new(hx, hh * 0.5, 0.0),
+        (Handle::Size(3), p) if p.is_round() => DVec3::new(hx, hh * 0.5, 0.0),
         _ => return None,
     };
     Some(m.transform_point3(local))
@@ -6042,7 +6140,8 @@ pub fn size_handles(f: &Feature) -> Vec<Handle> {
     }
     match f.prim {
         Prim::Box { .. } | Prim::Profile { .. } => vec![Handle::Size(0), Handle::Size(1), Handle::Size(2)],
-        Prim::Cylinder { .. } => vec![Handle::Size(3), Handle::Size(1)],
+        Prim::Cylinder { .. } | Prim::Capsule { .. } | Prim::Torus { .. } | Prim::Cone { .. } => vec![Handle::Size(3), Handle::Size(1)],
+        Prim::Sphere { .. } => vec![Handle::Size(3)],
         Prim::Path { .. } => vec![Handle::Size(0), Handle::Size(2)],
     }
 }
@@ -6052,7 +6151,12 @@ pub fn size_handles(f: &Feature) -> Vec<Handle> {
 pub fn shape_frame(f: &Feature) -> DMat4 {
     let k = match f.prim {
         Prim::Box { x, y, z } | Prim::Profile { x, y, z } => DVec3::new(x, y, z),
-        Prim::Cylinder { radius, height } => DVec3::new(radius, height, radius),
+        Prim::Cylinder { radius, height } | Prim::Capsule { radius, height } => DVec3::new(radius, height, radius),
+        Prim::Sphere { radius } => DVec3::splat(radius),
+        Prim::Torus { .. } | Prim::Cone { .. } => {
+            let (hx, _) = f.prim.half_xz();
+            DVec3::new(hx, f.prim.height(), hx)
+        }
         Prim::Path { x, z } => DVec3::new(x, 1.0, z),
     };
     f.matrix() * DMat4::from_scale(k.max(DVec3::splat(1e-6)))

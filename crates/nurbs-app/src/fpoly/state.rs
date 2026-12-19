@@ -3779,6 +3779,35 @@ impl AppState {
         true
     }
 
+    /// 3ds Max's Smart Extrude (Romain 18 Dec., 18 h 53: "ça rentre
+    /// l'extrusion par l'intérieur en enlevant la matière"): Shift + drag
+    /// on the move gizmo's arrow lying along the picked faces' normal, on a
+    /// closed part, is the Extrude along that normal (Shift + drag on the
+    /// faces): in, it cuts into the part (through it, a hole); out, it adds.
+    /// Another arrow, a plane, the centre or an open part: Maya's way,
+    /// the faces copied then moved (`begin_gizmo_extrude`).
+    pub fn begin_smart_extrude(&mut self, axis: usize, start: Vec2) -> bool {
+        let Some(obj) = self.active else { return false };
+        if self.mode != Mode::Face || self.sel_faces.is_empty() || axis >= 3 {
+            return false;
+        }
+        let Some(m) = self.mesh_of(obj) else { return false };
+        if !forme_poly::mesh::check(m).closed() {
+            return false;
+        }
+        let fs = m.faces_of(&self.sel_faces);
+        if fs.is_empty() {
+            return false;
+        }
+        let ax = self.gizmo_rot() * AXES[axis];
+        // every picked face square to the arrow (within 2 degrees)
+        let cos = 2f64.to_radians().cos();
+        if !fs.iter().all(|&f| m.face_normal(f).dot(ax).abs() >= cos) {
+            return false;
+        }
+        self.begin_shift_extrude(start)
+    }
+
     /// Shift + drag on the move gizmo with faces or border edges picked
     /// (Maya's): they are extruded in place, then the gizmo moves the copy
     /// along the arrow, the plane or freely, as a move would.
@@ -4084,6 +4113,56 @@ pub fn combo<T: PartialEq + Copy>(v: &mut Vec<T>, x: T, shift: bool, ctrl: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 3ds Max's Smart Extrude (Romain 18 Dec., 18 h 53): Shift + drag on
+    /// the gizmo's arrow along the picked face's normal, on a closed part,
+    /// cuts in (a pocket, then a hole through) and adds out; the arrow
+    /// across the face stays Maya's copy and move.
+    #[test]
+    fn smart_extrude_by_the_gizmo_arrow() {
+        let mut sc = Scene::default();
+        let id = sc.add("Cube", mesh::cube(10.0, 10.0, 10.0));
+        let mut st = AppState::new(sc);
+        st.active = Some(id);
+        st.sel_objs = vec![id];
+        st.mode = Mode::Face;
+        let m = st.mesh_of(id).unwrap().clone();
+        let top = (0..m.faces.len()).find(|&f| m.face_normal(f).y > 0.99).unwrap();
+        let (_, made) = st.push_edit(id, EditOp::Inset { faces: hist::frefs(&m, &[top]), t: 2.0 }).unwrap();
+        let m = st.mesh_of(id).unwrap().clone();
+        let v0 = m.volume();
+        let inner = m.faces_of(&made.faces);
+        assert_eq!(inner.len(), 1);
+        let area = m.face_area(inner[0]);
+        st.sel_faces = made.faces.clone();
+        assert!(!st.begin_smart_extrude(0, Vec2::ZERO), "the X arrow lies across the face");
+        let depth = |st: &mut AppState, d: f32| {
+            let start = Vec2::new(800.0, 450.0);
+            assert!(st.begin_smart_extrude(1, start));
+            let Some(Drag::Extrude { per_mm, .. }) = st.drag.clone() else { panic!("no extrude drag") };
+            st.update_shift_extrude(start + per_mm * d, false);
+            st.end_drag();
+        };
+        // 4 mm in: a pocket
+        depth(&mut st, -4.0);
+        let m2 = st.mesh_of(id).unwrap().clone();
+        assert!(forme_poly::check(&m2).closed());
+        assert!((m2.volume() - (v0 - 4.0 * area)).abs() < 1e-6, "pocket {} against {}", m2.volume(), v0 - 4.0 * area);
+        st.undo();
+        // 12 mm in: through the part, a hole
+        st.sel_faces = made.faces.clone();
+        depth(&mut st, -12.0);
+        let m3 = st.mesh_of(id).unwrap().clone();
+        assert!(forme_poly::check(&m3).closed());
+        assert!((m3.volume() - (v0 - 10.0 * area)).abs() < 1e-6, "hole {} against {}", m3.volume(), v0 - 10.0 * area);
+        st.undo();
+        // 3 mm out: added
+        st.sel_faces = made.faces.clone();
+        depth(&mut st, 3.0);
+        let m4 = st.mesh_of(id).unwrap();
+        assert!(forme_poly::check(m4).closed());
+        assert!((m4.volume() - (v0 + 3.0 * area)).abs() < 1e-6, "boss {}", m4.volume());
+    }
 
     fn arrayed_cube() -> (AppState, u32) {
         let mut sc = Scene::default();
