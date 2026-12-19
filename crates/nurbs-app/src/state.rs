@@ -856,6 +856,8 @@ pub struct AppState {
     pub blend_size: f64,
     /// The radius of the last Bevel modifier set (`modifiers`).
     pub bevel_mod_size: f64,
+    /// A STEP export sent to the kernel, until its model comes (`export.rs`).
+    pub step_waiting: Option<std::path::PathBuf>,
     /// Material of new shapes (index in `materials::MATERIALS`).
     pub material: u32,
     pub creation: Option<Creation>,
@@ -906,7 +908,7 @@ pub struct AppState {
     /// Which of Vertex mode's vertices the part hides, for a model, an eye
     /// and a list of vertices (`visible_vertices`).
     pub vert_hidden: std::cell::RefCell<((u64, [u32; 3], u64), Vec<bool>)>,
-    submitted: u64,
+    pub(crate) submitted: u64,
     /// Each request sent lately, with its shapes' frames (the drag's
     /// preview, `drag_preview`).
     sent_frames: Vec<(u64, Vec<(FeatureId, DMat4)>)>,
@@ -1164,6 +1166,7 @@ impl AppState {
             blend_next: 0.0,
             blend_size: 2.0,
             bevel_mod_size: 0.5,
+            step_waiting: None,
             material: 0,
             creation: None,
             sketch: None,
@@ -5562,6 +5565,10 @@ impl AppState {
             self.toast = None;
         }
         while let Some(b) = self.kernel.take() {
+            // a STEP export's outcome
+            if let Some(e) = b.model.exported.clone() {
+                self.step_answer(&e);
+            }
             if self.model.as_ref().map(|m| b.model.serial >= m.serial).unwrap_or(true) {
                 self.picker = Picker::new(&b.model);
                 self.round_ms = b.round_ms;

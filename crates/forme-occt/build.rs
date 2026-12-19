@@ -4,9 +4,9 @@
 use std::path::PathBuf;
 
 /// OpenCascade toolkits used by forme_occt.cpp, dependents first (static
-/// linking order).
+/// linking order). The first ones are the STEP writer's (names, colours).
 const LIBS: &[&str] = &[
-    "TKOffset", "TKFillet", "TKBool", "TKBO", "TKPrim", "TKShHealing", "TKMesh", "TKTopAlgo", "TKGeomAlgo", "TKBRep", "TKGeomBase", "TKG3d", "TKG2d", "TKMath", "TKernel",
+    "TKDESTEP", "TKXCAF", "TKVCAF", "TKV3d", "TKService", "TKHLR", "TKCAF", "TKLCAF", "TKCDF", "TKXSBase", "TKDE", "TKOffset", "TKFillet", "TKBool", "TKBO", "TKPrim", "TKShHealing", "TKMesh", "TKTopAlgo", "TKGeomAlgo", "TKBRep", "TKGeomBase", "TKG3d", "TKG2d", "TKMath", "TKernel",
 ];
 
 fn occt_root() -> PathBuf {
@@ -57,5 +57,9 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=user32");
         println!("cargo:rustc-link-lib=dylib=advapi32");
         println!("cargo:rustc-link-lib=dylib=ws2_32");
+        // the STEP writer's document (XCAF) brings a little of the
+        // visualisation toolkits
+        println!("cargo:rustc-link-lib=dylib=gdi32");
+        println!("cargo:rustc-link-lib=dylib=opengl32");
     }
 }

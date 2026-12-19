@@ -4,7 +4,7 @@
 //! between requests, so a feature dragged around costs only the booleans
 //! after it.
 
-use nurbs_kernel::build::{build, Cache};
+use nurbs_kernel::build::{build, build_export, Cache};
 use nurbs_kernel::proto::{read_frame, write_frame, Request};
 use std::io::{BufReader, BufWriter};
 
@@ -24,7 +24,10 @@ fn main() {
     while let Some(frame) = read_frame(&mut input) {
         let model = match serde_json::from_slice::<Request>(&frame) {
             Ok(req) => {
-                let mut m = build(&req.doc, req.fine, req.quads, &req.skip, &mut cache);
+                let mut m = match &req.export {
+                    Some(e) => build_export(&req.doc, &req.skip, &mut cache, e),
+                    None => build(&req.doc, req.fine, req.quads, &req.skip, &mut cache),
+                };
                 m.serial = req.serial;
                 m
             }

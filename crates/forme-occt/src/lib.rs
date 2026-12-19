@@ -71,6 +71,7 @@ extern "C" {
     fn focc_edge_sample(s: *const FShape, index: c_int, n: c_int, xyz: *mut c_double) -> c_int;
     fn focc_fillet_tension(s: *const FShape, before: *const FShape, tags: *const i64, rhos: *const c_double, n: c_int, done: *mut c_int, total: *mut c_int, tight: *mut c_double) -> *mut FShape;
     fn focc_fillet(s: *const FShape, idx: *const c_int, n: c_int, r: c_double, fresh: i64) -> *mut FShape;
+    fn focc_write_step(shapes: *const *const FShape, names: *const *const c_char, rgb: *const c_double, n: c_int, path: *const c_char) -> c_int;
     fn focc_chamfer_multi(s: *const FShape, idx: *const c_int, d: *const c_double, n: c_int, fresh: i64) -> *mut FShape;
     fn focc_fillet_multi(s: *const FShape, idx: *const c_int, r: *const c_double, tags: *const i64, n: c_int, fresh: i64) -> *mut FShape;
     fn focc_chamfer(s: *const FShape, idx: *const c_int, n: c_int, d: c_double, fresh: i64) -> *mut FShape;
@@ -225,6 +226,22 @@ fn shape(p: *mut FShape) -> Result<Shape, String> {
         Err(last_error())
     } else {
         Ok(Shape(p))
+    }
+}
+
+/// Writes parts to a STEP file (AP214, millimetres): each a named product
+/// with its colour (sRGB 0 to 1), as other CAD programs read them.
+pub fn write_step(parts: &[(&Shape, &str, Option<[f64; 3]>)], path: &str) -> Result<(), String> {
+    let names: Vec<std::ffi::CString> = parts.iter().map(|p| std::ffi::CString::new(p.1.replace('\0', " ")).unwrap_or_default()).collect();
+    let np: Vec<*const c_char> = names.iter().map(|c| c.as_ptr()).collect();
+    let sp: Vec<*const FShape> = parts.iter().map(|p| p.0 .0 as *const FShape).collect();
+    let rgb: Vec<c_double> = parts.iter().flat_map(|p| p.2.unwrap_or([-1.0; 3])).collect();
+    let path = std::ffi::CString::new(path).map_err(|e| e.to_string())?;
+    let r = unsafe { focc_write_step(sp.as_ptr(), np.as_ptr(), rgb.as_ptr(), sp.len() as c_int, path.as_ptr()) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(last_error())
     }
 }
 

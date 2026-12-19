@@ -1584,6 +1584,44 @@ fn push_batch(feats: &[&Feature], i: usize, island: bool) -> usize {
 thread_local! {
     /// The build under way is a fine one (no gesture live).
     static FINE_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// A STEP export under way (`build_export`): each Object's result as
+    /// put in place, then the whole part (None) last.
+    static EXPORT_PARTS: std::cell::RefCell<Option<Vec<(Option<FeatureId>, Rc<Shape>)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The document built (fine) and written to a STEP file: each Object a
+/// named product with the colour the app gives it (`Export.colours`, by
+/// Object id), else the whole part as one. The model says how it went
+/// (`Model.exported`: empty when written, else the reason).
+pub fn build_export(doc: &Doc, skip: &[String], cache: &mut Cache, export: &crate::proto::Export) -> Model {
+    EXPORT_PARTS.with(|p| *p.borrow_mut() = Some(vec![]));
+    let mut model = build(doc, true, false, skip, cache);
+    let parts = EXPORT_PARTS.with(|p| p.borrow_mut().take()).unwrap_or_default();
+    let objects: Vec<(String, Rc<Shape>, Option<[f64; 3]>)> = parts
+        .iter()
+        .filter_map(|(k, sh)| {
+            let id = (*k)?;
+            let name = doc.object(id).map(|o| o.name.clone()).unwrap_or_else(|| format!("Object {id}"));
+            let colour = export.colours.iter().find(|c| c.0 == id).map(|c| c.1);
+            Some((name, sh.clone(), colour))
+        })
+        .collect();
+    let whole = parts.iter().rev().find(|(k, _)| k.is_none()).map(|(_, s)| s.clone());
+    let list: Vec<(String, Rc<Shape>, Option<[f64; 3]>)> = if objects.is_empty() {
+        whole.into_iter().map(|s| (export.name.clone(), s, export.colours.first().map(|c| c.1))).collect()
+    } else {
+        objects
+    };
+    let refs: Vec<(&Shape, &str, Option<[f64; 3]>)> = list.iter().map(|(n, s, c)| (s.as_ref(), n.as_str(), *c)).collect();
+    model.exported = Some(if refs.is_empty() {
+        "the part is empty".into()
+    } else {
+        match forme_occt::write_step(&refs, &export.path) {
+            Ok(()) => String::new(),
+            Err(e) => e,
+        }
+    });
+    model
 }
 
 thread_local! {
@@ -4044,6 +4082,13 @@ fn build_objects<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache
                 s.limits.iter_mut().for_each(|l| l.1 *= t.s);
             }
         }
+        if let (Some(id), Some(sh)) = (k, &s.shape) {
+            EXPORT_PARTS.with(|p| {
+                if let Some(v) = p.borrow_mut().as_mut() {
+                    v.push((Some(*id), sh.clone()));
+                }
+            });
+        }
         out.shape = match (out.shape.take(), s.shape) {
             (Some(a), Some(b)) => match a.compound(&b) {
                 Ok(c) => Some(Rc::new(c)),
@@ -4981,6 +5026,11 @@ pub fn build(doc: &Doc, fine: bool, quads: bool, skip: &[String], cache: &mut Ca
     model.limits = stage.limits.clone();
     model.tension_limits = stage.tension_limits.clone();
     if let Some(s) = &stage.shape {
+        EXPORT_PARTS.with(|p| {
+            if let Some(v) = p.borrow_mut().as_mut() {
+                v.push((None, s.clone()));
+            }
+        });
         let (defl, angle) = if fine { FINE } else { COARSE };
         mark("mesh:0:0");
         match s.topo(defl, angle) {
@@ -9927,6 +9977,40 @@ mod tests {
         let (one, both) = (take(false), take(true));
         assert!(one > PI * 2.25 * 3.0 && one < PI * 2.25 * 4.5, "one hole takes {one}");
         assert!((both - 2.0 * one).abs() < 0.05 * one, "both sides take {both}, one {one}");
+    }
+
+    #[test]
+    fn step_export_writes_each_object() {
+        // the test part as one Object, a pin moved off as another: two
+        // named, coloured products, exact surfaces
+        use crate::doc::Object;
+        let (mut d, _, _) = test_part();
+        let members: Vec<u32> = d.features.iter().map(|f| f.id).collect();
+        let pin = d.add(Op::Add, Prim::Cylinder { radius: 3.0, height: 12.0 }, DVec3::new(60.0, 0.0, 0.0), DQuat::IDENTITY);
+        let (a, b) = (d.next_id, d.next_id + 1);
+        d.next_id += 2;
+        d.objects.push(Object::new(a, "Bracket".into(), members));
+        d.objects.push(Object::new(b, "Pin".into(), vec![pin]));
+        let dir = std::env::temp_dir().join("forme-step-export");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two.step");
+        let _ = std::fs::remove_file(&path);
+        let export = crate::proto::Export { path: path.to_string_lossy().into_owned(), name: "Two".into(), colours: vec![(a, [0.2, 0.5, 0.6]), (b, [0.9, 0.4, 0.1])] };
+        let mut cache = Cache::default();
+        let m = build_export(&d, &[], &mut cache, &export);
+        assert_eq!(m.exported.as_deref(), Some(""), "{:?}", m.exported);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("'Bracket'") && text.contains("'Pin'"), "the Objects' names");
+        assert_eq!(text.matches("MANIFOLD_SOLID_BREP").count(), 2, "one solid each");
+        assert!(text.matches("COLOUR_RGB").count() >= 2, "their colours");
+        assert!(text.contains("CYLINDRICAL_SURFACE"), "exact surfaces");
+        // the same model as a fine build, and the next build exports nothing
+        assert_eq!(m.faces.len(), build(&d, true, false, &[], &mut cache).faces.len());
+        assert!(build(&d, true, false, &[], &mut cache).exported.is_none());
+        // a folder that cannot be written: said
+        let bad = crate::proto::Export { path: "/no/such/folder/x.step".into(), ..export };
+        assert!(build_export(&d, &[], &mut cache, &bad).exported.is_some_and(|e| !e.is_empty()));
     }
 
     #[test]

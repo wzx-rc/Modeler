@@ -8200,6 +8200,11 @@ fn files_dialog(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 }
                 ui.add_space(6.0);
             }
+            if secondary_btn(ui, "Export STEP", 348.0).on_hover_text("The whole part as exact surfaces in a .step file (AP214, mm) for other CAD programs, each Object a named part with its colour: Documents/Forme NURBS/<name>.step").clicked() {
+                st.export_step();
+                st.files_open = false;
+            }
+            ui.add_space(6.0);
             section(ui, "Open");
             let list = files::list();
             if list.is_empty() {

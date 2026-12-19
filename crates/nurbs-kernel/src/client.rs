@@ -53,6 +53,7 @@ struct Job {
     serial: u64,
     fine: bool,
     quads: bool,
+    export: Option<crate::proto::Export>,
     doc: Doc,
 }
 
@@ -97,7 +98,17 @@ impl Kernel {
     /// quads with `quads`.
     pub fn submit(&self, serial: u64, doc: &Doc, fine: bool, quads: bool) {
         let mut g = self.shared.m.lock().unwrap();
-        g.pending = Some(Job { serial, fine, quads, doc: doc.clone() });
+        // a STEP export not sent yet goes with the newer document
+        let export = g.pending.take().and_then(|j| j.export);
+        g.pending = Some(Job { serial, fine: fine || export.is_some(), quads, export, doc: doc.clone() });
+        self.shared.cv.notify_all();
+    }
+
+    /// Asks for this document built fine and written to a STEP file
+    /// (`Model.exported` says how it went).
+    pub fn submit_export(&self, serial: u64, doc: &Doc, export: crate::proto::Export) {
+        let mut g = self.shared.m.lock().unwrap();
+        g.pending = Some(Job { serial, fine: true, quads: false, export: Some(export), doc: doc.clone() });
         self.shared.cv.notify_all();
     }
 
@@ -307,7 +318,7 @@ fn worker(shared: Arc<Shared>, exe: PathBuf) {
             }
             let p = proc.as_mut().unwrap();
             *p.last_step.lock().unwrap() = None;
-            let req = Request { serial: job.serial, fine: job.fine, skip: skip.clone(), quads: job.quads, doc: job.doc.clone() };
+            let req = Request { serial: job.serial, fine: job.fine, skip: skip.clone(), quads: job.quads, export: job.export.clone(), doc: job.doc.clone() };
             let bytes = serde_json::to_vec(&req).unwrap_or_default();
             let sent = Instant::now();
             let patience = (streak < MAX_STREAK && !cold.is_zero()).then(|| {
@@ -361,6 +372,13 @@ fn worker(shared: Arc<Shared>, exe: PathBuf) {
         g.busy = false;
         if gave_up {
             g.abandoned += 1;
+            // a STEP export given up goes with the newer request
+            if let (Some(e), Some(p)) = (job.export.clone(), g.pending.as_mut()) {
+                if p.export.is_none() {
+                    p.export = Some(e);
+                    p.fine = true;
+                }
+            }
             shared.cv.notify_all();
             continue;
         }
@@ -371,7 +389,9 @@ fn worker(shared: Arc<Shared>, exe: PathBuf) {
             }
             None => {
                 g.status = Some(Status::Broken(failure.clone()));
-                Model { serial: job.serial, fine: job.fine, errors: vec![failure], ..Default::default() }
+                // a STEP export says it failed too
+                let exported = job.export.as_ref().map(|_| failure.clone());
+                Model { serial: job.serial, fine: job.fine, errors: vec![failure], exported, ..Default::default() }
             }
         };
         // a newer request may be waiting: this answer still shows (the app

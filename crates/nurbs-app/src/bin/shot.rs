@@ -10244,6 +10244,52 @@ fn main() {
         h.shot("zero-sym-axes-6-l-xz");
     }
 
+    if want("step-export") {
+        // The list of 18 Dec.: the part written as a STEP file (AP214, mm)
+        // that other CAD programs open, each Object a named, coloured
+        // product. The test part and a pin apart (two Objects, the pin in
+        // material 2), the Documents dialog's Export STEP, the file read
+        // back: its products, solids, colours and exact surfaces.
+        let docs = format!("{out}/docs");
+        std::env::set_var("FORME_DOCS", &docs);
+        let mut doc = test_part();
+        let pin = doc.add(Op::Add, Prim::Cylinder { radius: 4.0, height: 18.0 }, DVec3::new(45.0, 0.0, 0.0), DQuat::IDENTITY);
+        doc.feature_mut(pin).unwrap().name = "Pin".into();
+        doc.feature_mut(pin).unwrap().material = 2;
+        h.reset(doc, "Step test");
+        h.settle();
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        let names: Vec<String> = h.st.doc.objects.iter().map(|o| o.name.clone()).collect();
+        eprintln!("  Objects: {names:?}");
+        h.st.files_open = true;
+        h.steps(30);
+        h.shot("step-export/01-documents");
+        h.st.files_open = false;
+        let path = h.st.step_path();
+        let _ = std::fs::remove_file(&path);
+        h.st.export_step();
+        h.steps(2);
+        let waited = Instant::now();
+        while h.st.step_waiting.is_some() && waited.elapsed() < Duration::from_secs(60) {
+            h.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.steps(3);
+        let toast = h.st.toast.as_ref().map(|t| t.text.clone());
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let count = |k: &str| text.matches(k).count();
+        eprintln!("  written {:?}: {} bytes in {:.1} s | toast {:?}", path, text.len(), waited.elapsed().as_secs_f64(), toast);
+        eprintln!("  solids {} colours {} cylinders {} planes {} | mm {} | every Object named {}", count("MANIFOLD_SOLID_BREP"), count("COLOUR_RGB"), count("CYLINDRICAL_SURFACE"), count("PLANE("), ok(text.contains("SI_UNIT(.MILLI.,.METRE.)")), ok(names.iter().all(|n| text.contains(&format!("'{n}'")))));
+        eprintln!("  two solids, two colours or more, exact cylinders: {}", ok(count("MANIFOLD_SOLID_BREP") == 2 && count("COLOUR_RGB") >= 2 && count("CYLINDRICAL_SURFACE") >= 2));
+        h.shot("step-export/02-saved");
+        // nothing to write
+        h.reset(Doc::default(), "Empty");
+        h.settle();
+        h.st.export_step();
+        h.steps(2);
+        eprintln!("  an empty scene: {:?} {}", h.st.toast.as_ref().map(|t| t.text.clone()), ok(h.st.step_waiting.is_none()));
+    }
+
     if want("bevel-mod") {
         // Romain 19 Dec., 10 h 55: a modifier stack on an Object, its first
         // modifier a Bevel of every hard edge, as geometry or drawn only,

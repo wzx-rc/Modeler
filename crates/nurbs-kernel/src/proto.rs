@@ -21,7 +21,21 @@ pub struct Request {
     /// The part as quads too (`quads.rs`).
     #[serde(default)]
     pub quads: bool,
+    /// The part written to a STEP file too (a fine build).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<Export>,
     pub doc: Doc,
+}
+
+/// A STEP export asked by the app: where, the document's name (the part's
+/// when it has no Object) and each Object's colour (sRGB 0 to 1).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Export {
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub colours: Vec<(crate::doc::FeatureId, [f64; 3])>,
 }
 
 pub fn write_frame(w: &mut impl Write, bytes: &[u8]) -> std::io::Result<()> {

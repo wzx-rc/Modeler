@@ -64,6 +64,7 @@ pub mod gizmo;
 pub mod images;
 pub mod bevel_look;
 pub mod modifiers;
+pub mod export;
 
 pub use state::AppState;
 

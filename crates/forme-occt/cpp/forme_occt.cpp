@@ -7,6 +7,19 @@
 // Handle_T aliases (a derived class, not a typedef, under MSVC).
 
 #include <atomic>
+#include <STEPCAFControl_Writer.hxx>
+#include <STEPControl_Writer.hxx>
+#include <TDocStd_Document.hxx>
+#include <XCAFApp_Application.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
+#include <XCAFDoc_ColorTool.hxx>
+#include <TDataStd_Name.hxx>
+#include <TCollection_ExtendedString.hxx>
+#include <Interface_Static.hxx>
+#include <Quantity_Color.hxx>
+#include <Message.hxx>
+#include <Message_Messenger.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepTools_WireExplorer.hxx>
@@ -3647,6 +3660,67 @@ FShape* focc_chamfer_multi(const FShape* s, const int* idx, const double* d, int
             return res;
         },
         (FShape*)nullptr);
+}
+
+// ------------------------------------------------------------------ STEP
+
+// The parts written to a STEP file (AP214, mm): each a named product with
+// its colour (rgb 0 to 1, three per part; < 0: none). Returns 0, else -1
+// (the error in focc_last_error).
+// OpenCascade's messages muted while it lasts: the STEP writer prints its
+// header and transfer counts on stdout, where the kernel process sends its
+// answers (a frame broken by them was never read back).
+struct Muted {
+    Message_SequenceOfPrinters kept;
+    Muted() {
+        Handle(Message_Messenger) m = Message::DefaultMessenger();
+        kept = m->Printers();
+        m->ChangePrinters().Clear();
+    }
+    ~Muted() { Message::DefaultMessenger()->ChangePrinters() = kept; }
+};
+
+int focc_write_step(const FShape* const* shapes, const char* const* names, const double* rgb, int n, const char* path) {
+    Muted muted;
+    return guard(
+        [&] {
+            Handle(XCAFApp_Application) app = XCAFApp_Application::GetApplication();
+            Handle(TDocStd_Document) doc;
+            app->NewDocument("MDTV-XCAF", doc);
+            Handle(XCAFDoc_ShapeTool) st = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+            Handle(XCAFDoc_ColorTool) ct = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+            int added = 0;
+            for (int i = 0; i < n; i++) {
+                if (!shapes[i] || shapes[i]->s.IsNull()) continue;
+                TDF_Label l = st->AddShape(shapes[i]->s, false);
+                if (names && names[i]) TDataStd_Name::Set(l, TCollection_ExtendedString(names[i], true));
+                if (rgb && rgb[3 * i] >= 0.0)
+                    ct->SetColor(l, Quantity_Color(rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], Quantity_TOC_sRGB), XCAFDoc_ColorSurf);
+                added++;
+            }
+            if (added == 0) {
+                set_err("nothing to write");
+                return -1;
+            }
+            Interface_Static::SetCVal("write.step.unit", "MM");
+            Interface_Static::SetCVal("write.step.schema", "AP214IS");
+            STEPCAFControl_Writer w;
+            w.SetNameMode(true);
+            w.SetColorMode(true);
+            if (!w.Transfer(doc, STEPControl_AsIs)) {
+                set_err("the parts could not be turned into STEP");
+                app->Close(doc);
+                return -1;
+            }
+            IFSelect_ReturnStatus r = w.Write(path);
+            app->Close(doc);
+            if (r != IFSelect_RetDone) {
+                set_err(std::string("could not write ") + path);
+                return -1;
+            }
+            return 0;
+        },
+        -1);
 }
 
 // ------------------------------------------------------------------ insets
