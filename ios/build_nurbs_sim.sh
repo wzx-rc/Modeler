@@ -7,6 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
+source ios/cmake_toolchain.sh iphonesimulator
 export FORME_OCCT_ROOT="${FORME_OCCT_ROOT:-$HOME/occt-sim}"
 rustup target add aarch64-apple-ios-sim
 cargo build --release --target aarch64-apple-ios-sim -p nurbs-app --bin forme-nurbs
