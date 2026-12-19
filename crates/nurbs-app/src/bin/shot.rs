@@ -7035,6 +7035,169 @@ fn main() {
         }
     }
 
+    if want("blend") {
+        // Blend on Add / Sub (Romain 18 Dec., the list's point 6): where a
+        // shape meets the part rounded, live. The Boss picked, the top
+        // bar's BLEND pill (2 mm), its card's Blend typed 4; the Hole's rims
+        // 1 mm; the Slot asked 0.8 (its notch in the Boss stops it: the
+        // largest that works, said); BLEND on with nothing picked: a new
+        // cylinder on the Block blended from the start; the Boss moved (its
+        // blend follows); Ctrl + Z / Y.
+        let doc = test_part();
+        let id_of = |d: &Doc, n: &str| d.features.iter().find(|f| f.name == n).map(|f| f.id).unwrap();
+        let (hole, boss, slot) = (id_of(&doc, "Hole"), id_of(&doc, "Boss"), id_of(&doc, "Slot"));
+        h.reset(doc, "Blend");
+        h.key_now(egui::Key::Num4);
+        h.settle();
+        let frame = |h: &mut Harness| {
+            h.st.camera.frame(Vec3::new(-26.0, 0.0, -20.0), Vec3::new(26.0, 32.0, 20.0));
+            h.steps(4);
+            h.settle();
+        };
+        frame(&mut h);
+        let blend_sub = nurbs_kernel::model::BLEND_SUB;
+        let faces = |h: &Harness, id: u32| h.st.model.as_ref().map_or(0, |m| m.faces.iter().filter(|f| f.tag.is_some_and(|t| t.feature == id && t.sub == blend_sub)).count());
+        let errs = |h: &Harness| h.st.model.as_ref().map(|m| m.errors.clone()).unwrap_or_default();
+        let blend_of = |h: &Harness, id: u32| h.st.doc.feature(id).map_or(-1.0, |f| f.blend);
+        let row = |h: &Harness, label: &str| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::SLIDER_ROW, label.to_string()))));
+        let type_in = |h: &mut Harness, label: &str, v: &str| -> bool {
+            let Some(r) = row(h, label) else { return false };
+            h.click(pos2(r.max.x - 39.0, r.min.y + 13.0));
+            h.steps(2);
+            h.key_now(egui::Key::End);
+            for _ in 0..8 {
+                h.key(egui::Key::Backspace);
+            }
+            h.type_text(v);
+            h.key(egui::Key::Enter);
+            h.settle();
+            true
+        };
+        let pill = |h: &Harness| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("blend-pill")));
+        let pick = |h: &mut Harness, p: Vec3| {
+            let q = h.screen_of(p);
+            h.click(q);
+            h.steps(20);
+            h.settle();
+        };
+        // 1. the Boss picked (a click takes its whole Object, a
+        // double-click enters it: the Boss alone), BLEND clicked: 2 mm
+        // round its foot
+        pick(&mut h, Vec3::new(10.0, 28.0, 6.9));
+        let whole = h.st.selection.clone();
+        h.steps(30);
+        let at = h.screen_of(Vec3::new(10.0, 28.0, 6.9));
+        h.click(at);
+        h.click(at);
+        h.steps(3);
+        h.settle();
+        eprintln!("  {} the Boss picked: a click {whole:?} (its Object), a double-click {:?} (Boss {boss})", if h.st.selection == vec![boss] { "ok" } else { "!!" }, h.st.selection);
+        h.shot("blend/01-boss-picked");
+        match pill(&h) {
+            Some(r) => {
+                h.click(r.center());
+                h.settle();
+            }
+            None => eprintln!("  !! no BLEND pill"),
+        }
+        let (b, n, e) = (blend_of(&h, boss), faces(&h, boss), errs(&h));
+        eprintln!("  {} BLEND clicked: the Boss's blend {b}, {n} blend faces, errors {e:?}", if (b - 2.0).abs() < 1e-9 && n >= 1 && e.is_empty() { "ok" } else { "!!" });
+        h.shot("blend/02-boss-blend-2");
+        // 2. its card's Blend typed 4
+        let typed = type_in(&mut h, "Blend", "4");
+        let (b, n, e) = (blend_of(&h, boss), faces(&h, boss), errs(&h));
+        eprintln!("  {} Blend typed 4: {b}, {n} blend faces, errors {e:?}", if typed && (b - 4.0).abs() < 1e-9 && n >= 1 && e.is_empty() { "ok" } else { "!!" });
+        h.st.camera.frame(Vec3::new(2.0, 14.0, -10.0), Vec3::new(20.0, 30.0, 10.0));
+        h.settle();
+        h.shot("blend/03-boss-blend-4-close");
+        frame(&mut h);
+        // 3. the Hole's rims, 1 mm (picked from the outliner's state)
+        h.st.selection = vec![hole];
+        h.settle();
+        let typed = type_in(&mut h, "Blend", "1");
+        let (b, n, e) = (blend_of(&h, hole), faces(&h, hole), errs(&h));
+        eprintln!("  {} the Hole's Blend 1: {b}, {n} blend faces (both rims), errors {e:?}", if typed && (b - 1.0).abs() < 1e-9 && n >= 2 && e.is_empty() { "ok" } else { "!!" });
+        // 4. the Slot asked 0.8: its 1 mm notch in the Boss stops it, the
+        // largest that works kept and said
+        h.st.selection = vec![slot];
+        h.settle();
+        let typed = type_in(&mut h, "Blend", "0.8");
+        h.steps(10);
+        h.settle();
+        let (b, n, e) = (blend_of(&h, slot), faces(&h, slot), errs(&h));
+        let toast = h.st.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+        eprintln!("  {} the Slot asked 0.8: {b} kept, {n} blend faces, toast {toast:?}, errors {e:?}", if typed && b > 0.1 && b < 0.8 && n >= 1 && toast.contains("largest blend") && e.is_empty() { "ok" } else { "!!" });
+        h.st.selection.clear();
+        h.settle();
+        h.shot("blend/04-hole-and-slot");
+        h.st.camera.orbit(0.0, -150.0);
+        h.settle();
+        h.shot("blend/05-from-below");
+        h.st.camera.orbit(0.0, 150.0);
+        frame(&mut h);
+        // 5. BLEND with nothing picked: the new shapes' (on already since
+        // the Boss's click, as ADD / SUB set the new shapes' too; clicked
+        // off, then on again at the last blend typed)
+        h.st.selection.clear();
+        h.settle();
+        let was = h.st.blend_next;
+        for _ in 0..2 {
+            if let Some(r) = pill(&h) {
+                h.click(r.center());
+                h.settle();
+            }
+        }
+        eprintln!("  {} BLEND with nothing picked: new shapes' blend {was} then {} (toast {:?})", if was > 0.0 && h.st.blend_next == h.st.blend_size && h.st.blend_next > 0.0 { "ok" } else { "!!" }, h.st.blend_next, h.st.toast.as_ref().map(|t| t.text.clone()));
+        h.st.arm(PrimKind::Cylinder);
+        let c = h.screen_of(Vec3::new(-14.0, 20.0, 9.0));
+        h.drag(c, h.screen_of(Vec3::new(-11.0, 20.0, 9.0)), 8, true);
+        let up = h.screen_of(Vec3::new(-14.0, 30.0, 9.0));
+        h.move_to(up);
+        h.settle();
+        h.click(up);
+        h.settle();
+        let pin = h.st.doc.features.last().unwrap().id;
+        let (b, n, e) = (blend_of(&h, pin), faces(&h, pin), errs(&h));
+        eprintln!("  {} a cylinder drawn on the Block: blend {b}, {n} blend faces, errors {e:?}", if b > 0.0 && n == 1 && e.is_empty() { "ok" } else { "!!" });
+        h.shot("blend/06-new-pin-blended");
+        // 6. the Boss moved: its blend follows
+        h.st.tool = Tool::Select;
+        h.st.selection = vec![boss];
+        h.st.edit("Move", |d| {
+            if let Some(f) = d.feature_mut(boss) {
+                f.origin.z -= 5.0;
+            }
+        });
+        h.settle();
+        let (n, e) = (faces(&h, boss), errs(&h));
+        eprintln!("  {} the Boss moved 5 along -Z: {n} blend faces, errors {e:?}", if n >= 1 && e.is_empty() { "ok" } else { "!!" });
+        h.st.selection.clear();
+        h.settle();
+        h.shot("blend/07-boss-moved");
+        // 7. Ctrl + Z until the Boss has no blend, then Ctrl + Y as often
+        let before = blend_of(&h, boss);
+        let mut presses = 0;
+        h.hold(Modifiers::CTRL);
+        while blend_of(&h, boss) > 0.0 && presses < 24 {
+            h.key(egui::Key::Z);
+            presses += 1;
+        }
+        h.hold(Modifiers::NONE);
+        h.settle();
+        let (b0, n0) = (blend_of(&h, boss), faces(&h, boss));
+        h.hold(Modifiers::CTRL);
+        for _ in 0..presses {
+            h.key(egui::Key::Y);
+        }
+        h.hold(Modifiers::NONE);
+        h.settle();
+        let (b1, n1, e) = (blend_of(&h, boss), faces(&h, boss), errs(&h));
+        eprintln!("  {} Ctrl + Z ×{presses}: the Boss's blend {b0} ({n0} faces), Ctrl + Y: {b1} ({n1} faces), errors {e:?}", if b0 == 0.0 && n0 == 0 && b1 == before && n1 >= 1 && e.is_empty() { "ok" } else { "!!" });
+        if let Ok(p) = std::env::var("FORME_SAVE") {
+            let _ = std::fs::write(&p, serde_json::to_string_pretty(&h.st.doc).unwrap());
+        }
+    }
+
     if want("shapes-many") {
         // Several shapes set together (Romain 18 Dec.: what the SDF tab's
         // "n shapes" window does, for NURBS shapes): four posts, one

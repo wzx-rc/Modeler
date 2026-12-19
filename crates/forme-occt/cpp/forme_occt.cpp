@@ -9116,6 +9116,37 @@ static bool tangent_along(const TopoDS_Edge& e, const TopoDS_Face& f, const Topo
     return a.Angle(b) < 2.0 * M_PI / 180.0;
 }
 
+// For every edge i (1-based, in edge-map order): out[i-1] = 1 when its two
+// faces meet tangent along it (their normals within 2 degrees at its
+// middle: nothing to round there), 0 when they meet at an angle, -1 when it
+// has not two faces (a seam, a free edge). Returns the edge count, or -1.
+int focc_edges_smooth(const FShape* s, int* out, int cap) {
+    return guard(
+        [&] {
+            TopTools_IndexedMapOfShape edges;
+            edge_map(s->s, edges);
+            if (edges.Extent() > cap) {
+                set_err("edges_smooth: buffer too small");
+                return -1;
+            }
+            TopTools_IndexedDataMapOfShapeListOfShape adj;
+            TopExp::MapShapesAndUniqueAncestors(s->s, TopAbs_EDGE, TopAbs_FACE, adj);
+            for (int i = 1; i <= edges.Extent(); i++) {
+                const TopoDS_Edge& e = TopoDS::Edge(edges(i));
+                out[i - 1] = -1;
+                if (!adj.Contains(e) || BRep_Tool::Degenerated(e)) continue;
+                const TopTools_ListOfShape& fl = adj.FindFromKey(e);
+                if (fl.Extent() != 2) continue;
+                const TopoDS_Face& f = TopoDS::Face(fl.First());
+                const TopoDS_Face& g = TopoDS::Face(fl.Last());
+                if (f.IsSame(g)) continue;
+                out[i - 1] = tangent_along(e, f, g) ? 1 : 0;
+            }
+            return edges.Extent();
+        },
+        -1);
+}
+
 // The part hollowed (Shell; BRepOffsetAPI_MakeThickSolid): the faces `idx`
 // (0-based) taken away as openings, the walls `t` thick inwards (out = 0)
 // or outwards. Only the solids holding an opening are hollowed (every one

@@ -844,6 +844,10 @@ pub struct AppState {
     pub tool: Tool,
     /// Add or Carve for new shapes.
     pub mode: Op,
+    /// Blend of new shapes (mm, 0: sharp; the top bar's BLEND), and the
+    /// size the BLEND pill gives (the last one set).
+    pub blend_next: f64,
+    pub blend_size: f64,
     /// Material of new shapes (index in `materials::MATERIALS`).
     pub material: u32,
     pub creation: Option<Creation>,
@@ -1146,6 +1150,8 @@ impl AppState {
             hover_hit: None,
             tool: Tool::Select,
             mode: Op::Add,
+            blend_next: 0.0,
+            blend_size: 2.0,
             material: 0,
             creation: None,
             sketch: None,
@@ -2058,6 +2064,36 @@ impl AppState {
         if self.selection.iter().all(plain) { self.selection.clone() } else { vec![] }
     }
 
+    /// Whether a feature's boolean can be blended (plan point 81): a solid
+    /// shape made in the part (not a curve, a sheet, a mesh nor a cable).
+    pub fn can_blend(f: &Feature) -> bool {
+        f.is_solid() && !f.is_path() && !f.is_sheet() && !f.is_mesh() && f.cable.is_none()
+    }
+
+    /// The shapes picked whose boolean can be blended.
+    pub fn blendable_selection(&self) -> Vec<FeatureId> {
+        if self.tool != Tool::Select || self.sel_mode != SelMode::Object {
+            return vec![];
+        }
+        self.selection.iter().copied().filter(|id| self.doc.feature(*id).is_some_and(Self::can_blend)).collect()
+    }
+
+    /// Their blend set (0: sharp), one undo step; a size above 0 is the one
+    /// the BLEND pill gives next.
+    pub fn set_shape_blend(&mut self, ids: &[FeatureId], size: f64) {
+        let size = size.max(0.0);
+        if size > 0.0 {
+            self.blend_size = size;
+        }
+        self.edit(if size > 0.0 { "Blend" } else { "Sharp" }, |d| {
+            for id in ids {
+                if let Some(f) = d.feature_mut(*id) {
+                    f.blend = size;
+                }
+            }
+        });
+    }
+
     pub fn delete_selected(&mut self) {
         // the Poly tab's components: the faces they hold taken out
         if self.poly_comp() && self.poly_delete() {
@@ -2669,10 +2705,12 @@ impl AppState {
         };
         let mat = self.material;
         let mut id = 0;
+        let blend = self.blend_next;
         self.edit(&format!("New {}", kind.label()), |d| {
             id = d.add(op, prim, origin, rot);
             if let Some(f) = d.feature_mut(id) {
                 f.material = mat;
+                f.blend = blend;
             }
         });
         self.tool = Tool::Select;
@@ -3638,9 +3676,11 @@ impl AppState {
         let mat = self.material;
         self.live(|d| id = d.add(op, prim, origin, rot));
         // hidden until it has a size
+        let blend = self.blend_next;
         if let Some(f) = self.doc.feature_mut(id) {
             f.visible = false;
             f.material = mat;
+            f.blend = blend;
         }
         self.creation = Some(Creation { kind, id, plane, a, b: a, height: 0.0, phase: Phase::Base, height_from: p, profile: None, curve: None, fit: None });
         self.selection = vec![id];
@@ -4428,6 +4468,7 @@ impl AppState {
         self.begin_live("New Sketch");
         let op = self.mode;
         let mat = self.material;
+        let blend = self.blend_next;
         let (origin, rot) = (k.plane.at(c), basis_rotation(k.plane.u, k.plane.n));
         let mut id = 0;
         let pr = profile.clone();
@@ -4435,6 +4476,7 @@ impl AppState {
             id = d.add(op, Prim::Profile { x: w, y: 0.2, z: dp }, origin, rot);
             if let Some(f) = d.feature_mut(id) {
                 f.material = mat;
+                f.blend = blend;
                 f.profile = Some(pr);
             }
         });
@@ -5591,6 +5633,11 @@ impl AppState {
                         sh.thickness = *l;
                         said = Some(format!("{name}: {} mm is its thickest wall here", crate::widgets::fmt_mm(*l as f32)));
                     }
+                }
+                // a shape's blend (where it meets the part)
+                if f.is_solid() && f.blend > l + 1e-6 {
+                    f.blend = *l;
+                    said = Some(format!("{name}: {} mm is its largest blend here", crate::widgets::fmt_mm(*l as f32)));
                 }
             }
         }

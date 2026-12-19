@@ -727,6 +727,7 @@ impl AppState {
     /// being created turned into it (its live edit ended).
     fn make_outline(&mut self, read: &OutlineRead, kind: &str, live: Option<u32>) -> u32 {
         let mat = self.material;
+        let blend = self.blend_next;
         let prim = Prim::Profile { x: read.x, y: read.height, z: read.z };
         let pr = read.profile();
         let fill = |d: &mut nurbs_kernel::Doc, id: u32| {
@@ -739,6 +740,7 @@ impl AppState {
                 f.rot = read.rot;
                 f.profile = Some(pr.clone());
                 f.material = mat;
+                f.blend = blend;
                 f.visible = true;
             }
         };

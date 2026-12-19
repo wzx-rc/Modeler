@@ -66,6 +66,7 @@ extern "C" {
     fn focc_section_edge(s: *const FShape, k: c_int) -> c_int;
     fn focc_edge_count(s: *const FShape) -> c_int;
     fn focc_edge_faces(s: *const FShape, out: *mut c_int, cap: c_int) -> c_int;
+    fn focc_edges_smooth(s: *const FShape, out: *mut c_int, cap: c_int) -> c_int;
     fn focc_edge_sample(s: *const FShape, index: c_int, n: c_int, xyz: *mut c_double) -> c_int;
     fn focc_fillet_tension(s: *const FShape, before: *const FShape, tags: *const i64, rhos: *const c_double, n: c_int, done: *mut c_int, total: *mut c_int, tight: *mut c_double) -> *mut FShape;
     fn focc_fillet(s: *const FShape, idx: *const c_int, n: c_int, r: c_double, fresh: i64) -> *mut FShape;
@@ -748,6 +749,23 @@ impl Shape {
             return vec![];
         }
         buf.chunks(2).take(n as usize).map(|c| [c[0], c[1]]).collect()
+    }
+
+    /// For every edge (in `edge_faces`' order): Some(true) when its two
+    /// faces meet tangent along it (their normals within 2 degrees at its
+    /// middle), Some(false) when they meet at an angle, None when it has
+    /// not two faces (a seam, a free edge).
+    pub fn edges_smooth(&self) -> Vec<Option<bool>> {
+        let count = unsafe { focc_edge_count(self.0) };
+        if count <= 0 {
+            return vec![];
+        }
+        let mut buf = vec![-1 as c_int; count as usize];
+        let n = unsafe { focc_edges_smooth(self.0, buf.as_mut_ptr(), buf.len() as c_int) };
+        if n < 0 {
+            return vec![];
+        }
+        buf.iter().take(n as usize).map(|&x| (x >= 0).then_some(x == 1)).collect()
     }
 
     /// Fillets' straight and circular faces made conic, each fillet (its

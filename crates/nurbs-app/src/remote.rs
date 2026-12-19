@@ -302,6 +302,9 @@ pub fn spec_of(f: &Feature) -> Value {
     if f.suspended {
         o["suspended"] = json!(true);
     }
+    if f.blend > 0.0 {
+        o["blend"] = json!(r(f.blend));
+    }
     if let Some(rd) = &f.round {
         o["kind"] = json!(if rd.chamfer { "chamfer" } else { "fillet" });
         o["size"] = json!(r(rd.size));
@@ -751,6 +754,7 @@ fn primary_candidates(st: &mut AppState, p: &Value) -> Result<Value, String> {
             cable: None,
             stretch: None,
             project: None,
+            blend: 0.0,
         };
         let mut v = spec_of(&f);
         if let Some(o) = v.as_object_mut() {
@@ -808,6 +812,7 @@ fn add_features(st: &mut AppState, p: &Value) -> Result<Value, String> {
                 f.name = name;
                 f.profile = profile.clone();
                 f.material = s.get("material").and_then(|v| v.as_u64()).map(|m| m as u32).unwrap_or(mat);
+                f.blend = s.get("blend").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
             }
             ids.push(id);
         }
@@ -862,6 +867,9 @@ fn edit_feature(st: &mut AppState, p: &Value) -> Result<Value, String> {
             }
             if let Some(m) = p.get("material").and_then(|v| v.as_u64()) {
                 g.material = m as u32;
+            }
+            if let Some(b) = p.get("blend").and_then(|v| v.as_f64()) {
+                g.blend = b.max(0.0);
             }
         }
     });

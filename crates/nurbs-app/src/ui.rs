@@ -741,6 +741,43 @@ fn forme_controls(ui: &mut Ui, st: &mut AppState) {
             set_op_from_ui(st, op);
         }
     }
+    // Blend: where a shape meets the part, rounded (the picked shapes', else
+    // the new shapes')
+    {
+        let picked = st.blendable_selection();
+        let on = match picked.last().and_then(|id| st.doc.feature(*id)) {
+            Some(f) => f.blend > 0.0,
+            None => st.blend_next > 0.0,
+        };
+        let g = ui.painter().layout_no_wrap("BLEND".to_string(), mono(11.0), TEXT2());
+        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 28.0), Sense::click());
+        let pill = r.shrink2(vec2(0.0, 3.0));
+        if on {
+            ui.painter().rect(pill, 11.0, RAISED(), Stroke::new(1.0, TEXT2()), StrokeKind::Inside);
+        } else {
+            ui.painter().rect(pill, 11.0, if resp.hovered() { RAISED() } else { Color32::TRANSPARENT }, Stroke::new(1.0, DIVIDER()), StrokeKind::Inside);
+        }
+        ui.painter().text(pill.center(), Align2::CENTER_CENTER, "BLEND", mono(11.0), if on { TEXT() } else { TEXT2() });
+        // (where it is, for the capture harness)
+        ui.data_mut(|d| d.insert_temp(Id::new("blend-pill"), r));
+        let size = crate::widgets::fmt_mm(st.blend_size as f32);
+        let tip = match (picked.is_empty(), on) {
+            (false, true) => "Blend on: where these shapes meet the part is rounded (its size in their window). Click: sharp".to_string(),
+            (false, false) => format!("Blend: round where these shapes meet the part ({size} mm, then their window)"),
+            (true, true) => format!("Blend on for new shapes ({size} mm): where they meet the part is rounded. Click: sharp"),
+            (true, false) => format!("Blend: new shapes rounded where they meet the part ({size} mm)"),
+        };
+        if resp.on_hover_text(tip).clicked() {
+            let size = if on { 0.0 } else { st.blend_size };
+            st.blend_next = size;
+            if picked.is_empty() {
+                let text = if size > 0.0 { format!("New shapes: blend {} mm where they meet the part", crate::widgets::fmt_mm(size as f32)) } else { "New shapes: sharp where they meet the part".to_string() };
+                st.toast(&text, false);
+            } else {
+                st.set_shape_blend(&picked, size);
+            }
+        }
+    }
     // Edge and Vertex modes: what a drag on an edge or a sharp
     // corner makes (Rectify's option)
     if st.tool == Tool::Select && matches!(st.sel_mode, SelMode::Edge | SelMode::Vertex) {
@@ -6616,6 +6653,18 @@ fn shapes_card(ui: &mut Ui, st: &mut AppState) {
             features_edit(st, &ids, "Height", start, |g| g.prim.set_height(h.max(0.1) as f64));
         }
     }
+    // where each meets the part rounded
+    if feats.iter().all(AppState::can_blend) {
+        let mut b = lead.blend as f32;
+        let (ch, start) = row(ui, "Blend", &mut b, 0.0..=100.0, &|f| f.blend);
+        if ch {
+            let b = ((b as f64) * 1e4).round().max(0.0) / 1e4;
+            if b > 0.0 {
+                st.blend_size = b;
+            }
+            features_edit(st, &ids, "Blend", start, |g| g.blend = b);
+        }
+    }
     if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();
     }
@@ -6929,6 +6978,18 @@ fn shape_card(ui: &mut Ui, st: &mut AppState, f: &Feature) {
             }
         }
         Prim::Path { .. } => {}
+    }
+    // where it meets the part rounded (0: sharp)
+    if AppState::can_blend(f) {
+        let mut b = f.blend as f32;
+        let (ch, start) = slider_row(ui, "Blend", &mut b, 0.0..=100.0, 0.1, "mm");
+        if ch {
+            let b = ((b as f64) * 1e4).round().max(0.0) / 1e4;
+            if b > 0.0 {
+                st.blend_size = b;
+            }
+            feature_edit(st, id, "Blend", start, |g| g.blend = b);
+        }
     }
     if !any_down && st.is_live() && !st.gesture_live() {
         st.end_live();

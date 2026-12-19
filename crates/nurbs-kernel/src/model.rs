@@ -14,6 +14,11 @@ pub struct FaceTag {
     pub sub: u16,
 }
 
+/// The sub of a shape's blend faces (`build::blended`, its boolean rounded
+/// where it meets the part): one no shape's own faces use, so they are told
+/// apart, and a click on them takes the shape.
+pub const BLEND_SUB: u16 = 0xfffe;
+
 impl FaceTag {
     pub fn pack(self) -> i64 {
         ((self.feature as i64) << 16) | self.sub as i64

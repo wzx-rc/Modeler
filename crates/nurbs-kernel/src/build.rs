@@ -189,7 +189,7 @@ thread_local! {
 /// and its island's are kept under keys of their own, so the fine build
 /// after the gesture searches again.
 fn remembered(f: &Feature) -> bool {
-    f.round.is_some() && REMEMBERED.with(|c| c.borrow().contains(&f.id))
+    (f.round.is_some() || (f.is_solid() && f.blend > 0.0)) && REMEMBERED.with(|c| c.borrow().contains(&f.id))
 }
 
 /// A fillet's edges made one at a time: the order they were made in, how
@@ -1148,6 +1148,81 @@ fn piece_box(pts: &[DVec3], w: f64) -> (DVec3, DVec3) {
     let lo = pts.iter().fold(DVec3::splat(f64::MAX), |m, p| m.min(*p)) - DVec3::splat(w);
     let hi = pts.iter().fold(DVec3::splat(f64::MIN), |m, p| m.max(*p)) + DVec3::splat(w);
     (lo, hi)
+}
+
+pub use crate::model::BLEND_SUB;
+
+/// What a shape's blend gave: the part, the size it was made at when the
+/// one asked is too big, why it could not be made, and the way found for
+/// the next live builds (None: made at its size).
+struct Blended {
+    shape: Rc<Shape>,
+    limit: Option<f64>,
+    error: Option<String>,
+    way: Option<RoundWay>,
+}
+
+/// The edges a shape's boolean made on the part: between one of its faces
+/// and one that is not (its own edges, the part's, and its blend's borders,
+/// tangent, are left out).
+fn seam_edges(s: &Shape, id: FeatureId) -> Vec<i32> {
+    let adj = s.edge_faces();
+    let smooth = s.edges_smooth();
+    let tags: Vec<i64> = (0..s.face_count()).map(|i| s.face_tag(i)).collect();
+    let tag = |f: i32| if f >= 0 { tags.get(f as usize).copied().filter(|t| *t >= 0) } else { None };
+    adj.iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let (a, b) = (tag(f[0])?, tag(f[1])?);
+            let (fa, fb) = (FaceTag::unpack(a)?, FaceTag::unpack(b)?);
+            let mine = (fa.feature == id) != (fb.feature == id);
+            let sharp = smooth.get(i).copied().flatten() == Some(false);
+            // the shape's own blend made already (an Array's copy before
+            // this one carries its id) is not a seam; another shape's blend
+            // is part of the part
+            let own = if fa.feature == id { fa } else { fb };
+            (mine && sharp && own.sub != BLEND_SUB).then_some(i as i32 + 1)
+        })
+        .collect()
+}
+
+/// A shape's blend (Romain 18 Dec., "une option sur Add / Sub"): the edges
+/// its boolean made rounded in one fillet at its blend radius, its faces
+/// tagged (shape, `BLEND_SUB`); too big, the largest that works (as a
+/// fillet's, `round_search`); when nothing works, the boolean as it was and
+/// the reason. `way`: a gesture live, what the last search found.
+fn blended(s: &Rc<Shape>, f: &Feature, way: Option<&RoundWay>) -> Blended {
+    let plain = |error: Option<String>, way: Option<RoundWay>| Blended { shape: s.clone(), limit: None, error, way };
+    let edges = seam_edges(s, f.id);
+    if edges.is_empty() {
+        return plain(None, None);
+    }
+    let fresh = FaceTag { feature: f.id, sub: BLEND_SUB }.pack();
+    let r = Round { size: f.blend, chamfer: false, edges: vec![], blend: false, tension: 0.0, only: false, images: 0 };
+    let size = |x: f64| (x * 1000.0).round() / 1000.0;
+    match made_on(s, &edges, &r, f.blend, fresh) {
+        Ok(d) => return Blended { shape: Rc::new(d), limit: None, error: None, way: None },
+        Err(e) => {
+            let why = format!("its blend cannot be made at {} mm ({})", size(f.blend), plain_error(&e));
+            match way {
+                Some(RoundWay::Limit(l)) => {
+                    if let Ok(d) = made_on(s, &edges, &r, *l, fresh) {
+                        return Blended { shape: Rc::new(d), limit: Some(*l), error: None, way: Some(RoundWay::Limit(*l)) };
+                    }
+                    return plain(Some(why), Some(RoundWay::Failed));
+                }
+                Some(_) => return plain(Some(why), Some(RoundWay::Failed)),
+                None => {}
+            }
+            if !s.is_valid() {
+                return plain(Some(format!("its blend: {NOT_VALID}")), Some(RoundWay::Failed));
+            }
+            match round_search(s, &edges, &r, fresh) {
+                Some((d, l)) => Blended { shape: Rc::new(d), limit: Some(l), error: None, way: Some(RoundWay::Limit(l)) },
+                None => plain(Some(why), Some(RoundWay::Failed)),
+            }
+        }
+    }
 }
 
 /// The largest size that works for a fillet too big, by halves: at most 12
@@ -2754,7 +2829,7 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
             key = hash2(key, 0x69736c616e64);
         }
         let skipped = |what: &str| skip.iter().any(|s| *s == step(what, f));
-        if skipped("tool") || skipped("boolean") || skipped("round") || skipped("push") || skipped("tweak") || skipped("cut") || skipped("mirror") || skipped("shell") || skipped("project") {
+        if skipped("tool") || skipped("boolean") || skipped("round") || skipped("push") || skipped("tweak") || skipped("cut") || skipped("mirror") || skipped("shell") || skipped("project") || skipped("blend") {
             key = hash2(key, 1);
         }
         // (extrusions made with this one in one boolean: their stage is
@@ -3403,6 +3478,27 @@ fn run<'a>(doc: &'a Doc, feats: &[&'a Feature], skip: &[String], cache: &mut Cac
             }
         };
         let first = stage.shape.is_none();
+        // Blend: where it meets the part rounded (the boolean made, not the
+        // shape alone)
+        let next = match next {
+            Some(Ok(s)) if !first && f.blend > 1e-6 && !skipped("blend") => {
+                mark(&step("blend", f));
+                let way = if remembered(f) { cache.ways.get(&f.id).cloned() } else { None };
+                let b = blended(&s, f, way.as_ref());
+                if way.is_none() && !REPLAYING.with(|c| c.get()) {
+                    match &b.way {
+                        Some(w) => drop(cache.ways.insert(f.id, w.clone())),
+                        None => drop(cache.ways.remove(&f.id)),
+                    }
+                }
+                stage.limits.extend(b.limit.map(|l| (f.id, l)));
+                if let Some(e) = b.error {
+                    stage.errors.push(format!("{}: {e}", f.name));
+                }
+                Some(Ok(b.shape))
+            }
+            n => n,
+        };
         match next {
             Some(Ok(s)) => {
                 stage.shape = Some(s);
@@ -4287,7 +4383,7 @@ fn reach(doc: &Doc, f: &Feature, depth: u32) -> Option<(DVec3, DVec3)> {
     if f.cut.is_some() || f.bridge.is_some() {
         return named(f)?.map(|b| grow(b, 0.5));
     }
-    Some(grow(f.bounds(), 0.5))
+    Some(grow(f.bounds(), 0.5 + f.blend.max(0.0) * 2.0))
 }
 
 /// Whether a feature made after this Mirror instead of before it (on both
@@ -4341,6 +4437,12 @@ fn mirror_safe(doc: &Doc, f: &Feature, m: &Mirror, depth: u32) -> bool {
     }
     if f.tweak.is_some() || f.cut.is_some() || f.array.is_some() {
         return kept(reach(doc, f, 0));
+    }
+    // (a blend follows the part round it, which need not be symmetric)
+    if f.blend > 0.0 {
+        let g = f.blend * 2.0 + 0.5;
+        let (lo, hi) = f.bounds();
+        return kept(Some((lo - DVec3::splat(g), hi + DVec3::splat(g))));
     }
     kept(Some(f.bounds())) || sym_axis(f, m).is_some()
 }
@@ -9474,6 +9576,113 @@ mod tests {
         let (one, both) = (take(false), take(true));
         assert!(one > PI * 2.25 * 3.0 && one < PI * 2.25 * 4.5, "one hole takes {one}");
         assert!((both - 2.0 * one).abs() < 0.05 * one, "both sides take {both}, one {one}");
+    }
+
+    #[test]
+    fn blend_rounds_where_a_shape_meets_the_part() {
+        // Romain 18 Dec., what the Forme tab lacked next to SDF: a Blend
+        // option on Add / Sub, the edges the boolean makes rounded live
+        use std::f64::consts::PI;
+        let spandrel = |r: f64| r * r * (1.0 - PI / 4.0);
+        // its centroid's distance from each of its two straight sides
+        let off = |r: f64| r * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+        let blend_faces = |m: &Model, id: FeatureId| m.faces.iter().filter(|f| f.tag == Some(FaceTag { feature: id, sub: BLEND_SUB })).count();
+        let mut d = Doc::default();
+        let b = d.add(Op::Add, Prim::Box { x: 40.0, y: 20.0, z: 40.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        // a blend on the first shape: nothing to meet, nothing made
+        d.feature_mut(b).unwrap().blend = 3.0;
+        let mut cache = Cache::default();
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(blend_faces(&m, b), 0);
+        // a boss on the top: its foot filled round (a concave fillet), its
+        // own top rim left sharp
+        let boss = d.add(Op::Add, Prim::Cylinder { radius: 6.0, height: 10.0 }, DVec3::new(-8.0, 20.0, -8.0), DQuat::IDENTITY);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v1 = mesh_volume(&m);
+        d.feature_mut(boss).unwrap().blend = 2.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(blend_faces(&m, boss), 1);
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: boss, sub: BLEND_SUB }) && f.kind == SurfKind::Torus));
+        assert!(m.faces.iter().any(|f| f.tag == Some(FaceTag { feature: boss, sub: 1 }) && f.kind == SurfKind::Plane));
+        let foot = 2.0 * PI * (6.0 + off(2.0)) * spandrel(2.0);
+        let v2 = mesh_volume(&m);
+        assert!((v2 - v1 - foot).abs() < foot * 0.1, "the foot adds {} for {foot}", v2 - v1);
+        // a hole through the block: both rims rounded (convex), the
+        // material taken away
+        let hole = d.add(Op::Carve, Prim::Cylinder { radius: 4.0, height: 22.0 }, DVec3::new(10.0, -1.0, 10.0), DQuat::IDENTITY);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let v3 = mesh_volume(&m);
+        d.feature_mut(hole).unwrap().blend = 1.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(blend_faces(&m, hole), 2);
+        let rims = 2.0 * 2.0 * PI * (4.0 + off(1.0)) * spandrel(1.0);
+        let v4 = mesh_volume(&m);
+        assert!((v3 - v4 - rims).abs() < rims * 0.1, "the rims take {} for {rims}", v3 - v4);
+        // the block's own edges and the boss's top rim: no blend there
+        assert!(m.limits.is_empty(), "{:?}", m.limits);
+        // too big: the largest that works, said in the limits
+        d.feature_mut(hole).unwrap().blend = 30.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let l = m.limits.iter().find(|x| x.0 == hole).map(|x| x.1).expect("a limit for the hole's blend");
+        assert!(l > 0.5 && l < 30.0, "limit {l}");
+        assert!(blend_faces(&m, hole) >= 2);
+        // a box straddling the block's edge, added: its seams with the
+        // block's top and side rounded
+        d.feature_mut(hole).unwrap().blend = 1.0;
+        let tab = d.add(Op::Add, Prim::Box { x: 10.0, y: 8.0, z: 10.0 }, DVec3::new(20.0, 16.0, -10.0), DQuat::IDENTITY);
+        d.feature_mut(tab).unwrap().blend = 1.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!(blend_faces(&m, tab) >= 2, "{} blend faces", blend_faces(&m, tab));
+        // sharp again: as before
+        d.feature_mut(hole).unwrap().blend = 0.0;
+        d.remove(&[tab]);
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert!((mesh_volume(&m) - v3).abs() < 1e-6 * v3);
+        // a shape with no blend is written as before; a scale carries it
+        d.feature_mut(boss).unwrap().blend = 0.0;
+        let json = serde_json::to_string(d.feature(boss).unwrap()).unwrap();
+        assert!(!json.contains("blend"), "{json}");
+        d.feature_mut(boss).unwrap().blend = 2.0;
+        let sim = crate::doc::Sim { t: DVec3::ZERO, q: DQuat::IDENTITY, s: 1.5 };
+        assert_eq!(d.feature(boss).unwrap().similar_by(&sim).blend, 3.0);
+        // an Array's copies each blended once (they carry the pin's id: a
+        // copy's blend is not a seam for the next copy), and a step after a
+        // Mirror on both sides
+        let mut d = Doc::default();
+        d.add(Op::Add, Prim::Box { x: 100.0, y: 6.0, z: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let pin = d.add(Op::Add, Prim::Cylinder { radius: 3.0, height: 6.0 }, DVec3::new(-30.0, 6.0, 0.0), DQuat::IDENTITY);
+        let mut cache = Cache::default();
+        let v0 = mesh_volume(&build(&d, true, false, &[], &mut cache));
+        d.feature_mut(pin).unwrap().blend = 1.0;
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        let one = mesh_volume(&m) - v0;
+        let pin_foot = 2.0 * PI * (3.0 + off(1.0)) * spandrel(1.0);
+        assert!((one - pin_foot).abs() < pin_foot * 0.1, "the pin's foot adds {one} for {pin_foot}");
+        d.add_array(crate::doc::Array { sources: vec![pin], kind: crate::doc::ArrayKind::Line, count: 4, step: DVec3::new(20.0, 0.0, 0.0), count2: 1, step2: DVec3::ZERO, axis: 1, centre: DVec3::ZERO, angle: 360.0 });
+        let m = build(&d, true, false, &[], &mut cache);
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(blend_faces(&m, pin), 4);
+        let v = mesh_volume(&m);
+        d.feature_mut(pin).unwrap().blend = 0.0;
+        let feet = v - mesh_volume(&build(&d, true, false, &[], &mut cache));
+        assert!((feet - 4.0 * one).abs() < one * 0.1, "four feet add {feet} for {}", 4.0 * one);
+        let mut d = Doc::default();
+        d.add_mirror(Mirror { axis: 0, offset: 0.0, flip: false, single: false });
+        d.add(Op::Add, Prim::Box { x: 100.0, y: 6.0, z: 20.0 }, DVec3::ZERO, DQuat::IDENTITY);
+        let pin = d.add(Op::Add, Prim::Cylinder { radius: 3.0, height: 6.0 }, DVec3::new(20.0, 6.0, 0.0), DQuat::IDENTITY);
+        d.feature_mut(pin).unwrap().blend = 1.0;
+        let m = build(&d, true, false, &[], &mut Cache::default());
+        assert!(m.errors.is_empty(), "{:?}", m.errors);
+        assert_eq!(blend_faces(&m, pin), 2);
     }
 }
 
