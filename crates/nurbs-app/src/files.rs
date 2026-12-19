@@ -136,13 +136,37 @@ pub const CAN_PICK: bool = cfg!(windows);
 /// the path chosen comes back through `picked_scan`. False when it cannot
 /// open one (another one open, or no dialog on this platform).
 pub fn pick_scan() -> bool {
+    pick(&PICKED, "Scan meshes (*.obj)\0*.obj\0All files\0*.*\0\0", "Import a scan")
+}
+
+/// The scan chosen since the last call, if any.
+pub fn picked_scan() -> Option<String> {
+    PICKED.lock().ok().and_then(|mut g| g.take())
+}
+
+/// The picture chosen with Import image (`pick_image`), taken once.
+static PICKED_IMAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The Documents dialog's "Import image" button: the system's Open dialog
+/// for a picture (.png, .jpg), as `pick_scan`.
+pub fn pick_image() -> bool {
+    pick(&PICKED_IMAGE, "Pictures (*.png;*.jpg;*.jpeg)\0*.png;*.jpg;*.jpeg\0All files\0*.*\0\0", "Import a reference image")
+}
+
+/// The picture chosen since the last call, if any.
+pub fn picked_image() -> Option<String> {
+    PICKED_IMAGE.lock().ok().and_then(|mut g| g.take())
+}
+
+/// The Open dialog in a thread of its own, the path chosen put in `into`.
+fn pick(into: &'static std::sync::Mutex<Option<String>>, filter: &'static str, title: &'static str) -> bool {
     if !CAN_PICK || PICKING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return false;
     }
-    std::thread::spawn(|| {
-        let p = open_dialog();
+    std::thread::spawn(move || {
+        let p = open_dialog(filter, title);
         if let Some(p) = p {
-            if let Ok(mut g) = PICKED.lock() {
+            if let Ok(mut g) = into.lock() {
                 *g = Some(p);
             }
         }
@@ -151,18 +175,13 @@ pub fn pick_scan() -> bool {
     true
 }
 
-/// The scan chosen since the last call, if any.
-pub fn picked_scan() -> Option<String> {
-    PICKED.lock().ok().and_then(|mut g| g.take())
-}
-
 #[cfg(windows)]
-fn open_dialog() -> Option<String> {
+fn open_dialog(filter: &str, title: &str) -> Option<String> {
     use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW};
     let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     // "name\0pattern\0…\0\0"
-    let filter: Vec<u16> = "Scan meshes (*.obj)\0*.obj\0All files\0*.*\0\0".encode_utf16().collect();
-    let title = wide("Import a scan");
+    let filter: Vec<u16> = filter.encode_utf16().collect();
+    let title = wide(title);
     let dir = wide(&documents_dir().to_string_lossy());
     let mut buf = vec![0u16; 4096];
     let mut ofn: OPENFILENAMEW = Default::default();
@@ -184,6 +203,6 @@ fn open_dialog() -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn open_dialog() -> Option<String> {
+fn open_dialog(_filter: &str, _title: &str) -> Option<String> {
     None
 }

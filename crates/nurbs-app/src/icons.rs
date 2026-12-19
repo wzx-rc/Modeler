@@ -74,6 +74,8 @@ pub enum Icon {
     EdgePoint,
     /// The reference mesh: a lumpy outline, triangulated.
     Scan,
+    /// A reference image: a frame with a hill and a sun.
+    Picture,
     /// The reference seen through: a square seen through another.
     Ghost,
     /// The deviation: a surface over a reference line, the gap marked.
@@ -397,6 +399,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.line(&[(5.0, 5.0), (10.0, 10.0), (17.0, 6.5)]);
             pen.line(&[(3.0, 12.0), (10.0, 10.0), (11.0, 17.0)]);
             pen.line(&[(11.0, 3.0), (10.0, 10.0), (17.0, 13.0)]);
+        }
+        Icon::Picture => {
+            pen.closed(&[(2.5, 4.0), (17.5, 4.0), (17.5, 16.0), (2.5, 16.0)]);
+            pen.line(&[(2.5, 14.0), (8.0, 8.5), (12.0, 12.5), (14.0, 10.5), (17.5, 14.0)]);
+            pen.arc(13.0, 7.5, 1.4, 1.4, 0.0, 2.0 * PI);
         }
         Icon::Deviation => {
             pen.line(&[(2.5, 14.0), (17.5, 14.0)]);

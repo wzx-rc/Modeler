@@ -75,6 +75,7 @@ impl AppState {
             }
         }
         self.group_sel = None;
+        self.image_sel = None;
         self.renaming = false;
     }
 

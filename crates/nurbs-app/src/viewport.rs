@@ -40,6 +40,7 @@ pub fn show(ctx: &egui::Context, st: &mut AppState) {
         draw_sdf_knife(p, st);
         draw_shell(p, st);
         draw_mirror(p, st);
+        draw_image_sel(p, st);
         draw_array(p, st);
         draw_knife(p, st, ctx.input(|i| i.pointer.hover_pos()));
         draw_poly_cut(p, st, ctx.input(|i| i.pointer.hover_pos()));
@@ -3092,6 +3093,21 @@ fn draw_shell(p: &Painter, st: &AppState) {
 
 /// The selected Mirror's plane: a faint pane round the part, its border
 /// dashed, its axis and the side kept.
+/// The reference image selected: its border, dashed, and its name.
+fn draw_image_sel(p: &Painter, st: &AppState) {
+    let Some(img) = st.image_sel.and_then(|id| st.image(id)) else { return };
+    let q = img.corners();
+    let pts: Vec<Pos2> = q.iter().filter_map(|w| world(st, *w)).collect();
+    if pts.len() != 4 {
+        return;
+    }
+    let col = accent();
+    for i in 0..4 {
+        p.add(egui::Shape::dashed_line(&[pts[i], pts[(i + 1) % 4]], Stroke::new(1.4, col), 7.0, 4.0));
+    }
+    chip(p, pts[3] + vec2(0.0, -6.0), Align2::LEFT_BOTTOM, &format!("{} · {} view", img.name, img.view_name()), col, col);
+}
+
 fn draw_mirror(p: &Painter, st: &AppState) {
     // SDF shapes mirrored (`sdf_rep.rs`): their object's planes, while the
     // Mirror bar's Plane is on

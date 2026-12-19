@@ -21,7 +21,7 @@ egui-wgpu = "0.37"
 egui-winit = { version = "0.37", default-features = false, features = ["links", "wayland", "x11"] }
 winit = "0.30"
 pollster = "0.4"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 log = "0.4"
 
 [profile.dev]

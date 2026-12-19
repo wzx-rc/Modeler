@@ -789,6 +789,12 @@ pub struct AppState {
     /// A look being changed (a slider held, the colour picker open): one
     /// undo step when it ends (`end_look`).
     pub look_live: Option<(String, Doc, SelState)>,
+    /// The reference images' pictures (`images.rs`) and the one selected
+    /// (its card in the operation strip).
+    pub images: crate::images::Images,
+    pub image_sel: Option<FeatureId>,
+    /// An image being changed (a slider held): one undo step when it ends.
+    pub image_live: Option<(String, Doc, SelState)>,
     /// Align (`align.rs`): the target to click, then its window.
     pub align: Option<crate::align::Align>,
     /// The Slot drawn by hand.
@@ -1125,6 +1131,9 @@ impl AppState {
             form_shown: None,
             looks_rev: 0,
             look_live: None,
+            images: Default::default(),
+            image_sel: None,
+            image_live: None,
             align: None,
             slot_draw: None,
             curve_pull: None,
@@ -1295,6 +1304,13 @@ impl AppState {
         if let Some(r) = self.reference.as_ref().filter(|_| self.ref_shown) {
             let (lo, hi) = (r.lo.as_vec3(), r.hi.as_vec3());
             b = Some(b.map(|(a, c)| (a.min(lo), c.max(hi))).unwrap_or((lo, hi)));
+        }
+        // the reference images shown
+        for img in self.doc.images.iter().filter(|i| !i.hidden) {
+            for c in img.corners() {
+                let c = c.as_vec3();
+                b = Some(b.map(|(a, h)| (a.min(c), h.max(c))).unwrap_or((c, c)));
+            }
         }
         // the meshes (Sculpt, Poly) by their points
         for f in self.shown_meshes() {
@@ -1858,6 +1874,10 @@ impl AppState {
     /// with the document (an edit, an undo) goes with that step. Not while
     /// a gesture is under way (it ends as one step).
     fn sync_selection(&mut self) {
+        // an image is selected alone: anything picked leaves it
+        if self.image_sel.is_some() && (!self.selection.is_empty() || !self.face_sel.is_empty() || !self.edge_sel.is_empty() || !self.vert_sel.is_empty()) {
+            self.image_sel = None;
+        }
         // the element last worked on
         let tag = self.face_sel.first().map(|r| r.tag).or_else(|| self.edge_sel.first().map(|e| e.faces[0]));
         if let Some(x) = tag.and_then(FaceTag::unpack) {
@@ -5574,6 +5594,7 @@ impl AppState {
         self.remesh_tick();
         self.sdf_tick();
         self.reference_tick();
+        self.images_tick();
         self.deviation_tick();
         let fine = !self.is_live();
         // quads only for a finished state (not while a gesture is live)

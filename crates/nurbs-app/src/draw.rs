@@ -54,6 +54,18 @@ impl Drawer {
             self.ref_gen = st.ref_gen;
             self.r.upload_reference(device, queue, st.reference.as_ref().map(|r| r.verts.as_slice()).unwrap_or(&[]));
         }
+        // the reference images (each picture uploaded once)
+        let imgs: Vec<crate::render::ImageDraw> = st
+            .doc
+            .images
+            .iter()
+            .filter(|i| !i.hidden)
+            .filter_map(|i| {
+                let px = st.images.pixels(&i.path)?;
+                Some(crate::render::ImageDraw { key: px.key, pixels: px, corners: i.corners().map(|c| c.as_vec3().to_array()), opacity: i.opacity, over: i.over, flip: i.flip })
+            })
+            .collect();
+        self.r.upload_images(device, queue, &imgs);
         // the part
         let quads = st.quad_mesh();
         // whole shapes dragged in Object mode: their faces follow at once

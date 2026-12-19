@@ -2541,6 +2541,11 @@ pub struct Doc {
     /// others in none, as before (older documents until `settle_objects`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<Object>,
+    /// Pictures shown in the view to model from (Maya's image planes,
+    /// Plasticity's reference images; the list of 18 Dec.). The kernel does
+    /// not use them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<RefImage>,
 }
 
 /// An Object: the shapes whose booleans act on each other (Blender's
@@ -2678,6 +2683,65 @@ pub struct MaterialLook {
     pub like: Option<u32>,
 }
 
+/// A reference image: a picture laid on a plane square to a world axis,
+/// seen from that axis's + side (Front: from +Z, Right: from +X, Top: from
+/// +Y), to model from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RefImage {
+    /// From the document's `next_id`: no feature has it.
+    pub id: FeatureId,
+    pub name: String,
+    /// Its file (.png, .jpg).
+    pub path: String,
+    /// The axis it is seen along: 0 Right (from +X), 1 Top (from +Y), 2
+    /// Front (from +Z).
+    pub axis: u8,
+    /// Its middle (mm).
+    pub centre: DVec3,
+    /// Its width (mm); its height is `width × aspect`.
+    pub width: f64,
+    /// Its picture's height / width.
+    pub aspect: f64,
+    /// Turned in its plane (degrees, counter-clockwise as seen).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub turn: f64,
+    /// 0 to 1.
+    pub opacity: f32,
+    /// Drawn over the part (else hidden behind it where the part is in
+    /// front).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub over: bool,
+    /// Mirrored left to right.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+}
+
+impl RefImage {
+    /// Its right, up and normal (towards the eye that sees it), turned.
+    pub fn frame(&self) -> (DVec3, DVec3, DVec3) {
+        let (u, v, n) = match self.axis.min(2) {
+            0 => (DVec3::NEG_Z, DVec3::Y, DVec3::X),
+            1 => (DVec3::X, DVec3::NEG_Z, DVec3::Y),
+            _ => (DVec3::X, DVec3::Y, DVec3::Z),
+        };
+        let (s, c) = self.turn.to_radians().sin_cos();
+        (u * c + v * s, v * c - u * s, n)
+    }
+    /// Its corners: bottom left, bottom right, top right, top left (as
+    /// seen; flipped, the picture's left is on the right).
+    pub fn corners(&self) -> [DVec3; 4] {
+        let (u, v, _) = self.frame();
+        let (hu, hv) = (u * self.width * 0.5, v * self.width * self.aspect * 0.5);
+        let c = self.centre;
+        [c - hu - hv, c + hu - hv, c + hu + hv, c - hu + hv]
+    }
+    pub fn view_name(&self) -> &'static str {
+        ["Right", "Top", "Front"][self.axis.min(2) as usize]
+    }
+}
+
 /// The reference mesh: its file (.obj).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RefMesh {
@@ -2693,7 +2757,7 @@ pub struct Paint {
 
 impl Default for Doc {
     fn default() -> Self {
-        Doc { version: VERSION, features: vec![], next_id: 1, paint: vec![], reference: None, looks: vec![], groups: vec![], objects: vec![] }
+        Doc { version: VERSION, features: vec![], next_id: 1, paint: vec![], reference: None, looks: vec![], groups: vec![], objects: vec![], images: vec![] }
     }
 }
 
@@ -2732,7 +2796,7 @@ impl Doc {
     /// The document as the kernel needs it: without the meshes (it builds
     /// nothing from them, and they are big).
     pub fn for_kernel(&self) -> Doc {
-        let mut d = Doc { version: self.version, features: Vec::with_capacity(self.features.len()), next_id: self.next_id, paint: self.paint.clone(), reference: self.reference.clone(), looks: self.looks.clone(), groups: self.groups.clone(), objects: self.objects.clone() };
+        let mut d = Doc { version: self.version, features: Vec::with_capacity(self.features.len()), next_id: self.next_id, paint: self.paint.clone(), reference: self.reference.clone(), looks: self.looks.clone(), groups: self.groups.clone(), objects: self.objects.clone(), images: vec![] };
         d.features.extend(self.features.iter().filter(|f| !f.is_mesh()).cloned());
         d
     }

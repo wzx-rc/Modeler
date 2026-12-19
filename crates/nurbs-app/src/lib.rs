@@ -61,6 +61,7 @@ pub mod common;
 pub mod select;
 pub mod scope;
 pub mod gizmo;
+pub mod images;
 
 pub use state::AppState;
 
@@ -103,6 +104,14 @@ pub fn run(ctx: &egui::Context, st: &mut AppState) {
     // an .obj chosen with the scene's Import scan button
     if let Some(p) = files::picked_scan() {
         st.import_reference(&p);
+    }
+    // pictures dropped on the window, or chosen with Import image: reference
+    // images
+    for p in dropped.iter().filter(|p| images::is_image(p)) {
+        st.import_image(&p.to_string_lossy());
+    }
+    if let Some(p) = files::picked_image() {
+        st.import_image(&p);
     }
     // the Poly tab is Forme Poly's editor on the document's objects; a
     // linked surface (or object) selected keeps the tab's tools of before,

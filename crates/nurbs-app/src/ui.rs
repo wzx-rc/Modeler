@@ -3930,6 +3930,8 @@ enum OpPop {
     Shapes,
     /// The Poly tab's Bevel under way or just made.
     PolyBevel,
+    /// A reference image selected (its row in the outliner).
+    Image(FeatureId),
 }
 
 fn op_pop(st: &AppState) -> Option<OpPop> {
@@ -3948,6 +3950,9 @@ fn op_pop(st: &AppState) -> Option<OpPop> {
     }
     if st.creation.is_some() || st.sketch.is_some() || st.push.is_some() || st.curve_pull.is_some() || st.tool != Tool::Select || st.poly_comp() || st.poly_pull.is_some() {
         return None;
+    }
+    if let Some(id) = st.image_sel.filter(|_| st.selection.is_empty() && st.edge_sel.is_empty() && st.face_sel.is_empty() && st.vert_sel.is_empty()) {
+        return Some(OpPop::Image(id));
     }
     if st.selection.is_empty() {
         return if !st.edge_sel.is_empty() {
@@ -4010,6 +4015,7 @@ fn op_anchor(st: &AppState, k: OpPop) -> Option<Rect> {
             Some((f, n)) => st.item_points(crate::common::Item::Shape(f, n)),
             None => vec![st.doc.feature(id)?.origin],
         },
+        OpPop::Image(id) => st.image(id)?.corners().to_vec(),
         OpPop::PolyBevel => {
             let b = st.poly_bevel.as_ref()?;
             let f = st.doc.feature(b.id)?;
@@ -4407,6 +4413,7 @@ fn op_window(ctx: &egui::Context, st: &mut AppState) {
                 OpPop::Curves => combine_card(ui, st),
                 OpPop::Shapes => shapes_card(ui, st),
                 OpPop::PolyBevel => poly_bevel_card(ui, st),
+                OpPop::Image(id) => image_card(ui, st, id),
                 OpPop::Step(id) => {
                     let Some(f) = st.doc.feature(id).cloned() else { return };
                     let together = if f.push.is_some() { st.selected_pushes().len() } else { 1 };
@@ -5077,6 +5084,7 @@ fn tree(ui: &mut Ui, st: &mut AppState, height: f32) {
             ui.add_space(2.0);
         }
         reference_rows(ui, st);
+        image_rows(ui, st);
         rename_key(ui, st);
         group_rows(ui, st, &ops_of, focus);
         objects_section(ui, st, &ops_of, focus);
@@ -5564,6 +5572,175 @@ fn reference_rows(ui: &mut Ui, st: &mut AppState) {
         }
     }
     ui.add_space(3.0);
+}
+
+/// The outliner's IMAGES group: the reference images (dropped on the
+/// window or imported), each with its view and its eye; a click selects
+/// one (its card in the operation strip), a double-click looks at it.
+fn image_rows(ui: &mut Ui, st: &mut AppState) {
+    if st.doc.images.is_empty() {
+        return;
+    }
+    let fid = Id::new("tree-group-images");
+    let folded = ui.data(|d| d.get_temp::<bool>(fid)).unwrap_or(false);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+    let p = ui.painter();
+    icons::paint(p, Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), vec2(10.0, 10.0)), if folded { Icon::ChevronRight } else { Icon::Chevron }, TEXT2());
+    p.text(pos2(r.min.x + 20.0, r.center().y), Align2::LEFT_CENTER, "IMAGES", semibold(10.0), if resp.hovered() { TEXT() } else { TEXT2() });
+    p.text(pos2(r.max.x - 6.0, r.center().y), Align2::RIGHT_CENTER, st.doc.images.len().to_string(), regular(11.0), TEXT2());
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(fid, !folded));
+    }
+    if folded {
+        return;
+    }
+    for img in st.doc.images.clone() {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("image-row", img.id)), r));
+        let sel = st.image_sel == Some(img.id);
+        let p = ui.painter();
+        if sel {
+            p.rect_filled(r, 6.0, accent_bg());
+        } else if resp.hovered() {
+            p.rect_filled(r, 6.0, RAISED());
+        }
+        let dim = if img.hidden { 0.4 } else { 1.0 };
+        let x0 = r.min.x + 6.0;
+        let c = Color32::from_rgb(0xB8, 0xA8, 0x8A);
+        let br = Rect::from_min_size(pos2(x0, r.center().y - 8.0), vec2(16.0, 16.0));
+        p.rect_filled(br, 4.0, tint(c, 0.16 * dim));
+        icons::paint(p, br.shrink(2.0), Icon::Picture, tint(c, dim));
+        let info = match (st.images.pixels(&img.path).is_some(), st.images.failed(&img.path).is_some()) {
+            (true, _) => img.view_name().to_string(),
+            (_, true) => "not read".to_string(),
+            _ => "loading…".to_string(),
+        };
+        let info_g = p.layout_no_wrap(info, regular(12.0), tint(TEXT2(), dim));
+        let info_x = r.max.x - 38.0 - info_g.size().x;
+        p.galley(pos2(info_x, r.center().y - info_g.size().y * 0.5), info_g, Color32::WHITE);
+        let max_w = (info_x - 8.0 - (x0 + 24.0)).max(20.0);
+        let mut job = egui::text::LayoutJob::single_section(img.name.clone(), egui::TextFormat::simple(regular(13.0), tint(if sel { TEXT_STRONG() } else { TEXT() }, dim)));
+        job.wrap = egui::text::TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let name_g = ui.painter().layout_job(job);
+        ui.painter().galley(pos2(x0 + 24.0, r.center().y - name_g.size().y * 0.5), name_g, TEXT());
+        let er = Rect::from_center_size(pos2(r.max.x - 18.0, r.center().y), vec2(16.0, 16.0));
+        let eresp = ui.interact(er.expand(6.0), Id::new(("image-eye", img.id)), Sense::click()).on_hover_text("Show / hide");
+        icons::paint(ui.painter(), er, if img.hidden { Icon::EyeOff } else { Icon::Eye }, tint(TEXT2(), 0.8));
+        let resp = resp.on_hover_text(img.path.clone());
+        let id = img.id;
+        resp.context_menu(|ui| {
+            ui.set_min_width(170.0);
+            ui.spacing_mut().button_padding = vec2(8.0, 3.0);
+            ui.spacing_mut().interact_size.y = 24.0;
+            ui.style_mut().override_font_id = Some(regular(12.5));
+            if ui.button("Look at it").clicked() {
+                st.look_at_image(id);
+                ui.close();
+            }
+            if ui.button(if img.hidden { "Show" } else { "Hide" }).clicked() {
+                st.set_image(id, if img.hidden { "Show image" } else { "Hide image" }, |i| i.hidden = !i.hidden);
+                ui.close();
+            }
+            if ui.button(if img.over { "Behind the part" } else { "Over the part" }).clicked() {
+                st.set_image(id, "Image over the part", |i| i.over = !i.over);
+                ui.close();
+            }
+            if ui.button("Fit to the part").clicked() {
+                st.fit_image(id);
+                ui.close();
+            }
+            if ui.button("Remove image").clicked() {
+                st.remove_image(id);
+                ui.close();
+            }
+        });
+        if eresp.clicked() {
+            st.set_image(id, if img.hidden { "Show image" } else { "Hide image" }, |i| i.hidden = !i.hidden);
+        } else if resp.double_clicked() {
+            st.select_image(id);
+            st.look_at_image(id);
+        } else if resp.clicked() {
+            if sel {
+                st.image_sel = None;
+            } else {
+                st.select_image(id);
+            }
+        }
+    }
+    ui.add_space(3.0);
+}
+
+/// A reference image's card: the view it is seen along, its size, place,
+/// turn and opacity, over the part or behind it, flipped; Look at it, Fit
+/// to the part, Remove. Each slider gesture is one undo step; the kernel
+/// is never asked.
+fn image_card(ui: &mut Ui, st: &mut AppState, id: FeatureId) {
+    let Some(img) = st.image(id).cloned() else { return };
+    let any_down = ui.input(|i| i.pointer.any_down());
+    op_title(ui, &img.name, "Reference image");
+    let items = [(2u8, "Front", accent()), (0u8, "Right", accent()), (1u8, "Top", accent())];
+    if let Some(a) = segmented(ui, &items, img.axis, 28.0) {
+        st.set_image_view(id, a);
+    }
+    let mut w = img.width as f32;
+    if slider_row(ui, "Width", &mut w, 1.0..=5000.0, 1.0, "mm").0 {
+        // its middle stays
+        st.edit_image(id, "Image width", |i| i.width = w as f64);
+    }
+    // its middle along the plane's own axes (not turned), and its depth
+    let (u, v, n) = {
+        let mut z = img.clone();
+        z.turn = 0.0;
+        z.frame()
+    };
+    for (label, ax) in [("Across", u), ("Up", v), ("Depth", n)] {
+        let mut x = img.centre.dot(ax) as f32;
+        if slider_row(ui, label, &mut x, -2000.0..=2000.0, 0.5, "mm").0 {
+            st.edit_image(id, "Move image", |i| i.centre += ax * (x as f64 - i.centre.dot(ax)));
+        }
+    }
+    let mut t = img.turn as f32;
+    if slider_row(ui, "Turn", &mut t, -180.0..=180.0, 0.5, "°").0 {
+        st.edit_image(id, "Turn image", |i| i.turn = t as f64);
+    }
+    let mut o = img.opacity * 100.0;
+    if slider_row(ui, "Opacity", &mut o, 0.0..=100.0, 1.0, "%").0 {
+        st.edit_image(id, "Image opacity", |i| i.opacity = o / 100.0);
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let bw = (ui.available_width() - 8.0) / 3.0;
+        if seg_button(ui, "Over the part", img.over, bw).on_hover_text("Drawn over the part, see-through, to compare; else hidden behind it").clicked() {
+            st.set_image(id, "Image over the part", |i| i.over = !i.over);
+        }
+        if seg_button(ui, "Flip", img.flip, bw).on_hover_text("Mirrored left to right").clicked() {
+            st.set_image(id, "Flip image", |i| i.flip = !i.flip);
+        }
+        if seg_button(ui, "Hide", img.hidden, bw).clicked() {
+            st.set_image(id, if img.hidden { "Show image" } else { "Hide image" }, |i| i.hidden = !i.hidden);
+        }
+    });
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let bw = (ui.available_width() - 8.0) / 3.0;
+        if seg_button(ui, "Look at it", false, bw).on_hover_text("The view along it, framed on it").clicked() {
+            st.look_at_image(id);
+        }
+        if seg_button(ui, "Fit to the part", false, bw).on_hover_text("As wide as the part, just behind it as seen").clicked() {
+            st.fit_image(id);
+        }
+        if seg_button(ui, "Remove", false, bw).clicked() {
+            st.remove_image(id);
+        }
+    });
+    if let Some(e) = st.images.failed(&img.path) {
+        ui.label(egui::RichText::new(format!("Not read: {e}")).font(regular(11.5)).color(carve_light()));
+    }
+    if !any_down && st.image_live.is_some() {
+        st.end_image_live();
+    }
 }
 
 /// One row of the outliner: a shape, a path or an operation. `ops`: how
@@ -7938,6 +8115,13 @@ fn files_dialog(ctx: &egui::Context, st: &mut AppState, screen: Rect) {
                 ui.painter().text(br.center(), Align2::CENTER_CENTER, "Import scan…", semibold(15.0), Color32::WHITE);
                 if resp.on_hover_text(tip).clicked() {
                     if !crate::files::pick_scan() {
+                        st.toast("The Open dialog is already open", false);
+                    }
+                    st.files_open = false;
+                }
+                ui.add_space(6.0);
+                if secondary_btn(ui, "Import image…", 348.0).on_hover_text("A picture (.png, .jpg) shown in the view to model from, seen along the axis the view looks along most (or drop it on the window)").clicked() {
+                    if !crate::files::pick_image() {
                         st.toast("The Open dialog is already open", false);
                     }
                     st.files_open = false;

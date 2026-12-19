@@ -10244,6 +10244,134 @@ fn main() {
         h.shot("zero-sym-axes-6-l-xz");
     }
 
+    if want("ref-image") {
+        // a reference image in the view (the list of 18 Dec.): a picture
+        // imported seen along the view's axis (Front), behind the part and
+        // as wide as it, its card; its opacity dragged on its slider (one
+        // undo step); seen in 3D; over the part; turned to the Right view;
+        // Ctrl + Z / Y; removed and back; saved and read again
+        let png = format!("{}/ref-image-test.png", h.out);
+        {
+            // a drawing: a pale sheet, a grid, the block's front outline in
+            // dark ink, a red circle where the boss is
+            let (w, ht) = (960u32, 540u32);
+            let mut im = image::RgbaImage::from_pixel(w, ht, image::Rgba([236, 232, 222, 255]));
+            for y in 0..ht {
+                for x in 0..w {
+                    let ink = |c: [u8; 4]| image::Rgba(c);
+                    let on_grid = x % 60 == 0 || y % 60 == 0;
+                    let (fx, fy) = (x as f32 / w as f32, y as f32 / ht as f32);
+                    let border = (fx > 0.18 && fx < 0.82 && fy > 0.30 && fy < 0.80) && ((fx - 0.18).abs() < 0.004 || (fx - 0.82).abs() < 0.004 || (fy - 0.30).abs() < 0.007 || (fy - 0.80).abs() < 0.007);
+                    let (dx, dy) = ((fx - 0.62) * w as f32, (fy - 0.22) * ht as f32);
+                    let ring = ((dx * dx + dy * dy).sqrt() - 50.0).abs() < 4.0;
+                    if border {
+                        im.put_pixel(x, y, ink([30, 34, 44, 255]));
+                    } else if ring {
+                        im.put_pixel(x, y, ink([200, 40, 30, 255]));
+                    } else if on_grid {
+                        im.put_pixel(x, y, ink([196, 200, 210, 255]));
+                    }
+                }
+            }
+            if let Some(dir) = std::path::Path::new(&png).parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            im.save(&png).expect("the test picture");
+        }
+        h.reset(test_part(), "Test part");
+        h.st.camera.preset(nurbs_app::camera::ViewPreset::Front);
+        h.st.frame_all();
+        h.settle();
+        h.steps(30);
+        let n0 = h.st.undo.len();
+        // as a picture dropped on the window does
+        h.st.import_image(&png);
+        for _ in 0..400 {
+            h.steps(1);
+            if h.st.images.pixels(&png).is_some() {
+                break;
+            }
+        }
+        h.steps(3);
+        let ok = |c: bool| if c { "ok" } else { "!! WRONG" };
+        let img = |h: &Harness| h.st.doc.images.first().cloned();
+        let say = |h: &Harness, what: &str| match img(h) {
+            Some(i) => eprintln!("  {what}: {} view, centre [{:.1}, {:.1}, {:.1}], width {:.1}, opacity {:.2}, over {}, turn {:.1}, read {}, selected {}, undo +{}, toast {:?}", i.view_name(), i.centre.x, i.centre.y, i.centre.z, i.width, i.opacity, i.over, i.turn, h.st.images.pixels(&i.path).is_some(), h.st.image_sel == Some(i.id), h.st.undo.len() - n0, h.st.toast.as_ref().map(|t| t.text.clone())),
+            None => eprintln!("  {what}: no image, undo +{}", h.st.undo.len() - n0),
+        };
+        say(&h, "imported");
+        let part_back = h.st.model.as_ref().and_then(|m| m.bounds()).map(|(lo, _)| lo[2] as f64).unwrap_or(0.0);
+        eprintln!("  Front, behind the part, read, one undo step: {}", ok(img(&h).is_some_and(|i| i.axis == 2 && i.centre.z < part_back && h.st.images.pixels(&i.path).is_some()) && h.st.undo.len() == n0 + 1));
+        h.shot("zero-ref-image-1-front");
+        // the opacity's slider dragged to 90 %
+        let row = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new((nurbs_app::widgets::SLIDER_ROW, "Opacity".to_string()))));
+        match row {
+            Some(r) => {
+                let y = r.max.y - 11.0;
+                let x0 = r.min.x + r.width() * 0.6;
+                h.steps(30);
+                h.drag(pos2(x0, y), pos2(r.min.x + r.width() * 0.9, y), 10, true);
+                h.steps(3);
+                say(&h, "opacity dragged");
+                eprintln!("  opacity raised in one undo step: {}", ok(img(&h).is_some_and(|i| i.opacity > 0.8) && h.st.undo.len() == n0 + 2));
+            }
+            None => eprintln!("  !! the card's Opacity row is not drawn"),
+        }
+        h.shot("zero-ref-image-2-opacity");
+        // seen in 3D: hidden where the part is in front
+        h.st.camera.preset(nurbs_app::camera::ViewPreset::Perspective);
+        h.st.camera.yaw = 0.55;
+        h.st.camera.pitch = 0.25;
+        h.st.camera.dist *= 1.5;
+        h.steps(3);
+        h.shot("zero-ref-image-3-3d");
+        let id = img(&h).unwrap().id;
+        h.st.set_image(id, "Image over the part", |i| i.over = true);
+        h.steps(3);
+        say(&h, "over the part");
+        h.shot("zero-ref-image-4-over");
+        h.st.set_image(id, "Image over the part", |i| i.over = false);
+        h.st.set_image_view(id, 0);
+        h.steps(3);
+        say(&h, "Right view");
+        let part_lo_x = h.st.model.as_ref().and_then(|m| m.bounds()).map(|(lo, _)| lo[0] as f64).unwrap_or(0.0);
+        eprintln!("  Right, behind the part along X: {}", ok(img(&h).is_some_and(|i| i.axis == 0 && i.centre.x < part_lo_x)));
+        h.shot("zero-ref-image-5-right");
+        h.hold(Modifiers { ctrl: true, ..Default::default() });
+        h.key(egui::Key::Z);
+        h.hold(Modifiers::default());
+        h.steps(3);
+        say(&h, "Ctrl + Z");
+        eprintln!("  back to Front: {}", ok(img(&h).is_some_and(|i| i.axis == 2)));
+        h.hold(Modifiers { ctrl: true, ..Default::default() });
+        h.key(egui::Key::Y);
+        h.hold(Modifiers::default());
+        h.steps(3);
+        say(&h, "Ctrl + Y");
+        eprintln!("  Right again: {}", ok(img(&h).is_some_and(|i| i.axis == 0)));
+        // saved and read again
+        let json = serde_json::to_string(&h.st.doc).unwrap();
+        let back: Doc = serde_json::from_str(&json).unwrap();
+        eprintln!("  saved and read again: {}", ok(back.images == h.st.doc.images && !back.images.is_empty()));
+        let plain = serde_json::to_string(&test_part()).unwrap();
+        eprintln!("  a document with no image saved as before: {}", ok(!plain.contains("images")));
+        h.st.remove_image(id);
+        h.steps(3);
+        say(&h, "removed");
+        h.hold(Modifiers { ctrl: true, ..Default::default() });
+        h.key(egui::Key::Z);
+        h.hold(Modifiers::default());
+        h.steps(3);
+        say(&h, "Ctrl + Z");
+        eprintln!("  back after Remove: {}", ok(img(&h).is_some()));
+        // the outliner's row and the card, in the Front view again
+        h.st.select_image(id);
+        h.st.look_at_image(id);
+        h.settle();
+        h.steps(30);
+        h.shot("zero-ref-image-6-look-at");
+    }
+
     if want("mirror-bar") {
         // the Mirror bar (Romain 23 nov., 14 h 15): its icon in the top
         // bar, On / X Y Z / Offset / Keep / Steps after it / Plane, and the

@@ -712,6 +712,72 @@ fn write_grow(device: &wgpu::Device, queue: &wgpu::Queue, buf: &mut wgpu::Buffer
     grown
 }
 
+/// Reference images: a picture on a quad of four world corners, its
+/// opacity, flipped left to right (after the view's shader, for `project`).
+const IMG_SHADER: &str = r#"
+struct ImgU {
+    c0: vec4<f32>,
+    c1: vec4<f32>,
+    c2: vec4<f32>,
+    c3: vec4<f32>,
+    k: vec4<f32>,        // opacity, flipped
+};
+@group(1) @binding(0) var<uniform> iu: ImgU;
+@group(1) @binding(1) var itex: texture_2d<f32>;
+@group(1) @binding(2) var isamp: sampler;
+struct IOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+@vertex fn vs_img(@builtin(vertex_index) vi: u32) -> IOut {
+    var idx = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+    let k = idx[vi];
+    var p = iu.c3.xyz;
+    var uv = vec2<f32>(0.0, 0.0);
+    if (k == 0u) {
+        p = iu.c0.xyz;
+        uv = vec2<f32>(0.0, 1.0);
+    } else if (k == 1u) {
+        p = iu.c1.xyz;
+        uv = vec2<f32>(1.0, 1.0);
+    } else if (k == 2u) {
+        p = iu.c2.xyz;
+        uv = vec2<f32>(1.0, 0.0);
+    }
+    if (iu.k.y > 0.5) {
+        uv.x = 1.0 - uv.x;
+    }
+    var o: IOut;
+    o.clip = project(p);
+    o.uv = uv;
+    return o;
+}
+@fragment fn fs_img(i: IOut) -> @location(0) vec4<f32> {
+    let c = textureSample(itex, isamp, i.uv);
+    return vec4<f32>(c.rgb, c.a * iu.k.x);
+}
+"#;
+
+/// A reference image as drawn: its picture (kept by the renderer under
+/// `key`), its corners (bottom left, bottom right, top right, top left as
+/// seen), its opacity, drawn over the part or behind it, flipped.
+pub struct ImageDraw {
+    pub key: u64,
+    pub pixels: std::sync::Arc<crate::images::Pixels>,
+    pub corners: [[f32; 3]; 4],
+    pub opacity: f32,
+    pub over: bool,
+    pub flip: bool,
+}
+
+struct ImgGpu {
+    key: u64,
+    ub: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    corners: [[f32; 3]; 4],
+    over: bool,
+}
+
 /// Edge line width in points (`Frame::points_to_px` makes pixels of it).
 const LINE_PT: f32 = 1.1;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -838,6 +904,14 @@ pub struct Renderer {
     over_bounds: Option<([f32; 3], [f32; 3])>,
     ref_bounds: Option<([f32; 3], [f32; 3])>,
     targets: Option<Targets>,
+    /// Reference images: behind the part (depth tested) and over it, their
+    /// layout, sampler, and the ones uploaded (a texture each, by key).
+    img_back: wgpu::RenderPipeline,
+    img_over: wgpu::RenderPipeline,
+    img_layout: wgpu::BindGroupLayout,
+    img_sampler: wgpu::Sampler,
+    imgs: Vec<ImgGpu>,
+    img_tex: std::collections::HashMap<u64, wgpu::TextureView>,
     pub egui: egui_wgpu::Renderer,
 }
 
@@ -1021,7 +1095,46 @@ impl Renderer {
             cache: None,
         });
         let sdf_up_k = device.create_buffer(&wgpu::BufferDescriptor { label: Some("sdf-up-k"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        // reference images
+        let img_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("image-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        });
+        let img_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("image"), source: wgpu::ShaderSource::Wgsl(format!("{SHADER}\n{IMG_SHADER}").into()) });
+        let img_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("image-pl"), bind_group_layouts: &[Some(&layout), Some(&img_layout)], immediate_size: 0 });
+        let img_pipe = |label: &str, cmp: wgpu::CompareFunction| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&img_pl),
+                vertex: wgpu::VertexState { module: &img_module, entry_point: Some("vs_img"), buffers: &[], compilation_options: Default::default() },
+                fragment: Some(wgpu::FragmentState { module: &img_module, entry_point: Some("fs_img"), targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: depth(false, cmp),
+                multisample: ms,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let img_back = img_pipe("image-behind", wgpu::CompareFunction::LessEqual);
+        let img_over = img_pipe("image-over", wgpu::CompareFunction::Always);
+        let img_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("image-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
         Renderer {
+            img_back,
+            img_over,
+            img_layout,
+            img_sampler,
+            imgs: vec![],
+            img_tex: Default::default(),
             sdf_low,
             sdf_up,
             sdf_up_layout,
@@ -1228,6 +1341,54 @@ impl Renderer {
     }
 
     /// Outlines drawn over the part (empty: none).
+    /// The reference images to draw this frame: a picture is uploaded once
+    /// (by its key), its place and opacity each time.
+    pub fn upload_images(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, draws: &[ImageDraw]) {
+        let srgb = self.format.is_srgb();
+        for d in draws {
+            if !self.img_tex.contains_key(&d.key) {
+                let px = &d.pixels;
+                let size = wgpu::Extent3d { width: px.w.max(1), height: px.h.max(1), depth_or_array_layers: 1 };
+                // the picture's values are sRGB: read as such on an sRGB
+                // target (linear in the shader, encoded again on the way out)
+                let fmt = if srgb { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
+                let tex = device.create_texture(&wgpu::TextureDescriptor { label: Some("image"), size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: fmt, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    &px.rgba,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size.width), rows_per_image: Some(size.height) },
+                    size,
+                );
+                self.img_tex.insert(d.key, tex.create_view(&Default::default()));
+            }
+        }
+        // the pictures no longer drawn are let go
+        self.img_tex.retain(|k, _| draws.iter().any(|d| d.key == *k));
+        // each picture's buffer and bind group kept while it is drawn
+        let mut old: Vec<ImgGpu> = std::mem::take(&mut self.imgs);
+        let mut out = Vec::with_capacity(draws.len());
+        for d in draws {
+            let c = d.corners;
+            let u: [[f32; 4]; 5] = [[c[0][0], c[0][1], c[0][2], 1.0], [c[1][0], c[1][1], c[1][2], 1.0], [c[2][0], c[2][1], c[2][2], 1.0], [c[3][0], c[3][1], c[3][2], 1.0], [d.opacity, d.flip as u32 as f32, 0.0, 0.0]];
+            let g = match old.iter().position(|g| g.key == d.key) {
+                Some(k) => old.swap_remove(k),
+                None => {
+                    let ub = device.create_buffer(&wgpu::BufferDescriptor { label: Some("image-u"), size: std::mem::size_of::<[[f32; 4]; 5]>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                    let view = &self.img_tex[&d.key];
+                    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("image-bg"),
+                        layout: &self.img_layout,
+                        entries: &[wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) }, wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.img_sampler) }],
+                    });
+                    ImgGpu { key: d.key, ub, bind, corners: c, over: d.over }
+                }
+            };
+            queue.write_buffer(&g.ub, 0, bytemuck::cast_slice(&u));
+            out.push(ImgGpu { corners: c, over: d.over, ..g });
+        }
+        self.imgs = out;
+    }
+
     pub fn upload_overlay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, lines: &[LineVertex]) {
         self.over_buf.upload(device, queue, bytemuck::cast_slice(lines), lines.len() as u32, "overlay");
         self.over_bounds = bounds_of(lines.iter().map(|v| &v.pos));
@@ -1301,6 +1462,13 @@ impl Renderer {
             for i in 0..8 {
                 let c = glam::Vec3::new(if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] });
                 let z = (c - view.eye).dot(fwd);
+                zmin = zmin.min(z);
+                zmax = zmax.max(z);
+            }
+        }
+        for g in &self.imgs {
+            for c in g.corners {
+                let z = (glam::Vec3::from(c) - view.eye).dot(fwd);
                 zmin = zmin.min(z);
                 zmax = zmax.max(z);
             }
@@ -1417,6 +1585,22 @@ impl Renderer {
                 for o in &self.sdf_objs {
                     pass.set_bind_group(1, &o.bind, &[]);
                     pass.draw(0..36, 0..1);
+                }
+            }
+            // reference images behind the part: hidden where it is in front
+            if self.imgs.iter().any(|g| !g.over) {
+                pass.set_pipeline(&self.img_back);
+                for g in self.imgs.iter().filter(|g| !g.over) {
+                    pass.set_bind_group(1, &g.bind, &[]);
+                    pass.draw(0..6, 0..1);
+                }
+            }
+            // reference images over the part (the edges still over them)
+            if self.imgs.iter().any(|g| g.over) {
+                pass.set_pipeline(&self.img_over);
+                for g in self.imgs.iter().filter(|g| g.over) {
+                    pass.set_bind_group(1, &g.bind, &[]);
+                    pass.draw(0..6, 0..1);
                 }
             }
             // then what is see-through: the meshes' glass, the SDF objects'
